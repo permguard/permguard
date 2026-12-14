@@ -104,7 +104,9 @@ fn sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier() {
     for record in [&first, &second] {
         let refused = judge(&held, record, T, "audit-plane", WRITE).expect_err("old, from T");
         assert!(
-            refused.contains("read only") || refused.contains("not the"),
+            refused.contains("read only")
+                || refused.contains("not the")
+                || refused.contains("does not list"),
             "{refused}"
         );
     }
@@ -149,6 +151,33 @@ fn sec_047_a_document_several_successions_on_records_one_row() {
     let elsewhere = record("audit-plane/2030", &["audit-plane"]);
     let refused = plan(&moved, &elsewhere, T + 20).expect_err("no succession of this state");
     assert!(refused.contains("does not list"), "{refused}");
+}
+
+/// D-367: a record whose `history` does not list the active Plane the state holds is no succession
+/// of it: the state records nothing and keeps its active Plane, and no write token toward that
+/// kind is issued, toward the active Plane, the named one or any other, while reads toward the
+/// active one stay and the other kind is untouched; a record that declares the succession again
+/// gives the write tokens back.
+#[test]
+fn sec_047_a_record_that_is_no_succession_stops_write_tokens_toward_its_kind() {
+    let first = record("audit-plane", &[]);
+    let mut held = plan(&[], &first, T - 3600).expect("the first rows");
+    held.extend(plan(&held, &record("audit-plane/2027", &["audit-plane"]), T).expect("a row"));
+    let past = barrier(T, SKEW) + 1;
+    let elsewhere = record("audit-plane/2030", &["audit-plane"]);
+    assert!(plan(&held, &elsewhere, past).is_err(), "nothing recorded");
+    for destination in ["audit-plane/2027", "audit-plane/2030", "audit-plane"] {
+        let refused =
+            judge(&held, &elsewhere, past, destination, WRITE).expect_err("no write token");
+        assert!(
+            refused.contains("does not list") || refused.contains("not the"),
+            "{destination}: {refused}"
+        );
+    }
+    judge(&held, &elsewhere, past, "audit-plane/2027", READ).expect("reads toward the active one");
+    judge(&held, &elsewhere, past, "inventory-plane", WRITE).expect("the other kind is untouched");
+    let declared = record("audit-plane/2027", &["audit-plane"]);
+    judge(&held, &declared, past, "audit-plane/2027", WRITE).expect("the succession declared");
 }
 
 /// A restored Authority Plane issues no token toward an Audit or Inventory Plane until it has read

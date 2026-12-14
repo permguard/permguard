@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use permguard_core::catalog::{Catalog, Selector};
 use permguard_core::fence::FencedCall;
+use permguard_core::identifier::Tenant;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics, SECONDS};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Subject};
@@ -164,7 +165,7 @@ impl NotpFacade {
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<Tenant, crate::refusal::Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::CATALOG_READ,
@@ -182,7 +183,7 @@ impl NotpFacade {
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<Tenant, crate::refusal::Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::POLICY_PUSH,
@@ -192,14 +193,15 @@ impl NotpFacade {
     }
 
     /// The two stages under `operation`, through the catalog's gate: the call's ledger resource
-    /// checked before the zone is read ([`crate::catalog::gate`]).
+    /// checked before the zone is read ([`crate::catalog::gate`]). Answers the zone's tenant, the
+    /// one the rest of the call reads in.
     fn authorize_as(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<Tenant, crate::refusal::Refusal> {
         crate::catalog::gate::Gate {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
@@ -207,7 +209,7 @@ impl NotpFacade {
             step: crate::catalog::gate::Step::Ordinary,
         }
         .ledger_in_its_tenant(actor, operation, zone, ledger)
-        .map(|_| ())
+        .map(|(zone, _)| zone.tenant)
     }
 
     /// Counts one finished operation and observes how long it took. The
@@ -245,15 +247,21 @@ impl NotpFacade {
         );
     }
 
-    /// The ids of the zone and ledger a request names, by name or id, in the zone's tenant.
-    pub fn ledger_ids(&self, zone: &str, ledger: &str) -> Result<(String, String), ApiError> {
-        let zone =
-            crate::catalog::gate::zone_in_its_tenant(self.catalog.as_ref(), &Selector::parse(zone))
-                .map_err(crate::catalog::api_error)?;
+    /// The ids of the zone and ledger a request names, by name or id, in `tenant`, the zone's.
+    pub fn ledger_ids(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+        ledger: &str,
+    ) -> Result<(String, String), ApiError> {
+        let zone = self
+            .catalog
+            .get_zone(tenant, &Selector::parse(zone))
+            .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
             .get_ledger(
-                zone.tenant,
+                tenant,
                 &Selector::Id(zone.id.clone()),
                 &Selector::parse(ledger),
             )
@@ -267,14 +275,17 @@ impl NotpFacade {
     /// re-homed ledger its re-home has not filled is refused `import_incomplete` (BUG-0390).
     fn resolve(
         &self,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         access: Access,
     ) -> Result<(LedgerIdentity, Arc<dyn LedgerStore>), ApiError> {
-        // NOTP's routes name no tenant: the zone's own, the one whose zones hold it.
-        let zone =
-            crate::catalog::gate::zone_in_its_tenant(self.catalog.as_ref(), &Selector::parse(zone))
-                .map_err(crate::catalog::api_error)?;
+        // NOTP's routes name no tenant: the zone's own, which the call's gate found in the
+        // tenants its caller reaches, or the one its task session names; only that one is read.
+        let zone = self
+            .catalog
+            .get_zone(tenant, &Selector::parse(zone))
+            .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
             .get_ledger(
@@ -386,8 +397,8 @@ impl NotpFacade {
         ledger: &str,
         name: &str,
     ) -> Result<GetRefResponse, crate::refusal::Refusal> {
-        self.authorize_read(actor, zone, ledger)?;
-        self.get_ref_as(&Self::caller_of(actor), zone, ledger, name)
+        let tenant = self.authorize_read(actor, zone, ledger)?;
+        self.get_ref_as(&Self::caller_of(actor), tenant, zone, ledger, name)
             .map_err(Into::into)
     }
 
@@ -395,13 +406,14 @@ impl NotpFacade {
     pub(crate) fn get_ref_as(
         &self,
         caller: &str,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         name: &str,
     ) -> Result<GetRefResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
-            let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
+            let (identity, store) = self.resolve(tenant, zone, ledger, Access::Read)?;
             let signer = self.signer();
             let engine = self.engine(caller, identity, store.as_ref());
             let (state, statement) = engine.get_ref(name, &signer).map_err(api_error)?;
@@ -423,9 +435,9 @@ impl NotpFacade {
         ledger: &str,
         request: &NegotiatePushRequest,
     ) -> Result<NegotiatePushResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
-        let result = match self.resolve(zone, ledger, Access::Push) {
+        let result = match self.resolve(tenant, zone, ledger, Access::Push) {
             Ok((identity, store)) => {
                 match self
                     .engine(&Self::caller_of(actor), identity, store.as_ref())
@@ -452,9 +464,9 @@ impl NotpFacade {
         ledger: &str,
         request: &UploadObjectsRequest,
     ) -> Result<UploadObjectsResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
-        let result = match self.resolve(zone, ledger, Access::Push) {
+        let result = match self.resolve(tenant, zone, ledger, Access::Push) {
             Ok((identity, store)) => match self.decode_batch(request) {
                 Ok(raw) => match self
                     .engine(&Self::caller_of(actor), identity, store.as_ref())
@@ -487,9 +499,9 @@ impl NotpFacade {
         ledger: &str,
         request: &CommitPushRequest,
     ) -> Result<CommitPushResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
-        let result = match self.resolve(zone, ledger, Access::Push) {
+        let result = match self.resolve(tenant, zone, ledger, Access::Push) {
             Ok((identity, store)) => {
                 // The ref update is recorded by the mutation transaction it runs in (WP-3.6).
                 let signer = self.signer();
@@ -539,8 +551,8 @@ impl NotpFacade {
         ledger: &str,
         request: &NegotiatePullRequest,
     ) -> Result<NegotiatePullResponse, crate::refusal::Refusal> {
-        self.authorize_read(actor, zone, ledger)?;
-        self.negotiate_pull_as(&Self::caller_of(actor), zone, ledger, request)
+        let tenant = self.authorize_read(actor, zone, ledger)?;
+        self.negotiate_pull_as(&Self::caller_of(actor), tenant, zone, ledger, request)
             .map_err(Into::into)
     }
 
@@ -548,13 +560,14 @@ impl NotpFacade {
     pub(crate) fn negotiate_pull_as(
         &self,
         caller: &str,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         request: &NegotiatePullRequest,
     ) -> Result<NegotiatePullResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
-            let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
+            let (identity, store) = self.resolve(tenant, zone, ledger, Access::Read)?;
             let signer = self.signer();
             let engine = self.engine(caller, identity, store.as_ref());
             let mut response = engine.negotiate_pull(request, &signer).map_err(api_error)?;
@@ -572,8 +585,8 @@ impl NotpFacade {
         ledger: &str,
         request: &FetchObjectsRequest,
     ) -> Result<FetchObjectsResponse, crate::refusal::Refusal> {
-        self.authorize_read(actor, zone, ledger)?;
-        self.fetch_as(&Self::caller_of(actor), zone, ledger, request, None)
+        let tenant = self.authorize_read(actor, zone, ledger)?;
+        self.fetch_as(&Self::caller_of(actor), tenant, zone, ledger, request, None)
             .map_err(Into::into)
     }
 
@@ -582,6 +595,7 @@ impl NotpFacade {
     pub(crate) fn fetch_as(
         &self,
         caller: &str,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         request: &FetchObjectsRequest,
@@ -589,7 +603,7 @@ impl NotpFacade {
     ) -> Result<FetchObjectsResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
-            let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
+            let (identity, store) = self.resolve(tenant, zone, ledger, Access::Read)?;
             let engine = self.engine(caller, identity, store.as_ref());
             let mut response = engine.fetch_within(request, max_bytes).map_err(api_error)?;
             if self.compression && request.accept_compression.as_deref() == Some(compress::DEFLATE)

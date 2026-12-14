@@ -195,6 +195,63 @@ fn an_unknown_setting_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
 }
 
+/// CL CLI, CL Configuration: the Authority Plane's address is gone with `auth.client.authority*`;
+/// a command line or an environment that still gives it is refused with what replaces it, the
+/// Platform Plane's address, never ignored or met with a generic parse error.
+#[test]
+fn the_authority_endpoint_is_refused_naming_the_platform_endpoint() {
+    let dir = scratch("authority-endpoint");
+    for args in [
+        &[
+            "--authority-endpoint",
+            "https://ap.acme.com:8443",
+            "zones",
+            "list",
+        ][..],
+        &[
+            "--authority-endpoint=https://ap.acme.com:8443",
+            "authority",
+            "whoami",
+        ][..],
+        &[
+            "-o",
+            "json",
+            "zones",
+            "list",
+            "--authority-endpoint",
+            "https://ap.acme.com:8443",
+        ][..],
+    ] {
+        let output = run(&dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        let said = stderr(&output);
+        assert!(said.contains("--authority-endpoint"), "{said}");
+        assert!(said.contains("--platform-endpoint"), "{said}");
+        assert!(said.contains("auth.client.platform_endpoint"), "{said}");
+    }
+    let output = permguard()
+        .arg("-w")
+        .arg(&dir)
+        .args(["zones", "list"])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env("PERMGUARD_AUTHORITY_ENDPOINT", "https://ap.acme.com:8443")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("PERMGUARD_AUTHORITY_ENDPOINT"), "{said}");
+    assert!(said.contains("PERMGUARD_PLATFORM_ENDPOINT"), "{said}");
+    // The Platform Plane's own setting is no removed one.
+    let output = run(&dir, &["config", "get", "auth.client.platform_endpoint"]);
+    assert_ne!(output.status.code(), Some(64), "{}", stderr(&output));
+}
+
 // ---- the workspace, offline -----------------------------------------------------------------
 
 #[test]

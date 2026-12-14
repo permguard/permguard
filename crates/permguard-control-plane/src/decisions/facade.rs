@@ -157,18 +157,40 @@ impl DecisionFacade {
         }))
     }
 
-    /// Where its reads find their records: the Host's consumer, and the catalog.
-    fn sources(&self) -> read::Sources<'_> {
+    /// Where its reads find their records: the Host's consumer, and the catalog, opened only in
+    /// the tenants `reaches` admits.
+    fn sources<'a>(
+        &'a self,
+        reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
+    ) -> read::Sources<'a> {
         read::Sources {
             host: self.host.as_ref(),
             catalog: self.catalog.as_ref(),
+            reaches,
         }
     }
 
-    /// Reads one bounded block of `scope` from the Host's consumer (WP-6.1b): what both
-    /// transports answer.
-    pub fn read(&self, scope: &Scope, window: &Window) -> Result<read::Page, read::ReadError> {
-        read::read_with(&self.sources(), scope, &self.cursor_key, window)
+    /// The tenants `actor` reaches under `evidence.read`: the only ones its reads open.
+    fn reaches<'a>(
+        &'a self,
+        actor: &'a permguard_core::authz::Actor,
+    ) -> impl Fn(permguard_core::identifier::Tenant) -> bool + 'a {
+        crate::catalog::gate::reached_by(
+            &self.authorization,
+            actor,
+            permguard_core::authz::operations::EVIDENCE_READ,
+        )
+    }
+
+    /// Reads one bounded block of `scope` from the Host's consumer (WP-6.1b), in the tenants
+    /// `reaches` admits: what both transports answer.
+    pub fn read(
+        &self,
+        reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
+        scope: &Scope,
+        window: &Window,
+    ) -> Result<read::Page, read::ReadError> {
+        read::read_with(&self.sources(reaches), scope, &self.cursor_key, window)
     }
 
     /// The scope `actor` may read under `evidence.read`, resolved to ids (WP-6.3c): refused before
@@ -184,7 +206,8 @@ impl DecisionFacade {
         use crate::evidence::{self, Gated};
 
         evidence::admitted(&self.authorization, actor).map_err(Gated::Denied)?;
-        let scope = match read::canonical(&self.sources(), scope) {
+        let reaches = self.reaches(actor);
+        let scope = match read::canonical(&self.sources(&reaches), scope) {
             Ok(scope) => scope,
             Err(error @ read::ReadError::Unknown(_)) => {
                 evidence::unknown(&self.authorization, actor).map_err(Gated::Denied)?;
@@ -254,7 +277,7 @@ impl DecisionFacade {
         window: &Window,
     ) -> Result<read::Page, crate::evidence::Gated<read::ReadError>> {
         let scope = self.gate(actor, scope)?;
-        self.read(&scope, window)
+        self.read(&self.reaches(actor), &scope, window)
             .map_err(crate::evidence::Gated::Refused)
     }
 }

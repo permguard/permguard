@@ -242,17 +242,30 @@ async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_co
         "{refused:#}"
     );
 
+    // A named command reads no configuration file: the backend comes from the environment.
+    // SAFETY of the test: nextest runs each test in a process of its own.
+    for (key, value) in [
+        ("PERMGUARD_STORAGE_BACKEND", "postgresql-s3"),
+        ("PERMGUARD_STORAGE_POSTGRESQL_HOST", "db.internal"),
+        ("PERMGUARD_STORAGE_POSTGRESQL_DATABASE", "permguard"),
+        ("PERMGUARD_STORAGE_POSTGRESQL_USER", "permguard"),
+        ("PERMGUARD_STORAGE_S3_ENDPOINT", "https://s3.internal:9000"),
+        ("PERMGUARD_STORAGE_S3_REGION", "eu-west-1"),
+        ("PERMGUARD_STORAGE_S3_BUCKET", "permguard"),
+        ("PERMGUARD_STORAGE_S3_ACCESS_KEY", "AKIA"),
+        ("PERMGUARD_STORAGE_S3_SECRET_REF", "s3-secret"),
+    ] {
+        unsafe { std::env::set_var(key, value) };
+    }
     let volume = path.with_file_name("no-volume-volume");
     let migrate = Cli::try_parse_from([
         "demo-x",
         "migrate",
-        "events",
+        "audit",
         "--volume",
         volume.to_str().expect("a UTF-8 path"),
         "--backup",
         "snapshot-1",
-        "--config",
-        path.to_str().expect("a UTF-8 path"),
     ])
     .expect("the command parses")
     .action()

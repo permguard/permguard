@@ -669,6 +669,7 @@ fn fences_of(
         metrics: context.metrics().clone(),
         recorder: crate::handles::audit(context),
         authorization: crate::handles::authorization(context),
+        catalog: context.catalog().map(std::sync::Arc::clone),
     }
 }
 
@@ -849,7 +850,7 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamD
     // Declared whether or not the deployment turned them on: "not here" and "here, turned
     // off" are different answers, and discovery serves the second one too. What this plane
     // receives is kept by the Host's consumer in its space; the registry names each stream by
-    // the versioned layout, which no legacy directory shares.
+    // the versioned layout.
     for (stream_type, record_type, enabled) in [
         (
             "decisions",
@@ -873,7 +874,6 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamD
                 role: permguard_stream::Role::Consumer,
                 record_type: record_type.to_owned(),
                 directory,
-                legacy: false,
                 enabled,
             });
         }

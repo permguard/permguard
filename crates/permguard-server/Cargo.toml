@@ -37,7 +37,7 @@ permguard-host.workspace = true
 permguard-stream.workspace = true
 # The decision log's and the event journal's descriptors and codecs, registered on the Host's
 # stream engine (WP-5.1).
-permguard-decisions = { workspace = true, features = ["storage", "stream"] }
+permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }
 # The implementations the server composes by default, each named: none arrives as a bundle.
 permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "provision", "storage"] }

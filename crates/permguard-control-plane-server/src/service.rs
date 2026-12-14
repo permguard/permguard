@@ -1089,7 +1089,6 @@ mod tests {
                 role,
                 record_type: "permguard.event.record.v1".to_owned(),
                 directory: std::path::PathBuf::from("streams/never-published"),
-                legacy: false,
                 enabled,
             };
             let view = descriptor.public_view();

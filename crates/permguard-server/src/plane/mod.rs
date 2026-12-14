@@ -756,9 +756,6 @@ impl PlaneServer {
         // each plane), and a long-lived registry arrives with the stream runtime itself. What
         // this pass buys today is that the first directory collision is a refusal here, at
         // startup, rather than a runtime surprise on a volume.
-        // A nesting between two directories that predate the versioned layout is tolerated and
-        // logged — an existing volume keeps starting — and anything involving a new stream is
-        // refused outright.
         let modules: Vec<std::sync::Arc<dyn PlaneModule>> =
             self.planes.iter().map(PlaneService::module).collect();
         app = app.with_startup_check(move |config| {
@@ -768,7 +765,6 @@ impl PlaneServer {
                     .iter()
                     .filter(|module| plane_enabled(config, module.id()))
                     .map(|module| permguard_runtime::planes::DeclaredStreams {
-                        component: module.component(),
                         description: module.description(),
                         streams: module.streams(config),
                     })
@@ -994,7 +990,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
                     | (services::POLICY_DECISION_POINT, "GetConfiguration")
                     | (
                         services::TEMPORAL_POLICY_DECISION_POINT,
-                        "GetTemporalConfiguration" | "GetSigners"
+                        "GetTemporalConfiguration"
                     )
             );
     }
@@ -1012,7 +1008,6 @@ fn always_open(path: &str, grpc: bool) -> bool {
         "/server-host/v1/keys",
         "/decisions/v1/streams/*/*/signers",
         "/events/v1alpha1/zones/*/ledgers/*/signers",
-        "/temporal/v1alpha1/zones/*/ledgers/*/signers",
     ];
     let matches = |template: &str| {
         let mut held = path.split('/');
@@ -1161,6 +1156,8 @@ mod tests {
             "/catalog/v1/zones/keys",
             "/events/v1alpha1/zones/z/ledgers/l/records/signers",
             "/decisions/v1/streams/p/signers",
+            // The Data Plane keeps no journal of its own, and serves no signers of one (S-001).
+            "/temporal/v1alpha1/zones/z/ledgers/l/signers",
         ] {
             assert!(!always_open(path, false), "{path}");
         }
@@ -1168,7 +1165,6 @@ mod tests {
             "/server-host/v1/keys",
             "/control-plane/v1/ring-statement",
             "/events/v1alpha1/zones/z/ledgers/l/signers",
-            "/temporal/v1alpha1/zones/z/ledgers/l/signers",
         ] {
             assert!(always_open(path, false), "{path}");
         }
@@ -1185,7 +1181,6 @@ mod tests {
             "/permguard.control.v1.DecisionLog/GetSigners",
             "/permguard.data.v1.PolicyDecisionPoint/GetConfiguration",
             "/permguard.data.v1.TemporalPolicyDecisionPoint/GetTemporalConfiguration",
-            "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
             "/grpc.health.v1.Health/Check",
             "/permguard.authority.v1.TokenService/GetKeys",
             "/permguard.authority.v1.TokenService/GetStatusList",
@@ -1197,6 +1192,7 @@ mod tests {
             "/permguard.control.v1.ZoneCatalog/GetKeyRing",
             "/permguard.control.v1.DecisionLog/GetConfiguration",
             "/permguard.control.v1.GitLikeStore/GetRef",
+            "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
             "/permguard.authority.v1.TokenService/IssueToken",
             "/permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
             "/malformed",

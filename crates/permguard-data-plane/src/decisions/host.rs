@@ -155,17 +155,12 @@ pub type WitnessKeys = Box<dyn Fn(Tenant, &ZoneHandle) -> Result<(), String> + S
 /// against before any record is made under it.
 pub type WitnessedTenants = Box<dyn Fn() -> Vec<Tenant> + Send + Sync>;
 
-/// Refuses a version the legacy records name under the commitment key of before, unless a tenant
-/// already witnesses it: checked once a version, before any record.
-pub type LegacyKeys = Box<dyn Fn(&ZoneHandle) -> Result<(), String> + Send + Sync>;
-
 /// Where a log that follows the Host reads its keys (iteration 05, decision C11), and where it
 /// witnesses them, by tenant (`req1-iam-community.md` Tenants on the volume).
 pub struct HostKeys {
     pub held: HeldKeys,
     pub witness: WitnessKeys,
     pub tenants: WitnessedTenants,
-    pub legacy: LegacyKeys,
 }
 
 /// What a log following the Host last read of its keys.
@@ -176,8 +171,6 @@ struct Read {
     pseudonyms: Option<Arc<ZoneHandle>>,
     /// The commitment key versions witnessed by this process, by tenant.
     witnessed: std::collections::BTreeSet<(Tenant, String)>,
-    /// The commitment key versions checked against the legacy records by this process.
-    checked: std::collections::BTreeSet<String>,
     /// Why the keys the Host holds now are not used, when a witness refused them.
     refused: Option<String>,
 }
@@ -330,14 +323,6 @@ impl HostLog {
         read.pseudonyms.clone_from(&pseudonyms);
         let in_force = match (commitment, pseudonyms) {
             (Some(commitment), Some(pseudonyms)) => {
-                let version = commitment.version().to_string();
-                if !read.checked.contains(&version) {
-                    if let Err(refused) = (following.keys.legacy)(&commitment) {
-                        self.refuse(&mut read, refused);
-                        return;
-                    }
-                    read.checked.insert(version);
-                }
                 for tenant in (following.keys.tenants)() {
                     if let Err(refused) = witnessed(following, &mut read, tenant, &commitment) {
                         self.refuse(&mut read, refused);
@@ -1115,7 +1100,6 @@ mod key_tests {
                 }),
                 // The tenant this suite records for already holds a witness.
                 tenants: Box::new(|| vec![permguard_core::identifier::Tenant::Application]),
-                legacy: Box::new(|_| Ok(())),
             },
             Bounds {
                 max_bytes: 1 << 30,

@@ -69,15 +69,7 @@
       "reason": "the file backend's deep verification of the zones tree, a sample of its objects read back"
     },
     {
-      "path": "crates/permguard-events/src/archive.rs",
-      "reason": "the Data Plane's temporal history, which stays on files (E6)"
-    },
-    {
       "path": "crates/permguard-events/src/index.rs",
-      "reason": "the Data Plane's temporal history, which stays on files (E6)"
-    },
-    {
-      "path": "crates/permguard-events/src/journal.rs",
       "reason": "the Data Plane's temporal history, which stays on files (E6)"
     },
     {
@@ -195,14 +187,6 @@
     {
       "path": "crates/permguard-host/src/time/files.rs",
       "reason": "the file implementation of `time::ClockMark`"
-    },
-    {
-      "path": "crates/permguard-offline/src/legacy_events.rs",
-      "reason": "the migration of a volume's legacy event history: a command of the file backend"
-    },
-    {
-      "path": "crates/permguard-offline/src/legacy_spool.rs",
-      "reason": "the migration of a volume's legacy decision spool: a command of the file backend"
     },
     {
       "path": "crates/permguard-offline/src/migrate.rs",

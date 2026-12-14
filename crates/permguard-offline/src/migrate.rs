@@ -92,41 +92,6 @@ pub enum MigrateCommand {
         #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
         legacy: Option<PathBuf>,
     },
-    /// Archive the drained legacy decision spool into `data/decisions/legacy`, byte for byte,
-    /// with an external backup declared (WP-6.1c): what a server under the production profile
-    /// names once the spool's shipper sent it. A spool holding anything unshipped is refused.
-    Decisions {
-        /// The volume's root, the server's working directory.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
-        volume: PathBuf,
-
-        /// The external backup taken before the migration, as the operator names it.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "REFERENCE"))]
-        backup: String,
-
-        /// The spool's directory, when `log.spool_directory` moved it; `data/decisions/spool`
-        /// below the volume otherwise.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
-        legacy: Option<PathBuf>,
-    },
-    /// Archive the drained legacy event history, the journals and the retired pull's store in
-    /// `events.directory`, into `data/events-legacy`, byte for byte, with an external backup
-    /// declared (WP-6.2d): what a server under the production profile names once it is shipped
-    /// and older than every window a loaded policy reads. Anything else is refused.
-    Events {
-        /// The volume's root, the server's working directory.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
-        volume: PathBuf,
-
-        /// The external backup taken before the migration, as the operator names it.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "REFERENCE"))]
-        backup: String,
-
-        /// The server's configuration file, read as `permguard <config file>` reads it: where
-        /// the history is, and the retention, lateness and skew it is measured against.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "CONFIG_FILE"))]
-        config: PathBuf,
-    },
 }
 
 /// `migrate keys` (WP-3.1): every legacy ring with a `ring.json` migrated into `host/keys/<ring>`
@@ -249,8 +214,7 @@ pub fn migrate_audit_on(
     Ok(())
 }
 
-/// Runs one offline `migrate` command but `events`, which reads the server's configuration
-/// (`legacy_events::migrate_events`), holding the volume it names (WP-1.9).
+/// Runs one offline `migrate` command, holding the volume it names (WP-1.9).
 pub fn migrate(what: &MigrateCommand, out: &mut dyn Write) -> Result<()> {
     use permguard_host::storage::volume::hold;
 
@@ -260,12 +224,7 @@ pub fn migrate(what: &MigrateCommand, out: &mut dyn Write) -> Result<()> {
         | MigrateCommand::Rollback { volume, .. }
         | MigrateCommand::Finalize { volume, .. }
         | MigrateCommand::Keys { volume, .. }
-        | MigrateCommand::Audit { volume, .. }
-        | MigrateCommand::Decisions { volume, .. } => volume,
-        // Dispatched with its configuration before this is reached.
-        MigrateCommand::Events { .. } => {
-            anyhow::bail!("`migrate events` reads the server's configuration it names")
-        }
+        | MigrateCommand::Audit { volume, .. } => volume,
     };
     let volume = hold(volume_root)
         .with_context(|| format!("holding the volume at {}", volume_root.display()))?;
@@ -294,17 +253,6 @@ pub fn migrate_on(
         }
         MigrateCommand::Audit { backup, legacy, .. } => {
             return migrate_audit_on(volume, backup, legacy.as_deref(), out);
-        }
-        MigrateCommand::Decisions { backup, legacy, .. } => {
-            return crate::legacy_spool::migrate_decisions_on(
-                volume,
-                backup,
-                legacy.as_deref(),
-                out,
-            );
-        }
-        MigrateCommand::Events { .. } => {
-            anyhow::bail!("`migrate events` reads the server's configuration it names")
         }
     };
     match (what, subsystem) {

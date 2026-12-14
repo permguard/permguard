@@ -78,6 +78,19 @@ pub async fn create(
     facade
         .authorization
         .authorize_native(actor, operations::ZONES_WRITE, crate::PLANE, tenant)?;
+    // A deleted tenant is answered as deleted before its fence, still `deleting`, is read: its
+    // tombstone refuses every zone created under it from then (`tenant_deleted`), and the create
+    // reads it again in its own transaction.
+    if facade
+        .catalog
+        .tenant_tombstone(tenant)
+        .map_err(super::catalog_refusal)?
+        .is_some()
+    {
+        return Err(super::catalog_refusal(
+            permguard_core::catalog::CatalogError::TenantDeleted { tenant },
+        ));
+    }
     facade
         .fences
         .serves(actor, operations::ZONES_WRITE, tenant)?;

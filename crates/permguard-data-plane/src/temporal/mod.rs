@@ -34,7 +34,7 @@
 //!   partitions holding different histories of the same ledger.
 //! - **Append before observe**, because a decision that depended on history the process then lost
 //!   is a decision nothing can reproduce. There is no `on_full: open` here: silently dropping an
-//!   event changes what *future* authorizations mean, so a journal that cannot accept fails the
+//!   event changes what *future* authorizations mean, so a stream that cannot accept fails the
 //!   request closed.
 //! - **Observe before answer**, because a caller that got a receipt for an event no engine has
 //!   seen would be entitled to assume the next decision accounts for it.
@@ -43,11 +43,10 @@
 //!
 //! | File | Owns |
 //! | --- | --- |
-//! | [`streams`] | the journals, one per ledger: identity, dedup, watermarks, replay |
-//! | [`shipper`] | one round of shipping a contiguous signed batch to the control plane |
-//! | [`service`] | the loop that runs those rounds, and the eviction that follows them |
+//! | [`streams`] | one stream per ledger on the Host's producer: identity, dedup, group commit, replay |
+//! | [`host`] | what the plane keeps of each ledger beside the Host's stream: runs, occurrences, index |
+//! | [`service`] | the loop that keeps the floors the Host's producer and consumer delete above |
 //! | [`imported`] | the history the Host imports over `events.import`, read for shared decisions |
-//! | [`mod@imports`] | what the retired HTTP pull imported, read-only until it is archived |
 //! | [`submit`] | the one path both transports call |
 //! | [`configuration`] | what this plane publishes about the interface |
 //! | `http` / `grpc`, in `permguard-data-plane-server` | the two bindings, which share the path above and add nothing to it |
@@ -56,7 +55,6 @@
 pub mod configuration;
 pub mod host;
 pub mod imported;
-pub mod imports;
 pub mod logical;
 pub mod measure;
 pub mod sequencer;
@@ -66,9 +64,7 @@ pub mod submit;
 #[doc(hidden)]
 pub mod testing;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;
 use permguard_events::journal::Bounds;
@@ -82,19 +78,10 @@ pub const PLANE_DIRECTORY: &str = "planes/data/temporal";
 
 /// The one submitter this process has.
 ///
-/// A singleton for the same reason the decider is, and one more: a journal holds an exclusive lock
-/// on its directory, so a second `Streams` would be a second writer for every stream this plane
-/// has open — and the second one would fail to open, at the first submission, in production.
+/// A singleton for the same reason the decider is, and one more: a second `Streams` would be a
+/// second writer of every ledger this plane has open, two sequences and two group commits of one
+/// stream.
 static SUBMITTER: OnceLock<Option<Arc<Submitter>>> = OnceLock::new();
-
-/// Import stores by canonical directory, shared by the pull worker and every submitter that reads
-/// them.
-///
-/// The index and deduplication maps inside [`imports::Imports`] are live process state. Opening the
-/// same directory twice would give the puller one index to update and the decision path another,
-/// stale one to query; newly imported events could then remain invisible until restart. Weak
-/// entries keep tests and short-lived compositions from pinning a store after their last user.
-static IMPORTS: OnceLock<Mutex<BTreeMap<PathBuf, Weak<imports::Imports>>>> = OnceLock::new();
 
 /// The temporal path, built from the plane's configuration on first use.
 ///
@@ -124,8 +111,7 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                 unavailable("the Host composes no identity to name the event stream with");
                 return None;
             };
-            let directory: PathBuf = config.events_directory();
-            // What these two do not do, said where an operator sets them (BUG-0215).
+            // What a bound does not do, said where an operator sets it (BUG-0215).
             for (key, _, _) in config.supplied_settings() {
                 if let Some(note) = permguard_host::api::config::note_of(key) {
                     tracing::warn!(
@@ -135,33 +121,15 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                     );
                 }
             }
-            let bounds = Bounds {
-                max_bytes: config.events_max_bytes(),
-                segment_bytes: config.events_segment_bytes(),
-                max_record_bytes: config.events_max_record_bytes(),
-                retention_minimum: config.events_retention_minimum(),
-                allowed_lateness: config.events_allowed_lateness(),
-                clock_skew: config.events_clock_skew(),
-            };
-
-            // The legacy journals and the retired pull's store, archived by the volume once no
-            // loaded window reads them (WP-6.2d): never opened again, their old generation left
-            // as `migrate finalize` finds it.
-            let archived =
-                permguard_events::archive::archived(crate::handles::events_legacy_layout(context));
             let submitter = Submitter::new(
                 crate::authz::decider(context),
                 Arc::new(
                     match Streams::with_group_commit(
-                        directory.clone(),
                         config.working_dir().join(PLANE_DIRECTORY),
                         streams::HostSide { producer, host_id },
-                        bounds,
+                        bounds_of(config),
                         config.events_group_commit_delay(),
                     ) {
-                        Ok(streams) if archived => streams
-                            .without_legacy()
-                            .with_metrics(context.metrics().clone()),
                         Ok(streams) => streams.with_metrics(context.metrics().clone()),
                         Err(error) => {
                             unavailable(&error.to_string());
@@ -176,16 +144,10 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
             // turning it on changes what the policies mean, and that is a decision rather than a
             // default that shifts when a second plane appears.
             let consistency = config.events_pull_mode();
-            let submitter = match (consistency.is_shared(), archived) {
-                (true, false) => submitter.with_shared_history(
-                    consistency,
-                    imports(config),
-                    config.events_pull_max_staleness(),
-                ),
-                (true, true) => {
-                    submitter.with_shared_mode(consistency, config.events_pull_max_staleness())
-                }
-                (false, _) => submitter,
+            let submitter = if consistency.is_shared() {
+                submitter.with_shared_mode(consistency, config.events_pull_max_staleness())
+            } else {
+                submitter
             };
             // The origins the member Host imports over `events.import`, from its consumer
             // (WP-6.2c2b1): what a shared mode decides on and measures its freshness from.
@@ -199,7 +161,7 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                     config.working_dir().join(PLANE_DIRECTORY),
                 ) {
                     Ok(imported) => {
-                        // The local half of the logical index reads this plane's own journal
+                        // The local half of the logical index reads this plane's own stream
                         // (WP-6.4b).
                         let local = Arc::clone(submitter.streams()) as Arc<dyn imported::Local>;
                         submitter.with_imported(Arc::new(imported.with_local(local)))
@@ -210,15 +172,13 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                     }
                 },
                 (true, None) => {
-                    // Said once: the freshness in force is the HTTP pull's last read, not a
-                    // verified checkpoint (after the review).
+                    // Said once: no history is imported, so none is ever fresh.
                     tracing::warn!(
                         event.name = "temporal.import_unavailable",
                         component = "temporal",
                         "a shared mode with no Host consumer of `data/events`: no import reaches \
                          this plane, so `shared-bounded` refuses every decision and \
-                         `shared-eventual` decides on its own history and what the retired HTTP \
-                         pull imported before"
+                         `shared-eventual` decides on its own history alone"
                     );
                     submitter
                 }
@@ -267,29 +227,49 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
         .clone()
 }
 
-/// This plane's import store — see [`mod@imports`] for what it holds and why it is separate.
-///
-/// Where imported history lives: beside the journal, never inside it.
-///
-/// An imported record is evidence another producer created. Putting it in this plane's journal
-/// would place it inside this plane's own sequence and hash chain, which would be a claim that
-/// this plane recorded it — and the next batch this plane signed would attest that claim.
-pub fn imports(config: &permguard_core::Config) -> Arc<imports::Imports> {
-    let root = config
-        .events_directory()
-        .join(permguard_events::archive::PULL);
-    let stores = IMPORTS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let mut stores = match stores.lock() {
-        Ok(stores) => stores,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if let Some(store) = stores.get(&root).and_then(Weak::upgrade) {
-        return store;
+/// The bounds this plane holds its event history to, from `config`: the stream's byte and record
+/// bounds, and the retention, lateness and skew a loaded window is measured against.
+pub fn bounds_of(config: &permguard_core::Config) -> Bounds {
+    Bounds {
+        max_bytes: config.events_max_bytes(),
+        max_record_bytes: config.events_max_record_bytes(),
+        retention_minimum: config.events_retention_minimum(),
+        allowed_lateness: config.events_allowed_lateness(),
+        clock_skew: config.events_clock_skew(),
     }
-    let store = Arc::new(imports::Imports::new(root.clone()));
-    stores.insert(root, Arc::downgrade(&store));
+}
 
-    store
+/// The documented deterministic order records are observed in.
+///
+/// Event time first, then a deterministic tie break, because there is no truthful total order
+/// across producers and inventing one would make two planes disagree about what a policy saw.
+///
+/// One function for every history a decision reads, this plane's own and what the Host imports:
+/// two functions deciding this separately would be two answers to "what did this policy see".
+pub fn order_of(record: &serde_json::Value) -> (String, String, String, String, String, u64) {
+    let text = |path: &[&str]| -> String {
+        let mut held = record;
+        for segment in path {
+            let Some(next) = held.get(*segment) else {
+                return String::new();
+            };
+            held = next;
+        }
+
+        held.as_str().unwrap_or_default().to_owned()
+    };
+
+    (
+        text(&["occurred_at"]),
+        text(&["observed_at"]),
+        text(&["stream", "producer", "class"]),
+        text(&["stream", "producer", "id"]),
+        text(&["stream", "producer", "instance"]),
+        record
+            .get("seq")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default(),
+    )
 }
 
 /// Whether this deployment serves the temporal interface at all.
@@ -413,17 +393,10 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
             );
         }
     }
-    // The retention floor has to cover Dogwood's own default look-back plus what a journal must
+    // The retention floor has to cover Dogwood's own default look-back plus what the history must
     // allow for lateness and skew, or the first ledger loaded would be refused at its first
     // submission — which is a configuration mistake found at the worst possible moment.
-    let bounds = Bounds {
-        max_bytes: config.events_max_bytes(),
-        segment_bytes: config.events_segment_bytes(),
-        max_record_bytes: config.events_max_record_bytes(),
-        retention_minimum: config.events_retention_minimum(),
-        allowed_lateness: config.events_allowed_lateness(),
-        clock_skew: config.events_clock_skew(),
-    };
+    let bounds = bounds_of(config);
     // And a temporal runtime has to be in the build at all: an embedding application selects its
     // languages, and one built without Dogwood has nothing to decide against a history with.
     let Some(default_window) = permguard_languages::temporal_default_max_window_seconds() else {
@@ -442,7 +415,7 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
             "`dataPlane.events.retention.minimum` is {}s, shorter than the temporal runtime this \
              build carries requires: its default look-back of {}s, plus `allowed_lateness` {}s \
              and `clock_skew` {}s, {}s in all. A partition whose policies look further back than \
-             the journal keeps would answer from a history that had been emptied underneath it",
+             the history keeps would answer from a history that had been emptied underneath it",
             bounds.retention_minimum.as_secs(),
             default_window.as_secs(),
             bounds.allowed_lateness.as_secs(),
@@ -475,4 +448,53 @@ pub(crate) fn gate(
     )?;
     let source = actor.principal()?.to_string();
     Ok((source, authorized))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    fn record(producer: &str, seq: u64, event_id: &str, occurred_at: &str) -> serde_json::Value {
+        json!({
+            "event_id": event_id,
+            "seq": seq,
+            "occurred_at": occurred_at,
+            "observed_at": occurred_at,
+            "stream": {"producer": {"class": "permguard.data-plane.v1", "id": producer, "instance": "i"}},
+        })
+    }
+
+    fn ids<'a>(records: &'a [serde_json::Value], path: &[&str]) -> Vec<&'a str> {
+        records
+            .iter()
+            .filter_map(|held| {
+                path.iter()
+                    .try_fold(held, |at, segment| at.get(*segment))?
+                    .as_str()
+            })
+            .collect()
+    }
+
+    /// Event time first, then a documented tie break — never an invented global sequence.
+    #[test]
+    fn records_are_observed_in_event_time_with_a_deterministic_tie_break() {
+        // Arrives second, happened first.
+        let mut records = vec![
+            record("plane-a", 9, "e-late", "2026-08-28T10:00:05Z"),
+            record("plane-b", 1, "e-early", "2026-08-28T10:00:01Z"),
+        ];
+        records.sort_by_key(super::order_of);
+        assert_eq!(ids(&records, &["event_id"]), ["e-early", "e-late"]);
+
+        // The tie break, when the times are identical: producer class, id, instance, sequence.
+        let mut records: Vec<serde_json::Value> = ["plane-c", "plane-a", "plane-b"]
+            .into_iter()
+            .map(|producer| record(producer, 1, producer, "2026-08-28T10:00:00Z"))
+            .collect();
+        records.sort_by_key(super::order_of);
+        assert_eq!(
+            ids(&records, &["stream", "producer", "id"]),
+            ["plane-a", "plane-b", "plane-c"]
+        );
+    }
 }

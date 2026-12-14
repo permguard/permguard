@@ -634,7 +634,13 @@ mod tests {
         let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
         };
@@ -776,7 +782,13 @@ mod tests {
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
 
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
         };
@@ -1395,7 +1407,13 @@ mod tests {
             .expect("registers")
             .hints();
         let (facade, zone, ledger) = testing_facade_with(None, hints);
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         let lease = Lease {
             membership_id: [1; 16],
             task_id: "mirror".to_owned(),
@@ -1767,7 +1785,13 @@ mod tests {
         incomplete(status, &body);
 
         // What the same import run again does: the objects landed, then the head kept.
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, "rehomed").expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                "rehomed",
+            )
+            .expect("the ledger");
         let store = facade.ledgers.ledger(
             permguard_core::identifier::Tenant::Application,
             &zone_id,
@@ -1806,7 +1830,13 @@ mod tests {
         let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         facade
             .catalog
             .delete_ledger(

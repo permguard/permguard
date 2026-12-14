@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use permguard_core::authz::Resource;
 
 use super::{Member, MemberTask};
-use crate::composition::{ImportOrigin, Imported, StreamImport};
+use crate::composition::{ImportOrigin, Imported, RunReceipt, StreamImport};
 use crate::identity::record::uuid_text;
 use crate::membership::MembershipError;
 use crate::membership::import::{
@@ -43,11 +43,15 @@ pub const MAX_BATCHES_PER_PASS: usize = 256;
 /// with the answer it gave, so each is asked once, the boot id naming the incarnation.
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// What the member side imports with: its consumer of the event stream, and the ledgers the
-/// configuration names.
+/// What the member side imports with: its consumer of the event stream, the ledgers the
+/// configuration names, and the receipt check of the Plane that keeps the history, its Data
+/// Plane: a batch of a zone or a ledger it does not hold, deleted or never created, or of a tenant
+/// fenced `deleting`, is refused `ledger_not_held`, one of a tenant fenced `suspended`
+/// `tenant_fenced`, and either is kept nowhere (Tenants on the volume, Filed on receipt).
 pub struct Importing {
     pub engine: Arc<dyn StreamImport>,
     pub ledgers: Vec<Resource>,
+    pub receipt: Arc<dyn RunReceipt>,
 }
 
 fn request_id(boot: &[u8; 16], what: &str, at: u64) -> String {
@@ -139,6 +143,11 @@ impl Member<'_> {
         importing: &Importing,
     ) -> Result<usize, MembershipError> {
         let storage = MembershipError::Storage;
+        // A ledger this Host's Data Plane does not hold, or whose tenant's fence takes none of its
+        // history, is not imported: no session is opened for it, and nothing is kept.
+        if !self.received(importing.receipt.as_ref(), ledger) {
+            return Ok(0);
+        }
         // A ledger holding every gap it may keep is not imported further.
         if importing
             .engine
@@ -286,7 +295,7 @@ impl Member<'_> {
                                 &from,
                                 run.run,
                                 next,
-                                importing.engine.as_ref(),
+                                importing,
                             )
                             .await?;
                         match asked {
@@ -372,6 +381,25 @@ impl Member<'_> {
         Ok(true)
     }
 
+    /// Whether the Data Plane keeps what is imported of `ledger` now: refused, nothing is kept,
+    /// and a later pass asks again.
+    fn received(&self, receipt: &dyn RunReceipt, ledger: &Resource) -> bool {
+        match receipt.receives(ledger) {
+            Ok(()) => true,
+            Err(refusal) => {
+                tracing::info!(
+                    event.name = "host.membership.import_refused",
+                    component = "host",
+                    resource = %ledger,
+                    code = %refusal.code,
+                    reason = %refusal.reason,
+                    "the Data Plane keeps none of this ledger's history: nothing of it is imported"
+                );
+                false
+            }
+        }
+    }
+
     /// Asks for the batch covering `seq` and ingests it.
     async fn import_batch(
         &self,
@@ -380,7 +408,7 @@ impl Member<'_> {
         origin: &ImportOrigin<'_>,
         run: [u8; 16],
         seq: u64,
-        engine: &dyn StreamImport,
+        importing: &Importing,
     ) -> Result<Step, MembershipError> {
         let boot = self.identity.boot_id();
         let request = Request::Batch {
@@ -420,8 +448,14 @@ impl Member<'_> {
             }
             Err(error) => return Err(error),
         };
+        // Checked again before the batch is kept: a ledger deleted, or a fence changed, since the
+        // pass began keeps nothing more of it.
+        if !self.received(importing.receipt.as_ref(), ledger) {
+            return Ok(Step::Stop);
+        }
         Ok(
-            match engine
+            match importing
+                .engine
                 .import(ledger, origin, &body)
                 .map_err(MembershipError::Storage)?
             {

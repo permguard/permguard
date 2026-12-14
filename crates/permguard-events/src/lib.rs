@@ -20,7 +20,7 @@
 //!
 //! | Feature | What it adds |
 //! | --- | --- |
-//! | `storage` | `journal`, the durable local history, with its `index` and its `archive` |
+//! | `storage` | `journal`, the history's bounds, occurrence entries and errors, and its `index` |
 //! | `stream` | `stream`, the event log as the Host's stream engine registers it |
 //!
 //! # Why this is not the decision log
@@ -47,8 +47,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::all, clippy::unwrap_used, clippy::expect_used)]
 
-#[cfg(feature = "storage")]
-pub mod archive;
 pub mod chain;
 pub mod envelope;
 #[cfg(feature = "storage")]

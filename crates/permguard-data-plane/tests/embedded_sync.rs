@@ -88,7 +88,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
             partial: Vec::new(),
             unpinned: Vec::new(),
             reported: Default::default(),
-            slow: None,
+            stalled: None,
         }))
         .build();
 

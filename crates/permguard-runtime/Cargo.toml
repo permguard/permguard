@@ -22,7 +22,7 @@ permguard-host.workspace = true
 permguard-stream.workspace = true
 # The decision log and the event journal the composition registers on the stream engine, and the
 # layouts of their legacy stores it checks before it serves.
-permguard-decisions = { workspace = true, features = ["storage", "stream"] }
+permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }
 # What a start shares with an offline command: the configuration as it is read, the custody of the
 # keys, the legacy stores. No remote custody is selected here: an adapter's build selects it.

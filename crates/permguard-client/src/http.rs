@@ -476,29 +476,13 @@ impl Client {
                 endpoint.host_header(),
                 if retry { "keep-alive" } else { "close" }
             );
-            send(
-                &mut stream,
-                head.as_bytes(),
-                &address,
-                self.timeout,
-                endpoint.is_tls(),
-            )?;
-            if let Some(body) = body {
-                send(&mut stream, body, &address, self.timeout, endpoint.is_tls())?;
-            }
-            let response = if retry {
-                read_message(&mut stream)
-            } else {
-                // Bounded, so a server that streams forever costs a refusal and not this
-                // process's memory: `Connection: close` means "read to the end", and the end is
-                // the server's to place — this is the ceiling on where.
-                let mut response = Vec::new();
-                (&mut stream)
-                    .take(crate::MAX_RESPONSE_BYTES + 1)
-                    .read_to_end(&mut response)
-                    .map(|_| response)
-            }
-            .map_err(|source| read_error(&address, self.timeout, endpoint.is_tls(), source))?;
+            // The request in one write: a listener that refused its first bytes, a TLS listener
+            // reached in plain HTTP, closes once its client stops sending, and a second write
+            // made after that close is reset, the refusal it answered with lost with it.
+            let mut request = head.into_bytes();
+            request.extend_from_slice(body.unwrap_or_default());
+            send(&mut stream, &request, endpoint, &address, self.timeout)?;
+            let response = answer(&mut stream, retry, endpoint, &address, self.timeout)?;
             if response.len() as u64 > crate::MAX_RESPONSE_BYTES {
                 return Err(Error::Malformed {
                     endpoint: endpoint.to_string(),
@@ -743,18 +727,53 @@ fn read_error(address: &str, timeout: Duration, tls: bool, source: io::Error) ->
     transport_error(address, timeout, source)
 }
 
+/// The answer's bytes: one whole message on a connection kept open for a retry, else everything
+/// to the end, bounded as every read is. What arrived before a read failed is judged first: a TLS
+/// listener reached in plain HTTP answers with its alert and may reset the connection before the
+/// alert is read to its end, and its refusal is the operator's to fix, never a network failure.
+fn answer(
+    stream: &mut Box<dyn ReadWrite>,
+    kept: bool,
+    endpoint: &Endpoint,
+    address: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, Error> {
+    let mut response = Vec::new();
+    let read = if kept {
+        read_message(stream, &mut response)
+    } else {
+        // Bounded, so a server that streams forever costs a refusal and not this process's
+        // memory: `Connection: close` means "read to the end", and the end is the server's to
+        // place — this is the ceiling on where.
+        stream
+            .take(crate::MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut response)
+            .map(drop)
+    };
+    match read {
+        Ok(()) => Ok(response),
+        Err(source) => {
+            if !endpoint.is_tls() {
+                tls_answered(endpoint, &response)?;
+            }
+            Err(read_error(address, timeout, endpoint.is_tls(), source))
+        }
+    }
+}
+
 /// Writes a request, or says why it could not be.
 ///
 /// Under TLS 1.3 a server that refuses the client's certificate sends its alert and closes, which
 /// can reach this write before the alert is read: the write fails on the closed connection, and
-/// the alert still waiting is read here, so the refusal is named as one. When it is gone with the
-/// connection, the failure says the endpoint closed it.
+/// the alert still waiting is read here, so the refusal is named as one. A TLS listener reached in
+/// plain HTTP answers the same way, with an alert record its client reads here. When the refusal
+/// is gone with the connection, the failure says the endpoint closed it.
 fn send(
     stream: &mut Box<dyn ReadWrite>,
     bytes: &[u8],
+    endpoint: &Endpoint,
     address: &str,
     timeout: Duration,
-    tls: bool,
 ) -> Result<(), Error> {
     let source = match stream.write_all(bytes) {
         Ok(()) => return Ok(()),
@@ -763,15 +782,20 @@ fn send(
     if !closed(&source) {
         return Err(transport_error(address, timeout, source));
     }
-    if let Err(read) = stream.read(&mut [0u8; 1]) {
-        let named = transport_error(address, timeout, read);
-        if !matches!(named, Error::Transport { .. }) {
-            return Err(named);
+    let mut waiting = [0u8; 8];
+    match stream.read(&mut waiting) {
+        Ok(read) if !endpoint.is_tls() => tls_answered(endpoint, &waiting[..read])?,
+        Ok(_) => {}
+        Err(read) => {
+            let named = transport_error(address, timeout, read);
+            if !matches!(named, Error::Transport { .. }) {
+                return Err(named);
+            }
         }
     }
     Err(Error::Closed {
         address: address.to_owned(),
-        tls,
+        tls: endpoint.is_tls(),
         source,
     })
 }
@@ -789,8 +813,7 @@ fn is_timeout(error: &io::Error) -> bool {
 
 /// Reads one whole answer from a connection kept open: its head, then the body its
 /// `Content-Length` or its chunks delimit, or, with neither, to the end; bounded as every read is.
-fn read_message(stream: &mut Box<dyn ReadWrite>) -> io::Result<Vec<u8>> {
-    let mut message = Vec::new();
+fn read_message(stream: &mut Box<dyn ReadWrite>, message: &mut Vec<u8>) -> io::Result<()> {
     let mut buffer = [0u8; 8 * 1024];
     loop {
         if let Some(split) = message.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -809,15 +832,15 @@ fn read_message(stream: &mut Box<dyn ReadWrite>) -> io::Result<Vec<u8>> {
                 (None, false) => false,
             };
             if whole {
-                return Ok(message);
+                return Ok(());
             }
         }
         if message.len() as u64 > crate::MAX_RESPONSE_BYTES {
-            return Ok(message);
+            return Ok(());
         }
         let read = stream.read(&mut buffer)?;
         if read == 0 {
-            return Ok(message);
+            return Ok(());
         }
         message.extend_from_slice(&buffer[..read]);
     }
@@ -1039,8 +1062,12 @@ mod tests {
         let mut stream: Box<dyn ReadWrite> = Box::new(Script(std::io::Cursor::new(
             [first.clone(), chunked.clone(), next].concat(),
         )));
-        assert_eq!(read_message(&mut stream).expect("read"), first);
-        assert_eq!(read_message(&mut stream).expect("read"), chunked);
+        let mut read = Vec::new();
+        read_message(&mut stream, &mut read).expect("read");
+        assert_eq!(read, first);
+        let mut read = Vec::new();
+        read_message(&mut stream, &mut read).expect("read");
+        assert_eq!(read, chunked);
     }
 
     /// A connection the server already closed: every write fails as the platform says, and a read
@@ -1067,12 +1094,13 @@ mod tests {
 
     fn sent(left: Option<io::Error>) -> Error {
         let mut stream: Box<dyn ReadWrite> = Box::new(Closed { left });
+        let endpoint = Endpoint::parse("https://iam:5444").expect("an endpoint");
         match send(
             &mut stream,
             b"GET / HTTP/1.1\r\n\r\n",
+            &endpoint,
             "iam:5444",
             Duration::from_secs(1),
-            true,
         ) {
             Err(error) => error,
             Ok(()) => panic!("a closed connection takes no request"),
@@ -1128,5 +1156,102 @@ mod tests {
             io::Error::from(io::ErrorKind::ConnectionReset),
         );
         assert!(!plain.to_string().contains("client certificate"), "{plain}");
+    }
+
+    /// A TLS alert record, as a TLS listener answers a client that spoke plain HTTP to it.
+    const ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46];
+
+    /// A connection that answered `answered`, then was reset.
+    struct Reset {
+        answered: Option<Vec<u8>>,
+    }
+
+    impl Read for Reset {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            match self.answered.take() {
+                Some(bytes) => {
+                    buffer[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+                None => Err(io::Error::from(io::ErrorKind::ConnectionReset)),
+            }
+        }
+    }
+
+    impl Write for Reset {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A TLS listener reached in plain HTTP answers with its alert, and the reset that may follow
+    /// it before the answer is read to its end loses nothing: the refusal is the scheme, the
+    /// operator's to fix, whether the answer is read to its end or by its framing.
+    #[test]
+    fn a_tls_alert_read_before_a_reset_names_the_scheme() {
+        let endpoint = Endpoint::parse("http://iam:5444").expect("an endpoint");
+        for kept in [false, true] {
+            let mut stream: Box<dyn ReadWrite> = Box::new(Reset {
+                answered: Some(ALERT.to_vec()),
+            });
+            let error = answer(
+                &mut stream,
+                kept,
+                &endpoint,
+                "iam:5444",
+                Duration::from_secs(1),
+            )
+            .expect_err("refused");
+            assert!(matches!(error, Error::PlaintextToTls { .. }), "{error}");
+            assert!(error.usage(), "{error}");
+        }
+        // Nothing answered before the reset: the endpoint closed the connection.
+        let mut stream: Box<dyn ReadWrite> = Box::new(Reset { answered: None });
+        let error = answer(
+            &mut stream,
+            false,
+            &endpoint,
+            "iam:5444",
+            Duration::from_secs(1),
+        )
+        .expect_err("refused");
+        assert!(matches!(error, Error::Closed { tls: false, .. }), "{error}");
+    }
+
+    /// The write met the close first: the alert still waiting names the scheme.
+    #[test]
+    fn a_write_to_a_tls_listener_in_plain_http_reads_its_alert() {
+        struct Refused(Option<Vec<u8>>);
+        impl Read for Refused {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let bytes = self.0.take().unwrap_or_default();
+                let read = bytes.len().min(buffer.len());
+                buffer[..read].copy_from_slice(&bytes[..read]);
+                Ok(read)
+            }
+        }
+        impl Write for Refused {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::from(io::ErrorKind::ConnectionReset))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let endpoint = Endpoint::parse("http://iam:5444").expect("an endpoint");
+        let mut stream: Box<dyn ReadWrite> = Box::new(Refused(Some(ALERT.to_vec())));
+        let error = send(
+            &mut stream,
+            b"POST / HTTP/1.1\r\n\r\n",
+            &endpoint,
+            "iam:5444",
+            Duration::from_secs(1),
+        )
+        .expect_err("refused");
+        assert!(matches!(error, Error::PlaintextToTls { .. }), "{error}");
     }
 }

@@ -41,8 +41,6 @@ anyhow.workspace = true
 clap = { workspace = true, optional = true }
 permguard-core.workspace = true
 permguard-host.workspace = true
-permguard-decisions = { workspace = true, features = ["storage"] }
-permguard-events = { workspace = true, features = ["storage"] }
 # The implementations a configuration may name offline: the catalog and the secret stores.
 permguard-std = { workspace = true, features = ["catalog", "secrets"] }
 cryptoki = { workspace = true, optional = true }

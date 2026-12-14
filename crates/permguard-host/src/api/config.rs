@@ -45,9 +45,6 @@ pub fn note_of(key: &str) -> Option<&'static str> {
              membership nothing is owed, and the Host event stream keeps its history whatever \
              this says",
         ),
-        permguard_core::config::SETTING_EVENTS_SEGMENT_BYTES => Some(
-            "sizes the legacy event journals only: the Host event stream keeps its own segments",
-        ),
         _ => None,
     }
 }
@@ -221,14 +218,11 @@ mod tests {
         ));
     }
 
-    /// BUG-0215: the events bounds say what they do not do, in the effective configuration.
+    /// BUG-0215: the events bound says what it does not do, in the effective configuration.
     #[test]
-    fn the_events_bounds_carry_what_they_do_not_bound() {
+    fn the_events_bound_carries_what_it_does_not_bound() {
         let max = note_of(permguard_core::config::SETTING_EVENTS_MAX_BYTES).expect("a note");
         assert!(max.contains("no required subscription") && max.contains("no membership"));
-        let segment =
-            note_of(permguard_core::config::SETTING_EVENTS_SEGMENT_BYTES).expect("a note");
-        assert!(segment.contains("legacy"));
         assert_eq!(note_of("PERMGUARD_LOG_LEVEL"), None);
         let json = serde_json::to_value(Setting {
             key: "PERMGUARD_LOG_LEVEL".to_owned(),

@@ -8,7 +8,7 @@
 //!
 //! | Rule                         | Here                                                                 |
 //! | ---------------------------- | -------------------------------------------------------------------- |
-//! | the succession row           | [`plan`]: the first record read names the active Planes; a later one naming another records one row, from the active Plane the state holds to the one named, its T, however many successions it declares; a `history` that does not name the active one held records nothing, and tokens toward that kind stop |
+//! | the succession row           | [`plan`]: the first record read names the active Planes; a later one naming another records one row, from the active Plane the state holds to the one named, its T, however many successions it declares; a `history` that does not name the active one held records nothing, and no write token toward that kind is issued until a record declares a succession ([`check`]) |
 //! | written                      | under the tokens' revision row taken exclusively, a security mutation, by the first replica that reads the document (`Authority::follow_platform`) |
 //! | the barrier                  | [`check`]: no write token toward the old Plane from T; none toward the new one before T + a workload token's life + its clock tolerance + `time.max_clock_skew`; read tokens toward a Plane in `history` stay |
 //! | after a restore              | no token toward either until the document is read again by this process and recorded ([`Held::Read`]) |
@@ -203,7 +203,8 @@ pub struct Standing<'a> {
 
 /// No token toward an Audit or Inventory Plane but the active one the state holds, past its
 /// barrier for a write, or one the record lists in its `history`, or the state held active
-/// before, for reads only; none at all after a restore until the document is read again.
+/// before, for reads only; none at all after a restore until the document is read again, and no
+/// write token toward a kind whose record is no succession of the state.
 pub fn check(
     standing: &Standing<'_>,
     destination: &Identifier,
@@ -232,6 +233,28 @@ pub fn check(
         ));
     };
     let reads = reads_only(details);
+    let named = standing.record.map(|record| match kind {
+        Kind::AuditPlane => record.audit(),
+        _ => record.inventory(),
+    });
+    // A record that names another Plane of this kind than the active one the state holds, with a
+    // `history` that does not list it, is no succession of this state: the state keeps what it
+    // holds, and no write token toward that kind is issued until a record declares one.
+    if !reads
+        && let Some(named) = named
+        && named.identifier != *active
+        && !named
+            .history
+            .iter()
+            .any(|before| before.identifier == *active)
+    {
+        return Err(format!(
+            "the platform record names the {kind} `{}` with a history that does not list `{active}`, \
+             the one this Authority Plane holds active: no write token toward a {kind} is issued \
+             until a record declares the succession",
+            named.identifier
+        ));
+    }
     if active == destination {
         let barrier = barrier(at, standing.max_clock_skew);
         if !reads && before.is_some() && standing.now < barrier {
@@ -243,12 +266,8 @@ pub fn check(
         }
         return Ok(());
     }
-    let listed = standing.record.is_some_and(|record| {
-        let shared = match kind {
-            Kind::AuditPlane => record.audit(),
-            _ => record.inventory(),
-        };
-        shared
+    let listed = named.is_some_and(|named| {
+        named
             .history
             .iter()
             .any(|former| former.identifier == *destination)

@@ -120,7 +120,7 @@ async fn a_membership_task_is_mirrored_under_its_authority_over_its_session() {
             partial: Vec::new(),
             unpinned: Vec::new(),
             reported: Default::default(),
-            slow: None,
+            stalled: None,
         },
     ))
     .await;
@@ -195,7 +195,7 @@ async fn a_coordinator_that_does_not_answer_costs_none_of_its_mirrors() {
         partial: Vec::new(),
         unpinned: Vec::new(),
         reported: Default::default(),
-        slow: None,
+        stalled: None,
     };
 
     round::run(over_tasks(&root, held(Vec::new()))).await;
@@ -230,7 +230,7 @@ fn held_from(url: &str, coordinators: &[[u8; 16]], silent: Vec<[u8; 16]>) -> tas
         partial: Vec::new(),
         unpinned: Vec::new(),
         reported: Default::default(),
-        slow: None,
+        stalled: None,
     }
 }
 
@@ -415,7 +415,7 @@ async fn the_file_narrows_the_tasks_followed_by_membership_task_and_pattern() {
             partial: Vec::new(),
             unpinned: Vec::new(),
             reported: Default::default(),
-            slow: None,
+            stalled: None,
         })),
         selections,
         decider: None,
@@ -487,7 +487,7 @@ fn held_by(
         partial: Vec::new(),
         unpinned: Vec::new(),
         reported: Default::default(),
-        slow: None,
+        stalled: None,
     }
 }
 
@@ -768,25 +768,26 @@ async fn a_stalled_ledger_is_abandoned_at_its_deadline_and_its_permit_stays_with
         Vec::new(),
         false,
     );
-    held.slow = Some(Duration::from_millis(1500));
+    // The ledger's reads stall until the test lets them go: the round can only end by
+    // abandoning the ledger at its deadline, never by the stall ending, however loaded the
+    // machine is.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    held.stalled = Some(Arc::clone(&gate));
     let mut context = Arc::try_unwrap(over_tasks(&root, held)).unwrap_or_else(|_| panic!("one"));
     context.deadline = Duration::from_millis(200);
     context.permits = Arc::new(tokio::sync::Semaphore::new(1));
     let permits = Arc::clone(&context.permits);
 
-    let started = std::time::Instant::now();
-    let outcome = round::run(Arc::new(context)).await;
-    assert!(
-        started.elapsed() < Duration::from_millis(1400),
-        "the round ended at the deadline, not with the stall: {:?}",
-        started.elapsed()
-    );
+    let outcome = tokio::time::timeout(Duration::from_secs(60), round::run(Arc::new(context)))
+        .await
+        .expect("the round ended at the deadline, with its ledger's reads still stalled");
     assert_eq!(outcome.failed, 1, "{outcome:?}");
     assert_eq!(
         permits.available_permits(),
         0,
         "the abandoned work still holds its permit"
     );
+    gate.close();
     tokio::time::timeout(Duration::from_secs(20), async {
         while permits.available_permits() == 0 {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1345,12 +1346,15 @@ async fn a_ledger_no_round_mirrored_is_not_answered_empty() {
 
     // Listed, and its pull abandoned at the deadline: followed, not mirrored.
     let mut held = held_by(&url, task(), Vec::new(), false);
-    held.slow = Some(Duration::from_millis(1500));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    held.stalled = Some(Arc::clone(&gate));
     let mut context = Arc::try_unwrap(over_tasks(&root, held)).unwrap_or_else(|_| panic!("one"));
     context.deadline = Duration::from_millis(200);
     let permits = Arc::clone(&context.permits);
     let outcome = round::run(Arc::new(context)).await;
     assert_eq!(outcome.failed, 1, "{outcome:?}");
+    // The stalled pull goes on past the round, then ends.
+    gate.close();
     // The deadline abandons the work logically; the work itself, which records the mirror it
     // follows, ends on its own: what it left is read once it has, however slow the machine.
     tokio::time::timeout(Duration::from_secs(20), async {

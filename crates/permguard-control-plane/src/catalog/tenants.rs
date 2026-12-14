@@ -565,3 +565,88 @@ async fn sec_027_zone_changes_and_fence_sets_carry_the_spaces_security_seq_in_or
     .collect();
     assert_eq!(numbered, expected);
 }
+
+/// SEC-024 and the three ends of a deletion (Tenants on the volume): once `gc tenant run` left a
+/// tenant's tombstone, `zones create` under it answers `tenant_deleted`, never the `tenant_fenced`
+/// of its fence, still `deleting`; `GetFence` keeps answering for it, its participants listed, and
+/// says it is deleted, where it said `out_of_service` before; another tenant is not touched.
+#[tokio::test]
+async fn sec_024_a_deleted_tenant_answers_tenant_deleted_and_its_fence_says_so() {
+    let mut facade = facade("deleted");
+    facade.fences = Arc::new(crate::fences::Fences {
+        catalog: Some(Arc::clone(&facade.catalog)),
+        ..(*facade.fences).clone()
+    });
+    let admin = administrator();
+    let tenant = other();
+    let zone = zones::create(&facade, &admin, "payroll", tenant, &Idempotency::keyed("1"))
+        .await
+        .expect("created")
+        .zone;
+    facade
+        .fences
+        .set(
+            &admin,
+            tenant,
+            FenceState::Deleting,
+            None,
+            &Idempotency::keyed("f1"),
+        )
+        .expect("deleting");
+    zones::delete(
+        &facade,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        zone.revision,
+        &Idempotency::keyed("2"),
+    )
+    .await
+    .expect("deleted, a step of the deletion");
+    let status = facade.fences.status(&admin, tenant).await.expect("status");
+    assert_eq!(status.deletion(), Some("out_of_service"));
+    // Under `deleting` and before the tombstone, a new zone is the fence's to refuse.
+    let refused = zones::create(&facade, &admin, "again", tenant, &Idempotency::keyed("3"))
+        .await
+        .expect_err("fenced");
+    assert_eq!(code(refused), (codes::iam::TENANT_FENCED, 403));
+
+    // `gc tenant run` leaves the tenant's tombstone in the catalog.
+    let fence = facade.fences.record(tenant).expect("the fence");
+    facade
+        .catalog
+        .delete_tenant_with(
+            &permguard_core::catalog::TenantTombstone {
+                tenant,
+                deleted_at: permguard_core::time::unix_now(),
+                generation: fence.generation,
+                participants: "[]".to_owned(),
+                operation: None,
+            },
+            &permguard_core::catalog::Write::default(),
+        )
+        .expect("the tombstone");
+    let refused = zones::create(&facade, &admin, "again", tenant, &Idempotency::keyed("4"))
+        .await
+        .expect_err("deleted");
+    assert_eq!(code(refused), (codes::iam::TENANT_DELETED, 409));
+    let status = facade.fences.status(&admin, tenant).await.expect("status");
+    assert_eq!(status.deletion(), Some("deleted"));
+    assert_eq!(status.record.state, FenceState::Deleting);
+    assert_eq!(status.record.generation, fence.generation);
+    // Another tenant is open, and is never answered deleted.
+    zones::create(
+        &facade,
+        &admin,
+        "billing",
+        Tenant::Application,
+        &Idempotency::keyed("5"),
+    )
+    .await
+    .expect("open");
+    let status = facade
+        .fences
+        .status(&admin, Tenant::Application)
+        .await
+        .expect("status");
+    assert_eq!(status.deletion(), None);
+}

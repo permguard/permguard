@@ -204,5 +204,6 @@ fn open_fences() -> std::sync::Arc<permguard_control_plane::fences::Fences> {
         recorder: None,
         mutations: None,
         authorization: std::sync::Arc::new(permguard_host::composition::Authorization::permissive()),
+        catalog: None,
     })
 }

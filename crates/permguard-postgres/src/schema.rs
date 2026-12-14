@@ -841,6 +841,31 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 30,
+        name: "zone names unique within their tenant",
+        // A zone's name is unique within its owner, its tenant (`req1-iam-community.md`,
+        // Management APIs), so no tenant learns another's zone names: the unique key moves from
+        // the name to the tenant and the name, and the marks of zone names and ledger paths, the
+        // revisions a name reached, are kept by tenant, each mark of today under the tenant of the
+        // zone that holds the name, `application` when none does.
+        statements: "
+        ALTER TABLE permguard_zones DROP CONSTRAINT permguard_zones_name_key;
+        ALTER TABLE permguard_zones ADD CONSTRAINT permguard_zones_tenant_name_key
+            UNIQUE (tenant, name);
+        UPDATE permguard_catalog_marks AS mark
+            SET scope = 'zones/' || COALESCE(
+                (SELECT zone.tenant FROM permguard_zones AS zone WHERE zone.name = mark.name),
+                'application')
+            WHERE mark.scope = 'zones';
+        UPDATE permguard_catalog_marks AS mark
+            SET scope = 'paths/' || COALESCE(
+                (SELECT zone.tenant FROM permguard_zones AS zone
+                 WHERE zone.name = split_part(mark.name, '/', 1)),
+                'application')
+            WHERE mark.scope = 'paths';
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

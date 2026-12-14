@@ -90,7 +90,7 @@ pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
         "required" => concat!(
             "    log:\n",
             "      enabled: \"true\"\n",
-            "      spool: { directory: \"data/decisions/spool\", bytes: \"256M\", age: \"24h\" }\n",
+            "      spool: { bytes: \"256M\", age: \"24h\" }\n",
             "      mode: \"required\"\n",
             "      sample: { permits: \"1.0\" }\n",
             "      include: { subject_properties: [], resource_properties: [], context: [] }\n",

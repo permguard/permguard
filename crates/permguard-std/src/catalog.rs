@@ -448,16 +448,12 @@ impl FileCatalog {
             })
     }
 
-    /// The zone of any tenant that holds `name`: zone names are unique across the catalog, so a
-    /// create and a rename read each tenant's zones in turn, under the zones' lock.
-    fn name_holder(&self, name: &str) -> Result<Option<Zone>> {
-        for tenant in self.tenants()? {
-            let index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
-            if let Some(zone) = index.zones.into_iter().find(|zone| zone.name == name) {
-                return Ok(Some(zone));
-            }
-        }
-        Ok(None)
+    /// The zone of `tenant` that holds `name`: a zone's name is unique within its tenant, its
+    /// owner (`req1-iam-community.md`, Management APIs), so a create and a rename read only that
+    /// tenant's zones, under the zones' lock, and no tenant learns another's zone names.
+    fn name_holder(&self, tenant: Tenant, name: &str) -> Result<Option<Zone>> {
+        let index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
+        Ok(index.zones.into_iter().find(|zone| zone.name == name))
     }
 }
 
@@ -506,14 +502,14 @@ impl FileCatalog {
             exported.tombstones.extend(tombstones_in(
                 &tenant_root.join(TOMBSTONES_DIRECTORY).join(ZONES),
             )?);
-            // A name held in two tenants' marks keeps the higher of the two.
+            // Each tenant's marks are its own, as its names are.
             for (marks, into) in [
                 (self.zone_names_path(tenant), &mut exported.zone_names),
                 (self.ledger_paths_path(tenant), &mut exported.ledger_paths),
             ] {
-                for (name, reached) in self.read_index::<NameMarks>(&marks)?.names {
-                    let kept = into.entry(name).or_insert(0);
-                    *kept = (*kept).max(reached);
+                let names = self.read_index::<NameMarks>(&marks)?.names;
+                if !names.is_empty() {
+                    into.entry(tenant).or_default().extend(names);
                 }
             }
             let mut directories: Vec<String> = listing(&tenant_root.join(ZONES))?
@@ -626,10 +622,10 @@ impl Catalog for FileCatalog {
         }
 
         // Re-read inside the lock: the check and the write have to see the same world.
-        if self.name_holder(name)?.is_some() {
+        if self.name_holder(tenant, name)?.is_some() {
             return Err(CatalogError::NameTaken {
                 name: name.to_owned(),
-                scope: "this deployment's zones".to_owned(),
+                scope: format!("the zones of the tenant `{tenant}`"),
             });
         }
 
@@ -710,7 +706,7 @@ impl Catalog for FileCatalog {
         }
 
         if self
-            .name_holder(name)?
+            .name_holder(tenant, name)?
             .is_some_and(|candidate| !matches!(zone, Selector::Id(id) if *id == candidate.id))
         {
             // Renaming a zone to its own name is a no-op, not a conflict with itself.
@@ -719,7 +715,7 @@ impl Catalog for FileCatalog {
             if !is_self {
                 return Err(CatalogError::NameTaken {
                     name: name.to_owned(),
-                    scope: "this deployment's zones".to_owned(),
+                    scope: format!("the zones of the tenant `{tenant}`"),
                 });
             }
         }

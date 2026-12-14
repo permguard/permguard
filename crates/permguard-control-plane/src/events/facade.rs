@@ -67,11 +67,17 @@ impl EventFacade {
         use crate::evidence::{self, Gated};
 
         evidence::admitted(&self.authorization, actor).map_err(Gated::Denied)?;
-        let scope = match read::canonical(self.catalog.as_ref(), scope) {
+        let reaches = self.reaches(actor);
+        let scope = match read::canonical(self.catalog.as_ref(), &reaches, scope) {
             // Ids are taken as given; whether anything ever held them is asked here (BUG-0150).
             Ok(Scope::Tenant { zone, ledger })
-                if !read::held_by_ids(self.catalog.as_ref(), &self.sources(), &zone, &ledger)
-                    .map_err(Gated::Refused)? =>
+                if !read::held_by_ids(
+                    self.catalog.as_ref(),
+                    &self.sources(&reaches),
+                    &zone,
+                    &ledger,
+                )
+                .map_err(Gated::Refused)? =>
             {
                 evidence::unknown(&self.authorization, actor).map_err(Gated::Denied)?;
                 return Err(Gated::Refused(read::ReadError::Unknown(format!(
@@ -108,13 +114,29 @@ impl EventFacade {
     }
 
     /// Where its reads find their events: the Host's consumer (WP-6.2b), the catalog that names
-    /// a zone's tenant, and the type index.
-    pub fn sources(&self) -> read::Sources<'_> {
+    /// a zone's tenant, opened only in the tenants `reaches` admits, and the type index.
+    pub fn sources<'a>(
+        &'a self,
+        reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
+    ) -> read::Sources<'a> {
         read::Sources {
             host: self.host.as_ref(),
             catalog: self.catalog.as_ref(),
             index: self.index.as_deref(),
+            reaches,
         }
+    }
+
+    /// The tenants `actor` reaches under `evidence.read`: the only ones its reads open.
+    pub fn reaches<'a>(
+        &'a self,
+        actor: &'a permguard_core::authz::Actor,
+    ) -> impl Fn(permguard_core::identifier::Tenant) -> bool + 'a {
+        crate::catalog::gate::reached_by(
+            &self.authorization,
+            actor,
+            permguard_core::authz::operations::EVIDENCE_READ,
+        )
     }
 
     /// The event types this store accepts.
@@ -160,8 +182,9 @@ impl EventFacade {
                 permguard_core::catalog::Selector::Id(_)
             )
         });
+        let reaches = self.reaches(actor);
         let resolved = if by_ids {
-            super::read::canonical(self.catalog.as_ref(), asked)
+            super::read::canonical(self.catalog.as_ref(), &reaches, asked)
         } else {
             match self.gate(actor, asked) {
                 Ok(scope) => Ok(scope),
@@ -216,9 +239,13 @@ impl EventFacade {
                     error,
                 )
             };
-            let resource =
-                crate::decisions::read::ledger_resource(self.catalog.as_ref(), &zone, &ledger)
-                    .map_err(|error| Gated::Refused(unavailable(error.to_string())))?;
+            let resource = crate::decisions::read::ledger_resource(
+                self.catalog.as_ref(),
+                &reaches,
+                &zone,
+                &ledger,
+            )
+            .map_err(|error| Gated::Refused(unavailable(error.to_string())))?;
             for run in host.signers(&resource).map_err(unavailable)? {
                 let view = StreamSignersView {
                     producer_class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -288,15 +315,24 @@ impl EventFacade {
         })
     }
 
-    /// Reads one bounded, filtered block.
+    /// Reads one bounded, filtered block, as `actor`, whose gate passed: only the tenants it
+    /// reaches are opened.
     pub fn read(
         &self,
+        actor: &permguard_core::authz::Actor,
         scope: &Scope,
         filters: &Filters,
         window: &Window,
         kind: &'static str,
     ) -> Result<read::Page, read::ReadError> {
-        let answered = read::read_with(&self.sources(), scope, filters, &self.cursor_key, window);
+        let reaches = self.reaches(actor);
+        let answered = read::read_with(
+            &self.sources(&reaches),
+            scope,
+            filters,
+            &self.cursor_key,
+            window,
+        );
         match &answered {
             Ok(page) => {
                 self.metrics.count(

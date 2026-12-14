@@ -1203,14 +1203,12 @@ sections:
       - crates/permguard-stream/src/engine/consumer.rs
       - crates/permguard-stream/src/engine/run.rs
     tests:
-      - crates/permguard-conformance/tests/stream_engines.rs::no_plane_owns_a_stream_engine_beyond_the_named_legacy
+      - crates/permguard-conformance/tests/stream_engines.rs::no_plane_owns_a_stream_engine_beyond_the_named_index
       - crates/permguard-stream/src/engine/tests.rs::a_pass_anchors_audits_then_deletes_what_was_acknowledged
       - crates/permguard-stream/src/engine/tests.rs::a_sealed_batch_is_kept_before_it_is_answered_and_never_signed_again
       - crates/permguard-stream/src/engine/tests.rs::each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required
       - crates/permguard-stream/src/engine/tests.rs::a_restored_producer_rolls_every_run_over_and_appends_only_to_successors
       - crates/permguard-stream/src/engine/tests.rs::a_stream_key_names_its_four_parts_and_no_path_holds_caller_text
-    gaps:
-      - "open (code): eleven Plane-owned legacy engines remain, named in permguard_stream::engine::LEGACY_ENGINES and held to that list by stream_engines.rs; their adoption by the Host engines and the end of the legacy decisions/events trees are not scheduled"
   "1-architecture/7-architecture-security.md#assets-and-trust-boundaries":
     paths:
       - crates/permguard-host/src/composition.rs
@@ -2394,7 +2392,7 @@ sections:
       - crates/permguard-stream/src/engine/mod.rs
       - crates/permguard-stream/src/engine/anchor.rs
     tests:
-      - crates/permguard-conformance/tests/stream_engines.rs::no_plane_owns_a_stream_engine_beyond_the_named_legacy
+      - crates/permguard-conformance/tests/stream_engines.rs::no_plane_owns_a_stream_engine_beyond_the_named_index
       - crates/permguard-stream/src/engine/anchor.rs::an_anchor_is_written_only_when_it_reads_back
       - crates/permguard-stream/src/engine/tests.rs::a_batch_ahead_is_out_of_order_and_stores_nothing
       - crates/permguard-stream/src/engine/tests.rs::a_producer_appends_and_a_consumer_reads_back_through_typed_handles
@@ -2541,7 +2539,7 @@ sections:
       - crates/permguard-core/src/frontier.rs
     tests:
       - crates/permguard-data-plane-server/tests/temporal_events.rs::a_bounded_plane_decides_on_imports_only_when_the_verified_checkpoint_vouches_for_them
-      - crates/permguard-data-plane-server/tests/temporal_events.rs::an_eventual_plane_decides_and_reports_and_a_legacy_gap_still_bounds
+      - crates/permguard-data-plane-server/tests/temporal_events.rs::an_eventual_plane_decides_through_staleness_and_gaps_and_reports_them
       - crates/permguard-data-plane-server/tests/temporal_events.rs::an_eventual_decision_names_each_degraded_origin_for_its_own_cause
       - crates/permguard-data-plane/src/temporal/imported/tests.rs::the_shared_view_names_what_is_behind_the_verified_checkpoint
       - crates/permguard-client/src/temporal.rs::grpc_carries_the_frontier_and_what_a_decision_cites
@@ -2827,7 +2825,7 @@ sections:
       - crates/permguard-host/tests/zone_keys.rs::replicas_of_a_zone_agree_without_the_zone_root_and_host_local_pseudonyms_differ
       - crates/permguard-host/tests/zone_keys.rs::a_member_cannot_derive_a_sibling_purpose_scope_or_version
       - crates/permguard-decisions/src/commitment.rs::test_rotating_the_key_changes_every_commitment
-      - crates/permguard-data-plane/tests/zone_key_version.rs::a_spool_written_under_the_commitment_key_of_before_refuses_its_version
+      - crates/permguard-data-plane/tests/zone_key_version.rs::a_version_witnessed_under_one_key_is_refused_under_another
   "4-data-plane/4-data-plane-decision-log.md#append-and-pressure":
     paths:
       - crates/permguard-data-plane/src/decisions/host.rs
@@ -2914,10 +2912,10 @@ sections:
   "4-data-plane/5-data-plane-temporal.md#time-semantics":
     paths:
       - crates/permguard-data-plane/src/temporal/submit.rs
-      - crates/permguard-data-plane/src/temporal/imports.rs
+      - crates/permguard-data-plane/src/temporal/mod.rs
       - crates/permguard-data-plane/src/temporal/host.rs
     tests:
-      - crates/permguard-data-plane/src/temporal/imports.rs::records_are_observed_in_event_time_with_a_deterministic_tie_break
+      - crates/permguard-data-plane/src/temporal/mod.rs::records_are_observed_in_event_time_with_a_deterministic_tie_break
       - crates/permguard-data-plane-server/tests/temporal_events.rs::a_tie_on_event_time_is_still_an_order
       - crates/permguard-data-plane-server/tests/temporal_events.rs::an_occurrence_behind_what_the_history_holds_is_applied_in_its_place
       - crates/permguard-data-plane-server/tests/temporal_events.rs::occurrences_in_order_are_still_accepted
@@ -2932,7 +2930,7 @@ sections:
       - crates/permguard-data-plane-server/tests/temporal_events.rs::a_bounded_plane_decides_on_imports_only_when_the_verified_checkpoint_vouches_for_them
       - crates/permguard-data-plane/src/temporal/imported/tests.rs::a_window_bound_by_a_frontier_reads_exactly_what_it_cites
       - crates/permguard-client/src/temporal.rs::grpc_carries_the_frontier_and_what_a_decision_cites
-      - crates/permguard-data-plane-server/tests/temporal_events.rs::an_eventual_plane_decides_and_reports_and_a_legacy_gap_still_bounds
+      - crates/permguard-data-plane-server/tests/temporal_events.rs::an_eventual_plane_decides_through_staleness_and_gaps_and_reports_them
   "4-data-plane/5-data-plane-temporal.md#import":
     paths:
       - crates/permguard-host/src/membership/member/import.rs
@@ -2945,7 +2943,6 @@ sections:
       - crates/permguard-host/src/membership/member/import/tests.rs::a_checkpoint_for_another_session_or_an_unverifiable_origin_imports_nothing_of_it
       - crates/permguard-host/src/membership/member/import/tests.rs::retention_refusals_and_bad_batches_leave_durable_gaps_and_stop_the_run
       - crates/permguard-host/src/membership/import/tests.rs::a_state_refuses_a_gap_out_of_its_rules
-      - crates/permguard-data-plane-server/tests/temporal_events.rs::a_recorded_gap_stops_a_bounded_plane_from_deciding_until_it_is_accepted
   "4-data-plane/5-data-plane-temporal.md#multi-replica-topology":
     paths:
       - crates/permguard-data-plane/src/temporal/logical.rs
@@ -3005,7 +3002,7 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::a_floor_registered_through_the_composition_bounds_a_history_stream
       - crates/permguard-data-plane-server/tests/temporal_events.rs::a_bounded_plane_decides_on_imports_only_when_the_verified_checkpoint_vouches_for_them
       - crates/permguard-host/src/membership/import/tests.rs::the_revision_moves_with_the_origin_set_and_not_with_its_order
-      - crates/permguard-data-plane-server/tests/temporal_host.rs::a_legacy_journal_is_read_first_and_never_appended_to
+      - crates/permguard-data-plane-server/tests/composition.rs::a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane
   "5-languages/0-languages-model.md#one-sentence":
     paths:
       - crates/permguard-language-core/src/evaluate.rs
@@ -3540,7 +3537,6 @@ sections:
       - crates/permguard-language-dogwood/src/compiled.rs::a_rebuild_that_fails_does_not_empty_the_history
       - crates/permguard-language-dogwood/src/compiled.rs::a_replay_past_its_deadline_stops_and_keeps_the_history
       - crates/permguard-data-plane-server/tests/temporal_events.rs::an_evaluation_failure_is_answered_indeterminate_not_denied
-      - crates/permguard-data-plane-server/tests/temporal_events.rs::a_recorded_gap_stops_a_bounded_plane_from_deciding_until_it_is_accepted
       - crates/permguard-data-plane-server/tests/temporal_events.rs::a_restart_continues_the_history_and_decides_against_what_was_there
     gaps:
       - "open (test): no Dogwood fixture has a forbid beside a provider or Cedar diagnostic, or a lost rule attribution (status.md TL-1)"
@@ -4118,14 +4114,16 @@ sections:
   "7-contracts/2-contract-pdp-temporal-v1alpha1.md#signers":
     paths:
       - crates/permguard-data-plane-server/src/temporal/http.rs
-      - crates/permguard-data-plane-server/src/temporal/grpc.rs
+      - crates/permguard-host/src/api/streams.rs
       - crates/permguard-stream/src/signers.rs
       - contracts/openapi/pdp-temporal-v1alpha1.json
     tests:
       - crates/permguard-data-plane/tests/openapi_pdp.rs::test_pdp_temporal_v1alpha1_document_describes_what_the_wire_types_serialise
-      - crates/permguard-data-plane-server/src/temporal/http.rs::test_the_signers_refusals_tell_an_unheld_ledger_from_an_unreadable_journal
+      - crates/permguard-data-plane-server/tests/temporal_host.rs::the_plane_serves_neither_signers_nor_records
+      - crates/permguard-host/src/api/streams.rs::the_stream_reads_authorize_first_and_say_what_they_lack
       - crates/permguard-stream/src/signers.rs::covering_returns_exactly_the_keys_a_range_needs
-      - crates/permguard-data-plane-server/tests/temporal_host.rs::the_plane_answers_its_own_signers_and_never_its_records
+    gaps:
+      - "recorded divergence (S-001): the Data Plane keeps no journal of its own, so its signers route (`GET /temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers`, `GetSigners`) is removed with the legacy journals; which key signed what the plane shipped is its Host's stream's, `GET /host/v1/streams/{plane}/{stream_type}/signers`; the contract's section is the knowledge base's to update (WP-92 item 7)"
   "7-contracts/2-contract-pdp-temporal-v1alpha1.md#discovery-document":
     paths:
       - crates/permguard-data-plane/src/temporal/configuration.rs
@@ -4224,7 +4222,6 @@ sections:
       - crates/permguard-control-plane-server/src/decisions/http.rs::the_signers_of_a_run_nobody_holds_are_not_found
   "7-contracts/3-contract-evidence-decisions.md#discontinuity-reasons":
     paths:
-      - crates/permguard-decisions/src/spool.rs
       - crates/permguard-stream/src/engine/producer/ship.rs
       - crates/permguard-data-plane/src/authz/audit.rs
       - crates/permguard-core/src/codes.rs
@@ -4232,7 +4229,6 @@ sections:
       - crates/permguard-data-plane-server/tests/authz_decision.rs::a_stream_that_cannot_be_measured_or_written_records_nothing
       - crates/permguard-stream/src/engine/tests.rs::a_rollover_names_the_terminal_record_and_a_successor_after_a_fork_names_an_approved_plan
       - crates/permguard-stream/src/engine/tests.rs::pressure_counts_only_the_unacknowledged
-      - crates/permguard-decisions/src/spool.rs::test_every_pressure_is_a_registered_reason
       - crates/permguard-data-plane/src/authz/audit.rs::queuing_a_decision_does_not_wait_for_the_sink
       - crates/permguard-data-plane/src/authz/audit.rs::a_dropped_audit_record_names_why_it_was_dropped
   "7-contracts/3-contract-evidence-decisions.md#refusal-codes":
@@ -5212,7 +5208,6 @@ findings:
       - crates/permguard-stream/src/engine/tests.rs::a_sealed_batch_is_kept_before_it_is_answered_and_never_signed_again
   "F-11":
     tests:
-      - crates/permguard-decisions/tests/spool_durability.rs::an_idle_spool_that_shipped_everything_is_neither_full_nor_expired
       - crates/permguard-stream/src/engine/tests.rs::pressure_counts_only_the_unacknowledged
   "F-12":
     tests:
@@ -5605,7 +5600,6 @@ legacy:
       - crates/permguard-conformance/tests/durability.rs::test_no_durability_primitive_lives_outside_the_storage_library
       - crates/permguard-std/tests/legacy_fixtures.rs::test_the_v1_catalog_fixture_is_read_by_the_current_code
       - crates/permguard-data-plane/tests/legacy_fixtures.rs::test_the_v1_mirror_fixture_is_read_by_the_current_code
-      - crates/permguard-events/tests/legacy_fixtures.rs::test_the_v1_event_journal_fixture_is_read_by_the_current_code
   "daily-jsonl-audit-chain-and-seal":
     paths:
       - crates/permguard-host/src/audit/jsonl.rs
@@ -5616,12 +5610,14 @@ legacy:
       - crates/permguard-all-in-one/tests/baseline_volume.rs::test_the_baseline_volume_recovers_through_every_migration
   "producer_id-producer-key-files-plane-owned-spool-and-shipper":
     paths:
-      - crates/permguard-decisions/src/archive.rs
-      - crates/permguard-events/src/archive.rs
+      - crates/permguard-data-plane/src/plane.rs
+      - crates/permguard-data-plane/src/temporal/streams.rs
+      - crates/permguard-stream/src/engine/mod.rs
     tests:
-      - crates/permguard-decisions/tests/legacy_fixtures.rs::test_the_v1_decision_spool_fixture_is_read_by_the_current_code
-      - crates/permguard-decisions/tests/legacy_fixtures.rs::test_the_v1_decision_spool_fixture_migrates_into_its_archive
-      - crates/permguard-events/tests/legacy_fixtures.rs::test_the_v1_event_journal_fixture_migrates_into_its_archive
+      - crates/permguard-conformance/tests/stream_engines.rs::no_plane_owns_a_stream_engine_beyond_the_named_index
+      - crates/permguard-data-plane-server/tests/composition.rs::a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane
+      - crates/permguard-core/src/planes/settings.rs::the_data_plane_legacy_store_settings_are_refused_by_name
+      - crates/permguard-cli/src/commands/offline_ops.rs::a_subsystem_whose_store_is_gone_is_refused_saying_why
       - crates/permguard-data-plane-server/tests/module.rs::a_decision_log_server_or_an_event_destination_is_refused_as_retired
       - crates/permguard-control-plane-server/tests/module.rs::the_decision_log_starts_with_no_producer_keys_and_refuses_retired_ones
   "configured-url-and-tls-trust-first-contact-rings-per-plane-key-endpoints-as-authority":

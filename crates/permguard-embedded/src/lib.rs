@@ -160,7 +160,6 @@ impl Builder {
             register_streams(
                 config,
                 vec![DeclaredStreams {
-                    component: permguard_data_plane::COMPONENT,
                     description: "embedded Data Plane",
                     streams,
                 }],

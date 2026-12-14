@@ -2139,4 +2139,32 @@ mod tests {
             ]
         );
     }
+
+    /// `req1-iam-community.md` Files on the volume, A structural change (S-001): the Data Plane
+    /// keeps its records only on its Host's stream, so the settings of its legacy stores, the
+    /// version 1 decision spool's directory, the event journals' directory and their segment size,
+    /// are gone: a file naming one is refused at start by name, never read.
+    #[test]
+    fn the_data_plane_legacy_store_settings_are_refused_by_name() {
+        for (block, says) in [
+            (
+                "decisions:\n  log:\n    spool:\n      directory: data/decisions/spool\n",
+                "unknown field `directory`",
+            ),
+            (
+                "events:\n  directory: data/events\n",
+                "unknown field `directory`",
+            ),
+            (
+                "events:\n  stream:\n    segment_bytes: 32M\n",
+                "unknown field `segment_bytes`",
+            ),
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value(block), PlaneSettingKeys::DATA).expect_err(block)
+            );
+            assert!(refused.contains(says), "{block}: {refused}");
+        }
+    }
 }

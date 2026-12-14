@@ -362,7 +362,6 @@ fn a_legacy_location_the_migration_refuses_is_refused_at_plan() {
     let plan = volume.dir.join("migrate.plan");
     for args in [
         vec!["--subsystem", "audit", "--legacy", "a", "--legacy", "b"],
-        vec!["--subsystem", "events", "--legacy", "a"],
         vec!["--subsystem", "keys", "--legacy", "contorl.attest=/dir"],
         vec!["--subsystem", "keys", "--legacy", "no-equals"],
         vec![
@@ -394,7 +393,7 @@ fn names(refused: &std::process::Output, path: &str) -> bool {
 }
 
 /// BUG-0189: a `--legacy` location that is not a directory is refused at plan, exit 64, naming
-/// it, for `keys`, `audit` and `decisions`, and no plan is written: a mistyped location would
+/// it, for `keys` and `audit`, and no plan is written: a mistyped location would
 /// otherwise run as "nothing to migrate" and spend the plan.
 #[test]
 fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
@@ -406,7 +405,6 @@ fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
     for args in [
         vec!["--subsystem", "keys", "--legacy", keyed.as_str()],
         vec!["--subsystem", "audit", "--legacy", missing],
-        vec!["--subsystem", "decisions", "--legacy", missing],
     ] {
         let mut all = vec!["migrate", "plan", "--backup", "snap-1"];
         all.extend(args.iter().copied());
@@ -422,8 +420,8 @@ fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
         assert!(!plan.exists(), "{args:?}");
     }
 
-    // A relative location is checked where the migration reads it: the audit chain and the
-    // decision spool under the volume, so one that exists only where the command runs is refused
+    // A relative location is checked where the migration reads it: the audit chain under the
+    // volume, so one that exists only where the command runs is refused
     // naming the volume's path, and one under the volume is planned.
     std::fs::create_dir_all(volume.dir.join("elsewhere")).expect("created");
     let relative = |subsystem: &str| {
@@ -452,8 +450,38 @@ fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
             .expect("the binary runs")
     };
     let under_volume = volume.volume.join("elsewhere");
-    for subsystem in ["audit", "decisions"] {
-        let refused = relative(subsystem);
+    let refused = relative("audit");
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(
+        names(&refused, under_volume.to_str().expect("utf-8")),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!plan.exists());
+    std::fs::create_dir_all(&under_volume).expect("created");
+    let planned = relative("audit");
+    assert!(planned.status.success(), "{}", stderr(&planned));
+    assert!(plan.exists());
+}
+
+/// `req1-iam-community.md` A structural change (S-001): `decisions` and `events` archived the
+/// Data Plane's legacy decision spool and event journals, which are gone; a plan for either is
+/// refused, exit 64, saying it has nothing to migrate, and no plan is written.
+#[test]
+fn a_subsystem_whose_store_is_gone_is_refused_at_plan() {
+    let volume = Volume::new("gone", "");
+    let plan = volume.dir.join("migrate.plan");
+    for subsystem in ["decisions", "events"] {
+        let refused = volume.run(&[
+            "migrate",
+            "plan",
+            "--backup",
+            "snap-1",
+            "--subsystem",
+            subsystem,
+            "--out",
+            plan.to_str().expect("utf-8"),
+        ]);
         assert_eq!(
             refused.status.code(),
             Some(64),
@@ -461,22 +489,11 @@ fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
             stderr(&refused)
         );
         assert!(
-            names(&refused, under_volume.to_str().expect("utf-8")),
+            stderr(&refused).contains("nothing to migrate"),
             "{subsystem}: {}",
             stderr(&refused)
         );
         assert!(!plan.exists(), "{subsystem}");
-    }
-    std::fs::create_dir_all(&under_volume).expect("created");
-    for subsystem in ["audit", "decisions"] {
-        let planned = relative(subsystem);
-        assert!(
-            planned.status.success(),
-            "{subsystem}: {}",
-            stderr(&planned)
-        );
-        assert!(plan.exists(), "{subsystem}");
-        std::fs::remove_file(&plan).expect("removed");
     }
 }
 

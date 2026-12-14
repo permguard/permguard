@@ -1054,8 +1054,6 @@ impl Composition {
         let mut layouts = self.layouts.clone();
         layouts.extend(permguard_host::keys::migration::layouts());
         layouts.extend(permguard_host::audit::jsonl::layouts());
-        layouts.extend(permguard_decisions::archive::layouts());
-        layouts.extend(permguard_events::archive::layouts());
         permguard_host::storage::migrate::check_servable(volume, &layouts).with_context(|| {
             format!("checking the layouts on {}", config.working_dir().display())
         })?;
@@ -2088,24 +2086,6 @@ impl Composition {
                 config.working_dir(),
                 time.now_secs(),
             )?;
-            // A version 1 decision spool its shipper sent whole (WP-6.1c), before any plane opens it.
-            permguard_offline::legacy_spool::archive_at_start(
-                volume,
-                config.working_dir(),
-                config.log_spool_directory(),
-                config.assurance().profile(),
-                time.now_secs(),
-            );
-            // The legacy event journals and the retired pull's store once shipped and older than every
-            // window (WP-6.2d), before the Data Plane opens them.
-            permguard_offline::legacy_events::archive_at_start(
-                volume,
-                &config.events_directory(),
-                permguard_offline::legacy_events::bounds_of(config),
-                config_file,
-                config.assurance().profile(),
-                time.now_secs(),
-            );
         }
         let audit_engine = {
             use permguard_host::audit::{Engine, Stamp, config_revision};
@@ -2310,6 +2290,9 @@ impl Composition {
         // Which stream runs this Host keeps of what it receives: the Plane that receives them, its
         // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).
         let run_receipts = Arc::new(permguard_host::composition::RunReceipts::default());
+        // Which batches of the history this Host imports over `events.import` it keeps: the Plane
+        // that keeps it, its Data Plane, decides once it registers (Filed on receipt).
+        let import_receipts = Arc::new(permguard_host::composition::RunReceipts::default());
         // The Host's rings (WP-3.1): laid out under `host/keys`, a legacy `ring.json` directory
         // migrated first, every set bound by the identity and every transition recorded by the
         // audit engine; an operator's rotation or revocation a crash left open resolved now.
@@ -3096,6 +3079,8 @@ impl Composition {
                                 engine: Arc::clone(events)
                                     as Arc<dyn permguard_host::composition::StreamImport>,
                                 ledgers,
+                                receipt: Arc::clone(&import_receipts)
+                                    as Arc<dyn permguard_host::composition::RunReceipt>,
                             })
                         })
                     }),
@@ -3401,19 +3386,7 @@ impl Composition {
                  the volume",
             );
         }
-        // The version in force of every layout, as the start steps left them: a Plane reads those
-        // it declared (WP-6.2d).
-        // A backend with no volume lays nothing out: its schema is the database's, one version.
-        let laid_out: Vec<_> = match &volume {
-            Some(volume) => permguard_host::storage::migrate::status(volume)
-                .context("reading the layouts")?
-                .into_iter()
-                .map(|status| (status.manifest.subsystem, status.manifest.active.version))
-                .collect(),
-            None => Vec::new(),
-        };
         let mut host = permguard_host::composition::Host::builder()
-            .layouts(laid_out)
             .audit(recorder)
             .authorization(authorization)
             .time(Arc::clone(&time))
@@ -3542,6 +3515,7 @@ impl Composition {
             host = host.mirror_tasks(tasks);
         }
         host = host.run_receipts(Arc::clone(&run_receipts));
+        host = host.import_receipts(Arc::clone(&import_receipts));
         if let Some(api) = serving {
             host = host
                 // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).

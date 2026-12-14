@@ -3217,14 +3217,15 @@ pub enum MigrateAction {
 
 Examples:\n  permguard migrate plan --volume /var/lib/permguard --subsystem audit --backup snap-2026-10-25 --out migrate.plan\n  permguard migrate plan --volume ./volume --subsystem keys --backup snap-1 --out migrate.plan -o json")]
     Plan {
-        /// `keys`, `audit`, `decisions` or `events`.
+        /// `keys` or `audit`; `decisions` and `events` are refused, saying why: the Data Plane's
+        /// legacy decision spool and event journals they archived are gone.
         #[arg(long, value_parser = ["keys", "audit", "decisions", "events"])]
         subsystem: String,
         /// The external backup taken before the migration, as the operator names it.
         #[arg(long)]
         backup: String,
         /// Where the legacy data is, when it moved: `<ring>=<directory>` for `keys` (repeated),
-        /// a directory for `audit` and `decisions`.
+        /// a directory for `audit`.
         #[arg(long, value_name = "LOCATION")]
         legacy: Vec<String>,
         /// Where the plan is written: a new file, readable by its owner only.

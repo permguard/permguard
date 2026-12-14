@@ -1391,6 +1391,63 @@ fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes() {
     assert_eq!(successions().len(), 3, "nothing recorded");
 }
 
+/// SEC-047, the cutover barrier's length (D-367): a token toward an Audit or Inventory Plane that
+/// carries a write lives no longer than a workload's, 10 minutes, a person's included, so the
+/// barrier, T plus a workload token's life, covers every write token; one that only reads keeps a
+/// person's hour.
+#[test]
+fn sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most() {
+    use permguard_core::platform::{AuthorityPlane, SharedPlane};
+
+    let bench = bench("sec-047-cap");
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let audit = format!("{planes}/audit-plane");
+    let shared = |active: &str| SharedPlane {
+        identifier: identifier(active),
+        peer: "https://peer.acme.internal:5445".to_owned(),
+        url: "https://audit.acme.com".to_owned(),
+        history: Vec::new(),
+    };
+    let record = permguard_host::platform::document::sealed(
+        identifier(&format!("{planes}/platform-plane")),
+        AuthorityPlane {
+            identifier: identifier(AP),
+            url: "https://authority.example:8443".to_owned(),
+            issuer: "https://authority.example:8443".to_owned(),
+        },
+        shared(&audit),
+        shared(&format!("{planes}/inventory-plane")),
+    )
+    .expect("a record");
+    bench
+        .authority
+        .follow_platform(&record, true)
+        .expect("the first record");
+    let life = |token: &serde_json::Value| {
+        token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat")
+    };
+    bench.seed(entry(MARIO, &[(&audit, &["auditor@plane/audit/*"])]));
+    let read = bench
+        .issue(&Bench::attested(&bench.ca, MARIO, Some(&audit)))
+        .expect("a read token");
+    assert_eq!(life(&read), 3600, "a person's read token keeps its hour");
+    bench.seed(entry(
+        MARIO,
+        &[(
+            &audit,
+            &["auditor@plane/audit/*", "audit.ship@plane/audit/*"],
+        )],
+    ));
+    let write = bench
+        .issue(&Bench::attested(&bench.ca, MARIO, Some(&audit)))
+        .expect("a write token");
+    assert_eq!(
+        life(&write),
+        600,
+        "a write toward the Audit Plane: 10 minutes at most"
+    );
+}
+
 /// ARCH-008 and SEC-048: no token carries a role; its elements are native selectors, and a
 /// request asking another profile is refused `invalid_authorization_details`.
 #[test]

@@ -104,21 +104,67 @@ pub(crate) struct Gate<'a> {
     pub step: Step,
 }
 
+/// The tenants a call of `actor` reaches under `operation` on this Plane: those its token holds
+/// the operation in, read from the token alone, never from the catalog (Tenants on the volume,
+/// At rest, by directory).
+pub(crate) fn reached_by<'a>(
+    authorization: &'a Authorization,
+    actor: &'a Actor,
+    operation: &'a str,
+) -> impl Fn(Tenant) -> bool + 'a {
+    move |tenant| {
+        authorization
+            .may_act_under(
+                actor,
+                operation,
+                &Resource::plane_tenant(crate::PLANE, tenant),
+            )
+            .is_ok()
+    }
+}
+
 /// The zone `zone` names in whichever tenant holds it, for a call whose route names no tenant
-/// (NOTP): each tenant's zones asked in turn, the first that holds it answering.
+/// (NOTP, the evidence reads): only the tenants `reaches` admits are opened, one after another,
+/// never another's (SEC-023). A tenant whose zones cannot be read fails the call only when no
+/// tenant it reaches holds the zone; a name two of them hold names no zone, and the call names
+/// it by id.
 pub(crate) fn zone_in_its_tenant(
     catalog: &dyn Catalog,
     zone: &Selector,
+    reaches: &dyn Fn(Tenant) -> bool,
 ) -> Result<Zone, CatalogError> {
-    for tenant in catalog.tenants()? {
+    let mut found: Option<Zone> = None;
+    let mut unread = None;
+    for tenant in catalog
+        .tenants()?
+        .into_iter()
+        .filter(|tenant| reaches(*tenant))
+    {
         match catalog.get_zone(tenant, zone) {
-            Err(CatalogError::NotFound { .. }) => continue,
-            answered => return answered,
+            // An id is one zone's in the whole catalog.
+            Ok(held) if matches!(zone, Selector::Id(_)) => return Ok(held),
+            Ok(held) => {
+                if found.is_some() {
+                    return Err(CatalogError::InvalidName {
+                        name: zone.to_string(),
+                        detail: "more than one tenant this call reaches holds a zone of this \
+                                 name: name the zone by its id"
+                            .to_owned(),
+                    });
+                }
+                found = Some(held);
+            }
+            Err(CatalogError::NotFound { .. }) => {}
+            Err(error) => {
+                unread.get_or_insert(error);
+            }
         }
     }
-    Err(CatalogError::NotFound {
-        kind: "zone",
-        selector: zone.to_string(),
+    found.ok_or_else(|| {
+        unread.unwrap_or_else(|| CatalogError::NotFound {
+            kind: "zone",
+            selector: zone.to_string(),
+        })
     })
 }
 
@@ -222,7 +268,8 @@ impl Gate<'_> {
     ) -> Result<(Zone, Ledger), Refusal> {
         self.authorization
             .may_act_under(actor, operation, &plane_resource())?;
-        let tenant = match zone_in_its_tenant(self.catalog, &Selector::parse(zone)) {
+        let reaches = reached_by(self.authorization, actor, operation);
+        let tenant = match zone_in_its_tenant(self.catalog, &Selector::parse(zone), &reaches) {
             Ok(found) => found.tenant,
             Err(error @ CatalogError::NotFound { .. }) => {
                 self.authorization
@@ -513,6 +560,110 @@ mod tests {
             )
             .expect_err("unknown");
         assert_eq!(status(refused), 404);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SEC-023, Tenants on the volume (At rest, by directory): a call whose route names no tenant
+    /// opens only the tenants its caller's token reaches, never another's: a caller of
+    /// `application` finds its zone, by name and by id, with another tenant's directory unreadable;
+    /// a caller that reaches every tenant finds a zone by id whatever another tenant's directory
+    /// answers; and a name two tenants it reaches hold names no zone, the call naming it by id.
+    #[cfg(unix)]
+    #[test]
+    fn sec_023_a_call_opens_only_the_tenants_its_caller_reaches() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-catalog-gate-reach-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let catalog = FileCatalog::new(&root);
+        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let billing = catalog
+            .create_zone("billing", Tenant::Application)
+            .expect("a zone");
+        catalog
+            .create_ledger(
+                Tenant::Application,
+                &Selector::Id(billing.id.clone()),
+                "main",
+            )
+            .expect("a ledger");
+        // Another tenant's zone of the same name: names are unique within a tenant only.
+        let their_billing = catalog.create_zone("billing", theirs).expect("their zone");
+        catalog
+            .create_ledger(theirs, &Selector::Id(their_billing.id.clone()), "main")
+            .expect("their ledger");
+        let authorization = Authorization::closed();
+        let fences = Fences::open_for_tests();
+        let gate = Gate {
+            authorization: &authorization,
+            catalog: &catalog,
+            fences: &fences,
+            step: Step::Ordinary,
+        };
+        let mine = holding(
+            operations::CATALOG_READ,
+            "plane/control/tenant/application/profile/native/*",
+        );
+        let everyone = holding(operations::CATALOG_READ, "plane/control/*");
+
+        // A name two tenants the caller reaches hold names no zone: the call names it by id.
+        let refused = gate
+            .ledger_in_its_tenant(&everyone, operations::CATALOG_READ, "billing", "main")
+            .expect_err("ambiguous");
+        assert_eq!(status(refused), 400);
+        let (found, _) = gate
+            .ledger_in_its_tenant(
+                &everyone,
+                operations::CATALOG_READ,
+                &their_billing.id,
+                "main",
+            )
+            .expect("by id, in its tenant");
+        assert_eq!(found.tenant, theirs);
+
+        // Another tenant's directory unreadable: never opened for a caller that does not reach it,
+        // and never failing a call that finds its zone elsewhere.
+        let directory = root.join("tenants").join(theirs.to_string());
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000))
+            .expect("made unreadable");
+        let unreadable = std::fs::read_dir(&directory).is_err();
+        for zone in ["billing", billing.id.as_str()] {
+            let (found, ledger) = gate
+                .ledger_in_its_tenant(&mine, operations::CATALOG_READ, zone, "main")
+                .expect("its own zone, another tenant's directory unread");
+            assert_eq!(
+                (found.id.as_str(), ledger.name.as_str()),
+                (billing.id.as_str(), "main")
+            );
+        }
+        let (found, _) = gate
+            .ledger_in_its_tenant(&everyone, operations::CATALOG_READ, &billing.id, "main")
+            .expect("by id, the tenant that holds it answers");
+        assert_eq!(found.tenant, Tenant::Application);
+        let reaches = |tenant: Tenant| tenant == Tenant::Application;
+        assert_eq!(
+            crate::evidence::zone_tenant(Some(&catalog), &billing.id, &reaches)
+                .expect("the zone's tenant"),
+            Tenant::Application
+        );
+        if unreadable {
+            // Their zone, asked by a caller that reaches them, is not answered as absent.
+            assert!(
+                gate.ledger_in_its_tenant(
+                    &everyone,
+                    operations::CATALOG_READ,
+                    &their_billing.id,
+                    "main"
+                )
+                .is_err()
+            );
+        }
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))
+            .expect("made readable");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

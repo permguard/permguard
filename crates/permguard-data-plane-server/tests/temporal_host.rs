@@ -136,7 +136,6 @@ impl HostVolume {
             .register(Declaration::new("data").produces_stream(STREAM))
             .expect("registers");
         Streams::new(
-            self.root.join("data/events"),
             self.root.join("planes/data/temporal"),
             HostSide {
                 producer: registration
@@ -295,90 +294,23 @@ fn the_history_reads_back_across_a_restart_and_a_rollover_on_the_real_engine() {
     assert_eq!(retried, Written::Idempotent { seq: 1 });
 }
 
-/// What an earlier release journalled: `count` occurrences in the legacy journal of the ledger.
-fn legacy_journal(root: &std::path::Path, count: u64) -> PathBuf {
-    let directory = root.join("data/events").join(ZONE_ID).join(LEDGER_ID);
-    let stream = Stream {
-        producer: Producer {
-            class: PRODUCER_CLASS_DATA_PLANE.to_owned(),
-            id: "plane-before".to_owned(),
-            instance: "01931f2c".to_owned(),
-        },
-        zone: ZONE_ID.to_owned(),
-        ledger: LEDGER_ID.to_owned(),
-    };
-    let mut journal =
-        permguard_events::journal::Journal::open(&directory, stream.clone(), Bounds::default())
-            .expect("the legacy journal opens");
-    for id in 1..=count {
-        let (seq, prev) = journal.next_position();
-        let mut held = occurrence(id, "ignored");
-        held.source = None;
-        held.stream = stream.clone();
-        held.seq = seq;
-        held.prev = prev;
-        let appended = journal
-            .append(&held.to_value().expect("renders"))
-            .expect("durable");
-        // As the old writer did: the entry that makes a retry recognisable, with the record.
-        journal
-            .record_occurrence(&permguard_events::journal::KnownOccurrence {
-                event_id: held.event_id.clone(),
-                source: None,
-                seq: appended.seq,
-                occurrence_digest: held.occurrence_digest.clone(),
-                decision_id: None,
-                profile: Some("temporal".to_owned()),
-                kind: Some("response".to_owned()),
-                response: json!({"decision": false}),
-            })
-            .expect("recorded");
-    }
-    journal.sync_occurrences().expect("flushed");
-    directory
-}
-
-/// The digest of every file below a directory, its lock aside, to tell it was not written.
-fn contents(directory: &std::path::Path) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut pending = vec![directory.to_path_buf()];
-    while let Some(at) = pending.pop() {
-        for entry in std::fs::read_dir(&at).expect("listed").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if entry.file_name() != "LOCK" {
-                found.push((
-                    path.strip_prefix(directory)
-                        .expect("below")
-                        .to_string_lossy()
-                        .into_owned(),
-                    permguard_events::record::digest_hex(&std::fs::read(&path).expect("read")),
-                ));
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// WP-6.4b: this plane's journal as the logical index reads it. Its copy of a vouched-for key is
-/// only one recorded under exactly that source, so a legacy occurrence, which no source vouched for,
-/// is never another origin's occurrence; its records come in local order with their local
-/// positions, the legacy journal's first.
+/// WP-6.4b: this plane's stream as the logical index reads it. Its copy of a vouched-for key is
+/// only one recorded under exactly that source, so another source's occurrence of the same id is
+/// never that origin's; its records come in local order with their local positions.
 #[test]
-fn the_logical_index_reads_only_what_a_source_vouched_for_from_this_planes_journal() {
+fn the_logical_index_reads_only_what_a_source_vouched_for_from_this_planes_stream() {
     use permguard_data_plane::temporal::imported::Local;
 
     let host = HostVolume::new("logical-local");
-    legacy_journal(&host.root, 2);
     let producer = host.producer();
     let streams = host.streams(&producer);
-    streams
-        .append(ZONE_ID, LEDGER_ID, occurrence(3, "alice"))
-        .expect("durable");
+    for (id, source) in [(1, "bob"), (2, "alice"), (3, "alice")] {
+        streams
+            .append(ZONE_ID, LEDGER_ID, occurrence(id, source))
+            .expect("durable");
+    }
 
-    // `e-1` is held, but the legacy journal holds it sourceless: no copy of alice's `e-1`.
+    // `e-1` is held, but bob's: no copy of alice's `e-1`.
     assert!(
         streams
             .copy(ZONE_ID, LEDGER_ID, "alice", "e-1")
@@ -418,147 +350,6 @@ fn the_logical_index_reads_only_what_a_source_vouched_for_from_this_planes_journ
     assert_eq!(after(1, 1), [(2, "e-2".to_owned())]);
     assert_eq!(after(2, 10), [(3, "e-3".to_owned())]);
     assert!(after(3, 10).is_empty());
-}
-
-/// WP-6.2a (owner decision of 2026-10-18): an upgraded plane's legacy journal is history, read
-/// first and never appended to (its occurrence entries included); the Host runs' ordinals follow it, and a retry of what it holds is
-/// the stored position from any source.
-#[test]
-fn a_legacy_journal_is_read_first_and_never_appended_to() {
-    let host = HostVolume::new("legacy");
-    let directory = legacy_journal(&host.root, 2);
-    let before = contents(&directory);
-    let producer = host.producer();
-    let streams = host.streams(&producer);
-
-    let (written, record) = streams
-        .append(ZONE_ID, LEDGER_ID, occurrence(3, "alice"))
-        .expect("durable");
-    assert!(
-        matches!(written, Written::Appended { seq: 3, .. }),
-        "after the legacy journal's two: {written:?}"
-    );
-    assert_eq!(record.stream.producer.id, host.host_hex());
-    let held = streams.read_from(ZONE_ID, LEDGER_ID, 0, 100).expect("read");
-    assert_eq!(
-        held.iter()
-            .map(|record| record["stream"]["producer"]["id"]
-                .as_str()
-                .unwrap()
-                .to_owned())
-            .collect::<Vec<_>>(),
-        ["plane-before", "plane-before", host.host_hex().as_str()],
-        "the legacy journal first, then the Host's stream"
-    );
-    // A retry of a legacy occurrence, from whichever source: the stored position.
-    let (retried, _) = streams
-        .append(ZONE_ID, LEDGER_ID, {
-            let mut retry = occurrence(1, "bob");
-            retry.source = Some("bob".to_owned());
-            retry
-        })
-        .expect("a retry across the upgrade");
-    assert_eq!(retried, Written::Idempotent { seq: 1 });
-    // Its answer kept beside the Host stream's entries, never in the legacy journal.
-    streams
-        .record_outcome(
-            ZONE_ID,
-            LEDGER_ID,
-            "bob",
-            "e-1",
-            permguard_data_plane::temporal::streams::Routed {
-                profile: "temporal",
-                kind: "response",
-            },
-            &json!({"decision": true}),
-        )
-        .expect("kept");
-    assert_eq!(
-        streams
-            .outcome(ZONE_ID, LEDGER_ID, "carol", "e-1")
-            .expect("read"),
-        Some(json!({"decision": true}))
-    );
-    assert_eq!(
-        streams
-            .scan(
-                ZONE_ID,
-                LEDGER_ID,
-                &permguard_events::index::Query {
-                    event_type: "permguard.dogwood.event.v1".to_owned(),
-                    history: String::new(),
-                    action: None,
-                    kind: None,
-                    from: 0,
-                    until: i64::MAX,
-                }
-            )
-            .expect("scanned")
-            .iter()
-            .map(|(position, _)| *position)
-            .collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    drop(streams);
-    assert_eq!(
-        contents(&directory),
-        before,
-        "the legacy journal was not written"
-    );
-}
-
-/// WP-6.2d: once the volume archived the legacy history, the plane never opens its old generation:
-/// no journal is read, shipped or evicted, and its files, its lock among them, stay as they were.
-#[test]
-fn an_archived_legacy_journal_is_neither_opened_nor_written() {
-    let host = HostVolume::new("archived");
-    let directory = legacy_journal(&host.root, 2);
-    std::fs::remove_file(directory.join("LOCK")).expect("the old writer's lock");
-    // The same ledger journalled under its names too, as a release keying by name left it.
-    let named = host.root.join("data/events/zone-name/ledger-name");
-    std::fs::create_dir_all(&named).expect("created");
-    for entry in std::fs::read_dir(&directory).expect("listed").flatten() {
-        if entry.path().is_file() {
-            std::fs::copy(entry.path(), named.join(entry.file_name())).expect("copied");
-        }
-    }
-    let before = contents(&host.root.join("data/events"));
-    let producer = host.producer();
-    let streams = host.streams(&producer).without_legacy();
-    assert!(
-        streams.ledgers().is_empty(),
-        "no legacy journal is shipped or evicted"
-    );
-    // Neither adopted nor refused as ambiguous: the archived journals are not read.
-    streams
-        .adopt((ZONE_ID, LEDGER_ID), ("zone-name", "ledger-name"))
-        .expect("nothing to adopt in an archived legacy");
-
-    let (written, _) = streams
-        .append(ZONE_ID, LEDGER_ID, occurrence(3, "alice"))
-        .expect("durable");
-    assert!(
-        matches!(written, Written::Appended { seq: 1, .. }),
-        "the Host's runs alone: {written:?}"
-    );
-    let held = streams.read_from(ZONE_ID, LEDGER_ID, 0, 100).expect("read");
-    assert_eq!(
-        held.iter()
-            .map(|record| record["stream"]["producer"]["id"]
-                .as_str()
-                .unwrap()
-                .to_owned())
-            .collect::<Vec<_>>(),
-        [host.host_hex()],
-        "nothing of the archived journal"
-    );
-    drop(streams);
-    assert_eq!(
-        contents(&host.root.join("data/events")),
-        before,
-        "nothing written"
-    );
-    assert!(!directory.join("LOCK").exists(), "never opened");
 }
 
 /// WP-6.2a: the floor the plane measures is what it registered on the engine (whose replacement
@@ -631,31 +422,20 @@ async fn ask(router: &axum::Router, method: &str, uri: &str) -> (u16, serde_json
     )
 }
 
-/// `2-contract-pdp-temporal-v1alpha1.md` (signers): the Data Plane answers its own journal's
-/// watermarks and which key signed which stretch, the same on `GET /events/v1alpha1/signers` and
-/// `GetSigners`, public keys included, bounded by `from_seq`. Its records are not readable here:
-/// reading events is the Control Plane's surface.
+/// `req1-iam-community.md` A structural change (S-001): the Data Plane keeps no journal of its own,
+/// so it serves no signers of one; which key signed what it shipped is its Host's stream's
+/// (`GET /host/v1/streams/{plane}/{stream_type}/signers`). Its records are not readable here
+/// either: reading events is the Control Plane's surface.
 #[tokio::test]
-async fn the_plane_answers_its_own_signers_and_never_its_records() {
-    use permguard_data_plane_server::temporal::{grpc, http};
-    use permguard_data_plane_server::v1::temporal_policy_decision_point_server::TemporalPolicyDecisionPoint as _;
+async fn the_plane_serves_neither_signers_nor_records() {
+    use permguard_data_plane_server::temporal::http;
 
-    let host = HostVolume::new("signers");
-    legacy_journal(&host.root, 3);
+    let host = HostVolume::new("no-signers");
     let producer = host.producer();
     let streams = Arc::new(host.streams(&producer));
-    let first = json!({"kty": "OKP", "crv": "Ed25519", "x": "first-key"});
-    let second = json!({"kty": "OKP", "crv": "Ed25519", "x": "second-key"});
     streams
-        .note_signer(ZONE_ID, LEDGER_ID, 1, "k1", &first)
-        .expect("noted");
-    streams
-        .note_signer(ZONE_ID, LEDGER_ID, 3, "k2", &second)
-        .expect("noted");
-    streams.mark_signed(ZONE_ID, LEDGER_ID, 2).expect("signed");
-    streams.acknowledge(ZONE_ID, LEDGER_ID, 1).expect("acked");
-    let instance = streams.instance(ZONE_ID, LEDGER_ID).expect("an instance");
-    assert!(!instance.is_empty());
+        .append(ZONE_ID, LEDGER_ID, occurrence(1, "alice"))
+        .expect("durable");
 
     let metrics = permguard_core::Metrics::none();
     let mirrors = host.root.join("mirrors");
@@ -678,121 +458,24 @@ async fn the_plane_answers_its_own_signers_and_never_its_records() {
         ),
         metrics,
     ));
-    let authorization = Arc::new(permguard_host::composition::Authorization::permissive());
     let router = http::routes(http::Surface {
-        submitter: Arc::clone(&submitter),
-        disclosure: permguard_core::Disclosure::Full,
-        base_url: "http://plane.test".to_owned(),
-        describer: permguard_core::stages::Describer::detached("data-plane"),
-        pdp: "test-plane".to_owned(),
-        authorization: Arc::clone(&authorization),
-    });
-
-    let path = format!("/temporal/v1alpha1/zones/{ZONE_ID}/ledgers/{LEDGER_ID}/signers");
-    let (status, answered) = ask(&router, "GET", &path).await;
-    assert_eq!(status, 200, "{answered}");
-    assert_eq!(answered["producer"]["class"], PRODUCER_CLASS_DATA_PLANE);
-    assert_eq!(answered["producer"]["id"], host.host_hex().as_str());
-    assert_eq!(answered["producer"]["instance"], instance.as_str());
-    assert_eq!(
-        (
-            answered["durable_through"].as_u64(),
-            answered["signed_through"].as_u64(),
-            answered["acked_through"].as_u64()
-        ),
-        (Some(3), Some(2), Some(1))
-    );
-    assert_eq!(
-        answered["spans"],
-        json!([
-            {"from": 1, "kid": "k1", "jwk": first},
-            {"from": 3, "kid": "k2", "jwk": second},
-        ])
-    );
-    let (_, later) = ask(&router, "GET", &format!("{path}?from_seq=3")).await;
-    assert_eq!(
-        later["spans"],
-        json!([{"from": 3, "kid": "k2", "jwk": second}])
-    );
-
-    // The same statements over gRPC.
-    let over_grpc = grpc::TemporalPdpApi {
         submitter,
         disclosure: permguard_core::Disclosure::Full,
         base_url: "http://plane.test".to_owned(),
         describer: permguard_core::stages::Describer::detached("data-plane"),
         pdp: "test-plane".to_owned(),
-        authorization,
-    }
-    .get_signers(tonic::Request::new(
-        permguard_data_plane_server::v1::GetTemporalSignersRequest {
-            zone: ZONE_ID.to_owned(),
-            ledger: LEDGER_ID.to_owned(),
-            from_seq: 0,
-            until_seq: 0,
-        },
-    ))
-    .await
-    .expect("answered")
-    .into_inner();
-    assert_eq!(over_grpc.producer_class, PRODUCER_CLASS_DATA_PLANE);
-    assert_eq!(over_grpc.producer, host.host_hex());
-    assert_eq!(over_grpc.instance, instance);
-    assert_eq!(
-        (
-            over_grpc.durable_through,
-            over_grpc.signed_through,
-            over_grpc.acked_through
-        ),
-        (3, 2, 1)
-    );
-    assert_eq!(
-        over_grpc
-            .spans
-            .iter()
-            .map(|span| (
-                span.from_seq,
-                span.kid.as_str(),
-                serde_json::from_slice::<serde_json::Value>(&span.jwk).expect("a JWK")
-            ))
-            .collect::<Vec<_>>(),
-        vec![(1, "k1", first), (3, "k2", second)]
-    );
+        authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
+    });
 
-    // A ledger this plane keeps no journal for is not found, and the question creates nothing.
-    let (status, refused) = ask(
-        &router,
-        "GET",
-        &format!("/temporal/v1alpha1/zones/{ZONE_ID}/ledgers/invented/signers"),
-    )
-    .await;
-    assert_eq!(status, 404, "{refused}");
-    assert_eq!(
-        refused["code"],
-        permguard_core::codes::stream::STORE_UNKNOWN
-    );
-    assert!(
-        !host
-            .root
-            .join("data/events")
-            .join(ZONE_ID)
-            .join("invented")
-            .exists()
-    );
-    // The path before the API layout of iteration 02 is gone, not aliased (WP-13.1).
-    let (status, refused) = ask(&router, "GET", "/events/v1alpha1/signers").await;
-    assert_eq!(status, 404, "{refused}");
-
-    // The records stay the Control Plane's to serve.
     for uri in [
+        format!("/temporal/v1alpha1/zones/{ZONE_ID}/ledgers/{LEDGER_ID}/signers"),
+        "/events/v1alpha1/signers".to_owned(),
         format!("/events/v1alpha1/zones/{ZONE_ID}/ledgers/{LEDGER_ID}/records"),
         format!("/temporal/v1alpha1/zones/{ZONE_ID}/ledgers/{LEDGER_ID}/records"),
     ] {
         let (status, _) = ask(&router, "GET", &uri).await;
         assert_eq!(status, 404, "{uri} is not served here");
     }
-    let (status, _) = ask(&router, "POST", &path).await;
-    assert_eq!(status, 405, "the signers are read, never written");
 }
 
 /// Observation follows the sequence. Submissions stamp `observed_at` when they arrive, before the

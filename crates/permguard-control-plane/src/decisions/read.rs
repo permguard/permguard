@@ -197,6 +197,9 @@ pub struct Sources<'a> {
     /// What turns a tenant route's names into the ids, and the tenant, the consumer's runs are
     /// filed by.
     pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    /// The tenants the read's caller reaches: the only ones whose catalog directories it opens
+    /// (`req1-iam-community.md`, Tenants on the volume, At rest, by directory).
+    pub reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
 }
 
 /// One run of the Host's consumer a read covers, and the name its position is kept under.
@@ -247,15 +250,17 @@ pub(crate) fn host_key(run: &ConsumedRun) -> String {
 /// ledger, in its zone's tenant (`req1-iam-community.md`, Tenants on the volume, By resource).
 pub(crate) fn ledger_resource(
     catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
     zone: &str,
     ledger: &str,
 ) -> Result<Resource, ReadError> {
-    let tenant = crate::evidence::zone_tenant(catalog.map(|catalog| catalog.as_ref()), zone)
-        .map_err(|error| {
-            ReadError::Unavailable(format!(
-                "the catalog could not name the tenant of this zone: {error}"
-            ))
-        })?;
+    let tenant =
+        crate::evidence::zone_tenant(catalog.map(|catalog| catalog.as_ref()), zone, reaches)
+            .map_err(|error| {
+                ReadError::Unavailable(format!(
+                    "the catalog could not name the tenant of this zone: {error}"
+                ))
+            })?;
     Ok(Resource::ledger("data", tenant, zone, ledger))
 }
 
@@ -277,7 +282,10 @@ fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadErr
             };
             (resource, Some((producer, run)))
         }
-        Scope::Tenant { zone, ledger } => (ledger_resource(sources.catalog, zone, ledger)?, None),
+        Scope::Tenant { zone, ledger } => (
+            ledger_resource(sources.catalog, sources.reaches, zone, ledger)?,
+            None,
+        ),
     };
     Ok(host
         .runs(&resource)
@@ -315,15 +323,19 @@ pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError
         ))
     };
     // The route names no tenant: the zone's own, the one whose zones hold it.
-    let found = crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &Selector::parse(&zone))
-        .and_then(|found| {
-            let held = catalog.get_ledger(
-                found.tenant,
-                &Selector::Id(found.id.clone()),
-                &Selector::parse(&ledger),
-            )?;
-            Ok((found.id, held.id))
-        });
+    let found = crate::catalog::gate::zone_in_its_tenant(
+        catalog.as_ref(),
+        &Selector::parse(&zone),
+        sources.reaches,
+    )
+    .and_then(|found| {
+        let held = catalog.get_ledger(
+            found.tenant,
+            &Selector::Id(found.id.clone()),
+            &Selector::parse(&ledger),
+        )?;
+        Ok((found.id, held.id))
+    });
     match found {
         Ok((zone, ledger)) => Ok(Scope::Tenant { zone, ledger }),
         Err(CatalogError::NotFound { .. }) => {
@@ -967,6 +979,7 @@ mod host_reads {
                 &Sources {
                     host: Some(&self.consumer),
                     catalog: Some(&self.catalog),
+                    reaches: &|_| true,
                 },
                 scope,
                 &self.keys,

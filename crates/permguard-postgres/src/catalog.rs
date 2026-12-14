@@ -5,7 +5,7 @@
 //!
 //! | Rule of the contract                              | Kept by                                     |
 //! | ------------------------------------------------- | ------------------------------------------- |
-//! | a zone's name is one in the deployment            | the unique key of `permguard_zones`         |
+//! | a zone's name is one in its tenant, its owner      | the unique key of `permguard_zones`         |
 //! | a zone keeps the tenant it was created under      | `tenant`, written once, never updated       |
 //! | a ledger's name is one in its zone                | the unique key of `permguard_ledgers`       |
 //! | a zone that holds ledgers is not deleted          | the count and the delete in one transaction |
@@ -154,15 +154,31 @@ fn find_zone(
     .transpose()
 }
 
-/// The zone of any tenant that holds `name`: zone names are unique across the catalog.
-fn name_holder(unit: &Unit, name: &str) -> Step<Option<permguard_core::catalog::Zone>> {
+/// The zone of `tenant` that holds `name`: a zone's name is unique within its tenant, its owner
+/// (`req1-iam-community.md`, Management APIs), so no tenant learns another's zone names.
+fn name_holder(
+    unit: &Unit,
+    tenant: Tenant,
+    name: &str,
+) -> Step<Option<permguard_core::catalog::Zone>> {
     unit.query_opt(
-        &format!("SELECT {ZONE} FROM permguard_zones WHERE name = $1"),
-        &[&name],
+        &format!("SELECT {ZONE} FROM permguard_zones WHERE name = $1 AND tenant = $2"),
+        &[&name, &tenant.to_string()],
     )?
     .as_ref()
     .map(zone_of)
     .transpose()
+}
+
+/// The scope of the marks of `tenant`'s zone names: a tenant's names, and the revisions they
+/// reached, are its own.
+fn zone_names(tenant: Tenant) -> String {
+    format!("{ZONE_NAMES}/{tenant}")
+}
+
+/// The scope of the marks of `tenant`'s ledger paths, `<zone name>/<ledger name>`.
+fn ledger_paths(tenant: Tenant) -> String {
+    format!("{LEDGER_PATHS}/{tenant}")
 }
 
 fn require_zone(
@@ -456,16 +472,20 @@ impl PostgresCatalog {
                     )?;
                 }
                 let mut marks: Vec<(String, &String, u64)> = Vec::new();
-                for (name, reached) in &exported.zone_names {
-                    marks.push((ZONE_NAMES.to_owned(), name, *reached));
+                for (tenant, names) in &exported.zone_names {
+                    for (name, reached) in names {
+                        marks.push((zone_names(*tenant), name, *reached));
+                    }
                 }
                 for (zone_id, names) in &exported.ledger_names {
                     for (name, reached) in names {
                         marks.push((ledger_names(zone_id), name, *reached));
                     }
                 }
-                for (name, reached) in &exported.ledger_paths {
-                    marks.push((LEDGER_PATHS.to_owned(), name, *reached));
+                for (tenant, paths) in &exported.ledger_paths {
+                    for (name, reached) in paths {
+                        marks.push((ledger_paths(*tenant), name, *reached));
+                    }
                 }
                 for (scope, name, reached) in marks {
                     unit.execute(
@@ -499,10 +519,10 @@ impl Catalog for PostgresCatalog {
             if tenant_tombstone(unit, tenant)?.is_some() {
                 return refused(CatalogError::TenantDeleted { tenant });
             }
-            if name_holder(unit, name)?.is_some() {
+            if name_holder(unit, tenant, name)?.is_some() {
                 return refused(CatalogError::NameTaken {
                     name: name.to_owned(),
-                    scope: "this deployment's zones".to_owned(),
+                    scope: format!("the zones of the tenant `{tenant}`"),
                 });
             }
             let at = permguard_core::time::unix_now();
@@ -512,7 +532,7 @@ impl Catalog for PostgresCatalog {
                 tenant,
                 created_at: at,
                 updated_at: at,
-                revision: first_revision_for(unit, ZONE_NAMES, name)?,
+                revision: first_revision_for(unit, &zone_names(tenant), name)?,
                 operation: write.operation.map(str::to_owned),
             };
             unit.execute(
@@ -596,14 +616,14 @@ impl Catalog for PostgresCatalog {
             {
                 return refused(stale("zone", zone, found.revision));
             }
-            let holder = name_holder(unit, name)?;
+            let holder = name_holder(unit, tenant, name)?;
             if holder
                 .as_ref()
                 .is_some_and(|holder| found.as_ref().is_none_or(|found| found.id != holder.id))
             {
                 return refused(CatalogError::NameTaken {
                     name: name.to_owned(),
-                    scope: "this deployment's zones".to_owned(),
+                    scope: format!("the zones of the tenant `{tenant}`"),
                 });
             }
             let Some(mut found) = found else {
@@ -613,7 +633,7 @@ impl Catalog for PostgresCatalog {
             if found.name == name {
                 return Ok(found);
             }
-            mark_name(unit, ZONE_NAMES, &found.name, found.revision)?;
+            mark_name(unit, &zone_names(tenant), &found.name, found.revision)?;
             // Its ledgers leave their paths under the old name with it: a zone that takes that
             // name later creates its ledgers above them. They take the paths under the new name
             // above every revision a ledger reached there, as a ledger created there would: a
@@ -624,8 +644,13 @@ impl Catalog for PostgresCatalog {
             )? {
                 let (id, ledger): (String, String) = (row.get(0), row.get(1));
                 let revision = number(&row, 2)?;
-                mark_name(unit, LEDGER_PATHS, &path(&found.name, &ledger), revision)?;
-                let floor = first_revision_for(unit, LEDGER_PATHS, &path(name, &ledger))?;
+                mark_name(
+                    unit,
+                    &ledger_paths(tenant),
+                    &path(&found.name, &ledger),
+                    revision,
+                )?;
+                let floor = first_revision_for(unit, &ledger_paths(tenant), &path(name, &ledger))?;
                 if revision < floor {
                     unit.execute(
                         "UPDATE permguard_ledgers SET revision = $2 WHERE id = $1",
@@ -637,7 +662,7 @@ impl Catalog for PostgresCatalog {
             found.updated_at = permguard_core::time::unix_now();
             found.revision = found
                 .revision
-                .max(first_revision_for(unit, ZONE_NAMES, name)?.saturating_sub(1))
+                .max(first_revision_for(unit, &zone_names(tenant), name)?.saturating_sub(1))
                 + 1;
             found.operation = write.operation.map(str::to_owned);
             unit.execute(
@@ -679,7 +704,7 @@ impl Catalog for PostgresCatalog {
                     ledgers: usize::try_from(ledgers).unwrap_or(usize::MAX),
                 });
             }
-            mark_name(unit, ZONE_NAMES, &found.name, found.revision)?;
+            mark_name(unit, &zone_names(tenant), &found.name, found.revision)?;
             bury(
                 unit,
                 &found.id,
@@ -720,7 +745,7 @@ impl Catalog for PostgresCatalog {
                 created_at: at,
                 updated_at: at,
                 revision: first_revision_for(unit, &ledger_names(&owner.id), name)?.max(
-                    first_revision_for(unit, LEDGER_PATHS, &path(&owner.name, name))?,
+                    first_revision_for(unit, &ledger_paths(tenant), &path(&owner.name, name))?,
                 ),
                 operation: write.operation.map(str::to_owned),
                 state: LedgerState::Active,
@@ -838,7 +863,7 @@ impl Catalog for PostgresCatalog {
             mark_name(unit, &names, &found.name, found.revision)?;
             mark_name(
                 unit,
-                LEDGER_PATHS,
+                &ledger_paths(tenant),
                 &path(&owner.name, &found.name),
                 found.revision,
             )?;
@@ -846,7 +871,7 @@ impl Catalog for PostgresCatalog {
                 .revision
                 .max(first_revision_for(unit, &names, name)?.saturating_sub(1))
                 .max(
-                    first_revision_for(unit, LEDGER_PATHS, &path(&owner.name, name))?
+                    first_revision_for(unit, &ledger_paths(tenant), &path(&owner.name, name))?
                         .saturating_sub(1),
                 )
                 + 1;
@@ -876,7 +901,7 @@ impl Catalog for PostgresCatalog {
             mark_name(unit, &ledger_names(&owner.id), &found.name, found.revision)?;
             mark_name(
                 unit,
-                LEDGER_PATHS,
+                &ledger_paths(tenant),
                 &path(&owner.name, &found.name),
                 found.revision,
             )?;
@@ -984,13 +1009,17 @@ impl Catalog for PostgresCatalog {
                     "the tenant {tenant} is not deleted: nothing of it is removed"
                 )));
             }
-            // The marks of its zones' ledgers' names, then the tombstones of its zones and
-            // ledgers; its own tombstone stays.
+            // The marks of its zones' ledgers' names, of its zone names and of its ledger paths,
+            // then the tombstones of its zones and ledgers; its own tombstone stays.
             unit.execute(
                 "DELETE FROM permguard_catalog_marks WHERE scope IN (
                      SELECT 'ledgers/' || id FROM permguard_catalog_tombstones
                      WHERE zone_id IS NULL AND tenant = $1)",
                 &[&tenant.to_string()],
+            )?;
+            unit.execute(
+                "DELETE FROM permguard_catalog_marks WHERE scope IN ($1, $2)",
+                &[&zone_names(tenant), &ledger_paths(tenant)],
             )?;
             unit.execute(
                 "DELETE FROM permguard_catalog_tombstones WHERE tenant = $1",

@@ -66,7 +66,7 @@ regex = { workspace = true, optional = true }
 # The round over the Host's `policy.mirror` tasks, which this plane runs on its cadence.
 permguard-sync = { workspace = true, optional = true }
 # What a decision record is: the canonical bytes, the chain and the durable spool.
-permguard-decisions = { workspace = true, features = ["storage", "stream", "evaluator"], optional = true }
+permguard-decisions = { workspace = true, features = ["stream", "evaluator"], optional = true }
 # The durable event journal and the record contract the temporal interface writes.
 permguard-events = { workspace = true, features = ["storage", "stream"], optional = true }
 permguard-stream = { workspace = true, optional = true }

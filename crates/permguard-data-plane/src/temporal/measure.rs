@@ -4,7 +4,7 @@
 //! What the temporal path counts about itself.
 //!
 //! The stateless path's questions plus the ones only a stateful interface has: *is the history
-//! keeping up* — how long the durable append takes, how far behind the shipper is; *is anybody
+//! keeping up* — how long the durable append takes, how many records a flush covers; *is anybody
 //! retrying* — idempotent submissions and, separately, conflicts, which are not the same event and
 //! must never be counted as one.
 //!
@@ -58,59 +58,6 @@ pub const IDEMPOTENT: Metric = Metric::counter(
 pub const CONFLICTS: Metric = Metric::counter(
     "permguard_temporal_conflicts_total",
     "Submissions whose event id was already recorded with different content.",
-);
-
-/// How many bytes one ledger's journal holds.
-pub const JOURNAL_BYTES: Metric = Metric::gauge(
-    "permguard_temporal_journal_bytes",
-    "Bytes every ledger's event journal holds, together.",
-);
-
-/// Shipping rounds, by outcome: `ok`, `out_of_order`, `deferred`, `rejected`.
-pub const SHIPPED: Metric = Metric::counter(
-    "permguard_temporal_shipped_total",
-    "Event shipping rounds, by outcome.",
-);
-
-/// How far the control plane is behind what this plane has made durable.
-///
-/// The number an operator watches through an outage: while it climbs, decisions continue and the
-/// journal absorbs them. When the journal's capacity or its retention safety is threatened,
-/// submissions start failing closed — because the alternative is discarding temporal history.
-pub const BACKLOG: Metric = Metric::gauge(
-    "permguard_temporal_backlog_records",
-    "Durable event records the control plane has not yet acknowledged, across every ledger.",
-);
-
-/// When a batch last landed, as seconds since the epoch.
-pub const LAST_SHIPPED: Metric = Metric::gauge(
-    "permguard_temporal_last_shipped_seconds",
-    "The earliest, across ledgers, of when an event batch last landed on the control plane, in Unix seconds; 0 while no ledger has shipped.",
-);
-
-/// Import rounds, by outcome: `ok`, `quarantined`. Retired with the HTTP pull (WP-6.2c2b2): no
-/// longer emitted, the name kept.
-pub const IMPORTS: Metric = Metric::counter(
-    "permguard_temporal_imports_total",
-    "Event import rounds, by outcome.",
-);
-
-/// Records imported from other planes, by zone and ledger. Retired with the HTTP pull
-/// (WP-6.2c2b2): no longer emitted, the name kept.
-pub const IMPORTED: Metric = Metric::counter(
-    "permguard_temporal_imported_records_total",
-    "Event records imported from other planes.",
-);
-
-/// Times a subscription fell behind what the control plane still holds. Retired with the HTTP pull
-/// (WP-6.2c2b2): no longer emitted, the name kept; the Host keeps its gaps in the import state.
-///
-/// Expected retention behaviour rather than corruption — and worth counting, because a
-/// subscription that keeps falling behind is one whose plane is offline longer than the store
-/// retains, and its history has holes an operator should know about.
-pub const IMPORT_GAPS: Metric = Metric::counter(
-    "permguard_temporal_import_gaps_total",
-    "Times an import subscription resumed from the oldest available position, leaving a gap.",
 );
 
 /// How many holes an imported history currently has that nobody has accepted.

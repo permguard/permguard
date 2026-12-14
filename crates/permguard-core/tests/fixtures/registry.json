@@ -442,7 +442,6 @@
     "pdp_temporal.EVENT_FIELD_UNDECLARED": "event_field_undeclared",
     "pdp_temporal.EVENT_HISTORY_DISAGREES": "event_history_disagrees",
     "pdp_temporal.EVENT_ID_CONFLICT": "event_id_conflict",
-    "pdp_temporal.EVENT_JOURNAL_AMBIGUOUS": "event_journal_ambiguous",
     "pdp_temporal.EVENT_KIND_DISAGREES": "event_kind_disagrees",
     "pdp_temporal.EVENT_KIND_UNDECLARED": "event_kind_undeclared",
     "pdp_temporal.EVENT_MALFORMED": "event_malformed",

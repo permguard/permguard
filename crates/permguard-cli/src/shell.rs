@@ -130,6 +130,11 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     // The format the line asked for, read before clap: a line clap refuses never reaches the
     // parsed `-o`, and its refusal is still a document under `-o json` (BUG-0294).
     let asked = asked_format(&args);
+    // A removed setting is refused with what replaces it, never ignored or met with a generic
+    // parse error (`req1-iam-community.md`, CL Configuration).
+    if let Some(removed) = removed_setting(&args, |name| std::env::var_os(name).is_some()) {
+        return ExitCode::from(Failure::usage(removed).report(asked));
+    }
     // Parsed by hand so that a wrong command line exits `EX_USAGE` rather than clap's default of
     // 2 — which is a status this CLI has already given a meaning of its own.
     let matches = match args::command().try_get_matches_from(args) {
@@ -185,6 +190,26 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
             ExitCode::from(failure.report(format))
         }
     }
+}
+
+/// The Authority Plane's address the target removed, `--authority-endpoint` on the command line
+/// or `PERMGUARD_AUTHORITY_ENDPOINT` in the environment (`is_set`): the message that names what
+/// replaces it, the Platform Plane's address, since the Platform Plane names the Authority Plane.
+fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -> Option<String> {
+    let named = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--authority-endpoint" || arg.starts_with("--authority-endpoint="));
+    let replaced = "the Platform Plane names the Authority Plane: give its address with \
+                    `--platform-endpoint`, `PERMGUARD_PLATFORM_ENDPOINT` or \
+                    `auth.client.platform_endpoint`";
+    if named {
+        return Some(format!("`--authority-endpoint` is removed: {replaced}"));
+    }
+    is_set("PERMGUARD_AUTHORITY_ENDPOINT")
+        .then(|| format!("`PERMGUARD_AUTHORITY_ENDPOINT` is removed: {replaced}"))
 }
 
 /// What clap says, where the binary would have said it: help and version on the output, a wrong

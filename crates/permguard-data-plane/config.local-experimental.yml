@@ -80,7 +80,6 @@ dataPlane:
     log:
       enabled: "true"
       spool:
-        directory: "data/decisions/spool"
         bytes: "64M"
         age: "24h"
       mode: "required"           # every answered decision has a durable record; one that cannot be is refused
@@ -98,11 +97,9 @@ dataPlane:
   events:
     enabled: "true"
     # Recorded on the Host's stream, named by its `host_id` and run: no producer id is configured.
-    directory: data/events
 
     stream:
       max_bytes: "1G"              # EVENT RECORDS ONLY; the reserve is kept outside this bound
-      segment_bytes: "32M"
       max_record_bytes: "256K"
       # A latency budget, never a durability one: a receipt is still withheld until the record is
       # on disk. What it buys is that submissions arriving together cost one flush instead of one

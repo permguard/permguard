@@ -14,14 +14,9 @@
 //! other, a producer and a consumer of the same stream keep separate trees, and a backup that
 //! wants "everything the data plane produced" is one path.
 //!
-//! # What this does **not** do
-//!
-//! It moves nothing. The streams that predate this layout — the decision spool at
-//! `data/decisions/spool`, the event journals under `data/events` and the stores beside them —
-//! keep the directories they already write, registered as legacy in the
-//! [registry](crate::descriptor::StreamRegistry). Recorded evidence is not something a version
-//! bump relocates silently; when those streams move, they move by an explicit migration that
-//! says so. What the versioned layout owns today is every stream that did not exist yet.
+//! Every stream a Plane declares is named by this layout in the
+//! [registry](crate::descriptor::StreamRegistry); no directory of an earlier release is kept or
+//! read (`req1-iam-community.md` A structural change, S-001).
 
 use permguard_host::storage::write::publish_immutable;
 use permguard_host::storage::{Dir, StorageError};
@@ -46,14 +41,6 @@ pub fn stream_directory(data_root: &Path, identity: &StreamIdentity, role: Role)
         .join(identity.plane())
         .join(identity.stream_type())
         .join(role.as_str())
-}
-
-/// The legacy directories a pre-layout volume may hold, for the composition's startup report.
-///
-/// Names, not judgements: the composition decides what to log. Listed here so the knowledge of
-/// what "old" looks like lives beside the definition of "new".
-pub fn legacy_roots(data_root: &Path) -> [PathBuf; 2] {
-    [data_root.join("decisions"), data_root.join("events")]
 }
 
 /// Reads the marker, or claims the root for the current version when it is unclaimed.

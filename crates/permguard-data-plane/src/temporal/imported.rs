@@ -794,7 +794,7 @@ pub fn deduplicated(
     mut records: Vec<Value>,
     known: &std::collections::BTreeSet<super::logical::Key>,
 ) -> (Vec<Value>, usize) {
-    records.sort_by_key(super::imports::order_of);
+    records.sort_by_key(super::order_of);
     let key_of = super::logical::key_of;
     let digest_of = |record: &Value| {
         record

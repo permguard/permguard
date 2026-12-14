@@ -144,13 +144,13 @@ fn rfc3339(at: u64) -> String {
     permguard_core::time::to_rfc3339(i64::try_from(at).unwrap_or(i64::MAX))
 }
 
-fn view(record: &FenceRecord) -> FenceView {
+fn view(record: &FenceRecord, deletion: Option<&'static str>) -> FenceView {
     FenceView {
         tenant: record.tenant.to_string(),
         state: record.state.as_str(),
         generation: record.generation,
         in_force: record.in_force(),
-        deletion: record.deletion(),
+        deletion,
         participants: record
             .participants
             .iter()
@@ -189,7 +189,7 @@ struct GetFenceAnswer {
 fn answered(changed: &Changed) -> FenceAnswer {
     FenceAnswer {
         answer: changed.answer(),
-        fence: view(&changed.record),
+        fence: view(&changed.record, changed.record.deletion()),
     }
 }
 
@@ -279,8 +279,8 @@ async fn get_fence(
             .fences
             .status(&actor, tenant)
             .await
-            .map(|record| GetFenceAnswer {
-                fence: view(&record),
+            .map(|status| GetFenceAnswer {
+                fence: view(&status.record, status.deletion()),
             }),
         Err(refusal) => Err(refusal),
     };
@@ -433,7 +433,7 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
         (
             "GetFenceAnswer",
             json(&GetFenceAnswer {
-                fence: view(&record),
+                fence: view(&record, record.deletion()),
             }),
         ),
         ("FenceAnswer", json(&answered(&changed))),
@@ -469,13 +469,13 @@ mod erased {
 
 // --- gRPC ---------------------------------------------------------------------------------------
 
-fn wire_fence(record: &FenceRecord) -> v1::Fence {
+fn wire_fence(record: &FenceRecord, deletion: Option<&'static str>) -> v1::Fence {
     v1::Fence {
         tenant: record.tenant.to_string(),
         state: record.state.as_str().to_owned(),
         generation: record.generation,
         in_force: record.in_force(),
-        deletion: record.deletion().map(str::to_owned),
+        deletion: deletion.map(str::to_owned),
         participants: record
             .participants
             .iter()
@@ -547,7 +547,7 @@ pub(crate) fn wire_management(answer: ManagementAnswer) -> v1::ManagementAnswer 
 fn wire_answer(changed: &Changed) -> v1::FenceResponse {
     v1::FenceResponse {
         answer: Some(wire_management(changed.answer())),
-        fence: Some(wire_fence(&changed.record)),
+        fence: Some(wire_fence(&changed.record, changed.record.deletion())),
     }
 }
 
@@ -588,14 +588,14 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
     ) -> Result<tonic::Response<v1::GetFenceResponse>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let record = async {
+        let status = async {
             let tenant = tenant(&request.tenant)?;
             self.0.fences.status(&actor, tenant).await
         }
         .await
         .map_err(|refusal| refused(&self.0, refusal))?;
         Ok(tonic::Response::new(v1::GetFenceResponse {
-            fence: Some(wire_fence(&record)),
+            fence: Some(wire_fence(&status.record, status.deletion())),
         }))
     }
 

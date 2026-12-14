@@ -13,8 +13,10 @@
 //! | `migrate rollback` | a committed migration back to its old generation                         |
 //! | `migrate import`   | the volume into the `postgresql-s3` backend, store by store              |
 //!
-//! The migrations are the server binary's own (`permguard_offline::migrate`,
-//! `legacy_events::migrate_events`): one implementation, reached from both.
+//! The migrations are the server binary's own (`permguard_offline::migrate`): one implementation,
+//! reached from both. `decisions` and `events` are refused at plan and at run: the stores they
+//! archived, the Data Plane's version 1 decision spool and legacy event journals, are gone, and a
+//! volume starts empty (`req1-iam-community.md` A structural change, S-001).
 
 use permguard_core::encoding::hex;
 use std::path::Path;
@@ -348,9 +350,15 @@ const LEGACY_RINGS: [&str; 3] = [
 /// is there, and a mistyped one would run as "nothing to migrate" and spend the plan (BUG-0189).
 ///
 /// A location is checked where the migration reads it: a ring's directory relative to where this
-/// runs, the audit chain's and the decision spool's relative to the volume, as `audit.directory`
-/// and `log.spool_directory` are.
+/// runs, the audit chain's relative to the volume, as `audit.directory` is.
+///
+/// `decisions` and `events` are refused here, at plan and at run alike: they archived the Data
+/// Plane's version 1 decision spool and its legacy event journals, which no build keeps or reads
+/// any more (S-001), so they have nothing to migrate.
 fn checked_legacy(subsystem: &str, volume: &Path, legacy: &[String]) -> Result<(), Failure> {
+    if let Some(gone) = retired_subsystem(subsystem) {
+        return Err(Failure::usage(gone));
+    }
     for location in legacy {
         printable(location, "--legacy")?;
     }
@@ -387,10 +395,10 @@ fn checked_legacy(subsystem: &str, volume: &Path, legacy: &[String]) -> Result<(
             }
             Ok(())
         }
-        "audit" | "decisions" if legacy.len() > 1 => Err(Failure::usage(format!(
+        "audit" if legacy.len() > 1 => Err(Failure::usage(format!(
             "`{subsystem}` takes one --legacy directory"
         ))),
-        "audit" | "decisions" => legacy.iter().try_for_each(|location| {
+        "audit" => legacy.iter().try_for_each(|location| {
             let given = Path::new(location);
             let read = if given.is_relative() {
                 volume.join(given)
@@ -399,20 +407,21 @@ fn checked_legacy(subsystem: &str, volume: &Path, legacy: &[String]) -> Result<(
             };
             existing(location, &read, "the volume")
         }),
-        "events" if !legacy.is_empty() => Err(Failure::usage(
-            "`events` reads where the history is from --server-config, not --legacy",
-        )),
         _ => Ok(()),
     }
 }
 
-/// What an `events` plan binds of the configuration: the working directory and the history's
-/// directory, which its run must find unchanged.
-fn events_binding(config: &permguard_core::Config) -> Vec<String> {
-    vec![
-        config.working_dir().display().to_string(),
-        config.events_directory().display().to_string(),
-    ]
+/// Why `subsystem` has nothing to migrate, when its store is gone (S-001).
+fn retired_subsystem(subsystem: &str) -> Option<String> {
+    let store = match subsystem {
+        "decisions" => "the Data Plane's version 1 decision spool (`data/decisions/spool`)",
+        "events" => "the Data Plane's legacy event journals (`data/events`)",
+        _ => return None,
+    };
+    Some(format!(
+        "`{subsystem}` has nothing to migrate: {store} is gone, with its archive; the Data Plane \
+         records every decision and event on its Host's stream, and a volume starts empty"
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -434,12 +443,7 @@ fn plan(
     checked_legacy(subsystem, volume, legacy)?;
     let now = permguard_core::time::unix_now();
     let config = config_of(server_config)?;
-    // An `events` plan binds where the history is, as the configuration names it now.
-    let bound: Vec<String> = if subsystem == "events" {
-        events_binding(&config)
-    } else {
-        legacy.to_vec()
-    };
+    let bound = legacy.to_vec();
     for value in &bound {
         printable(value, "a bound location")?;
     }
@@ -549,7 +553,8 @@ fn run(
         "migration receipt",
         permguard_host::operations::plan::MAX_ENVELOPE_BYTES,
     )?;
-    let config = config_of(server_config)?;
+    // Refused before the volume is held when the configuration allows no offline migration.
+    config_of(server_config)?;
     // Held from the plan's check to the migration's end: no new claim slips between them.
     let held = claim(volume, trace)?;
     let (plan_id, migration) = {
@@ -594,28 +599,14 @@ fn run(
                 held.generation()
             )));
         }
-        let migration = migration_of(volume, subsystem, backup, &bound, &config)?;
+        let migration = migration_of(volume, subsystem, backup, &bound)?;
         // Spent before the migration: whatever happens to it, the receipt runs once.
         permguard_host::api::plans::consume_plan(&mutations, &replay, &planner, &plan)
             .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
         (plan.plan_id, migration)
     };
-    let migrated = match &migration {
-        Migration::Server(_, what) => migrate_held(&held, what),
-        Migration::Events { backup } => {
-            let mut out = Vec::new();
-            permguard_offline::legacy_events::migrate_events_on(
-                &held,
-                backup,
-                config.working_dir(),
-                &config.events_directory(),
-                permguard_offline::legacy_events::bounds_of(&config),
-                &mut out,
-            )
-            .map(|()| lines_of(&out))
-            .map_err(|error| format!("{error:#}"))
-        }
-    };
+    let (subsystem, what) = &migration;
+    let migrated = migrate_held(&held, what);
     // After the plan is spent a failure says so: a run again is refused, the cause fixed and
     // planned again (after the TC-3 review).
     let lines = migrated.map_err(|error| {
@@ -626,7 +617,7 @@ fn run(
     })?;
     render(
         &Migrated {
-            subsystem: Some(migration.subsystem().to_owned()),
+            subsystem: Some(subsystem.clone()),
             plan_id: Some(plan_id),
             lines,
         },
@@ -635,43 +626,19 @@ fn run(
     )
 }
 
-/// The migration a plan names.
-enum Migration {
-    Server(String, MigrateCommand),
-    Events { backup: String },
-}
-
-impl Migration {
-    fn subsystem(&self) -> &str {
-        match self {
-            Self::Server(subsystem, _) => subsystem,
-            Self::Events { .. } => "events",
-        }
-    }
-}
+/// The migration a plan names: its subsystem, and the server binary's command.
+type Migration = (String, MigrateCommand);
 
 /// The migration a plan's stored values name, refused before the plan is spent when its values
-/// are not that migration's, or when an `events` plan's configuration moved.
+/// are not that migration's.
 fn migration_of(
     volume: &Path,
     subsystem: &str,
     backup: &str,
     bound: &[String],
-    config: &permguard_core::Config,
 ) -> Result<Migration, Failure> {
     let refused =
         |error: Failure| Failure::usage(format!("the plan cannot run: {}", error.message));
-    if subsystem == "events" {
-        if bound != events_binding(config).as_slice() {
-            return Err(Failure::usage(
-                "the plan archives the event history the configuration named then, and \
-                 --server-config names another now: plan again",
-            ));
-        }
-        return Ok(Migration::Events {
-            backup: backup.to_owned(),
-        });
-    }
     checked_legacy(subsystem, volume, bound).map_err(refused)?;
     let volume = volume.to_path_buf();
     let backup = backup.to_owned();
@@ -687,18 +654,13 @@ fn migration_of(
             backup,
             legacy: one(),
         },
-        "decisions" => MigrateCommand::Decisions {
-            volume,
-            backup,
-            legacy: one(),
-        },
         other => {
             return Err(Failure::usage(format!(
                 "the plan names `{other}`, which is not a migration"
             )));
         }
     };
-    Ok(Migration::Server(subsystem.to_owned(), what))
+    Ok((subsystem.to_owned(), what))
 }
 
 /// The server's configuration as an offline command reads it: `--server-config` and the
@@ -766,45 +728,46 @@ mod tests {
         assert_eq!(manifest_bytes(text), raw);
     }
 
-    /// TC-3, after the review: an `events` plan runs only under the configuration it bound, and a
-    /// plan's legacy values are checked again before it is spent.
+    /// TC-3, after the review: a plan's legacy values are checked again before it is spent, and a
+    /// subsystem whose store is gone (S-001) never runs.
     #[test]
     fn a_plan_runs_only_what_it_bound() {
-        let file = std::env::temp_dir().join(format!(
-            "permguard-cli-bound-{}-{:?}.yml",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        if std::fs::write(&file, "public:\n  http: 0.0.0.0:5556\n").is_err() {
-            panic!("a configuration file");
-        }
-        let config = permguard_offline::volume::config(permguard_core::build::VERSION, Some(&file))
-            .unwrap_or_else(|error| panic!("a configuration: {error:#}"));
-        let _ = std::fs::remove_file(&file);
         let volume = Path::new("/volume");
-        let bound = events_binding(&config);
-        assert!(matches!(
-            migration_of(volume, "events", "snap", &bound, &config),
-            Ok(Migration::Events { .. })
-        ));
-        let moved = vec![bound[0].clone(), "elsewhere".to_owned()];
-        assert!(migration_of(volume, "events", "snap", &moved, &config).is_err());
-        assert!(migration_of(volume, "keys", "snap", &["nothing=/d".to_owned()], &config).is_err());
+        assert!(migration_of(volume, "keys", "snap", &["nothing=/d".to_owned()]).is_err());
         assert!(
-            migration_of(volume, "audit", "snap", &[], &config).is_ok_and(|migration| matches!(
-                migration,
-                Migration::Server(_, MigrateCommand::Audit { .. })
-            ))
+            migration_of(volume, "audit", "snap", &[])
+                .is_ok_and(|(subsystem, what)| subsystem == "audit"
+                    && matches!(what, MigrateCommand::Audit { .. }))
         );
-        assert!(
-            migration_of(volume, "decisions", "snap", &[], &config).is_ok_and(
-                |migration| matches!(
-                    migration,
-                    Migration::Server(_, MigrateCommand::Decisions { .. })
-                )
-            )
-        );
-        assert!(migration_of(volume, "other", "snap", &[], &config).is_err());
+        assert!(migration_of(volume, "other", "snap", &[]).is_err());
+    }
+
+    /// `req1-iam-community.md` A structural change (S-001): `decisions` and `events` archived the
+    /// Data Plane's legacy decision spool and event journals, which are gone; they are refused at
+    /// plan and at run, saying why, and never reach the server binary's migration.
+    #[test]
+    fn a_subsystem_whose_store_is_gone_is_refused_saying_why() {
+        let volume = Path::new("/volume");
+        for (subsystem, store) in [
+            ("decisions", "decision spool"),
+            ("events", "event journals"),
+        ] {
+            let refused = checked_legacy(subsystem, volume, &[]).expect_err(subsystem);
+            assert!(
+                refused.message.contains("nothing to migrate")
+                    && refused.message.contains(store)
+                    && refused.message.contains("is gone"),
+                "{}",
+                refused.message
+            );
+            let refused = migration_of(volume, subsystem, "snap", &[]).expect_err(subsystem);
+            assert!(
+                refused.message.contains("the plan cannot run")
+                    && refused.message.contains("nothing to migrate"),
+                "{}",
+                refused.message
+            );
+        }
     }
 
     /// TC-3: a plan keeps the subsystem, the volume, the backup and the legacy locations, and

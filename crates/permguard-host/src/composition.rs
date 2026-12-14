@@ -209,10 +209,10 @@ pub struct Declaration {
     tasks: Vec<crate::membership::record::Capability>,
     scope_schemas: Vec<String>,
     mutations: Vec<&'static str>,
-    layouts: Vec<&'static str>,
     reads_holds: bool,
     gc_jobs: Vec<&'static str>,
     receives_runs: bool,
+    receives_imports: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
 }
@@ -371,19 +371,20 @@ impl Declaration {
         self
     }
 
+    /// Declares that this Plane decides which batches of the history its Host imports over
+    /// `events.import` it keeps (Tenants on the volume, Filed on receipt): the zones and ledgers
+    /// it mirrors, and the fences it holds.
+    pub fn receives_imports(mut self) -> Self {
+        self.receives_imports = true;
+        self
+    }
+
     /// Declares that this Plane provides the garbage-collection `job` the Host API plans and runs
     /// (WP-7.11b): one of [`crate::gc::JOBS`], provided by one Plane.
     pub fn provides_gc_job(mut self, job: &'static str) -> Self {
         if !self.gc_jobs.contains(&job) {
             self.gc_jobs.push(job);
         }
-        self
-    }
-
-    /// Declares a WP-1.9 layout subsystem whose version in force this Plane reads (WP-6.2d): a
-    /// legacy store it stops reading once the volume archived it, without touching the volume.
-    pub fn reads_layout(mut self, subsystem: &'static str) -> Self {
-        self.layouts.push(subsystem);
         self
     }
 
@@ -539,6 +540,7 @@ pub struct Host {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     run_receipts: Option<Arc<RunReceipts>>,
+    import_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
     rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
@@ -546,7 +548,6 @@ pub struct Host {
     time: Arc<TimeGuard>,
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
-    layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     spaces: BTreeMap<String, crate::spaces::Space>,
@@ -576,6 +577,7 @@ pub struct HostBuilder {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     run_receipts: Option<Arc<RunReceipts>>,
+    import_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
     rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
@@ -583,7 +585,6 @@ pub struct HostBuilder {
     time: Option<Arc<TimeGuard>>,
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
-    layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     spaces: BTreeMap<String, crate::spaces::Space>,
@@ -736,10 +737,10 @@ impl HostBuilder {
         self
     }
 
-    /// The version in force of every WP-1.9 layout on the volume, as the start left it (WP-6.2d):
-    /// a Plane reads those it declared.
-    pub fn layouts(mut self, layouts: impl IntoIterator<Item = (String, u16)>) -> Self {
-        self.layouts.extend(layouts);
+    /// The receipt check of the history this Host imports over `events.import` (Tenants on the
+    /// volume): the Plane that declared it receives imports fills it.
+    pub fn import_receipts(mut self, receipts: Arc<RunReceipts>) -> Self {
+        self.import_receipts = Some(receipts);
         self
     }
 
@@ -754,6 +755,7 @@ impl HostBuilder {
             holds: self.holds,
             gc_jobs: self.gc_jobs,
             run_receipts: self.run_receipts,
+            import_receipts: self.import_receipts,
             streams: self.streams,
             rings: self.rings,
             recorder: self.recorder,
@@ -765,7 +767,6 @@ impl HostBuilder {
             }),
             zone_keys: self.zone_keys,
             host_id: self.host_id,
-            layouts: self.layouts,
             authority_trust: self.authority_trust,
             volume: self.volume,
             spaces: self.spaces,
@@ -1130,11 +1131,6 @@ impl Host {
             consumers,
             declared_reads: declaration.read_streams.clone(),
             host_id: self.host_id,
-            layouts: declaration
-                .layouts
-                .iter()
-                .map(|subsystem| (*subsystem, self.layouts.get(*subsystem).copied()))
-                .collect(),
             authorization: self
                 .authorization
                 .clone()
@@ -1177,6 +1173,10 @@ impl Host {
                 .receives_runs
                 .then(|| self.run_receipts.clone())
                 .flatten(),
+            import_receipts: declaration
+                .receives_imports
+                .then(|| self.import_receipts.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1213,7 +1213,6 @@ pub struct Registration {
     consumers: BTreeMap<String, Arc<dyn StreamConsumerReads>>,
     declared_reads: Vec<String>,
     host_id: Option<[u8; 16]>,
-    layouts: BTreeMap<&'static str, Option<u16>>,
     authorization: Arc<Authorization>,
     time: Arc<TimeGuard>,
     memberships: Option<Arc<dyn ServingMembers>>,
@@ -1224,6 +1223,7 @@ pub struct Registration {
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     declared_gc_jobs: Vec<&'static str>,
     run_receipts: Option<Arc<RunReceipts>>,
+    import_receipts: Option<Arc<RunReceipts>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     space: Option<crate::spaces::Space>,
@@ -1752,15 +1752,6 @@ impl Registration {
         }))
     }
 
-    /// The version in force of the layout `subsystem` on the volume, `None` when it is not laid
-    /// out (WP-6.2d); refused for a layout this Plane did not declare.
-    pub fn layout(&self, subsystem: &str) -> Result<Option<u16>, CompositionError> {
-        self.layouts
-            .get(subsystem)
-            .copied()
-            .ok_or_else(|| self.undeclared(format!("the layout `{subsystem}`")))
-    }
-
     /// This Host's `host_id`, when the composition knows it: public, the salt of a Host-local
     /// key a Plane derives from its own root.
     pub fn host_id(&self) -> Option<[u8; 16]> {
@@ -1810,6 +1801,24 @@ impl Registration {
             .map(|()| true)
             .map_err(|error| CompositionError::Collision {
                 what: "stream receipt",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// Decides from now on which batches of the history this Host imports over `events.import`
+    /// it keeps, as this Plane declared (Tenants on the volume, Filed on receipt). Answers whether
+    /// the Host imports at all; one that composes no import does not.
+    pub fn receive_imports(&self, receipt: Arc<dyn RunReceipt>) -> Result<bool, CompositionError> {
+        let Some(receipts) = &self.import_receipts else {
+            return Ok(false);
+        };
+        receipts
+            .receive(receipt)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "import receipt",
                 name: error,
                 first: "an earlier registration".to_owned(),
                 second: self.plane.clone(),
@@ -4890,32 +4899,6 @@ mod tests {
         // Nothing was claimed: the Plane registers its own sides afterwards.
         host.register(Declaration::new("data").handles_task(TaskType::DecisionsShip, 1))
             .expect("the Plane's own side");
-    }
-
-    #[test]
-    fn a_layout_is_answered_only_when_declared() {
-        let host = Host::builder()
-            .layouts([("events-legacy".to_owned(), 2), ("keys".to_owned(), 1)])
-            .build();
-        let data = host
-            .register(
-                Declaration::new("data")
-                    .reads_layout("events-legacy")
-                    .reads_layout("decisions-legacy"),
-            )
-            .expect("registered");
-        assert_eq!(data.layout("events-legacy").expect("declared"), Some(2));
-        // Declared and not laid out on this volume.
-        assert_eq!(data.layout("decisions-legacy").expect("declared"), None);
-        // Laid out, and not this Plane's to read.
-        assert!(matches!(
-            data.layout("keys"),
-            Err(CompositionError::Undeclared { .. })
-        ));
-        let control = host
-            .register(Declaration::new("control"))
-            .expect("registered");
-        assert!(control.layout("events-legacy").is_err());
     }
 
     struct NoJob;

@@ -308,7 +308,6 @@ dataPlane:
   #     # past either, decisions are refused `unavailable`, so a coordinator outage costs disk up
   #     # to a bound, never an unrecorded answer.
   #     spool:
-  #       directory: "data/decisions/spool"       # a legacy version 1 spool, and the zone key witness
   #       bytes: "512M"                # unacknowledged record bytes
   #       age: "24h"                   # how old the oldest unacknowledged batch may be
   #
@@ -355,14 +354,12 @@ dataPlane:
   # events:
   #   enabled: "true"
   #   # the stream is named by the Host's `host_id` and run: no producer id is configured
-  #   directory: data/events         # under the working directory
   #
   #   stream:
   #     # On the Host event stream `max_bytes` bounds the records no required subscription has
-  #     # acknowledged: with no membership nothing is owed and the history is kept; and
-  #     # `segment_bytes` sizes the legacy journals only (`host config show` notes both).
+  #     # acknowledged: with no membership nothing is owed and the history is kept
+  #     # (`host config show` notes it).
   #     max_bytes: "10G"             # EVENT RECORDS ONLY; the reserve is kept outside this bound
-  #     segment_bytes: "32M"         # when a segment is closed and a new one started
   #     max_record_bytes: "256K"     # the largest single record this journal accepts
   #     group_commit_max_delay: "5ms"  # a latency budget, never a durability one: a receipt is
   #                                    # still withheld until the record is on disk. What this buys

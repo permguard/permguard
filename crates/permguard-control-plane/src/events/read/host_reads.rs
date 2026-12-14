@@ -270,6 +270,7 @@ impl Fixture {
             host: Some(&self.consumer),
             catalog: None,
             index: Some(&self.index),
+            reaches: &|_| true,
         }
     }
 
@@ -566,6 +567,7 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
         host: Some(&consumer),
         catalog: None,
         index: Some(&index),
+        reaches: &|_| true,
     };
     let last = format!("h-1-7-{count}");
     let found = get(&sources, &tenant(), &last, &keys)
@@ -756,6 +758,7 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
         host: Some(&consumer),
         catalog: None,
         index: Some(&index),
+        reaches: &|_| true,
     };
     let last = format!("h-1-7-{count}");
     let filters = Filters {

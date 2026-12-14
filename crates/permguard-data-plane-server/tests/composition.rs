@@ -448,42 +448,46 @@ impl permguard_host::composition::StreamEngine for MemoryEngine {
     }
 }
 
-/// WP-6.2d: the plane declares the legacy event history's layout when it serves the temporal
-/// interface, and once the volume archived it the plane it composes opens no legacy journal, the
-/// old generation left in `events.directory` as it is.
+/// `req1-iam-community.md` A structural change (S-001): the composed plane records on its Host's
+/// stream and reads nothing of today's layout. Event journals a release before kept under
+/// `data/events` are neither opened, nor shipped, nor read, and no store of the retired pull is
+/// created beside them, in a shared mode too.
 #[test]
-fn an_archived_legacy_history_is_not_opened_by_the_composed_plane() {
+fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() {
     use permguard_core::config::{
         SETTING_EVENTS_ENABLED, SETTING_EVENTS_PULL_MODE, SETTING_EXPERIMENTAL_DOGWOOD,
     };
 
-    // Declared exactly when the temporal interface is served.
-    let quiet = host()
-        .register(permguard_data_plane_server::module().declaration(&config(&[])))
-        .expect("registers");
-    assert!(quiet.layout(permguard_events::archive::SUBSYSTEM).is_err());
-
     let working = std::env::temp_dir().join(format!(
-        "permguard-data-plane-archived-legacy-{}",
+        "permguard-data-plane-legacy-history-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&working);
-    // A legacy journal an earlier release wrote, which the volume archived since.
+    // The files of a journal an earlier release wrote.
     let journal = working.join("data/events/acme/main");
-    {
-        let stream = permguard_events::record::Stream::new(
-            permguard_events::record::Producer::data_plane("plane-before", "inst-1"),
-            "acme",
-            "main",
-        );
-        permguard_events::journal::Journal::open(
-            &journal,
-            stream,
-            permguard_events::journal::Bounds::default(),
-        )
-        .expect("the legacy journal");
+    std::fs::create_dir_all(&journal).expect("the legacy journal's directory");
+    for (name, bytes) in [
+        ("LOCK", &b""[..]),
+        ("STATE", &b"{\"next_seq\":2}"[..]),
+        ("seg-00000000000000000001.events", &b"{\"seq\":1}\n"[..]),
+    ] {
+        std::fs::write(journal.join(name), bytes).expect("a legacy file");
     }
-    std::fs::remove_file(journal.join("LOCK")).expect("the old writer's lock");
+    let snapshot = || {
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&journal)
+            .expect("listed")
+            .map(|entry| {
+                let entry = entry.expect("an entry");
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).expect("read"),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = snapshot();
     let serving = config(&[
         (SETTING_EVENTS_ENABLED, "true"),
         (SETTING_EXPERIMENTAL_DOGWOOD, "true"),
@@ -496,19 +500,9 @@ fn an_archived_legacy_history_is_not_opened_by_the_composed_plane() {
     let registration = Host::builder()
         .streams(Arc::new(MemoryEngine(Arc::default())))
         .host_id([1; 16])
-        .layouts([(
-            permguard_events::archive::SUBSYSTEM.to_owned(),
-            permguard_events::archive::TARGET_VERSION,
-        )])
         .build()
         .register(permguard_data_plane_server::module().declaration(&serving))
         .expect("registers");
-    assert_eq!(
-        registration
-            .layout(permguard_events::archive::SUBSYSTEM)
-            .expect("declared"),
-        Some(permguard_events::archive::TARGET_VERSION)
-    );
     let identity =
         permguard_core::ProductIdentity::new("permguard-data-plane", "Permguard", "", "", "");
     let storage = permguard_std::storage::MemoryStorage::new();
@@ -519,15 +513,14 @@ fn an_archived_legacy_history_is_not_opened_by_the_composed_plane() {
 
     let submitter = permguard_data_plane::temporal::submitter(&context).expect("composed");
     assert!(
-        submitter.streams().ledgers().is_empty(),
-        "the archived journal is neither shipped nor evicted"
+        submitter.streams().host_ledgers().is_empty(),
+        "no ledger of the legacy history is recorded on the Host"
     );
-    assert!(!journal.join("LOCK").exists(), "never opened");
-    // Shared, and with no store of the retired pull to read.
     assert!(submitter.consistency().is_shared());
-    assert!(
-        submitter.imports().is_none(),
-        "the archived store is not read"
+    assert_eq!(
+        snapshot(),
+        before,
+        "the legacy files are never opened nor written"
     );
     assert!(!working.join("data/events/pull").exists());
     let _ = std::fs::remove_dir_all(&working);

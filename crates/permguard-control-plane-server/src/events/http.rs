@@ -346,7 +346,12 @@ async fn record(
     let found = {
         let (facade, scope) = (facade.clone(), scope.clone());
         tokio::task::spawn_blocking(move || {
-            read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
+            read::get(
+                &facade.sources(&facade.reaches(&actor)),
+                &scope,
+                &event_id,
+                &facade.cursor_key,
+            )
         })
         .await
         .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())))
@@ -407,7 +412,7 @@ async fn serve(
                     tokio::task::spawn_blocking(move || {
                         let scope = facade.gate(&actor, scope)?;
                         facade
-                            .read(&scope, &filters, &window, kind)
+                            .read(&actor, &scope, &filters, &window, kind)
                             .map_err(crate::evidence::Gated::Refused)
                     })
                     .await

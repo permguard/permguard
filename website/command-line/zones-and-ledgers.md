@@ -21,7 +21,7 @@ Every command takes a zone or a ledger by its name or by its id, and an id never
 
 | Rule         | Meaning                                                                                                                     |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| zone names   | lowercase `a-z`, `0-9`, `-` and `_`, unique across the deployment                                                           |
+| zone names   | lowercase `a-z`, `0-9`, `-` and `_`, unique within their tenant                                                             |
 | ledger names | unique within their zone                                                                                                    |
 | revisions    | `--expected-revision <N>` makes a change against that revision; another one on the server refuses it as `revision_conflict` |
 | default      | without `--expected-revision`, the change is made against the revision a read just before answers                           |

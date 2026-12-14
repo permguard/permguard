@@ -11,14 +11,17 @@
 //!
 //! The upgrade an operator runs on it, with today's binary:
 //!
-//! | Step                                | What it proves                                                                                                                           |
-//! | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-//! | start with the baseline's versions  | refused, naming the two key versions to raise (WP-3.3)                                                                                   |
-//! | raise them and start                | the server migrates the audit chain, the decision spool and the rings itself, and answers as the baseline did                            |
-//! | `migrate events`, offline           | refused while the Control Plane's store sits inside the history; once it is moved out, the shipped history is archived, past the horizon |
-//! | `migrate finalize`, every subsystem | each old generation removed; the rollback horizon ends there                                                                             |
-//! | `volume verify` and `audit verify`  | nothing on the volume is damaged; the legacy chain and its seal verify                                                                   |
-//! | start again                         | the same answers                                                                                                                         |
+//! | Step                                | What it proves                                                                                            |
+//! | ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
+//! | start with the baseline's version   | refused, naming the pseudonym key version to raise (WP-3.3)                                               |
+//! | raise it and start                  | the server migrates the audit chain and the rings itself; the Data Plane's spool and journals stay unread |
+//! | `migrate finalize`, every subsystem | each old generation removed; the rollback horizon ends there                                              |
+//! | `volume verify` and `audit verify`  | nothing on the volume is damaged; the legacy chain and its seal verify                                    |
+//! | start again                         | the same answers                                                                                          |
+//!
+//! The Data Plane's version 1 decision spool and legacy event journals are neither read, nor
+//! archived, nor migrated (`req1-iam-community.md` A structural change, S-001): they stay on the
+//! volume as the baseline left them.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -32,9 +35,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 /// The subsystems the upgrade migrates, every one the baseline's volume holds.
-const SUBSYSTEMS: [&str; 5] = [
+const SUBSYSTEMS: [&str; 4] = [
     "audit-legacy",
-    "decisions-legacy",
     "keys-control-attest",
     "keys-data-attest",
     "keys-host-operations",
@@ -187,12 +189,11 @@ dataPlane:
   decisions:
     log:
       enabled: \"true\"
-      spool: {{ directory: data/decisions/spool, bytes: 64M, age: 24h }}
+      spool: {{ bytes: 64M, age: 24h }}
       mode: required
       sample: {{ permits: \"1.0\" }}
   events:
     enabled: \"true\"
-    directory: data/events
     retention: {{ minimum: {RETENTION_SECONDS}s, allowed_lateness: 5m, clock_skew: 30s }}
     pull: {{ mode: local }}
 operations:
@@ -424,7 +425,8 @@ fn test_the_capture_is_the_baselines() {
         capture["captured_at"].as_u64().is_some(),
         "the recovery test reads the archive's horizon from the capture's time"
     );
-    // The stores the migrations read, as the baseline laid them out.
+    // The stores the migrations read, and the Data Plane's legacy spool and journals no build
+    // reads, as the baseline laid them out.
     let volume = fixture().join("volume");
     for store in [
         "operations/audit",
@@ -467,9 +469,11 @@ fn test_a_start_that_loses_a_port_to_another_process_is_tried_again_over_others(
     drop(taken);
 }
 
-/// Until the operator raises them, the key versions the baseline wrote under refuse the start, and
-/// the refusal names the version to raise: nothing is written under a version that now means two
-/// keys.
+/// Until the operator raises it, the pseudonym key version the baseline's audit chain was sealed
+/// under refuses the start, and the refusal names the version to raise: nothing is written under a
+/// version that now means two keys. The zone key version is not: the Data Plane's legacy spool,
+/// whose markers named the baseline's, is never read (S-001), and each tenant's witness starts in
+/// its space.
 #[test]
 fn test_the_baseline_volume_refuses_to_start_until_its_key_versions_are_raised() {
     let upgrade = Upgrade::new("versions");
@@ -479,14 +483,6 @@ fn test_the_baseline_volume_refuses_to_start_until_its_key_versions_are_raised()
         .err()
         .expect("the baseline's pseudonym version is refused");
     assert!(refused.contains("audit.pseudonym.key_version"), "{refused}");
-
-    let upgrade = Upgrade::new("zone-keys");
-    upgrade.configure("v2", "v1");
-    let refused = upgrade
-        .start()
-        .err()
-        .expect("the baseline's zone key version is refused");
-    assert!(refused.contains("zone_key_version"), "{refused}");
 }
 
 #[test]
@@ -534,9 +530,46 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
          the baseline's zones"
     );
 
-    // The legacy event history is not archived: its shipper is gone with the configured link
-    // (iteration 02, WP-10.4, owner decision D18: no deployment is in use), so what it holds is
-    // never sent and `migrate events` refuses it; its subsystem is left out below.
+    // The Data Plane's legacy spool and journals are neither read nor archived (S-001): no layout
+    // of theirs is laid out, and they stay as the baseline left them.
+    let unread = |store: &str| {
+        let mut files = Vec::new();
+        let mut pending = vec![upgrade.volume.join(store)];
+        while let Some(at) = pending.pop() {
+            for entry in std::fs::read_dir(&at).expect("listed").flatten() {
+                if entry.path().is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    files.push((entry.path(), std::fs::read(entry.path()).expect("read")));
+                }
+            }
+        }
+        files.sort();
+        files
+    };
+    let fixture_volume = fixture().join("volume");
+    for store in ["data/decisions/spool", "data/events"] {
+        let held: Vec<_> = unread(store)
+            .into_iter()
+            .map(|(path, bytes)| {
+                (
+                    path.strip_prefix(&upgrade.volume)
+                        .expect("below the volume")
+                        .to_path_buf(),
+                    bytes,
+                )
+            })
+            .collect();
+        assert!(!held.is_empty(), "{store} is on the volume");
+        for (path, bytes) in held {
+            assert_eq!(
+                std::fs::read(fixture_volume.join(&path)).ok(),
+                Some(bytes),
+                "{} is as the baseline left it",
+                path.display()
+            );
+        }
+    }
 
     let status = upgrade.offline(&["migrate", "status", "--volume", upgrade.volume()]);
     assert!(status.status.success(), "{}", text(&status));
@@ -580,7 +613,6 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
         "operations/keys/operations",
         "operations/keys/control",
         "operations/keys/data",
-        "data/decisions/spool",
     ] {
         assert!(
             !upgrade.volume.join(legacy).exists(),

@@ -307,3 +307,27 @@ fn an_experimental_switch_is_listed_with_its_origin() {
     assert_eq!(listed.origin, Some(SettingOrigin::Environment));
     assert_eq!(listed.class, SettingClass::Static);
 }
+
+/// `req1-iam-community.md` Files on the volume, A structural change (S-001): the Data Plane keeps
+/// its records only on its Host's stream, so the variables of its legacy stores, the version 1
+/// decision spool's directory, the event journals' directory and their segment size, are gone:
+/// refused at start by name, never read (the file's are `planes::settings`'
+/// `the_data_plane_legacy_store_settings_are_refused_by_name`).
+#[test]
+fn the_data_plane_legacy_store_variables_are_refused_at_start() {
+    let config = config(&[], &[]);
+    for variable in [
+        "PERMGUARD_DECISIONS_LOG_SPOOL_DIRECTORY",
+        "PERMGUARD_EVENTS_DIRECTORY",
+        "PERMGUARD_EVENTS_SEGMENT_BYTES",
+    ] {
+        let refused = config
+            .check_environment([variable])
+            .expect_err(variable)
+            .to_string();
+        assert!(
+            refused.contains(variable) && refused.contains("not a setting of this build"),
+            "{refused}"
+        );
+    }
+}

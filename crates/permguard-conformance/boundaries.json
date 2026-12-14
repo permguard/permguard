@@ -1603,31 +1603,6 @@
       "reason": "a configuration value the operator sets"
     },
     {
-      "source": "crates/permguard-decisions/src/spool.rs",
-      "item": "Spool::open",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-decisions/src/spool.rs",
-      "item": "Spool::read_from",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-events/src/index.rs",
-      "item": "Index::open",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-events/src/journal.rs",
-      "item": "Journal::open",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-events/src/journal.rs",
-      "item": "Journal::read_from",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
       "source": "crates/permguard-objects/src/crypto/seal.rs",
       "item": "SealedKey::open",
       "reason": "a blob on the Host's own key volume, authenticated by AES-GCM under the configured provider; its bytes are read through `SealedKey::decode`, registered and fuzzed"

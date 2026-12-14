@@ -41,7 +41,6 @@ dataPlane:
   # `events.import`, and a decision ranges over both, at the local watermark.
   events:
     enabled: "true"
-    directory: data/events
     retention: { minimum: 48h, allowed_lateness: 5m, clock_skew: 30s }
     # The import runs on the membership's pass, the ledger's whole history: no interval, no type filter.
     pull:

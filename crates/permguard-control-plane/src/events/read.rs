@@ -309,6 +309,9 @@ pub type Page = Block<Value>;
 pub struct Sources<'a> {
     pub host: Option<&'a StreamConsumer>,
     pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    /// The tenants the read's caller reaches: the only ones whose catalog directories it opens
+    /// (`req1-iam-community.md`, Tenants on the volume, At rest, by directory).
+    pub reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
     /// The event-type index; `None` on a backend with no volume, where a typed read walks the
     /// runs.
     pub index: Option<&'a EventIndex>,
@@ -339,10 +342,14 @@ pub(crate) fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRu
         }
         Scope::Tenant { zone, ledger } => (zone, ledger, None),
     };
-    let resource = ledger_resource(sources.catalog, zone, ledger).map_err(|error| match error {
-        crate::decisions::read::ReadError::Unavailable(detail) => ReadError::Unavailable(detail),
-        other => ReadError::Unavailable(other.to_string()),
-    })?;
+    let resource = ledger_resource(sources.catalog, sources.reaches, zone, ledger).map_err(
+        |error| match error {
+            crate::decisions::read::ReadError::Unavailable(detail) => {
+                ReadError::Unavailable(detail)
+            }
+            other => ReadError::Unavailable(other.to_string()),
+        },
+    )?;
     Ok(host
         .runs(&resource)
         .map_err(ReadError::Unavailable)?
@@ -765,6 +772,7 @@ const SEARCH_PAGES: usize = 10_000;
 /// what it stands for.
 fn identify(
     catalog: &std::sync::Arc<dyn permguard_core::catalog::Catalog>,
+    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
     zone: &str,
     ledger: &str,
 ) -> Result<(String, String), ReadError> {
@@ -777,7 +785,7 @@ fn identify(
     }
 
     // The route names no tenant: the zone's own, the one whose zones hold it.
-    let found = crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &selected_zone)
+    let found = crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &selected_zone, reaches)
         .and_then(|found| {
             let held = catalog.get_ledger(
                 found.tenant,
@@ -816,15 +824,19 @@ pub fn held_by_ids(
         return Ok(true);
     }
     let catalogued = catalog.is_some_and(|catalog| {
-        crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &Selector::Id(zone.to_owned()))
-            .and_then(|found| {
-                catalog.get_ledger(
-                    found.tenant,
-                    &Selector::Id(zone.to_owned()),
-                    &Selector::Id(ledger.to_owned()),
-                )
-            })
-            .is_ok()
+        crate::catalog::gate::zone_in_its_tenant(
+            catalog.as_ref(),
+            &Selector::Id(zone.to_owned()),
+            sources.reaches,
+        )
+        .and_then(|found| {
+            catalog.get_ledger(
+                found.tenant,
+                &Selector::Id(zone.to_owned()),
+                &Selector::Id(ledger.to_owned()),
+            )
+        })
+        .is_ok()
     });
     if catalogued {
         return Ok(true);
@@ -844,6 +856,7 @@ pub fn held_by_ids(
 /// records sat under their identities.
 pub fn canonical(
     catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
+    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
     scope: Scope,
 ) -> Result<Scope, ReadError> {
     let Some(catalog) = catalog else {
@@ -852,7 +865,7 @@ pub fn canonical(
 
     match scope {
         Scope::Tenant { zone, ledger } => {
-            let (zone, ledger) = identify(catalog, &zone, &ledger)?;
+            let (zone, ledger) = identify(catalog, reaches, &zone, &ledger)?;
 
             Ok(Scope::Tenant { zone, ledger })
         }
@@ -863,7 +876,7 @@ pub fn canonical(
             producer,
             instance,
         } => {
-            let (zone, ledger) = identify(catalog, &zone, &ledger)?;
+            let (zone, ledger) = identify(catalog, reaches, &zone, &ledger)?;
 
             Ok(Scope::Stream {
                 zone,
@@ -946,6 +959,7 @@ mod tests {
 
         let by_name = canonical(
             Some(&catalog),
+            &|_| true,
             Scope::Tenant {
                 zone: "acme".to_owned(),
                 ledger: "agent-governance".to_owned(),
@@ -954,6 +968,7 @@ mod tests {
         .expect("a ledger the catalog holds resolves");
         let by_id = canonical(
             Some(&catalog),
+            &|_| true,
             Scope::Tenant {
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
@@ -988,6 +1003,7 @@ mod tests {
         ] {
             let refused = canonical(
                 Some(&catalog),
+                &|_| true,
                 Scope::Tenant {
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
@@ -1008,7 +1024,7 @@ mod tests {
             ledger: "agent-governance".to_owned(),
         };
         assert_eq!(
-            canonical(None, scope.clone()).expect("no catalog is not a refusal"),
+            canonical(None, &|_| true, scope.clone()).expect("no catalog is not a refusal"),
             scope
         );
     }
@@ -1035,6 +1051,7 @@ mod scope_tests {
 
         let resolved = canonical(
             Some(&catalog),
+            &|_| true,
             Scope::Stream {
                 zone: "acme".to_owned(),
                 ledger: "agent-governance".to_owned(),
@@ -1080,6 +1097,7 @@ mod scope_tests {
 
         let resolved = canonical(
             Some(&catalog),
+            &|_| true,
             Scope::Tenant {
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
@@ -1098,6 +1116,7 @@ mod scope_tests {
             matches!(
                 canonical(
                     Some(&catalog),
+                    &|_| true,
                     Scope::Tenant {
                         zone: "acme".to_owned(),
                         ledger: "agent-governance".to_owned(),

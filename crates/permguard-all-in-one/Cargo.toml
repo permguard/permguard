@@ -41,6 +41,9 @@ tikv-jemallocator.workspace = true
 # Transport parity (owner decision of 2026-11-15): every plane's documents read through the client
 # library's facade, over REST and over gRPC.
 permguard-client = { workspace = true, features = ["full"] }
+# `gc tenant` through the Operations API (`tests/gc_tenant.rs`): the CLI's own library, the command
+# lines an operator types, run against the process.
+permguard-cli.workspace = true
 zeroize.workspace = true
 # The baseline volume's recovery (WP-7.7): the example requests and answers read as JSON, and the
 # evaluation path the Data Plane serves them at.

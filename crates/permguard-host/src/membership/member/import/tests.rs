@@ -299,8 +299,29 @@ async fn world_of(tag: &str) -> World {
     }
 }
 
+/// The Data Plane's receipt of what is imported: everything kept, or every batch refused with
+/// `code`.
+struct Receipt(Option<&'static str>);
+
+impl crate::composition::RunReceipt for Receipt {
+    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal> {
+        match self.0 {
+            None => Ok(()),
+            Some(code) => Err(crate::session::Refusal {
+                code,
+                reason: format!("`{resource}` is not kept"),
+            }),
+        }
+    }
+}
+
 impl World {
     async fn pass(&self, engine: &Arc<Engine>) -> usize {
+        self.pass_kept(engine, None).await
+    }
+
+    /// A pass whose Data Plane refuses every batch with `refused`, or keeps them.
+    async fn pass_kept(&self, engine: &Arc<Engine>, refused: Option<&'static str>) -> usize {
         let connector = Loopback {
             member: &self.m,
             coordinator: &self.c,
@@ -312,10 +333,38 @@ impl World {
                 &Importing {
                     engine: Arc::clone(engine) as Arc<dyn StreamImport>,
                     ledgers: vec![Resource::parse(LEDGER).expect("a ledger")],
+                    receipt: Arc::new(Receipt(refused)),
                 },
             )
             .await
     }
+}
+
+/// SEC-024, Tenants on the volume (Filed on receipt): a Data Plane keeps the history it imports
+/// over `events.import` only for a zone and a ledger it holds, under a fence that takes it: a
+/// ledger it does not hold, deleted or never created, or of a tenant fenced `deleting`, is refused
+/// `ledger_not_held`, one of a tenant fenced `suspended` `tenant_fenced`, and nothing of either is
+/// kept; once kept again, the next pass imports what it skipped.
+#[tokio::test]
+async fn sec_024_a_ledger_the_data_plane_does_not_hold_is_imported_nowhere() {
+    let world = world_of("import-receipt").await;
+    let engine = Arc::new(Engine::default());
+    for refused in [
+        permguard_core::codes::stream::LEDGER_NOT_HELD,
+        permguard_core::codes::iam::TENANT_FENCED,
+    ] {
+        assert_eq!(
+            world.pass_kept(&engine, Some(refused)).await,
+            0,
+            "{refused}"
+        );
+        assert!(
+            engine.ingested.lock().expect("lock").is_empty(),
+            "{refused}: nothing kept"
+        );
+    }
+    assert_eq!(world.pass_kept(&engine, None).await, 3);
+    assert_eq!(engine.ingested.lock().expect("lock").len(), 3);
 }
 
 #[tokio::test]

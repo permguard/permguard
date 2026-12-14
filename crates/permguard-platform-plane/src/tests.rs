@@ -111,3 +111,58 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     startup_check(&config, None).expect("no section, nothing served");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ARCH-009, Configuration, the source: under `autogenerate`, before provisioning wrote its
+/// attestation, the Platform Plane's section is checked against the identifier the development
+/// attestation will carry, `permguard://localhost/global/local/platform-plane`: a section naming
+/// another org's Planes is refused at start, never left to serve no route.
+#[test]
+fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
+    let dir = scratch("autogenerate");
+    // The specification's section, its attestation left to provisioning.
+    let value: permguard_core::Value = serde_norway::from_str(
+        &serde_norway::to_string(&section(&dir))
+            .expect("YAML")
+            .lines()
+            .skip_while(|line| *line != "public:")
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .expect("YAML");
+    let mut settings = platform_plane_settings(&value).expect("the section's settings");
+    settings.push((
+        permguard_core::config::SETTING_AUTOGENERATE.to_owned(),
+        "true".to_owned(),
+    ));
+    settings.push((
+        permguard_core::config::SETTING_WORKING_DIR.to_owned(),
+        dir.display().to_string(),
+    ));
+    let config = config(settings);
+    assert!(config.autogenerate());
+    let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
+    assert!(parsed.attestation().is_none());
+    let said = startup_check(&config, Some(&parsed)).expect_err("another org");
+    assert!(said.contains("another org or partition"), "{said}");
+
+    let local: permguard_core::Value = serde_norway::from_str(
+        "public:
+  http: { addr: 0.0.0.0:11443 }
+authority:
+  identifier: permguard://localhost/global/local/authority-plane
+  url: https://localhost:8443
+audit:
+  identifier: permguard://localhost/global/local/audit-plane
+  peer: https://localhost:5445
+  url: https://localhost:9443
+inventory:
+  identifier: permguard://localhost/global/local/inventory-plane
+  peer: https://localhost:5445
+  url: https://localhost:10443
+",
+    )
+    .expect("YAML");
+    let parsed = PlatformPlaneConfig::parse(&local).expect("parsed");
+    startup_check(&config, Some(&parsed)).expect("the development partition's own Planes");
+    let _ = std::fs::remove_dir_all(&dir);
+}

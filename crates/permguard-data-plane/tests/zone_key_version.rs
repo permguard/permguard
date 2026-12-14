@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! WP-3.3 (owner decision of 2026-10-08): a zone key version never names two keys in a tenant's
-//! decision log. A spool whose markers already name the version under the commitment key of
-//! before is refused until the version is raised; a version witnessed under one key is refused
-//! under another. The witness is the tenant's `ZONE_KEYS`, in the tenant's data in the Data
-//! Plane's space (`req1-iam-community.md` Files on the volume, Tenants on the volume).
+//! decision log: a version witnessed under one key is refused under another. The witness is the
+//! tenant's `ZONE_KEYS`, in the tenant's data in the Data Plane's space (`req1-iam-community.md`
+//! Files on the volume, Tenants on the volume); nothing outside the tenant tree is read (S-001).
 
 #![allow(clippy::expect_used)]
 
@@ -40,58 +39,27 @@ fn tags(root: u8, version: u64) -> ZoneHandle {
     )
 }
 
-/// The Data Plane's data in its space, a legacy spool and its archive, below a fresh scratch.
+/// The volume, and the Data Plane's data in its space, below a fresh scratch.
 struct At {
+    volume: PathBuf,
     data: PathBuf,
-    spool: PathBuf,
-    archive: PathBuf,
 }
 
 fn laid_out(tag: &str) -> At {
-    let root = scratch(tag);
-    let spool = root.join("spool");
-    std::fs::create_dir_all(&spool).expect("created");
+    let volume = scratch(tag);
     At {
-        data: root.join("spaces/plane/data"),
-        spool,
-        archive: root.join("legacy"),
+        data: volume.join("spaces/plane/data"),
+        volume,
     }
 }
 
 /// [`check_zone_key_version`] for the tenant `application`.
 fn check(at: &At, keys: &ZoneHandle, scope: Option<&HostScope>) -> anyhow::Result<()> {
-    check_zone_key_version(
-        &at.data,
-        Tenant::Application,
-        &at.spool,
-        &at.archive,
-        keys,
-        scope,
-    )
+    check_zone_key_version(&at.data, Tenant::Application, keys, scope)
 }
 
 fn witness(at: &At) -> PathBuf {
     zone_keys_path(&at.data, Tenant::Application)
-}
-
-#[test]
-fn a_spool_written_under_the_commitment_key_of_before_refuses_its_version() {
-    let at = laid_out("before");
-    std::fs::write(
-        at.spool.join("seg-00000000000000000001.jsonl"),
-        "{\"v\":1,\"seq\":1,\"kind\":\"marker\",\"commitments\":{\"alg\":\"HMAC-SHA256\",\"key_version\":\"v1\"}}\n",
-    )
-    .expect("an old segment");
-
-    let refused = check(&at, &tags(7, 1), None).expect_err("v1 named another key");
-    assert!(
-        format!("{refused:#}").contains("zone_key_version"),
-        "{refused:#}"
-    );
-    assert!(!witness(&at).exists(), "nothing recorded on a refusal");
-
-    check(&at, &tags(7, 2), None).expect("a raised version starts");
-    check(&at, &tags(7, 2), None).expect("and starts again");
 }
 
 #[test]
@@ -106,8 +74,11 @@ fn a_version_witnessed_under_one_key_is_refused_under_another() {
     );
     let held = std::fs::read_to_string(witness(&at)).expect("recorded");
     assert!(
-        !at.spool.join(ZONE_KEYS_FILE).exists(),
-        "never in the spool"
+        !at.volume
+            .join("data/decisions")
+            .join(ZONE_KEYS_FILE)
+            .exists(),
+        "never outside the tenant's data"
     );
     assert!(
         held.starts_with("v1\t") && !held.contains(&"07".repeat(8)),
@@ -115,10 +86,10 @@ fn a_version_witnessed_under_one_key_is_refused_under_another() {
     );
 }
 
-/// S-001: the witness is the tenant's alone, in its data: one kept beside the spool or in it, where
-/// a release before kept it, is never read.
+/// S-001: the witness is the tenant's alone, in its data: one kept outside the tenant tree, where a
+/// release before kept it beside or in the decision spool, is never read.
 #[test]
-fn the_witness_is_the_tenants_and_nothing_beside_the_spool_is_read() {
+fn the_witness_is_the_tenants_and_nothing_outside_its_data_is_read() {
     let at = laid_out("tenant");
     check(&at, &tags(7, 1), None).expect("first seen");
     assert_eq!(
@@ -127,52 +98,31 @@ fn the_witness_is_the_tenants_and_nothing_beside_the_spool_is_read() {
         "in the tenant's data"
     );
     let before = std::fs::read_to_string(witness(&at)).expect("recorded");
-    for old in [
-        at.spool.parent().expect("a parent").join(ZONE_KEYS_FILE),
-        at.spool.join(ZONE_KEYS_FILE),
-    ] {
-        std::fs::write(old, &before).expect("a witness where a release before kept it");
+    for old in ["data/decisions", "data/decisions/spool"] {
+        let old = at.volume.join(old);
+        std::fs::create_dir_all(&old).expect("created");
+        std::fs::write(old.join(ZONE_KEYS_FILE), &before)
+            .expect("a witness where a release before kept it");
     }
 
     // Another tenant witnesses on its own, from its first record.
     let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
-    check_zone_key_version(&at.data, tenant, &at.spool, &at.archive, &tags(7, 1), None)
-        .expect("its own first record");
+    check_zone_key_version(&at.data, tenant, &tags(7, 1), None).expect("its own first record");
     assert_eq!(
         witnessed_tenants(&at.data),
         vec![Tenant::Application, tenant]
     );
     let fresh = laid_out("fresh");
-    std::fs::write(
-        fresh.spool.parent().expect("a parent").join(ZONE_KEYS_FILE),
-        &before,
-    )
-    .expect("an old witness");
-    check(&fresh, &tags(8, 1), None).expect("nothing beside the spool is read");
+    let old = fresh.volume.join("data/decisions");
+    std::fs::create_dir_all(&old).expect("created");
+    std::fs::write(old.join(ZONE_KEYS_FILE), &before).expect("an old witness");
+    check(&fresh, &tags(8, 1), None).expect("nothing outside the tenant's data is read");
     assert!(
         !std::fs::read_to_string(witness(&fresh))
             .expect("recorded")
             .eq(&before),
         "witnessed under its own key"
     );
-}
-
-#[test]
-fn an_archived_spool_still_refuses_a_version_its_markers_named() {
-    let at = laid_out("archived-markers");
-    std::fs::remove_dir(&at.spool).expect("finalized");
-    std::fs::create_dir_all(&at.archive).expect("archived");
-    std::fs::write(
-        at.archive.join("seg-00000000000000000001.jsonl"),
-        "{\"v\":1,\"seq\":1,\"kind\":\"marker\",\"commitments\":{\"alg\":\"HMAC-SHA256\",\"key_version\":\"v1\"}}\n",
-    )
-    .expect("an archived segment");
-    let refused = check(&at, &tags(7, 1), None).expect_err("v1 named another key");
-    assert!(
-        format!("{refused:#}").contains("zone_key_version"),
-        "{refused:#}"
-    );
-    check(&at, &tags(7, 2), None).expect("a raised version starts");
 }
 
 /// The zone keys of the Host `host`, as its coordinator root derives them.
@@ -188,7 +138,7 @@ fn tags_of(root: u8, version: u64, host: [u8; 16]) -> ZoneHandle {
 }
 
 /// BUG-0079: the zone keys derive from the `host_id`, so after an identity reset the same root
-/// and version are another key; the new Host witnesses its own, and the spool starts. Without a
+/// and version are another key; the new Host witnesses its own, and the log starts. Without a
 /// reset, another key under the version is still refused.
 #[test]
 fn after_an_identity_reset_the_new_host_witnesses_its_own_key_under_the_same_version() {

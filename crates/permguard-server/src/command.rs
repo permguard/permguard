@@ -521,68 +521,27 @@ mod tests {
         }
     }
 
+    /// `req1-iam-community.md` A structural change (S-001): the Data Plane's legacy decision spool
+    /// and event journals are gone, and so are their archives: `migrate decisions` and `migrate
+    /// events` are refused as commands this build does not have, never run.
     #[test]
-    fn the_command_line_names_the_event_archive() {
-        let parsed = Cli::try_parse_from([
-            "permguard",
-            "migrate",
-            "events",
-            "--volume",
-            "/volume",
-            "--backup",
-            "snapshot-1",
-            "--config",
-            "/etc/permguard/server.yml",
-        ])
-        .expect("parsed");
-        assert_eq!(
-            parsed.command,
-            Some(Command::Migrate {
-                what: MigrateCommand::Events {
-                    volume: PathBuf::from("/volume"),
-                    backup: "snapshot-1".to_owned(),
-                    config: PathBuf::from("/etc/permguard/server.yml"),
-                },
-            })
-        );
-        // The configuration is required: the history is measured against it.
-        assert!(
-            Cli::try_parse_from([
-                "permguard",
-                "migrate",
-                "events",
-                "--volume",
-                "/volume",
-                "--backup",
-                "snapshot-1",
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn the_command_line_names_the_decision_archive() {
-        let parsed = Cli::try_parse_from([
-            "permguard",
-            "migrate",
-            "decisions",
-            "--volume",
-            "/volume",
-            "--backup",
-            "snapshot-1",
-            "--legacy",
-            "custom/spool",
-        ])
-        .expect("parsed");
-        assert_eq!(
-            parsed.command,
-            Some(Command::Migrate {
-                what: MigrateCommand::Decisions {
-                    volume: PathBuf::from("/volume"),
-                    backup: "snapshot-1".to_owned(),
-                    legacy: Some(PathBuf::from("custom/spool")),
-                },
-            })
-        );
+    fn the_legacy_archives_are_no_migrate_command() {
+        for (archive, flags) in [
+            ("decisions", ["--legacy", "custom/spool"]),
+            ("events", ["--config", "/etc/permguard/server.yml"]),
+        ] {
+            let refused = Cli::try_parse_from(
+                ["permguard", "migrate", archive, "--volume", "/volume"]
+                    .into_iter()
+                    .chain(["--backup", "snapshot-1"])
+                    .chain(flags),
+            )
+            .expect_err(archive);
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::InvalidSubcommand,
+                "{archive}: {refused}"
+            );
+        }
     }
 }

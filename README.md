@@ -962,8 +962,8 @@ The Host never depends on a concrete plane.
 | `permguard-contracts`              | codecs      | The messages and gRPC stubs of `contracts/proto`, generated once: a feature per contract and side.            |
 | `permguard-mirror`                 | codecs      | The verified local mirror of a ledger: store, proof, checkpoint, layout and state. No network.                |
 | `permguard-sync`                   | codecs      | The round over a Host's `policy.mirror` tasks, each ledger pulled into its mirror. Client-neutral.            |
-| `permguard-decisions`              | codecs      | Decision evidence: the record, chain and signed batch with no Host; its spool and stream as features.         |
-| `permguard-events`                 | codecs      | Event evidence for the temporal interface: the model with no Host; its journal and stream as features.        |
+| `permguard-decisions`              | codecs      | Decision evidence: the record, chain and signed batch with no Host; its stream as a feature.                  |
+| `permguard-events`                 | codecs      | Event evidence for the temporal interface: the model with no Host; its index and stream as features.          |
 | `permguard-language-core`          | languages   | What a language is: roles, artifacts, descriptors, the request model and the shared evaluation path.          |
 | `permguard-evaluator`              | languages   | The decision alone: an engine registered, policies compiled, a question answered. No Host, store or server.   |
 | `permguard-language-cedar`         | languages   | Cedar, through the official `cedar-policy` crate.                                                             |
@@ -1054,7 +1054,7 @@ Equivalent Make targets are available: `make check`, `make test`, `make lint`, `
 `crates/permguard-conformance` holds what every plane proves the same way, and `task check` runs it.
 Its parity runner serves a plane's REST router and gRPC routes on real sockets and drives the same operation through the production client on each, requiring the same answer or the same `{class, code}`.
 Its fault hooks let a test fail an fsync, fill a disk or jump a clock; `src/fault.rs` shows how a test asks for each.
-Its crash harness kills a child appending to the decision spool and the event journal with `SIGKILL`, then reopens what it left; `PERMGUARD_CRASH_ROUNDS` raises the round count.
+Its crash harness kills a child appending to the storage library's journal, or publishing through it, with `SIGKILL`, then reopens what it left; `PERMGUARD_CRASH_ROUNDS` raises the round count.
 
 `crates/permguard-conformance/boundaries.json` registers every decoder of untrusted input, with its bound and its fuzz target.
 `task check:boundaries` fails when a decoder is exported, renamed or removed without the registry changing with it, so a change to a decoder updates both in the same commit.

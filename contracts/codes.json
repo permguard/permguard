@@ -1504,12 +1504,6 @@
       "kind": "refusal",
       "class": "conflict"
     },
-    "pdp_temporal.EVENT_JOURNAL_AMBIGUOUS": {
-      "code": "event_journal_ambiguous",
-      "contract": "7-contracts/2-contract-pdp-temporal-v1alpha1.md",
-      "kind": "refusal",
-      "class": "unavailable"
-    },
     "pdp_temporal.EVENT_KIND_DISAGREES": {
       "code": "event_kind_disagrees",
       "contract": "7-contracts/2-contract-pdp-temporal-v1alpha1.md",

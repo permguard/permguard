@@ -134,6 +134,14 @@ impl PlaneTask for MirrorService {
                      nothing"
                 );
             }
+            // The history its Host imports is kept only for what this replica mirrors, under the
+            // fences its rounds confirmed (Filed on receipt): until it registers, none is kept.
+            if let Some(root) = &root {
+                crate::handles::receive_imports(
+                    context,
+                    Arc::new(ImportReceipt { root: root.clone() }),
+                );
+            }
             let (Some(tasks), Some(root)) = (tasks.filter(|_| config.mirrors_enabled()), root)
             else {
                 info!(
@@ -585,6 +593,86 @@ impl permguard_sync::fenced::Cleanup for Cleanup {
     }
 }
 
+/// Which batches of the history its Host imports over `events.import` this replica keeps
+/// (`req1-iam-community.md`, Tenants on the volume, Filed on receipt), read at every batch from
+/// its mirrors and the fences its rounds confirmed, as the Control Plane reads its catalog and its
+/// fences for what it receives:
+///
+/// | The batch's resource                                       | Answer            |
+/// | ---------------------------------------------------------- | ----------------- |
+/// | a ledger this replica mirrors, its tenant `open`           | kept              |
+/// | its tenant fenced `suspended`                              | `tenant_fenced`   |
+/// | its tenant fenced `deleting`                               | `ledger_not_held` |
+/// | a ledger it does not mirror, or not of the tenant named, deleted or never mirrored | `ledger_not_held` |
+///
+/// A refused batch is kept nowhere: a late batch never brings back a deleted zone or tenant.
+pub struct ImportReceipt {
+    /// The Plane's data in its space, where its mirrors and their fences are kept.
+    pub root: std::path::PathBuf,
+}
+
+impl ImportReceipt {
+    fn not_held(reason: String) -> permguard_host::session::Refusal {
+        permguard_host::session::Refusal {
+            code: permguard_core::codes::stream::LEDGER_NOT_HELD,
+            reason,
+        }
+    }
+}
+
+impl permguard_host::composition::RunReceipt for ImportReceipt {
+    fn receives(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<(), permguard_host::session::Refusal> {
+        let permguard_core::authz::Resource::Ledger {
+            tenant,
+            zone_id,
+            ledger_id,
+            ..
+        } = resource
+        else {
+            return Err(Self::not_held(format!(
+                "`{resource}` names no ledger this Data Plane mirrors"
+            )));
+        };
+        let mirror = layout::Mirror {
+            tenant: *tenant,
+            zone_id: zone_id.clone(),
+            ledger_id: ledger_id.clone(),
+        };
+        // Held: mirrored under the tenant the resource names, its identity written by a round.
+        let Some(identity) = permguard_mirror::held::identity_of(&mirror.path(&self.root))
+            .filter(|identity| identity.tenant == *tenant)
+        else {
+            return Err(Self::not_held(format!(
+                "this Data Plane mirrors no ledger `{resource}`"
+            )));
+        };
+        let fence = identity
+            .authority
+            .as_deref()
+            .and_then(|authority| permguard_mirror::fences::read(&self.root, authority))
+            .and_then(|held| {
+                held.fences
+                    .into_iter()
+                    .find(|fence| fence.tenant == *tenant)
+            });
+        match fence.map(|fence| fence.state) {
+            Some(permguard_core::fence::FenceState::Deleting) => Err(Self::not_held(format!(
+                "the tenant {tenant} is being deleted: none of its history is kept"
+            ))),
+            Some(permguard_core::fence::FenceState::Suspended) => {
+                Err(permguard_host::session::Refusal {
+                    code: permguard_core::codes::iam::TENANT_FENCED,
+                    reason: format!("the tenant {tenant} is suspended: imported again later"),
+                })
+            }
+            Some(permguard_core::fence::FenceState::Open) | None => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +709,94 @@ mod tests {
                 "1 coordinator(s) did not answer, 1 coordinator(s) refused the round (rate_limited); retrying at the configured interval"
             )
         );
+    }
+
+    /// SEC-024, Tenants on the volume (Filed on receipt): the history imported over
+    /// `events.import` is kept only for a ledger this replica mirrors, under the tenant the
+    /// resource names; `ledger_not_held` for one it does not mirror or under `deleting`,
+    /// `tenant_fenced` under `suspended`.
+    #[test]
+    fn sec_024_the_imported_history_is_kept_only_for_a_mirrored_ledger() {
+        use permguard_core::authz::Resource;
+        use permguard_core::fence::FenceState;
+        use permguard_core::identifier::Tenant;
+        use permguard_host::composition::RunReceipt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-import-receipt-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let (zone, ledger) = (
+            "0198f2aa-0000-7000-8000-000000000010",
+            "0198f2aa-0000-7000-8000-000000000020",
+        );
+        let authority = "0123456789abcdef0123456789abcdef";
+        let mirror = layout::Mirror {
+            tenant,
+            zone_id: zone.to_owned(),
+            ledger_id: ledger.to_owned(),
+        };
+        std::fs::create_dir_all(mirror.path(&root)).expect("the mirror");
+        permguard_mirror::held::record(
+            &mirror.path(&root),
+            &permguard_mirror::held::Identity {
+                zone_id: zone.to_owned(),
+                zone_name: "payroll".to_owned(),
+                ledger_id: ledger.to_owned(),
+                ledger_name: "main".to_owned(),
+                server: "local".to_owned(),
+                authority: Some(authority.to_owned()),
+                task: None,
+                tenant,
+            },
+        )
+        .expect("its identity");
+        let receipt = ImportReceipt { root: root.clone() };
+        let code = |resource: &Resource| receipt.receives(resource).map_err(|refused| refused.code);
+        let held = Resource::ledger("data", tenant, zone, ledger);
+        assert_eq!(code(&held), Ok(()));
+        // Another ledger, another tenant naming the same ids, a zone alone: none mirrored.
+        for other in [
+            Resource::ledger("data", tenant, zone, "0198f2aa-0000-7000-8000-000000000021"),
+            Resource::ledger("data", Tenant::Application, zone, ledger),
+            Resource::zone("data", tenant, zone),
+        ] {
+            assert_eq!(
+                code(&other),
+                Err(permguard_core::codes::stream::LEDGER_NOT_HELD),
+                "{other}"
+            );
+        }
+        for (state, refused) in [
+            (
+                FenceState::Suspended,
+                Err(permguard_core::codes::iam::TENANT_FENCED),
+            ),
+            (
+                FenceState::Deleting,
+                Err(permguard_core::codes::stream::LEDGER_NOT_HELD),
+            ),
+            (FenceState::Open, Ok(())),
+        ] {
+            permguard_mirror::fences::write(
+                &root,
+                authority,
+                &permguard_mirror::fences::Held::confirmed(
+                    vec![permguard_mirror::fences::HeldFence {
+                        tenant,
+                        state,
+                        generation: 1,
+                    }],
+                    1,
+                ),
+            )
+            .expect("the fences");
+            assert_eq!(code(&held), refused, "{state:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

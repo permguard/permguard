@@ -605,11 +605,11 @@ permguard migrate import [OPTIONS]
 | `rollback` | returns a committed migration to its old generation, when the new one is as the commit left it |
 | `import`   | moves a stopped server's volume into the PostgreSQL and S3 backend its `--server-config` names |
 
-| Flag                      | Meaning                                                                                                     |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--subsystem <SUBSYSTEM>` | `plan`: `keys`, `audit`, `decisions` or `events`; `rollback`: as `migrate status` names it                  |
-| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                    |
-| `--legacy <LOCATION>`     | where legacy data moved: `<ring>=<directory>` for `keys`, repeated; a directory for `audit` and `decisions` |
+| Flag                      | Meaning                                                                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--subsystem <SUBSYSTEM>` | `plan`: `keys` or `audit`; `decisions` and `events` are refused, their stores are gone; `rollback`: as `migrate status` names it |
+| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                                         |
+| `--legacy <LOCATION>`     | where legacy data moved: `<ring>=<directory>` for `keys`, repeated; a directory for `audit`                                      |
 
 ```sh
 permguard migrate status --volume /var/lib/permguard

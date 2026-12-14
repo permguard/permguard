@@ -84,7 +84,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                         tokio::task::spawn_blocking(move || {
                             let scope = facade.gate(&actor, scope)?;
                             facade
-                                .read(&scope, &filters, &window, kind)
+                                .read(&actor, &scope, &filters, &window, kind)
                                 .map_err(crate::evidence::Gated::Refused)
                         })
                         .await
@@ -170,7 +170,12 @@ impl EventLog for crate::served::Served<EventFacade> {
         let facade = self.0.clone();
         let event_id = asked.event_id;
         let found = tokio::task::spawn_blocking(move || {
-            read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
+            read::get(
+                &facade.sources(&facade.reaches(&actor)),
+                &scope,
+                &event_id,
+                &facade.cursor_key,
+            )
         })
         .await
         .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())));

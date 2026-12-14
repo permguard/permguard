@@ -35,10 +35,9 @@
 //! identifiers or fixed digests, never a caller's text. ANCHOR, batches, signers and
 //! subscriptions arrive with WP-5.2 to WP-5.6.
 //!
-//! The Plane-side engines that predate this one are named in [`LEGACY_ENGINES`]: the decision
-//! spool and the event journals the owner's decision named, adopted by WP-6.1 and WP-6.2, and the
-//! consumer stores and indexes the structural check found beside them. No other Plane code keeps
-//! a journal (`permguard-conformance` `stream_engines`).
+//! No Plane keeps a journal of its own: every record a Plane produces or consumes is on this
+//! engine. The one Plane-side file the structural check allows beside it is named in
+//! [`DERIVED_INDEXES`] (`permguard-conformance` `stream_engines`).
 
 pub mod anchor;
 pub mod batch;
@@ -79,21 +78,11 @@ pub use producer::{
 pub use run::{Fence, RunEnd, RunStatement};
 pub use state::State;
 
-/// The Plane-side stream engines that predate this one, adopted by WP-6.1 and WP-6.2 (owner
-/// decision): the only Plane sources that may keep a journal, a STATE or a reserve of their own.
-pub const LEGACY_ENGINES: [&str; 7] = [
-    // The producers the owner's decision named. The decision spool is only drained since WP-6.1,
-    // until its archive: the plane records on this engine.
-    "crates/permguard-decisions/src/spool.rs",
-    "crates/permguard-events/src/journal.rs",
-    // The consumers and indexes found beside them.
-    "crates/permguard-events/src/index.rs",
-    "crates/permguard-data-plane/src/temporal/imports.rs",
-    // The Data Plane code driving them, adopted with them.
-    "crates/permguard-data-plane/src/decisions/mod.rs",
-    "crates/permguard-data-plane/src/temporal/streams.rs",
-    "crates/permguard-data-plane/src/temporal/submit.rs",
-];
+/// The only Plane sources that may keep a durable file of their own beside this engine: a derived,
+/// rebuildable index of records the engine holds, never a journal, a STATE or a reserve. The
+/// temporal path's index of its Host stream and of what its Host imports (WP-6.2a, WP-6.2c2b1):
+/// appended per batch and flushed with the batch, rebuilt from the engine when it is lost.
+pub const DERIVED_INDEXES: [&str; 1] = ["crates/permguard-events/src/index.rs"];
 
 /// The directory below a space every stream of it lives in.
 pub const STREAMS: &str = "streams";

@@ -93,7 +93,6 @@ dataPlane:
     log:
       enabled: "true"
       spool:
-        directory: "data/decisions/spool"
         bytes: "64M"              # unacknowledged by the required subscriptions; past it decisions are refused
         age: "24h"
       mode: "required"           # every answered decision has a durable record; one that cannot be is refused
@@ -116,11 +115,9 @@ dataPlane:
   # events:
   #   enabled: "true"
   #   # the stream is named by the Host's `host_id` and run: no producer id is configured
-  #   directory: data/events         # under the working directory
   #
   #   stream:
   #     max_bytes: "10G"             # EVENT RECORDS ONLY; the reserve is kept outside this bound
-  #     segment_bytes: "32M"         # when a segment is closed and a new one started
   #     max_record_bytes: "256K"     # the largest single record this journal accepts
   #     group_commit_max_delay: "5ms"  # a latency budget, never a durability one: a receipt is
   #                                    # still withheld until the record is on disk. What this buys

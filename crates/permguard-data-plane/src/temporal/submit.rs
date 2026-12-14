@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use permguard_core::{ApiError, ErrorClass};
+use permguard_events::index::JournalError;
 use permguard_events::record::{RECORD_TYPE, Record, occurrence_digest_of};
 use permguard_languages::event::{Occurrence, OccurrenceBody};
 use permguard_languages::temporal::{
@@ -84,9 +85,6 @@ pub struct Submitter {
     allowed_lateness: std::time::Duration,
     /// Which history this plane's decisions range over.
     consistency: permguard_core::config::Consistency,
-    /// The imported histories, when this plane reads other planes' events: what the HTTP pull
-    /// imported before WP-6.2c, read-only.
-    imports: Option<Arc<super::imports::Imports>>,
     /// The origins the member Host imports over `events.import` (WP-6.2c2b1): the history and the
     /// freshness a shared mode decides on.
     imported: Option<Arc<super::imported::Imported>>,
@@ -128,7 +126,7 @@ pub struct Submitter {
 /// The prewarm exclusion of each ledger, by zone and ledger.
 type Exclusions = std::collections::HashMap<(String, String), Arc<std::sync::RwLock<()>>>;
 
-/// A record's place in the order every history is fed in: [`super::imports::order_of`].
+/// A record's place in the order every history is fed in: [`super::order_of`].
 type Order = (String, String, String, String, String, u64);
 
 /// What `ensure_history` left behind: the partitions whose replay was abandoned, and the imported
@@ -216,7 +214,6 @@ impl Submitter {
             // against another plane's events would answer the same request differently, with
             // nothing to explain why.
             consistency: permguard_core::config::Consistency::Local,
-            imports: None,
             imported: None,
             max_staleness: permguard_core::config::DEFAULT_EVENTS_PULL_MAX_STALENESS,
             started: std::time::Instant::now(),
@@ -260,10 +257,7 @@ impl Submitter {
         if count == 0 {
             return 0;
         }
-        let mut ledgers = self.streams.host_ledgers();
-        ledgers.extend(self.streams.ledgers());
-        ledgers.sort();
-        ledgers.dedup();
+        let ledgers = self.streams.host_ledgers();
 
         let mut warmed = 0;
         for (zone, ledger) in ledgers {
@@ -387,22 +381,9 @@ impl Submitter {
         &self.warm
     }
 
-    /// Decides against imported history as well, under this mode.
-    pub fn with_shared_history(
-        self,
-        consistency: permguard_core::config::Consistency,
-        imports: Arc<super::imports::Imports>,
-        max_staleness: std::time::Duration,
-    ) -> Self {
-        let mut this = self.with_shared_mode(consistency, max_staleness);
-        this.imports = Some(imports);
-
-        this
-    }
-
-    /// Decides under this shared mode with no store of the retired pull, once the volume archived
-    /// it (WP-6.2d): a decision is scoped as over a store that never read anything, so without
-    /// the Host's import `shared-bounded` still refuses.
+    /// Decides under this shared mode: against the origins the Host imports once
+    /// [`Self::with_imported`] names them; without them a decision is scoped as over a history
+    /// never read, so `shared-bounded` refuses.
     pub fn with_shared_mode(
         mut self,
         consistency: permguard_core::config::Consistency,
@@ -425,12 +406,6 @@ impl Submitter {
     /// The origins the member Host imports, when this plane reads them.
     pub fn imported(&self) -> Option<&Arc<super::imported::Imported>> {
         self.imported.as_ref()
-    }
-
-    /// The retired pull's store, when this plane still reads it: not once the volume archived it
-    /// (WP-6.2d).
-    pub fn imports(&self) -> Option<&Arc<super::imports::Imports>> {
-        self.imports.as_ref()
     }
 
     /// Which history this plane's decisions range over.
@@ -516,7 +491,6 @@ impl Submitter {
         // Resolved from the mirror's identity file rather than by loading the profile, because a
         // settled retry has to be answerable when the profile it was decided under is gone.
         let mirror = permguard_data_plane_mirror_of(self.decider.root(), &zone, &ledger)?;
-        let (zone_name, ledger_name) = (zone.clone(), ledger.clone());
         let zone = mirror.identity.zone_id.clone();
         let ledger = mirror.identity.ledger_id.clone();
         // A mirror replaced between the gate and here never widens the grant (WP-6.2a, as the
@@ -534,16 +508,6 @@ impl Submitter {
                 "the store the request names changed while the request was authorized; retry",
             ));
         }
-        self.streams
-            .adopt((&zone, &ledger), (&zone_name, &ledger_name))
-            .map_err(|error| {
-                ApiError::new(
-                    ErrorClass::Unavailable,
-                    permguard_core::codes::pdp_temporal::EVENT_JOURNAL_AMBIGUOUS,
-                    error.to_string(),
-                )
-            })?;
-
         // Answered from the journal before the profile is loaded, and deliberately in that order.
         //
         // A completed submission is a fact this plane already stated to a caller. Re-deriving it
@@ -1065,7 +1029,6 @@ impl Submitter {
         })?;
         self.metrics
             .observe(&measure::APPEND_SECONDS, &[], appending.as_secs_f64());
-        self.publish_watermarks(&zone, &ledger);
         if let (Some(None), Written::Appended { seq, .. }) = (&prepared, &written) {
             return Err(self.turn_not_given(&zone, &ledger, &partition_key, *seq));
         }
@@ -1216,9 +1179,9 @@ impl Submitter {
         };
 
         // The receipt names the record's own place on the stream it names: its run and its
-        // sequence there. `sequence` is the plane's local ordinal across the legacy journal and
-        // the Host's runs, what turns and replays are ordered by; the two differ past the first
-        // run, or beside a legacy journal (WP-6.2a, after the review).
+        // sequence there. `sequence` is the plane's local ordinal across the Host's runs, what
+        // turns and replays are ordered by; the two differ past the first run (WP-6.2a, after the
+        // review).
         let watermark = Watermark {
             instance,
             sequence: record.seq,
@@ -1758,7 +1721,7 @@ impl Submitter {
     ///
     /// # The order is the whole tuple, not the event time
     ///
-    /// "Behind" is decided by [`super::imports::order_of`] — event time, then observed time, then
+    /// "Behind" is decided by [`super::order_of`] — event time, then observed time, then
     /// producer, then sequence — because that is *the* order: the one every rebuilt run is sorted
     /// by. Comparing event time alone would leave the ties undecided, and ties happen: two
     /// submissions in one second journalled opposite to the instants they were stamped with, a
@@ -1785,7 +1748,7 @@ impl Submitter {
                 format!("the durable record cannot be canonicalized: {error}"),
             )
         })?;
-        let order = super::imports::order_of(&this);
+        let order = super::order_of(&this);
         let occurred_at_epoch = permguard_events::index::epoch_seconds(&record.occurred_at)
             .ok_or_else(|| {
                 ApiError::new(
@@ -1807,7 +1770,7 @@ impl Submitter {
             from: occurred_at_epoch,
             until: i64::MAX,
         };
-        let behind = |candidate: &serde_json::Value| super::imports::order_of(candidate) > order;
+        let behind = |candidate: &serde_json::Value| super::order_of(candidate) > order;
 
         let mut newer =
             both(&query, |query| self.streams.scan(zone, ledger, query)).map_err(|error| {
@@ -1825,19 +1788,6 @@ impl Submitter {
         let mut newer: Vec<serde_json::Value> =
             newer.into_iter().map(|(_, candidate)| candidate).collect();
         // The imported half feeds the same engine in a shared mode, so it settles the same question.
-        if let Some(imports) = &self.imports
-            && self.consistency.is_shared()
-            && newer.is_empty()
-        {
-            newer = both(&query, |query| imports.window(zone, ledger, query)).map_err(|error| {
-                ApiError::new(
-                    ErrorClass::Unavailable,
-                    permguard_core::codes::pdp_temporal::IMPORTED_HISTORY_UNREADABLE,
-                    format!("the imported history could not be read: {error}"),
-                )
-            })?;
-            newer.retain(behind);
-        }
         if let Some(imported) = &self.imported
             && self.consistency.is_shared()
             && newer.is_empty()
@@ -2070,120 +2020,46 @@ impl Submitter {
         if !self.consistency.is_shared() {
             return Ok(HistoryScope::local());
         }
-        // The retired pull's store archived (WP-6.2d) and no import from the Host: the stalest
-        // state there is, a store that never read anything.
-        let state = match &self.imports {
-            Some(imports) => imports.state(zone, ledger).map_err(|error| {
-                ApiError::new(
-                    ErrorClass::Unavailable,
-                    permguard_core::codes::pdp_temporal::IMPORTED_HISTORY_UNREADABLE,
-                    format!(
-                        "this plane's imported history for `{zone}/{ledger}` cannot be read: \
-                         {error}"
-                    ),
-                )
-            })?,
-            None => super::imports::Cursor::default(),
-        };
-        let staleness = staleness_of(&state.read_at);
+        // A shared mode with no import from the Host: the stalest state there is, a history that
+        // was never read. Reported as old as this plane, and `shared-bounded`, the mode that says
+        // "decide only on history I can vouch is recent", fails closed on it.
         self.metrics.set_aggregated(
             &measure::IMPORT_STALENESS,
             permguard_core::Aggregate::Max,
             &format!("{zone}/{ledger}"),
-            staleness.unwrap_or_else(|| self.unread_staleness()) as f64,
+            self.unread_staleness() as f64,
         );
-
-        // `shared-bounded` is the mode that says "decide only on history I can vouch is recent".
-        // Honouring that means failing closed when it is not — including when this plane has never
-        // managed a successful read, which is the stalest state there is.
         if matches!(
             self.consistency,
             permguard_core::config::Consistency::SharedBounded
         ) {
-            let bound = self.max_staleness.as_secs();
-            let held = staleness.unwrap_or(u64::MAX);
-            if held > bound {
-                self.metrics.count(
-                    &measure::REFUSALS,
-                    &[(
-                        permguard_core::metrics::labels::REASON,
-                        permguard_core::codes::pdp_temporal::HISTORY_STALE,
-                    )],
-                );
-
-                return Err(ApiError::new(
-                    ErrorClass::Unavailable,
-                    permguard_core::codes::pdp_temporal::HISTORY_STALE,
-                    match staleness {
-                        Some(held) => format!(
-                            "this plane last refreshed the shared history of `{zone}/{ledger}` \
-                             {held}s ago, and `shared-bounded` decides only on history no older \
-                             than {bound}s. The event is recorded; the decision is withheld"
-                        ),
-                        None => format!(
-                            "this plane has never successfully read the shared history of \
-                             `{zone}/{ledger}`, and `shared-bounded` decides only on history it \
-                             can vouch for. The event is recorded; the decision is withheld"
-                        ),
-                    },
-                ));
-            }
-        }
-
-        // A hole is not staleness. Staleness is history this plane has not caught up with *yet*
-        // and will; a gap is history it will never hold, because the control plane no longer had
-        // it when this plane came back. Waiting does not fix it, so a freshness bound cannot
-        // notice it: a subscription that resumed past a hole reports itself perfectly fresh while
-        // deciding over fewer occurrences than actually happened.
-        let gaps = state.gaps.iter().filter(|gap| !gap.resolved).count();
-        self.metrics.set_aggregated(
-            &measure::IMPORT_GAPS_OPEN,
-            permguard_core::Aggregate::Sum,
-            &format!("{zone}/{ledger}"),
-            gaps as f64,
-        );
-        if gaps > 0
-            && matches!(
-                self.consistency,
-                permguard_core::config::Consistency::SharedBounded
-            )
-        {
             self.metrics.count(
                 &measure::REFUSALS,
                 &[(
                     permguard_core::metrics::labels::REASON,
-                    permguard_core::codes::pdp_temporal::HISTORY_INCOMPLETE,
+                    permguard_core::codes::pdp_temporal::HISTORY_STALE,
                 )],
             );
-            let oldest = state
-                .gaps
-                .iter()
-                .filter(|gap| !gap.resolved)
-                .map(|gap| (gap.from_sequence, gap.to_sequence))
-                .next()
-                .unwrap_or_default();
-
             return Err(ApiError::new(
                 ErrorClass::Unavailable,
-                permguard_core::codes::pdp_temporal::HISTORY_INCOMPLETE,
+                permguard_core::codes::pdp_temporal::HISTORY_STALE,
                 format!(
-                    "the shared history of `{zone}/{ledger}` has {gaps} recorded gap(s) — the \
-                     oldest lost sequences {} through {} — and `shared-bounded` decides only on a \
-                     history it holds whole. The event is recorded; the decision is withheld until \
-                     the gap is accepted explicitly",
-                    oldest.0, oldest.1
+                    "this plane has never successfully read the shared history of \
+                     `{zone}/{ledger}`, and `shared-bounded` decides only on history it can \
+                     vouch for. The event is recorded; the decision is withheld"
                 ),
             ));
         }
+        self.metrics.set_aggregated(
+            &measure::IMPORT_GAPS_OPEN,
+            permguard_core::Aggregate::Sum,
+            &format!("{zone}/{ledger}"),
+            0.0,
+        );
 
         Ok(HistoryScope {
             mode: self.consistency.as_str().to_owned(),
-            watermark: (!state.offset.is_empty()).then_some(state.offset),
-            staleness_seconds: staleness,
-            // Reported for every mode, `shared-eventual` included: it decides through a hole, and
-            // an auditor reproducing the decision has to be able to see that it did.
-            gaps: gaps as u64,
-            // The retired pull store holds no Host run, so it names no frontier nor origin set.
+            // No Host run is read, so no frontier nor origin set is named.
             max_staleness_seconds: Some(self.max_staleness.as_secs()),
             ..HistoryScope::local()
         })
@@ -2192,7 +2068,7 @@ impl Submitter {
     /// The scope of a shared decision over the origins the member Host imports (WP-6.2c2b1, owner
     /// decision of 2026-10-18): freshness is this Host's age since it verified the coordinator's
     /// checkpoint, never an event's time; `shared-bounded` also wants every run the checkpoint
-    /// names held through what it names, and no gap, the Host's or the HTTP pull's.
+    /// names held through what it names, and no gap.
     #[allow(clippy::too_many_arguments)]
     fn host_scope(
         &self,
@@ -2220,14 +2096,6 @@ impl Submitter {
             None => imported
                 .shared(zone, ledger)
                 .map_err(|error| unreadable(error.to_string()))?,
-        };
-        let legacy = match &self.imports {
-            Some(imports) => Some(
-                imports
-                    .state(zone, ledger)
-                    .map_err(|error| unreadable(error.to_string()))?,
-            ),
-            None => None,
         };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2307,17 +2175,13 @@ impl Submitter {
             }
         }
         // A gap an operator accepted no longer withholds a decision (BUG-0128).
-        let host_gaps = shared.state.as_ref().map_or(0, |state| {
+        let gaps = shared.state.as_ref().map_or(0, |state| {
             state
                 .gaps
                 .iter()
                 .filter(|gap| gap.accepted_at.is_none())
                 .count()
         });
-        let legacy_gaps = legacy.as_ref().map_or(0, |state| {
-            state.gaps.iter().filter(|gap| !gap.resolved).count()
-        });
-        let gaps = host_gaps + legacy_gaps;
         self.metrics.set_aggregated(
             &measure::IMPORT_GAPS_OPEN,
             permguard_core::Aggregate::Sum,
@@ -2336,11 +2200,6 @@ impl Submitter {
                 ),
             );
         }
-        let legacy_mark = legacy
-            .as_ref()
-            .filter(|state| !state.offset.is_empty())
-            .map(|state| state.offset.clone())
-            .unwrap_or_default();
         // A digest conflict in this decision's window (WP-6.4b, owner decision of 2026-10-21): the
         // logical occurrence is quarantined; `shared-bounded` refuses, the frontier being
         // inconsistent, and `shared-eventual` decides without it and says so. No window is an
@@ -2419,7 +2278,7 @@ impl Submitter {
         };
         Ok(HistoryScope {
             mode: self.consistency.as_str().to_owned(),
-            watermark: Some(format!("{legacy_mark}|{}", shared.watermark)),
+            watermark: Some(shared.watermark),
             staleness_seconds: staleness,
             gaps: gaps as u64,
             frontier: shared.frontier,
@@ -2468,23 +2327,9 @@ impl Submitter {
         before_local_sequence: u64,
         ordered_before: Option<&Order>,
     ) -> Result<Ensured, ApiError> {
-        let imported = match (&self.imports, self.consistency.is_shared()) {
-            (Some(imports), true) => Some(imports.state(zone, ledger).map_err(|error| {
-                ApiError::new(
-                    ErrorClass::Unavailable,
-                    permguard_core::codes::pdp_temporal::IMPORTED_HISTORY_UNREADABLE,
-                    error.to_string(),
-                )
-            })?),
-            _ => None,
-        };
         let mut captured: Option<super::imported::Shared> = None;
-        let mut watermark = imported
-            .as_ref()
-            .filter(|state| state.imported > 0)
-            .map(|state| state.offset.clone())
-            .unwrap_or_default();
-        // What the plane has indexed of the origins the Host imports moves it too (WP-6.2c2b1).
+        let mut watermark = String::new();
+        // What the plane has indexed of the origins the Host imports moves it (WP-6.2c2b1).
         if let Some(host_imports) = &self.imported
             && self.consistency.is_shared()
         {
@@ -2495,7 +2340,7 @@ impl Submitter {
                     error.to_string(),
                 )
             })?;
-            watermark = format!("{watermark}|{}", shared.watermark);
+            watermark.clone_from(&shared.watermark);
             captured = Some(shared);
         }
         // The imported history as captured here is what a replay reads and what the decision
@@ -2820,21 +2665,11 @@ impl Submitter {
         records.retain(|(position, _)| *position < before_local_sequence);
         let mut records: Vec<serde_json::Value> =
             records.into_iter().map(|(_, record)| record).collect();
-        if let Some(imports) = &self.imports
-            && self.consistency.is_shared()
-        {
-            // The imported half, read the same way: a range scan over its own index, bounded by
-            // the same history partition and the same window. It used to be "load every imported
-            // record and filter", so a plane in a shared mode paid its whole retained import
-            // history on every decision while its own journal cost one window.
-            records.extend(
-                both(&query, |query| imports.window(zone, ledger, query))
-                    .map_err(|error| unreadable("the imported history", error.to_string()))?,
-            );
-        }
         if let Some(imported) = &self.imported
             && self.consistency.is_shared()
         {
+            // The imported half, read the same way: a range scan over its own index, bounded by
+            // the same history partition and the same window.
             records.extend(
                 both(&query, |query| imported.window(zone, ledger, query, bound))
                     .map_err(|error| unreadable("the imported history", error.to_string()))?,
@@ -2844,7 +2679,7 @@ impl Submitter {
         // history up to its own place in the order, never on what sorts after it (BUG-0158,
         // BUG-0159).
         if let Some(limit) = ordered_before {
-            records.retain(|record| super::imports::order_of(record) < *limit);
+            records.retain(|record| super::order_of(record) < *limit);
         }
         // The replay plan's record bound, before anything is parsed (DOGWOOD-03).
         if records.len() as u64 > self.replay.max_records {
@@ -2892,7 +2727,7 @@ impl Submitter {
             records
         } else {
             let mut records = records;
-            records.sort_by_key(super::imports::order_of);
+            records.sort_by_key(super::order_of);
             records
         };
 
@@ -3218,7 +3053,7 @@ impl Submitter {
             }
             // No `on_full: open`. A journal that cannot accept an event fails the request closed:
             // dropping it would silently change what every later decision in this ledger means.
-            Failed::Journal(permguard_events::journal::JournalError::Full) => {
+            Failed::Journal(JournalError::Full) => {
                 self.metrics.count(
                     &measure::REFUSALS,
                     &[(
@@ -3285,21 +3120,6 @@ impl Submitter {
             ),
         }
     }
-
-    /// Publishes where this ledger's journal stands, after each append.
-    fn publish_watermarks(&self, zone: &str, ledger: &str) {
-        // A sequence number is a position in one ledger's stream; summed or compared across
-        // ledgers it means nothing, so the watermarks stay in the journal and the backlog, which
-        // is the difference an operator acts on, is what the shipper publishes.
-        if let Ok(bytes) = self.streams.bytes(zone, ledger) {
-            self.metrics.set_aggregated(
-                &measure::JOURNAL_BYTES,
-                permguard_core::Aggregate::Sum,
-                &format!("{zone}/{ledger}"),
-                bytes as f64,
-            );
-        }
-    }
 }
 
 /// The window a decision about `occurrence` reads, `[from, until]` in epoch seconds: back from the
@@ -3316,17 +3136,6 @@ fn window_of(checks: &[Verified<'_>], occurrence: &Occurrence) -> Option<(i64, i
         .unwrap_or(0);
     let until = permguard_events::index::epoch_seconds(&occurrence.occurred_at)?;
     Some((until.saturating_sub(window), until))
-}
-
-/// How long ago an instant was, in seconds, or `None` for one that never happened.
-fn staleness_of(read_at: &str) -> Option<u64> {
-    let then = permguard_events::index::epoch_seconds(read_at)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or_default();
-
-    u64::try_from(now.saturating_sub(then)).ok()
 }
 
 /// A submission, read.

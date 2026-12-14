@@ -220,9 +220,9 @@ recorded anything. Both are configuration mistakes that look like a working depl
 {{- /*
 An event store naming producer key files, which are retired.
 
-Events arrive over the Host's `events.ship` (WP-6.2), and the event store trusts only the signing
-ring of a data plane in the same process for what its legacy journals still ship. The server refuses
-`controlPlane.events.producer_keys` at start; refused here too, at install.
+Events arrive over the Host's `events.ship` (WP-6.2), verified under the membership's pinned rings:
+no producer key file is read. The server refuses `controlPlane.events.producer_keys` at start;
+refused here too, at install.
 */ -}}
 {{- range $component, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne }}
 {{- if $plane.enabled }}

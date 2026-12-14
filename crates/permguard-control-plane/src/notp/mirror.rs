@@ -113,7 +113,12 @@ impl TaskHandler for Mirror {
         let zone = permguard_core::catalog::Selector::Id(request.zone.clone());
         let held = match session.tenant() {
             Some(tenant) => self.facade.catalog.get_zone(tenant, &zone),
-            None => crate::catalog::gate::zone_in_its_tenant(self.facade.catalog.as_ref(), &zone),
+            // A session over the whole Plane reaches the tenants its resource covers.
+            None => crate::catalog::gate::zone_in_its_tenant(
+                self.facade.catalog.as_ref(),
+                &zone,
+                &|tenant| reading.contains(&Resource::plane_tenant(crate::PLANE, tenant)),
+            ),
         };
         let Ok(held) = held else {
             return Err(forbidden());
@@ -138,7 +143,7 @@ impl TaskHandler for Mirror {
         }
         let (zone, ledger) = self
             .facade
-            .ledger_ids(&request.zone, &request.ledger)
+            .ledger_ids(held.tenant, &request.zone, &request.ledger)
             .map_err(refused)?;
         if (zone.as_str(), ledger.as_str()) != (request.zone.as_str(), request.ledger.as_str()) {
             // A name that resolves to an id: the message names ledgers by id only.
@@ -160,7 +165,7 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a ref read: {error}")))?;
                 encoded(
                     self.facade
-                        .get_ref_as(&caller, &zone, &ledger, &asked.r#ref)
+                        .get_ref_as(&caller, held.tenant, &zone, &ledger, &asked.r#ref)
                         .map_err(refused)?
                         .encode(),
                 )
@@ -170,7 +175,7 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a pull negotiation: {error}")))?;
                 encoded(
                     self.facade
-                        .negotiate_pull_as(&caller, &zone, &ledger, &asked)
+                        .negotiate_pull_as(&caller, held.tenant, &zone, &ledger, &asked)
                         .map_err(refused)?
                         .encode(),
                 )
@@ -181,7 +186,14 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a fetch: {error}")))?;
                 encoded(
                     self.facade
-                        .fetch_as(&caller, &zone, &ledger, &asked, Some(answer_bound(context)))
+                        .fetch_as(
+                            &caller,
+                            held.tenant,
+                            &zone,
+                            &ledger,
+                            &asked,
+                            Some(answer_bound(context)),
+                        )
                         .map_err(refused)?
                         .encode(),
                 )

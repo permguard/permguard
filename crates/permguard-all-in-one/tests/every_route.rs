@@ -313,7 +313,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                  dataPlane:\n  public:\n    http: {{ addr: 0.0.0.0:{data}, tls: {{ terminated_upstream: true }} }}\n\
                  \x20 mirrors: {{ enabled: \"true\", interval: 5s }}\n\
                  \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
-                 \x20 events:\n    enabled: \"true\"\n    directory: data/events\n",
+                 \x20 events:\n    enabled: \"true\"\n",
                 support::platform(free_port(), &format!("https://localhost:{authority}")),
             ),
         )

@@ -11,10 +11,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use permguard_data_plane::decisions::host::Bounds;
 use permguard_data_plane::decisions::record::{Epoch, decision_body};
 use permguard_data_plane::decisions::{Decided, DecisionRecorder, Written};
 use permguard_decisions::Commitment;
-use permguard_decisions::spool::Bounds;
 
 /// Whether a decision that cannot be recorded is refused (`Closed`) or answered (`Open`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub struct TestRecorder {
 }
 
 impl TestRecorder {
-    /// A recorder writing under `directory`; `bounds.bytes` of 1 leaves it no room.
+    /// A recorder writing under `directory`; `bounds.max_bytes` of 1 leaves it no room.
     pub fn open(
         directory: impl AsRef<Path>,
         when_full: WhenFull,
@@ -46,7 +46,7 @@ impl TestRecorder {
         Ok(Self {
             file: directory.join("seg-00000000000000000001.jsonl"),
             when_full,
-            full: bounds.bytes <= 1,
+            full: bounds.max_bytes <= 1,
             epoch: Epoch {
                 version: "0.1.0".to_owned(),
                 build: None,
@@ -64,9 +64,8 @@ impl TestRecorder {
             directory,
             when_full,
             Bounds {
-                bytes: 1,
-                age: std::time::Duration::from_secs(3600),
-                segment_bytes: 1,
+                max_bytes: 1,
+                max_age_secs: 3600,
             },
         )?;
         recorder.full = true;

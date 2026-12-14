@@ -483,7 +483,6 @@ dataPlane:
   #       log:
   #         # Shipped by the Host over `decisions.ship` to its coordinator: there is no server to name.
   #         spool:
-  #           directory: "data/decisions/spool"  # on a persistent volume: it is the copy that survives a restart
   #           bytes: "512M"             # decision records only; the terminal record is reserved apart
   #           age: "24h"
   #         sample: { permits: "1.0" }

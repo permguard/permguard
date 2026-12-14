@@ -152,7 +152,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
              \x20 events: {{ enabled: \"true\" }}\n\
              dataPlane:\n  public:\n    {}\n\
              \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
-             \x20 events:\n    enabled: \"true\"\n    directory: data/events\n",
+             \x20 events:\n    enabled: \"true\"\n",
             public(control),
             public(data),
         ),

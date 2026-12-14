@@ -69,6 +69,7 @@ pub fn unknown(authorization: &Authorization, actor: &Actor) -> Result<(), Acces
 pub(crate) fn zone_tenant(
     catalog: Option<&dyn permguard_core::catalog::Catalog>,
     zone_id: &str,
+    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
 ) -> Result<permguard_core::identifier::Tenant, permguard_core::catalog::CatalogError> {
     use permguard_core::catalog::{CatalogError, Selector};
     use permguard_core::identifier::Tenant;
@@ -76,12 +77,20 @@ pub(crate) fn zone_tenant(
     let Some(catalog) = catalog else {
         return Ok(Tenant::Application);
     };
-    match crate::catalog::gate::zone_in_its_tenant(catalog, &Selector::Id(zone_id.to_owned())) {
+    match crate::catalog::gate::zone_in_its_tenant(
+        catalog,
+        &Selector::Id(zone_id.to_owned()),
+        reaches,
+    ) {
         Ok(zone) => return Ok(zone.tenant),
         Err(CatalogError::NotFound { .. }) => {}
         Err(error) => return Err(error),
     }
-    for tenant in catalog.tenants()? {
+    for tenant in catalog
+        .tenants()?
+        .into_iter()
+        .filter(|tenant| reaches(*tenant))
+    {
         if catalog.zone_tombstone(tenant, zone_id)?.is_some() {
             return Ok(tenant);
         }
@@ -101,7 +110,8 @@ pub(crate) fn on_ledger(
     zone_id: &str,
     ledger_id: &str,
 ) -> Result<(), AccessDenial> {
-    let tenant = zone_tenant(catalog, zone_id).map_err(|error| {
+    let reaches = crate::catalog::gate::reached_by(authorization, actor, operations::EVIDENCE_READ);
+    let tenant = zone_tenant(catalog, zone_id, &reaches).map_err(|error| {
         tracing::warn!(
             event.name = "evidence.zone_unread",
             component = "control-plane",

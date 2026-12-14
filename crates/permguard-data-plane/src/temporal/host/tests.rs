@@ -60,14 +60,13 @@ fn occurrence(id: u64, source: &str) -> Record {
     }
 }
 
-fn open(fake: &Arc<Fake>, directory: &Path, legacy: u64) -> HostLedger {
+fn open(fake: &Arc<Fake>, directory: &Path) -> HostLedger {
     HostLedger::open(
         StreamProducer::over(Arc::clone(fake) as Arc<dyn StreamAppender>),
         HOST,
         "zone-id",
         "ledger-id",
         directory.to_path_buf(),
-        legacy,
     )
     .expect("opened")
 }
@@ -84,10 +83,14 @@ fn query() -> Query {
 }
 
 #[test]
-fn a_record_names_the_host_and_its_run_and_takes_the_ordinal_after_the_legacy_journal() {
+fn a_record_names_the_host_and_its_run_and_takes_the_first_ordinals() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("place");
-    let mut ledger = open(&fake, &directory, 7);
+    let mut ledger = open(&fake, &directory);
+    assert!(
+        directory.join(LEDGER_MARK).is_file(),
+        "the ledger is marked as recorded on the Host"
+    );
     let placed = ledger
         .append(
             vec![occurrence(1, "alice"), occurrence(2, "alice")],
@@ -99,8 +102,8 @@ fn a_record_names_the_host_and_its_run_and_takes_the_ordinal_after_the_legacy_jo
             .iter()
             .map(|(placed, _)| placed.ordinal)
             .collect::<Vec<_>>(),
-        [8, 9],
-        "after the legacy journal's last sequence"
+        [1, 2],
+        "the Host run's first ordinals"
     );
     let (first, record) = &placed[0];
     assert_eq!(record.stream.producer.id, hex(&HOST));
@@ -111,30 +114,28 @@ fn a_record_names_the_host_and_its_run_and_takes_the_ordinal_after_the_legacy_jo
     assert_eq!(record.source.as_deref(), Some("alice"));
     let read = ledger.read_from(0, 10).expect("read");
     assert_eq!(read.len(), 2);
-    assert_eq!(read[0].0, 8);
+    assert_eq!(read[0].0, 1);
     assert_eq!(read[0].1["event_id"], "e-1");
     assert_eq!(
-        ledger.record_at(9).expect("read").expect("held")["event_id"],
+        ledger.record_at(2).expect("read").expect("held")["event_id"],
         "e-2"
     );
     assert_eq!(
-        ledger.record_at(7).expect("read"),
+        ledger.record_at(3).expect("read"),
         None,
-        "the legacy journal's"
+        "nothing past the last"
     );
-    // The ordinal base is fixed at the first open: a legacy journal that changed since is not
-    // read as moving what was given.
+    // The ordinals given are the runs': a reopen reads them as they were.
     drop(ledger);
-    let reopened = open(&fake, &directory, 3);
-    assert_eq!(reopened.legacy_through(), 7);
-    assert_eq!(reopened.last(), 9);
+    let reopened = open(&fake, &directory);
+    assert_eq!(reopened.last(), 2);
 }
 
 #[test]
 fn ordinals_run_on_across_a_rollover_and_reads_cross_runs() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("rollover");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append(vec![occurrence(1, "a"), occurrence(2, "a")], 256 * 1024)
         .expect("appended");
@@ -159,7 +160,7 @@ fn ordinals_run_on_across_a_rollover_and_reads_cross_runs() {
     );
     // Reopened, the runs and their bases are what they were.
     drop(ledger);
-    let reopened = open(&fake, &directory, 0);
+    let reopened = open(&fake, &directory);
     assert_eq!(reopened.last(), 3);
     assert_eq!(
         reopened.record_at(3).expect("read").expect("held")["event_id"],
@@ -171,13 +172,13 @@ fn ordinals_run_on_across_a_rollover_and_reads_cross_runs() {
 fn a_record_the_plane_did_not_index_before_a_crash_is_caught_up_on_open() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("catch-up");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append(vec![occurrence(1, "a")], 256 * 1024)
         .expect("appended");
     drop(ledger);
     // Another process wrote two records, and a run, the plane never indexed.
-    let mut other = open(&fake, &scratch("catch-up-other"), 0);
+    let mut other = open(&fake, &scratch("catch-up-other"));
     other
         .append(vec![occurrence(2, "a")], 256 * 1024)
         .expect("appended");
@@ -186,7 +187,7 @@ fn a_record_the_plane_did_not_index_before_a_crash_is_caught_up_on_open() {
         .append(vec![occurrence(3, "b")], 256 * 1024)
         .expect("appended");
     drop(other);
-    let reopened = open(&fake, &directory, 0);
+    let reopened = open(&fake, &directory);
     assert_eq!(reopened.last(), 3);
     assert_eq!(
         reopened
@@ -209,7 +210,7 @@ fn a_record_the_plane_did_not_index_before_a_crash_is_caught_up_on_open() {
 fn an_occurrence_is_keyed_by_its_source_and_its_answer_is_kept() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("occurrence");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append(vec![occurrence(1, "alice")], 256 * 1024)
         .expect("appended");
@@ -233,7 +234,7 @@ fn an_occurrence_is_keyed_by_its_source_and_its_answer_is_kept() {
     known.response = json!({"decision": true});
     ledger.keep_occurrence(&known).expect("kept");
     drop(ledger);
-    let reopened = open(&fake, &directory, 0);
+    let reopened = open(&fake, &directory);
     assert_eq!(
         reopened
             .occurrence(Some("alice"), "e-1")
@@ -249,7 +250,7 @@ fn an_occurrence_is_keyed_by_its_source_and_its_answer_is_kept() {
 fn a_temporary_a_crash_left_is_swept_and_the_entries_stand() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("torn");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append(vec![occurrence(1, "a")], 256 * 1024)
         .expect("appended");
@@ -266,7 +267,7 @@ fn a_temporary_a_crash_left_is_swept_and_the_entries_stand() {
         permguard_host::storage::dir::TEMP_PREFIX
     ));
     std::fs::write(&torn, b"{\"event_id\":\"e-2\",\"se").expect("torn");
-    let reopened = open(&fake, &directory, 0);
+    let reopened = open(&fake, &directory);
     assert!(!torn.exists(), "swept");
     assert!(
         reopened
@@ -280,7 +281,7 @@ fn a_temporary_a_crash_left_is_swept_and_the_entries_stand() {
 fn the_floor_is_what_no_window_reads_and_deleted_entries_are_forgotten() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("floor");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append((1..=4).map(|id| occurrence(id, "a")).collect(), 256 * 1024)
         .expect("appended");
@@ -307,7 +308,7 @@ fn the_floor_is_what_no_window_reads_and_deleted_entries_are_forgotten() {
 fn a_record_over_the_bound_is_refused_and_takes_nothing() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("bound");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     assert!(ledger.append(vec![occurrence(1, "a")], 64).is_err());
     assert_eq!(ledger.last(), 0);
     assert!(ledger.read_from(0, 10).expect("read").is_empty());
@@ -317,7 +318,7 @@ fn a_record_over_the_bound_is_refused_and_takes_nothing() {
 fn an_entry_naming_another_position_than_its_durable_record_refuses_the_ledger() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("entry-mismatch");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append(vec![occurrence(1, "a")], 256 * 1024)
         .expect("appended");
@@ -341,7 +342,6 @@ fn an_entry_naming_another_position_than_its_durable_record_refuses_the_ledger()
         "zone-id",
         "ledger-id",
         directory.clone(),
-        0,
     )
     .err()
     .expect("refused");
@@ -352,7 +352,7 @@ fn an_entry_naming_another_position_than_its_durable_record_refuses_the_ledger()
 fn a_position_the_producer_deleted_reads_as_absent_not_as_the_next_record() {
     let fake = Arc::new(Fake::default());
     let directory = scratch("deleted-position");
-    let mut ledger = open(&fake, &directory, 0);
+    let mut ledger = open(&fake, &directory);
     ledger
         .append((1..=3).map(|id| occurrence(id, "a")).collect(), 256 * 1024)
         .expect("appended");

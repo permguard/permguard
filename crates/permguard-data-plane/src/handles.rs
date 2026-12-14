@@ -11,7 +11,6 @@
 //! | zone keys `decision.commitment`       | `ZoneHandle`                     | input tags, per ledger         |
 //! | zone keys `audit.pseudonym`           | `ZoneHandle`                     | decision subjects, per zone    |
 //! | produces `data/decisions` (WP-6.1)    | `StreamProducer`                 | the decision log               |
-//! | layout `events-legacy` (WP-6.2d)      | its version in force             | the legacy event history       |
 //! | task contracts (WP-4.4)               | none                             | approval's task capability     |
 //!
 //! The plane never sees a key manager, the audit recorder, the secret store, a root or a key's
@@ -61,7 +60,9 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
         .signs::<permguard_host::composition::DecisionResponseV1>()
         .audits::<DataPlaneAudit>()
         // A mirror a hold names is never reaped (WP-7.2 follow-up, WP-7.3c).
-        .reads_holds();
+        .reads_holds()
+        // Which batches of the history its Host imports it keeps (Tenants on the volume).
+        .receives_imports();
     // The task contracts this plane takes part in as a member (WP-4.4, owner decision), each only
     // in a build that carries its capability; the member's Host consumes `events.import` itself
     // (WP-6.2c1).
@@ -110,11 +111,8 @@ fn event_contract(declaration: Declaration) -> Declaration {
 /// interface.
 #[cfg(feature = "event-evidence")]
 fn event_streams(declaration: Declaration, config: &Config) -> Declaration {
-    // The legacy event history it stops reading once the volume archived it (WP-6.2d).
     let declaration = if crate::temporal::served(config) {
-        declaration
-            .produces_stream(permguard_events::stream::STREAM)
-            .reads_layout(permguard_events::archive::SUBSYSTEM)
+        declaration.produces_stream(permguard_events::stream::STREAM)
     } else {
         declaration
     };
@@ -153,6 +151,27 @@ fn decision_stream(declaration: Declaration, _: &Config) -> Declaration {
 
 fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {
     context.handles::<Registration>()
+}
+
+/// Makes `receipt` decide which batches of the history its Host imports over `events.import` are
+/// kept (Tenants on the volume, Filed on receipt); said in the log when the Host refuses it, every
+/// batch then refused, never kept unchecked.
+pub(crate) fn receive_imports(
+    context: &PlaneContext<'_>,
+    receipt: Arc<dyn permguard_host::composition::RunReceipt>,
+) {
+    let Some(registration) = registration(context) else {
+        return;
+    };
+    if let Err(error) = registration.receive_imports(receipt) {
+        tracing::error!(
+            event.name = "stream.import_receipt_unserved",
+            component = crate::COMPONENT,
+            error = %error,
+            "this plane cannot decide which imported history its Host keeps: every batch is \
+             refused until it does"
+        );
+    }
 }
 
 /// This Plane's data in its space, `spaces/<plane_id>/data/`, where its mirrors and its zone keys
@@ -313,16 +332,6 @@ pub(crate) fn event_producer(
 ) -> Option<permguard_host::composition::StreamProducer> {
     registration(context)?
         .stream_producer(permguard_events::stream::STREAM)
-        .ok()
-        .flatten()
-}
-
-#[cfg(feature = "event-evidence")]
-/// The version in force of the legacy event history's layout on the volume (WP-6.2d): `None` when
-/// it is not laid out, or when this plane serves no temporal interface and so did not declare it.
-pub(crate) fn events_legacy_layout(context: &PlaneContext<'_>) -> Option<u16> {
-    registration(context)?
-        .layout(permguard_events::archive::SUBSYSTEM)
         .ok()
         .flatten()
 }

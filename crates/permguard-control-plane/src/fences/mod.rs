@@ -489,6 +489,29 @@ pub struct Fences {
     /// The fences' mutation transaction; every change is refused `unavailable` without one.
     pub mutations: Option<permguard_host::composition::MutationHandle>,
     pub authorization: Arc<permguard_host::composition::Authorization>,
+    /// The catalog whose tenant tombstones say a deletion ended: `GetFence` answers `deleted`
+    /// once `gc tenant run` left one. `None` where no catalog is composed.
+    pub catalog: Option<Arc<dyn permguard_core::catalog::Catalog>>,
+}
+
+/// A tenant's fence as `GetFence` answers it: its record, and whether this Control Plane's catalog
+/// holds the tenant's tombstone (Tenants on the volume, a deletion ends three times).
+#[derive(Debug, Clone)]
+pub struct FenceStatus {
+    pub record: FenceRecord,
+    /// `gc tenant run` left the tenant's tombstone: the tenant is deleted here.
+    pub deleted: bool,
+}
+
+impl FenceStatus {
+    /// Under `deleting`: `pending` until every participant is cleaned or excluded,
+    /// `out_of_service` from then, and `deleted` once the tombstone refuses the tenant here.
+    pub fn deletion(&self) -> Option<&'static str> {
+        match self.record.deletion() {
+            Some(_) if self.deleted => Some("deleted"),
+            deletion => deletion,
+        }
+    }
 }
 
 /// The tenant's part of this Plane: what `tenants.fence` is asked on.
@@ -560,15 +583,24 @@ impl Fences {
         self.check(tenant, FencedCall::of(operation, actor.tenant_type()))
     }
 
-    /// `GetFence`: the fence of `tenant`, under `tenants.fence`, always served. A replica past
-    /// `tenants.fence.ack_timeout` is counted and recorded here, once for a generation.
-    pub async fn status(&self, actor: &Actor, tenant: Tenant) -> Result<FenceRecord, Refusal> {
+    /// `GetFence`: the fence of `tenant`, under `tenants.fence`, always served, a deleted tenant's
+    /// included: its participants stay listed, and a replica that comes back still acknowledges
+    /// its cleanup. A replica past `tenants.fence.ack_timeout` is counted and recorded here, once
+    /// for a generation.
+    pub async fn status(&self, actor: &Actor, tenant: Tenant) -> Result<FenceStatus, Refusal> {
         self.authorization
             .authorize(actor, operations::TENANTS_FENCE, &tenant_resource(tenant))?;
         let record = self.record(tenant)?;
         let (record, noted) = self.note_late(record)?;
         self.record_late(record.tenant, &noted).await;
-        Ok(record)
+        let deleted = match &self.catalog {
+            Some(catalog) => catalog
+                .tenant_tombstone(tenant)
+                .map_err(|error| unavailable(error.to_string()))?
+                .is_some(),
+            None => false,
+        };
+        Ok(FenceStatus { record, deleted })
     }
 
     /// Records in the trail each participant `noted` late, said in the log whatever the trail
@@ -1252,6 +1284,7 @@ impl Fences {
             recorder: None,
             mutations,
             authorization,
+            catalog: None,
         })
     }
 }

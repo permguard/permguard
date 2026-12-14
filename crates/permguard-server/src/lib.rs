@@ -28,8 +28,6 @@ pub mod command;
 pub use permguard_offline::custody;
 pub mod host;
 pub mod host_api;
-pub use permguard_offline::legacy_events;
-pub use permguard_offline::legacy_spool;
 pub mod logging;
 /// Offline volume administration: `permguard-offline`'s, named here where the server uses it.
 pub use permguard_offline::volume as offline;

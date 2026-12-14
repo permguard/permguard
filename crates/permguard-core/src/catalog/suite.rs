@@ -15,6 +15,7 @@
 //! | `a_zone_lives_and_keeps_its_id`        | found by name and by id; a rename keeps the id              |
 //! | `a_zone_keeps_its_tenant`              | its tenant, read back; another tenant's call finds none     |
 //! | `names_are_unique_in_their_scope`      | a zone name once; a ledger name once a zone                 |
+//! | `a_zone_name_is_its_tenants`           | a zone name once a tenant; no revision tells another's      |
 //! | `a_zone_holding_ledgers_is_kept`       | a zone is deleted only once it holds no ledger              |
 //! | `records_are_listed_as_created`        | zones and ledgers are listed in the order they were created |
 //! | `a_revision_starts_at_1_and_moves`     | each change moves it by one and keeps its operation         |
@@ -45,6 +46,7 @@ pub fn run(make: &dyn Fn() -> Arc<dyn Catalog>) {
     a_zone_lives_and_keeps_its_id(make().as_ref());
     a_zone_keeps_its_tenant(make().as_ref());
     names_are_unique_in_their_scope(make().as_ref());
+    a_zone_name_is_its_tenants(make().as_ref());
     a_zone_holding_ledgers_is_kept(make().as_ref());
     holdings_count_what_is_held(make().as_ref());
     records_are_listed_as_created(make().as_ref());
@@ -109,13 +111,11 @@ fn a_zone_keeps_its_tenant(catalog: &dyn Catalog) {
     let delivery = catalog
         .create_zone("delivery", Tenant::Application)
         .expect("another");
-    assert!(
-        matches!(
-            catalog.create_zone("payroll", Tenant::Application),
-            Err(CatalogError::NameTaken { .. })
-        ),
-        "a zone name is held once across the tenants"
-    );
+    // Another tenant's name names no zone of this one (`a_zone_name_is_its_tenants`).
+    assert!(matches!(
+        catalog.get_zone(Tenant::Application, &Selector::parse("payroll")),
+        Err(CatalogError::NotFound { .. })
+    ));
     let renamed = catalog
         .rename_zone(other, &Selector::parse("payroll"), "payroll-eu")
         .expect("renamed");
@@ -217,6 +217,65 @@ fn a_zone_lives_and_keeps_its_id(catalog: &dyn Catalog) {
             .list_zones(Tenant::Application)
             .expect("listed")
             .is_empty()
+    );
+}
+
+/// SEC-023, Management APIs (Create: a stable name, unique within its owner): a zone's name is
+/// unique within its tenant, so two tenants each hold a zone of one name, neither refused by the
+/// other's; and a name a tenant takes starts at the first revision, whatever another tenant's zone
+/// of that name reached, so no answer tells one tenant of another's zones.
+fn a_zone_name_is_its_tenants(catalog: &dyn Catalog) {
+    let theirs = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let mine = catalog
+        .create_zone("payroll", Tenant::Application)
+        .expect("a zone");
+    // Their zone of that name moves through revisions, and is deleted.
+    let held = catalog.create_zone("payroll", theirs).expect("their own");
+    assert_ne!(held.id, mine.id);
+    let renamed = catalog
+        .rename_zone(theirs, &Selector::Id(held.id.clone()), "payroll-eu")
+        .expect("renamed");
+    catalog
+        .rename_zone(theirs, &Selector::Id(renamed.id.clone()), "payroll")
+        .expect("renamed back");
+    assert!(matches!(
+        catalog.create_zone("payroll", theirs),
+        Err(CatalogError::NameTaken { .. })
+    ));
+    catalog
+        .rename_zone(Tenant::Application, &Selector::parse("payroll"), "payroll")
+        .expect("a rename to its own name, in its own tenant");
+    let other = catalog
+        .create_zone("billing", Tenant::Application)
+        .expect("another of mine");
+    catalog
+        .rename_zone(
+            Tenant::Application,
+            &Selector::Id(other.id.clone()),
+            "payroll-eu",
+        )
+        .expect("a name another tenant held is free in mine");
+    // A name only another tenant ever held starts at the first revision.
+    let fresh = catalog
+        .create_zone(
+            "payroll",
+            Tenant::parse("0198f2aa-0000-7000-8000-0000000000bb").expect("a tenant"),
+        )
+        .expect("a third tenant's");
+    assert_eq!(fresh.revision, FIRST_REVISION);
+    assert_eq!(
+        catalog
+            .get_zone(theirs, &Selector::parse("payroll"))
+            .expect("found by its name in its tenant")
+            .id,
+        held.id
+    );
+    assert_eq!(
+        catalog
+            .get_zone(Tenant::Application, &Selector::parse("payroll"))
+            .expect("found by its name in its tenant")
+            .id,
+        mine.id
     );
 }
 

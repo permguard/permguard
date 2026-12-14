@@ -96,7 +96,7 @@ fn permissive() -> Arc<permguard_host::composition::Authorization> {
     Arc::new(permguard_host::composition::Authorization::permissive())
 }
 mod recorder;
-use permguard_decisions::spool::Bounds;
+use permguard_data_plane::decisions::host::Bounds;
 use permguard_languages::registry;
 use permguard_objects::manifest::{
     InputContract, Manifest, Partition, Profile, Requirement, Runtime,
@@ -1131,9 +1131,8 @@ async fn a_plane_that_may_not_decide_unrecorded_refuses_instead_of_answering() {
         scratch("unrecordable-spool"),
         WhenFull::Closed,
         Bounds {
-            bytes: 1,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 512,
+            max_bytes: 1,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -1170,9 +1169,8 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
         &spool,
         WhenFull::Closed,
         Bounds {
-            bytes: 64 * 1024 * 1024,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -1235,9 +1233,8 @@ async fn a_subject_without_its_zone_key_is_never_recorded_raw() {
         &spool,
         WhenFull::Closed,
         Bounds {
-            bytes: 64 * 1024 * 1024,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -2909,9 +2906,8 @@ mod adversarial_ids {
             &spool,
             WhenFull::Open,
             Bounds {
-                bytes: 64 * 1024 * 1024,
-                age: std::time::Duration::from_secs(3600),
-                segment_bytes: 1024 * 1024,
+                max_bytes: 64 * 1024 * 1024,
+                max_age_secs: 3600,
             },
         )
         .expect("the journal opens");
@@ -3265,9 +3261,8 @@ mod indeterminate {
             spool,
             WhenFull::Open,
             Bounds {
-                bytes: 64 * 1024 * 1024,
-                age: std::time::Duration::from_secs(3600),
-                segment_bytes: 1024 * 1024,
+                max_bytes: 64 * 1024 * 1024,
+                max_age_secs: 3600,
             },
         )
         .expect("the journal opens")
@@ -3723,7 +3718,6 @@ mod host_log {
                     held: Box::new(move |purpose| held.zone_key(purpose).ok().flatten()),
                     witness: Box::new(|_, _| Ok(())),
                     tenants: Box::new(Vec::new),
-                    legacy: Box::new(|_| Ok(())),
                 },
                 LOOSE,
                 Metrics::none(),
@@ -6284,9 +6278,8 @@ async fn records_wait_for_their_flush_on_slots_of_their_own() {
         &spool,
         WhenFull::Closed,
         Bounds {
-            bytes: 64 * 1024 * 1024,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");

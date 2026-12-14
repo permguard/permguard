@@ -177,7 +177,6 @@ pub mod pdp_temporal {
     pub const PARTITION_POISONED: &str = "partition_poisoned";
     pub const CLOCK_UNUSABLE: &str = "clock_unusable";
     pub const DECISION_ID_NOT_DURABLE: &str = "decision_id_not_durable";
-    pub const EVENT_JOURNAL_AMBIGUOUS: &str = "event_journal_ambiguous";
     pub const EVENT_OUTCOME_UNREADABLE: &str = "event_outcome_unreadable";
     pub const EVENT_OUTCOME_UNRENDERABLE: &str = "event_outcome_unrenderable";
     pub const EVENT_RECORD_INVALID: &str = "event_record_invalid";
@@ -803,7 +802,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         pdp_temporal::PARTITION_POISONED,
         pdp_temporal::CLOCK_UNUSABLE,
         pdp_temporal::DECISION_ID_NOT_DURABLE,
-        pdp_temporal::EVENT_JOURNAL_AMBIGUOUS,
         pdp_temporal::EVENT_OUTCOME_UNREADABLE,
         pdp_temporal::EVENT_OUTCOME_UNRENDERABLE,
         pdp_temporal::EVENT_RECORD_INVALID,

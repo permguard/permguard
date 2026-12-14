@@ -28,19 +28,20 @@
 //!
 //! # Why it may be thrown away
 //!
-//! The segments are authoritative; the index is derived. It is persisted so a restart does not pay
-//! to rebuild, and it is *rebuildable* so a corrupt or absent index is an inconvenience rather than
-//! data loss. That asymmetry is deliberate: an index that could disagree with the segments and win
-//! would be a second source of truth about history, and there can only be one.
+//! The stream's records are authoritative; the index is derived. It is persisted so a restart does
+//! not pay to rebuild, and it is *rebuildable*, by its caller from the Host's stream, so a corrupt
+//! or absent index is an inconvenience rather than data loss. That asymmetry is deliberate: an
+//! index that could disagree with the stream and win would be a second source of truth about
+//! history, and there can only be one.
 //!
 //! An append becomes visible to evaluation only after its index entry is durable. A record that is
-//! in a segment but not in the index would be invisible to the policy that needed it — which is a
+//! on the stream but not in the index would be invisible to the policy that needed it — which is a
 //! wrong answer, not a slow one.
 
 use permguard_host::storage::Dir;
 use permguard_host::storage::write::replace_bytes;
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -48,10 +49,10 @@ use permguard_core::fault;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The error an index answers with, named here for a reader that keeps no journal of its own.
+/// The error an index answers with.
 pub use crate::journal::JournalError;
 
-/// Where the index is kept, beside the segments it is derived from.
+/// The file the index is kept in, in its directory.
 pub const INDEX_FILE: &str = "INDEX";
 
 /// Where one record lives, and what it is.
@@ -111,35 +112,12 @@ pub struct Index {
 }
 
 impl Index {
-    /// Opens the index beside its journal, loading what was persisted.
+    /// Opens the index kept in `directory`, loading what was persisted.
     ///
-    /// A missing or damaged index is not an error: it is rebuilt from the segments, because the
-    /// segments are the authority and this is derived from them.
-    pub fn open(directory: impl AsRef<Path>) -> Result<Self, JournalError> {
-        let directory = directory.as_ref().to_path_buf();
-        let mut index = Self {
-            directory,
-            entries: BTreeMap::new(),
-        };
-        index.load().or_else(|_| {
-            index.entries.clear();
-
-            index.rebuild()
-        })?;
-
-        Ok(index)
-    }
-
-    /// Opens an index over records this crate's segments do not hold.
-    ///
-    /// [`Index::open`] rebuilds from `seg-*.events` when the persisted index is missing, because
-    /// for a journal the segments are the authority. A store that keeps its records some other way
-    /// — the imported history, which is another producer's evidence and deliberately not in this
-    /// plane's chain — has no such segments, and that rebuild would quietly yield an *empty* index
-    /// and make every imported record invisible.
-    ///
-    /// So the fallback is the caller's. `false` means nothing was loaded and the caller must
-    /// rebuild from whatever it does keep; `true` means the index is what was persisted.
+    /// The records are the stream's, never this index's: the Host's producer holds this plane's
+    /// own, its consumer what it imports. So the rebuild is the caller's, from whichever of them
+    /// it indexes. `false` means nothing was loaded and the caller must rebuild; `true` means the
+    /// index is what was persisted.
     pub fn detached(directory: impl AsRef<Path>) -> Result<(Self, bool), JournalError> {
         let mut index = Self {
             directory: directory.as_ref().to_path_buf(),
@@ -183,7 +161,7 @@ impl Index {
 
     /// The highest sequence this index covers.
     ///
-    /// Recovery replays the durable segment tail beyond this, so a crash between an append and its
+    /// Recovery indexes the durable records beyond this, so a crash between an append and its
     /// index entry loses neither the record nor its visibility.
     pub fn covered_through(&self) -> u64 {
         self.entries
@@ -193,22 +171,12 @@ impl Index {
             .unwrap_or(0)
     }
 
-    /// Records one record's coordinates and persists the entry.
-    ///
-    /// Durable before the caller may treat the record as observable: an entry that is only in
-    /// memory would vanish on a restart and take the record's visibility with it.
-    pub fn insert(&mut self, key: Key, located: Located) -> Result<(), JournalError> {
-        self.stage(key, located)?;
-
-        self.sync()
-    }
-
     /// Records one record's coordinates **without** flushing.
     ///
-    /// The half of [`Index::insert`] that a group commit needs: the entry is written and visible in
-    /// memory, and [`Index::sync`] is what makes it durable. A journal that flushed the index per
-    /// record would pay a second disk barrier per append and give the batch back what group commit
-    /// just saved.
+    /// The entry is written and visible in memory, and [`Index::sync`] is what makes it durable:
+    /// a batch of entries pays one disk barrier, not one per record. An entry is durable before
+    /// the caller may treat its record as observable: an entry that is only in memory would vanish
+    /// on a restart and take the record's visibility with it.
     pub fn stage(&mut self, key: Key, located: Located) -> Result<(), JournalError> {
         let line = serde_json::to_vec(&(&key, &located))
             .map_err(|error| JournalError::Malformed(error.to_string()))?;
@@ -230,9 +198,10 @@ impl Index {
 
     /// Flushes whatever [`Index::stage`] wrote.
     ///
-    /// Called with — and never after — the segment's own flush: an index entry durable before its
-    /// record would make a record visible that a crash then took away, which for a temporal engine
-    /// is a history that answers differently before and after the restart.
+    /// Called once — and never before — the stream's flush covers the records: an index entry
+    /// durable before its record would make a record visible that a crash then took away, which
+    /// for a temporal engine is a history that answers differently before and after the
+    /// restart.
     pub fn sync(&mut self) -> Result<(), JournalError> {
         let path = self.directory.join(INDEX_FILE);
         if !path.exists() {
@@ -340,59 +309,12 @@ impl Index {
 
         Ok(())
     }
-
-    /// Rebuilds the whole index by reading the segments.
-    ///
-    /// The recovery path, and the reason a damaged index is survivable: everything here is derived
-    /// from records that are still on disk.
-    pub fn rebuild(&mut self) -> Result<(), JournalError> {
-        self.entries.clear();
-        let mut segments: Vec<(u64, PathBuf)> = Vec::new();
-        let entries =
-            fs::read_dir(&self.directory).map_err(|error| JournalError::Io(error.to_string()))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| JournalError::Io(error.to_string()))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let Some(rest) = name.strip_prefix("seg-") else {
-                continue;
-            };
-            let Some(number) = rest.strip_suffix(".events") else {
-                continue;
-            };
-            let Ok(first) = number.parse::<u64>() else {
-                continue;
-            };
-            segments.push((first, entry.path()));
-        }
-        segments.sort_by_key(|(first, _)| *first);
-
-        for (first, path) in segments {
-            let bytes = fs::read(&path).map_err(|error| JournalError::Io(error.to_string()))?;
-            let mut offset = 0u64;
-            for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-                if !line.ends_with(b"\n") {
-                    break;
-                }
-                let length = line.len() as u64;
-                let value: Value = serde_json::from_slice(&line[..line.len() - 1])
-                    .map_err(|error| JournalError::Corrupt(error.to_string()))?;
-                if let Some((key, located)) = entry_of(&value, first, offset, length) {
-                    self.entries.insert(key, located);
-                }
-                offset += length;
-            }
-        }
-        self.persist()?;
-
-        Ok(())
-    }
 }
 
 /// The index entry one record produces, or `None` for a record this build cannot place.
 ///
 /// A record missing the fields an index is built from is not silently bucketed somewhere: it is
-/// left unindexed, and the journal's own validation is what stops such a record being written in
+/// left unindexed, and the record's own validation is what stops such a record being written in
 /// the first place.
 pub fn entry_of(record: &Value, segment: u64, offset: u64, length: u64) -> Option<(Key, Located)> {
     let seq = record.get("seq")?.as_u64()?;
@@ -441,7 +363,19 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use serde_json::json;
+
+    /// A fresh index in `directory`: nothing persisted yet.
+    fn fresh(directory: &Path) -> Index {
+        let (index, loaded) = Index::detached(directory).expect("it opens");
+        assert!(!loaded, "nothing was persisted");
+        index
+    }
+
+    /// Stages `key` and makes it durable.
+    fn insert(index: &mut Index, key: Key, located: Located) {
+        index.stage(key, located).expect("it stages");
+        index.sync().expect("it syncs");
+    }
 
     fn located(seq: u64) -> Located {
         Located {
@@ -463,14 +397,14 @@ mod tests {
         }
     }
 
-    fn scratch(tag: &str) -> PathBuf {
+    fn scratch(tag: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
             "permguard-index-{tag}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("the directory is created");
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("the directory is created");
 
         path
     }
@@ -479,21 +413,29 @@ mod tests {
     #[test]
     fn a_scan_returns_only_the_pin_action_kind_and_window_it_asked_for() {
         let directory = scratch("scan");
-        let mut index = Index::open(&directory).expect("it opens");
+        let mut index = fresh(&directory);
 
         // Two history partitions, so the wrong one being returned would be visible.
-        index
-            .insert(key("alice", "Read", "request", 100, 1), located(1))
-            .expect("it inserts");
-        index
-            .insert(key("alice", "Login", "response", 50, 2), located(2))
-            .expect("it inserts");
-        index
-            .insert(key("alice", "Read", "request", 5_000, 3), located(3))
-            .expect("it inserts");
-        index
-            .insert(key("bob", "Read", "request", 100, 4), located(4))
-            .expect("it inserts");
+        insert(
+            &mut index,
+            key("alice", "Read", "request", 100, 1),
+            located(1),
+        );
+        insert(
+            &mut index,
+            key("alice", "Login", "response", 50, 2),
+            located(2),
+        );
+        insert(
+            &mut index,
+            key("alice", "Read", "request", 5_000, 3),
+            located(3),
+        );
+        insert(
+            &mut index,
+            key("bob", "Read", "request", 100, 4),
+            located(4),
+        );
 
         let found = index.scan(&Query {
             event_type: "permguard.dogwood.event.v1".to_owned(),
@@ -516,16 +458,22 @@ mod tests {
     #[test]
     fn a_query_that_fixes_less_still_never_leaves_its_history_partition() {
         let directory = scratch("unfixed");
-        let mut index = Index::open(&directory).expect("it opens");
-        index
-            .insert(key("alice", "Read", "request", 100, 1), located(1))
-            .expect("it inserts");
-        index
-            .insert(key("alice", "Login", "response", 50, 2), located(2))
-            .expect("it inserts");
-        index
-            .insert(key("bob", "Read", "request", 100, 3), located(3))
-            .expect("it inserts");
+        let mut index = fresh(&directory);
+        insert(
+            &mut index,
+            key("alice", "Read", "request", 100, 1),
+            located(1),
+        );
+        insert(
+            &mut index,
+            key("alice", "Login", "response", 50, 2),
+            located(2),
+        );
+        insert(
+            &mut index,
+            key("bob", "Read", "request", 100, 3),
+            located(3),
+        );
 
         let found = index.scan(&Query {
             event_type: "permguard.dogwood.event.v1".to_owned(),
@@ -543,13 +491,15 @@ mod tests {
     #[test]
     fn a_scan_of_one_event_type_returns_no_other() {
         let directory = scratch("types");
-        let mut index = Index::open(&directory).expect("it opens");
-        index
-            .insert(key("alice", "Read", "request", 100, 1), located(1))
-            .expect("it inserts");
+        let mut index = fresh(&directory);
+        insert(
+            &mut index,
+            key("alice", "Read", "request", 100, 1),
+            located(1),
+        );
         let mut other = key("alice", "Read", "request", 100, 2);
         other.event_type = "permguard.future.event.v1".to_owned();
-        index.insert(other, located(2)).expect("it inserts");
+        insert(&mut index, other, located(2));
 
         let found = index.scan(&Query {
             event_type: "permguard.dogwood.event.v1".to_owned(),
@@ -568,77 +518,62 @@ mod tests {
     fn an_index_survives_a_restart() {
         let directory = scratch("restart");
         {
-            let mut index = Index::open(&directory).expect("it opens");
-            index
-                .insert(key("alice", "Read", "request", 100, 1), located(1))
-                .expect("it inserts");
+            let mut index = fresh(&directory);
+            insert(
+                &mut index,
+                key("alice", "Read", "request", 100, 1),
+                located(1),
+            );
         }
-        let reopened = Index::open(&directory).expect("it reopens");
+        let (reopened, loaded) = Index::detached(&directory).expect("it reopens");
 
+        assert!(loaded, "what was persisted is loaded");
         assert_eq!(reopened.len(), 1);
         assert_eq!(reopened.covered_through(), 1);
     }
 
-    /// A damaged index is an inconvenience, not data loss: the segments are the authority.
+    /// A damaged index is an inconvenience, not data loss: it is not loaded, and its caller
+    /// rebuilds it from the stream, the authority, after a reset that forgets what was there.
     #[test]
-    fn a_damaged_index_is_rebuilt_from_the_segments() {
-        let directory = scratch("rebuild");
-        // One segment holding two records, written the way the journal writes them.
-        let mut segment = Vec::new();
-        for seq in 1u64..=2 {
-            let record = json!({
-                "seq": seq,
-                "event_type": "permguard.dogwood.event.v1",
-                "kind": "request",
-                "history_key": {"pins": ["callerPrincipal"], "values": ["alice"], "digest": "h-alice"},
-                "occurred_at": "2026-08-28T10:15:30Z",
-                "event": {"action": "Drupe::Action::Read"},
-            });
-            segment.extend_from_slice(&serde_json::to_vec(&record).expect("it serializes"));
-            segment.push(b'\n');
-        }
-        fs::write(directory.join("seg-00000000000000000001.events"), &segment)
-            .expect("the segment is written");
-        fs::write(directory.join(INDEX_FILE), b"this index is rubbish\n").expect("it writes");
+    fn a_damaged_index_is_not_loaded_and_is_reset_for_its_rebuild() {
+        let directory = scratch("damaged");
+        std::fs::write(directory.join(INDEX_FILE), b"this index is rubbish\n").expect("it writes");
 
-        let index = Index::open(&directory).expect("a damaged index is rebuilt, not fatal");
-
-        assert_eq!(
-            index.len(),
-            2,
-            "both records were recovered from the segment"
+        let (mut index, loaded) =
+            Index::detached(&directory).expect("a damaged index is not fatal");
+        assert!(!loaded, "a damaged index is never read as the history");
+        assert!(index.is_empty());
+        index.reset().expect("it resets");
+        assert!(
+            !directory.join(INDEX_FILE).exists(),
+            "the damaged file is gone"
         );
-        let found = index.scan(&Query {
-            event_type: "permguard.dogwood.event.v1".to_owned(),
-            history: "h-alice".to_owned(),
-            action: Some("Drupe::Action::Read".to_owned()),
-            kind: Some("request".to_owned()),
-            from: 0,
-            until: i64::MAX,
-        });
-        assert_eq!(found.len(), 2);
-        // And the offsets point at the right bytes: the second record starts where the first ends.
-        assert_eq!(found[0].offset, 0);
-        assert_eq!(found[1].offset, found[0].length);
+        insert(
+            &mut index,
+            key("alice", "Read", "request", 100, 1),
+            located(1),
+        );
+        let (reopened, loaded) = Index::detached(&directory).expect("it reopens");
+        assert!(loaded);
+        assert_eq!(reopened.covered_through(), 1);
     }
 
     #[test]
     fn entries_below_the_retained_beginning_are_forgotten_after_eviction() {
         let directory = scratch("forget");
-        let mut index = Index::open(&directory).expect("it opens");
+        let mut index = fresh(&directory);
         for seq in 1..=4 {
-            index
-                .insert(
-                    key("alice", "Read", "request", seq as i64, seq),
-                    located(seq),
-                )
-                .expect("it inserts");
+            insert(
+                &mut index,
+                key("alice", "Read", "request", seq as i64, seq),
+                located(seq),
+            );
         }
 
         assert_eq!(index.forget_below(3).expect("it forgets"), 2);
         assert_eq!(index.len(), 2);
         assert_eq!(
-            Index::open(&directory).expect("it reopens").len(),
+            Index::detached(&directory).expect("it reopens").0.len(),
             2,
             "and the forgetting is durable"
         );

@@ -766,14 +766,6 @@ impl DecisionLogMode {
     }
 }
 
-/// Where the durable local record lives, under the working directory.
-///
-/// Distinct from where a control plane *keeps* what it receives, its Host's consumer in its space,
-/// and that is not a style choice: in the all-in-one both planes share one volume, and a spool
-/// writing its segments among the received runs would put a producer's private working state
-/// among the records an auditor reads.
-pub const SETTING_LOG_SPOOL_DIRECTORY: &str = "PERMGUARD_DECISIONS_LOG_SPOOL_DIRECTORY";
-
 /// How many bytes of **decision records** the spool may hold. Accepts `k`/`M`/`G`.
 ///
 /// The terminal record that ends a stream is reserved outside this bound, because a producer that
@@ -800,14 +792,8 @@ pub const SETTING_EVENTS_ENABLED: &str = "PERMGUARD_EVENTS_ENABLED";
 /// configuration that still names the plane is refused.
 pub const SETTING_EVENTS_PRODUCER_ID: &str = "PERMGUARD_EVENTS_PRODUCER_ID";
 
-/// Where the journals live, under the volume.
-pub const SETTING_EVENTS_DIRECTORY: &str = "PERMGUARD_EVENTS_DIRECTORY";
-
 /// The bound on one ledger's event records, excluding the reserve.
 pub const SETTING_EVENTS_MAX_BYTES: &str = "PERMGUARD_EVENTS_MAX_BYTES";
-
-/// When a segment is closed and a new one started.
-pub const SETTING_EVENTS_SEGMENT_BYTES: &str = "PERMGUARD_EVENTS_SEGMENT_BYTES";
 
 /// The largest single event record a journal accepts.
 pub const SETTING_EVENTS_MAX_RECORD_BYTES: &str = "PERMGUARD_EVENTS_MAX_RECORD_BYTES";
@@ -1243,19 +1229,8 @@ pub fn default_max_blocking() -> usize {
     DEFAULT_MAX_BLOCKING
 }
 
-/// Decision-log defaults. Off, because a decision log is a security control and a
-/// data-protection surface at once, and neither is switched on for a deployment that did not ask.
-/// The rest are the shape a deployment that *does* ask almost always wants: half a gigabyte of
-/// spool and a day of it, a batch every second or every quarter megabyte, every permit recorded,
-/// and a full spool that keeps answering rather than refusing.
-const DEFAULT_LOG_SPOOL_DIRECTORY: &str = "data/decisions/spool";
-
-/// Where the temporal event journals live, under the volume.
-pub const DEFAULT_EVENTS_DIRECTORY: &str = "data/events";
 /// The bound on one ledger's event records, excluding the reserve.
 pub const DEFAULT_EVENTS_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-/// When a journal segment is closed and a new one started.
-pub const DEFAULT_EVENTS_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest event record the Host's event stream carries, its descriptor's bound: what a
 /// Data Plane ships and a coordinator verifies, the same on both sides of every membership.
 pub const EVENTS_STREAM_MAX_RECORD_BYTES: u64 = 256 * 1024;
@@ -1680,12 +1655,9 @@ pub struct Config {
     /// layers is refused like one within a layer (WP-6.1).
     log_enabled_stated: Option<bool>,
     log_mode_stated: Option<bool>,
-    log_spool_directory: String,
     log_spool_bytes: u64,
     events_enabled: bool,
-    events_directory: String,
     events_max_bytes: u64,
-    events_segment_bytes: u64,
     events_max_record_bytes: u64,
     events_retention_minimum: Duration,
     events_allowed_lateness: Duration,
@@ -1933,12 +1905,9 @@ impl Default for Config {
             log_enabled: false,
             log_enabled_stated: None,
             log_mode_stated: None,
-            log_spool_directory: DEFAULT_LOG_SPOOL_DIRECTORY.to_owned(),
             log_spool_bytes: DEFAULT_LOG_SPOOL_BYTES,
             events_enabled: false,
-            events_directory: DEFAULT_EVENTS_DIRECTORY.to_owned(),
             events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
-            events_segment_bytes: DEFAULT_EVENTS_SEGMENT_BYTES,
             events_max_record_bytes: DEFAULT_EVENTS_MAX_RECORD_BYTES,
             events_retention_minimum: DEFAULT_EVENTS_RETENTION_MINIMUM,
             events_allowed_lateness: DEFAULT_EVENTS_ALLOWED_LATENESS,
@@ -4500,11 +4469,6 @@ produce: use `EdDSA` or `ES256`"
         }
     }
 
-    /// Where the durable local record lives, under the working directory.
-    pub fn log_spool_directory(&self) -> &str {
-        &self.log_spool_directory
-    }
-
     /// How many bytes of decision records the spool may hold.
     pub fn log_spool_bytes(&self) -> u64 {
         self.log_spool_bytes
@@ -4520,19 +4484,9 @@ produce: use `EdDSA` or `ES256`"
         self.event_store_enabled
     }
 
-    /// Where this plane keeps its event journals: `<volume>/data/events` unless told otherwise.
-    pub fn events_directory(&self) -> PathBuf {
-        self.working_dir().join(&self.events_directory)
-    }
-
     /// The bound on one ledger's event records.
     pub fn events_max_bytes(&self) -> u64 {
         self.events_max_bytes
-    }
-
-    /// When a journal segment is closed and a new one started.
-    pub fn events_segment_bytes(&self) -> u64 {
-        self.events_segment_bytes
     }
 
     /// The largest single event record a journal accepts.
@@ -5051,13 +5005,10 @@ produce: use `EdDSA` or `ES256`"
     /// secrets, its state. A volume laid out by *duty* stays readable when a deployment adds a
     /// second plane to it, which is exactly when a flat root stops being readable.
     ///
-    /// ```text
-    /// <volume>/data/decisions/spool/          records not yet shipped (data plane)
-    /// ```
-    ///
-    /// The Control Plane's catalog, ledgers and the indexes of what it received, and the Data
-    /// Plane's mirrors and zone key witnesses, are not here: they are in each Plane's space,
-    /// `spaces/<plane_id>/data/tenants/<tenant>/`, which the Host's registry names.
+    /// No Plane keeps a store here: the Control Plane's catalog, ledgers and the indexes of what it
+    /// received, the Data Plane's mirrors and zone key witnesses, and the runs each Plane's Host
+    /// produces and consumes are in each Plane's space, `spaces/<plane_id>/`, which the Host's
+    /// registry names.
     pub fn data_directory(&self) -> PathBuf {
         self.working_dir().join("data")
     }
@@ -5631,7 +5582,6 @@ produce: use `EdDSA` or `ES256`"
             SETTING_EVALUATION_QUEUE => n(self.evaluation_queue),
             SETTING_LOG_ENABLED => b(self.log_enabled),
             SETTING_LOG_MODE => Some(self.log_mode().as_str().to_owned()),
-            SETTING_LOG_SPOOL_DIRECTORY => Some(self.log_spool_directory.clone()),
             SETTING_LOG_SPOOL_BYTES => n(self.log_spool_bytes),
             SETTING_LOG_SPOOL_AGE => d(self.log_spool_age),
             SETTING_LOG_ON_FULL => Some("closed".to_owned()),
@@ -5640,9 +5590,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_RESPONSE_SIGNING_VALIDITY => d(self.response_signing_validity),
             SETTING_RESPONSE_SIGNING_CLOCK_SKEW => d(self.response_signing_clock_skew),
             SETTING_EVENTS_ENABLED => b(self.events_enabled),
-            SETTING_EVENTS_DIRECTORY => Some(self.events_directory().display().to_string()),
             SETTING_EVENTS_MAX_BYTES => n(self.events_max_bytes),
-            SETTING_EVENTS_SEGMENT_BYTES => n(self.events_segment_bytes),
             SETTING_EVENTS_MAX_RECORD_BYTES => n(self.events_max_record_bytes),
             SETTING_EVENTS_RETENTION_MINIMUM => d(self.events_retention_minimum),
             SETTING_EVENTS_ALLOWED_LATENESS => d(self.events_allowed_lateness),
@@ -6612,14 +6560,6 @@ produce: use `EdDSA` or `ES256`"
         if let Some(on) = self.log_mode_stated.or(self.log_enabled_stated) {
             self.log_enabled = on;
         }
-        if let Some(value) = settings.get(SETTING_LOG_SPOOL_DIRECTORY) {
-            self.log_spool_directory = value.trim().to_owned();
-            if self.log_spool_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_LOG_SPOOL_DIRECTORY}: the spool needs a directory of its own"
-                );
-            }
-        }
         if let Some(value) = settings.get(SETTING_EVENT_STORE_ENABLED) {
             self.event_store_enabled = parse_bool(value)
                 .with_context(|| format!("reading {SETTING_EVENT_STORE_ENABLED}"))?;
@@ -6628,15 +6568,6 @@ produce: use `EdDSA` or `ES256`"
             self.events_enabled =
                 parse_bool(value).with_context(|| format!("reading {SETTING_EVENTS_ENABLED}"))?;
         }
-        if let Some(value) = settings.get(SETTING_EVENTS_DIRECTORY) {
-            self.events_directory = value.trim().to_owned();
-            if self.events_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_EVENTS_DIRECTORY}: the event journals need a directory of \
-                     their own"
-                );
-            }
-        }
         if let Some(value) = settings.get(SETTING_EVENTS_MAX_BYTES) {
             self.events_max_bytes = parse_bytes(value)
                 .with_context(|| format!("reading {SETTING_EVENTS_MAX_BYTES}"))?;
@@ -6644,15 +6575,6 @@ produce: use `EdDSA` or `ES256`"
                 anyhow::bail!(
                     "reading {SETTING_EVENTS_MAX_BYTES}: a journal of no bytes refuses the first \
                      event, and a refused event is a decision not made"
-                );
-            }
-        }
-        if let Some(value) = settings.get(SETTING_EVENTS_SEGMENT_BYTES) {
-            self.events_segment_bytes = parse_bytes(value)
-                .with_context(|| format!("reading {SETTING_EVENTS_SEGMENT_BYTES}"))?;
-            if self.events_segment_bytes == 0 {
-                anyhow::bail!(
-                    "reading {SETTING_EVENTS_SEGMENT_BYTES}: a segment of no bytes holds no records"
                 );
             }
         }
@@ -6671,13 +6593,6 @@ produce: use `EdDSA` or `ES256`"
                     "reading {SETTING_EVENTS_MAX_RECORD_BYTES}: the Host's event stream carries \
                      records of up to {EVENTS_STREAM_MAX_RECORD_BYTES} bytes (256K), so a larger \
                      bound would accept events it can never record; set it to 256K or less"
-                );
-            }
-            if self.events_max_record_bytes > self.events_segment_bytes {
-                anyhow::bail!(
-                    "reading {SETTING_EVENTS_MAX_RECORD_BYTES}: a record larger than a segment \
-                     ({}) can never be written, so every submission would be refused",
-                    self.events_segment_bytes
                 );
             }
         }
@@ -7764,7 +7679,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_DEVELOPMENT_MODE,
     SETTING_EVENTS_ALLOWED_LATENESS,
     SETTING_EVENTS_CLOCK_SKEW,
-    SETTING_EVENTS_DIRECTORY,
     SETTING_EVENTS_ENABLED,
     SETTING_EVENTS_GROUP_COMMIT_DELAY,
     SETTING_EVENTS_MAX_BYTES,
@@ -7777,7 +7691,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_EVENTS_REPLAY_PREWARM,
     SETTING_EVENTS_REPLAY_TIMEOUT,
     SETTING_EVENTS_RETENTION_MINIMUM,
-    SETTING_EVENTS_SEGMENT_BYTES,
     SETTING_EVENTS_WARM_BYTES,
     SETTING_EVENTS_WARM_PARTITION_BYTES,
     SETTING_EVENTS_WARM_ZONE_BYTES,
@@ -7850,7 +7763,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_LOG_SAMPLE_PERMITS,
     SETTING_LOG_SPOOL_AGE,
     SETTING_LOG_SPOOL_BYTES,
-    SETTING_LOG_SPOOL_DIRECTORY,
     SETTING_MAX_BLOCKING,
     SETTING_EVALUATION_CONCURRENCY,
     SETTING_EVALUATION_QUEUE,
@@ -7978,8 +7890,6 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_ADMIN_PUBLIC_URL,
     SETTING_AUDIT_DIRECTORY,
     SETTING_SECRETS_DIRECTORY,
-    SETTING_EVENTS_DIRECTORY,
-    SETTING_LOG_SPOOL_DIRECTORY,
     SETTING_KEYS_DIRECTORY,
     SETTING_CONTROL_KEYS_DIRECTORY,
     SETTING_DATA_KEYS_DIRECTORY,

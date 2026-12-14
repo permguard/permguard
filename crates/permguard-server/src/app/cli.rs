@@ -18,7 +18,7 @@ use permguard_offline::migrate;
 use super::{App, VerifiedTree};
 use crate::banner::Banner;
 use crate::command::{
-    Action, AuditCommand, Cli, Command, KeysCommand, MigrateCommand, StreamsCommand, VolumeCommand,
+    Action, AuditCommand, Cli, Command, KeysCommand, StreamsCommand, VolumeCommand,
 };
 use crate::logging;
 
@@ -208,16 +208,6 @@ impl App {
             Action::Named(Command::Volume {
                 what: VolumeCommand::Verify { volume, sample },
             }) => verify_volume(volume, *sample, &self.verified_trees, out),
-            Action::Named(Command::Migrate {
-                what: MigrateCommand::Events { volume, backup, .. },
-            }) => crate::legacy_events::migrate_events(
-                volume,
-                backup,
-                config.working_dir(),
-                &config.events_directory(),
-                crate::legacy_events::bounds_of(config),
-                out,
-            ),
             Action::Named(Command::Migrate { what }) => migrate(what, out),
             Action::Named(Command::Drain { pid, wait }) => {
                 crate::prestop::drain(*pid, std::time::Duration::from_secs(*wait), out).await
@@ -268,11 +258,6 @@ impl App {
     pub fn config_for(&self, action: &Action) -> Result<Config> {
         let file = match action {
             Action::Serve(args) => Some(args.config_file()),
-            // The offline archive of the legacy event history reads the server's configuration as
-            // the server does (WP-6.2d): where the history is, and what it is measured against.
-            Action::Named(Command::Migrate {
-                what: MigrateCommand::Events { config, .. },
-            }) => Some(config.as_path()),
             Action::Named(_) => None,
         };
 
@@ -531,13 +516,11 @@ mod tests {
                 &[
                     "permguard",
                     "migrate",
-                    "events",
+                    "audit",
                     "--volume",
                     "v",
                     "--backup",
                     "b",
-                    "--config",
-                    "c",
                 ][..],
                 Some("a migration"),
             ),

@@ -48,7 +48,7 @@ tonic-prost.workspace = true
 
 [dev-dependencies]
 permguard-authority-plane.workspace = true
-permguard-decisions = { workspace = true, features = ["storage", "stream"] }
+permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-notp.workspace = true
