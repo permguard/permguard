@@ -42,7 +42,11 @@ service TokenService {
   // The authorization server metadata (RFC 8414): `/.well-known/oauth-authorization-server`.
   rpc GetMetadata(GetMetadataRequest) returns (GetMetadataResponse);
   // `POST /authority/v1/token`: a token for one destination, for an access key and its secret
-  // key, or for the attestation the connection's client certificate presents (RFC 8705).
+  // key, or for the attestation the connection's client certificate presents (RFC 8705). With a
+  // DPoP proof as `dpop` metadata (RFC 9449, Permguard's gRPC profile: `POST`, its `htu` the
+  // listener's public URL and `/permguard.authority.v1.TokenService/IssueToken`) the token is bound
+  // to the proof's key, `cnf.jkt`, `token_type` `DPoP`; every answer to such a request carries
+  // the next nonce as `dpop-nonce` metadata.
   rpc IssueToken(IssueTokenRequest) returns (IssueTokenResponse);
   // `GET /authority/v1/keys`: the key sets `tokens` and `trust`, each bound to the Authority
   // Plane's Host identity with its purpose and epoch; `keys`, the `tokens` set, a JWK set.
@@ -159,6 +163,18 @@ service AttestationService {
   rpc ApplyAuthorities(ApplyAuthoritiesRequest) returns (ApplyAuthoritiesResponse);
 }
 
+// The Authority Plane's own revocations (`req1-iam-community.md` Revocation): the Hosts revoked and
+// the keys denied, which get no token, whatever certificate or proof carries them. A key is denied
+// by its authority's CRL, in the change that brings it. Under `tokens.read` and `tokens.revoke` on
+// `plane/authority`; every revocation a security mutation with the space's `security_seq`.
+service RevocationService {
+  // `GET /authority/v1/revocations?page_size=…&page_token=…`.
+  rpc ListRevocations(ListRevocationsRequest) returns (ListRevocationsResponse);
+  // `POST /authority/v1/revocations/hosts`, body `identifier`: a compromised Host revoked, its
+  // tokens marked revoked, and no token for it again.
+  rpc RevokeHost(RevokeHostRequest) returns (RevokeHostResponse);
+}
+
 message GetInfoRequest {}
 
 message GetInfoResponse {
@@ -235,7 +251,7 @@ message IssueTokenRequest {
 
 message IssueTokenResponse {
   string access_token = 1;
-  // `Bearer`.
+  // `DPoP` for a token bound to a DPoP proof's key (`cnf.jkt`), `Bearer` otherwise.
   string token_type = 2;
   uint64 expires_in = 3;
   // The projection of the elements' actions.
@@ -881,4 +897,43 @@ message AuthorityChange {
   string id = 1;
   // `added`, `changed` or `retired`.
   string action = 2;
+}
+
+message ListRevocationsRequest {
+  uint32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListRevocationsResponse {
+  // The revocations table's revision.
+  uint64 revision = 1;
+  repeated Revocation revocations = 2;
+  string next_page_token = 3;
+}
+
+// A Host revoked or a key denied.
+message Revocation {
+  // `host` or `key`.
+  string revoked = 1;
+  // The Host's identifier.
+  optional string identifier = 2;
+  // The key's RFC 7638 thumbprint.
+  optional string thumbprint = 3;
+  // The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.
+  optional string authority = 4;
+  // That certificate's serial number, hex.
+  optional string serial = 5;
+  // RFC 3339.
+  string revoked_at = 6;
+}
+
+message RevokeHostRequest {
+  // `…/host/<host_id>`, of the Authority Plane's trust domain and partition.
+  string identifier = 1;
+  string idempotency_key = 2;
+}
+
+message RevokeHostResponse {
+  ManagementAnswer answer = 1;
+  Revocation revocation = 2;
 }

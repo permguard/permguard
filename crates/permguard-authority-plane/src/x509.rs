@@ -48,6 +48,8 @@ pub struct Proved {
     pub key: Option<String>,
     /// The SHA-256 of the anchor the chain ends at, lower-case hex.
     pub anchor: String,
+    /// The end entity's serial number, lower-case hex: what the anchor's CRL names it by.
+    pub serial: String,
     /// The end entity's `notAfter`, seconds since the epoch.
     pub not_after: u64,
 }
@@ -119,6 +121,29 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
 /// The lower-case hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     permguard_core::encoding::hex(&sha2::Sha256::digest(bytes))
+}
+
+// conformance: boundary
+/// The RFC 7638 thumbprint of the key of the certificate `der`, when it reads and its key is of a
+/// type a thumbprint is computed for: what a DPoP proof by the same key names. Read from the end
+/// entity a client's handshake presented, before its chain is verified.
+pub fn key_of(der: &[u8]) -> Option<String> {
+    let (_, certificate) = X509Certificate::from_der(der).ok()?;
+    key_thumbprint(&certificate)
+}
+
+/// The serials `crl` revokes, lower-case hex, when it is signed by `anchor`: what marks the tokens
+/// of a certificate the CRL revokes, and denies its key (`req1-iam-community.md` Revocation). `None`
+/// for a CRL another anchor signed, or one that does not read.
+pub fn revoked_serials(crl: &[u8], anchor: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    let (_, list) = CertificateRevocationList::from_der(crl).ok()?;
+    let (_, anchor) = X509Certificate::from_der(anchor).ok()?;
+    list.verify_signature(anchor.public_key()).ok()?;
+    Some(
+        list.iter_revoked_certificates()
+            .map(|revoked| permguard_core::encoding::hex(revoked.raw_serial()))
+            .collect(),
+    )
 }
 
 /// The URI SAN a certificate names, when it names exactly one: what the Authority Plane's own
@@ -206,6 +231,7 @@ pub fn verify(
                 certificate: URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(leaf_der)),
                 key: key_thumbprint(&leaf),
                 anchor: sha256_hex(anchor_der),
+                serial: permguard_core::encoding::hex(leaf.raw_serial()),
                 not_after: u64::try_from(leaf.validity().not_after.timestamp()).unwrap_or(0),
             });
         }
@@ -591,6 +617,12 @@ pub(crate) mod testing {
 
         /// An attestation for `uri`, signed by this CA, valid from `not_before` for `days`.
         pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
+            let key = rcgen::KeyPair::generate().expect("a key");
+            (self.attest_key(uri, &key), key)
+        }
+
+        /// An attestation for `uri` of `key`, signed by this CA: a new certificate for a key.
+        pub fn attest_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
             let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
             params
                 .distinguished_name
@@ -600,10 +632,9 @@ pub(crate) mod testing {
             )];
             params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-            let key = rcgen::KeyPair::generate().expect("a key");
             let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-            let certificate = params.signed_by(&key, &issuer).expect("signed");
-            (certificate.der().to_vec(), key)
+            let certificate = params.signed_by(key, &issuer).expect("signed");
+            certificate.der().to_vec()
         }
     }
 }

@@ -106,6 +106,7 @@ pub struct AuthorityStores {
     pub published: Arc<dyn Table<crate::authority::Published>>,
     /// The plans of the changes under `operations.dual_control`.
     pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
+    pub revocations: Arc<dyn Table<crate::revocations::Revoked>>,
     /// The database the three are kept in: what a start completes of the tokens reads the
     /// accounts and writes the tokens in one of its units, so an instance that changes them
     /// meanwhile has the unit run again rather than its change read as gone (WP-28.2).
@@ -200,6 +201,11 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         .ok()
         .flatten()
         .map(|handle| handle.in_subsystem(crate::PLANE));
+    let revocation_mutations = registration
+        .mutations(crate::revocations::DOMAIN)
+        .ok()
+        .flatten()
+        .map(|handle| handle.in_subsystem(crate::PLANE));
     type Stores = (
         Arc<dyn accounts::AccountStore>,
         Arc<dyn tokens::TokenStore>,
@@ -209,8 +215,9 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         Arc<dyn Table<crate::security::Taken>>,
         Arc<dyn Table<crate::authority::Published>>,
         Arc<dyn Table<crate::authority::HeldPlan>>,
+        Arc<dyn Table<crate::revocations::Revoked>>,
     );
-    let (accounts, registry, rights_table, trusted, moves, security, published, plans): Stores =
+    let (accounts, registry, rights_table, trusted, moves, security, published, plans, revocations): Stores =
         match &shared {
             Some(stores) => (
                 Arc::clone(&stores.accounts),
@@ -221,6 +228,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                 Arc::clone(&stores.security),
                 Arc::clone(&stores.published),
                 Arc::clone(&stores.plans),
+                Arc::clone(&stores.revocations),
             ),
             None => {
                 let opened = (|| {
@@ -269,6 +277,13 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                     )
                     .map_err(|error| format!("its plans do not open: {error}"))?
                     .0;
+                    let revocations = state::files::FileTable::<crate::revocations::Revoked>::open(
+                        &dir,
+                        crate::revocations::DIRECTORY,
+                        options,
+                    )
+                    .map_err(|error| format!("its revocations do not open: {error}"))?
+                    .0;
                     Ok::<Stores, String>((
                         accounts as _,
                         registry as _,
@@ -278,6 +293,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
                         security as _,
                         published as _,
                         plans as _,
+                        revocations as _,
                     ))
                 })();
                 match opened {
@@ -341,6 +357,15 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         fail("the plans a crash left open do not resolve", &error);
         return None;
     }
+    if let Some(handle) = &revocation_mutations
+        && let Err(error) = handle.recover(&state::Recovering {
+            domain: crate::revocations::DOMAIN,
+            table: &*revocations,
+        })
+    {
+        fail("the revocations a crash left open do not resolve", &error);
+        return None;
+    }
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         config.time_max_clock_skew(),
     ));
@@ -350,9 +375,15 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         fail("its development identities are not seeded", &error);
         return None;
     }
-    // What a change of an account left to do of its tokens is done before anything is served.
+    // What a change of an account, of the authorities or a revocation left to do of its tokens
+    // is done before anything is served.
     let now = time.now_secs();
-    let completing = || crate::completion::complete_tokens(&*accounts, &*registry, now);
+    let completing = || {
+        let mut completed = crate::completion::complete_tokens(&*accounts, &*registry, now)?;
+        completed.invalidated +=
+            crate::completion::complete_revocations(&*registry, &*trusted, &*revocations, now)?;
+        Ok::<_, String>(completed)
+    };
     let completion = match &shared {
         Some(stores) => stores
             .database
@@ -479,6 +510,14 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         authorities: trusted,
         security,
         plans,
+        revocations,
+        // The token endpoint's DPoP nonce and `jti` cache, new at every start: a proof made
+        // before a restart is void.
+        dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+            permguard_host::authz::dpop::Settings::of(config),
+            context.metrics().clone(),
+            time.now_secs(),
+        )),
         issuing,
         tokens: token_signer,
         lists: list_signer,
@@ -655,6 +694,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .mutates(authorities::DOMAIN)
         .mutates(rights::DOMAIN)
         .mutates(crate::authority::PLANS_DOMAIN)
+        .mutates(crate::revocations::DOMAIN)
         .feeds_token_trust()
 }
 

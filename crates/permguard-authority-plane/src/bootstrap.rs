@@ -20,6 +20,7 @@ use crate::accounts::AccountStore;
 use crate::authorities::Trusted;
 use crate::authority::{Authority, Bootstrapped, Parts, Refusal};
 use crate::issuing::Issuing;
+use crate::revocations::Revoked;
 use crate::rights::{Entry, Move};
 use crate::security::Taken;
 use crate::state::Table;
@@ -34,6 +35,7 @@ pub struct Stores {
     pub authorities: Arc<dyn Table<Trusted>>,
     pub security: Arc<dyn Table<Taken>>,
     pub plans: Arc<dyn Table<crate::authority::HeldPlan>>,
+    pub revocations: Arc<dyn Table<Revoked>>,
     pub issuing: Issuing,
 }
 
@@ -73,6 +75,13 @@ pub fn run(
         authorities: stores.authorities,
         security: stores.security,
         plans: stores.plans,
+        revocations: stores.revocations,
+        // Offline: no `/token` is served, so no proof is checked.
+        dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+            permguard_host::authz::dpop::Settings::default(),
+            permguard_core::Metrics::none(),
+            permguard_core::time::unix_now(),
+        )),
         issuing: stores.issuing,
         tokens: None,
         lists: None,

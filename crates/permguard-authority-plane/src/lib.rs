@@ -35,6 +35,7 @@ pub mod key;
 pub mod listener;
 pub mod marks;
 pub mod plane;
+pub mod revocations;
 pub mod rights;
 pub mod security;
 pub mod state;

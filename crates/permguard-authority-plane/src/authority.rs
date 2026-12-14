@@ -15,10 +15,12 @@
 //! | authorities      | owned, at runtime, one security mutation of `authority.authorities` each (`attestations`) |
 //! | rights and roles | the rights table at runtime, one security mutation of `authority.rights` each (`rights`) |
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
+//! | revocations      | a Host revoked, keys denied; every revocation a security mutation (`revocations`) |
 
 mod attestations;
 mod plans;
 mod publication;
+mod revocations;
 mod rights;
 mod token;
 
@@ -34,6 +36,7 @@ pub use plans::{
 pub use publication::{
     DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
 };
+pub use revocations::{HostRevoked, RevocationList, RevocationView, RevokeHost};
 pub use rights::actions as rights_actions;
 pub use rights::{
     ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
@@ -70,6 +73,7 @@ use crate::accounts::{self, AccessKey, Account, AccountStore, AccountsError, Sta
 use crate::authorities::Trusted;
 use crate::issuing::Issuing;
 use crate::marks::MarkStore;
+use crate::revocations::{Revocation, Revoked};
 use crate::rights::{Move, Rights};
 use crate::security::{self, Counter};
 use crate::state::Table;
@@ -116,6 +120,10 @@ pub mod actions {
     pub const AUTHORITIES_APPLIED: &str = "authority.attestation.applied";
     /// The whole authority after a change, in the trail beside the mutation's record.
     pub const AUTHORITY_RECORDED: &str = permguard_host::audit::AUDIT_AUTHORITY_RECORDED;
+    /// A Host revoked: its tokens end, and it gets none again.
+    pub const HOST_REVOKED: &str = "authority.host.revoked";
+    /// Every revocation, whole, with its `security_seq`.
+    pub const REVOCATION_RECORDED: &str = permguard_host::audit::AUDIT_REVOCATION_RECORDED;
 }
 
 /// How long a status list token is valid and how soon a fresher one is fetched, per profile
@@ -190,6 +198,25 @@ pub struct TokenRequest {
     /// The certificate chain the request's TLS connection presented, end entity first, as the
     /// handshake proved its key; never one a proxy asserted.
     pub chain: Vec<Vec<u8>>,
+    /// The DPoP proof the request carried (RFC 9449, section 5): the token is then bound to its
+    /// key, `cnf.jkt`.
+    pub dpop: Option<DpopProof>,
+}
+
+/// A DPoP proof sent to `/token`, and the URL its `htu` must name: the listener's public URL and
+/// the token endpoint's path, never what the request says its host was.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DpopProof {
+    pub proof: String,
+    pub url: String,
+}
+
+impl std::fmt::Debug for DpopProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DpopProof")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for TokenRequest {
@@ -201,6 +228,7 @@ impl std::fmt::Debug for TokenRequest {
             .field("resource", &self.resource)
             .field("requested_lifetime", &self.requested_lifetime)
             .field("certificates", &self.chain.len())
+            .field("dpop", &self.dpop.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -246,6 +274,8 @@ pub enum TokenRefusal {
     TenantFenced,
     /// Refused by the admission every `/token` call passes.
     Admission(String),
+    /// The DPoP proof sent with the request refused (RFC 9449, sections 5 and 8).
+    Dpop(permguard_host::authz::dpop::Refusal),
     /// Seconds until the minute ends.
     SlowDown(u64),
     Unavailable(String),
@@ -265,6 +295,7 @@ impl TokenRefusal {
             Self::TenantForbidden(_) => codes::iam::TENANT_FORBIDDEN,
             Self::TenantFenced => codes::iam::TENANT_FENCED,
             Self::Admission(_) => "access_denied",
+            Self::Dpop(refusal) => refusal.code(),
             Self::SlowDown(_) => "slow_down",
             Self::Unavailable(_) => "temporarily_unavailable",
         }
@@ -293,6 +324,7 @@ impl TokenRefusal {
             | Self::TenantForbidden(detail)
             | Self::Admission(detail) => detail.clone(),
             Self::InvalidClient => "the client could not be authenticated".to_owned(),
+            Self::Dpop(refusal) => refusal.sentence().to_owned(),
             Self::TenantFenced => "the caller's tenant is fenced: it gets no token".to_owned(),
             Self::SlowDown(_) => "too many token requests: slow down".to_owned(),
             Self::Unavailable(_) => "the token endpoint cannot answer now".to_owned(),
@@ -636,7 +668,7 @@ fn page<T>(
 /// The tokens a change revoked: how many, and the end of the longest of them that allowed
 /// `decision.evaluate`, which bounds a decision in `production` (Revocation).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Revoked {
+pub(crate) struct RevokedTokens {
     pub count: u64,
     pub longest: u64,
 }
@@ -753,6 +785,11 @@ pub struct Parts {
     pub security: Arc<dyn Table<security::Taken>>,
     /// The plans of the changes `operations.dual_control` holds until a second principal approves.
     pub plans: Arc<dyn Table<plans::HeldPlan>>,
+    /// The Hosts revoked and the keys denied: what bars a token beside the authorities.
+    pub revocations: Arc<dyn Table<Revoked>>,
+    /// The token endpoint's DPoP nonce and `jti` cache: a proof sent to `/token` is accepted
+    /// once, with the nonce this replica gave.
+    pub dpop: Arc<permguard_host::authz::dpop::Replica>,
     pub issuing: Issuing,
     pub tokens: Option<Signer<AccessTokenV1>>,
     pub lists: Option<Signer<StatusListTokenV1>>,
@@ -796,6 +833,8 @@ pub struct Authority {
     moves: Arc<dyn Table<Move>>,
     authorities: Arc<dyn Table<Trusted>>,
     plans: Arc<dyn Table<plans::HeldPlan>>,
+    revocations: Arc<dyn Table<Revoked>>,
+    dpop: Arc<permguard_host::authz::dpop::Replica>,
     counter: Counter,
     /// What its own listener verifies a client certificate against: the authorities, followed.
     listener: Arc<crate::listener::ListenerTrust>,
@@ -878,6 +917,8 @@ impl Authority {
             registry: parts.registry,
             authorities: parts.authorities,
             plans: parts.plans,
+            revocations: parts.revocations,
+            dpop: parts.dpop,
             listener,
             issuing: parts.issuing,
             tokens: parts.tokens,
@@ -983,6 +1024,17 @@ impl Authority {
         &self.plans
     }
 
+    /// The Hosts revoked and the keys denied.
+    pub fn revocations(&self) -> &Arc<dyn Table<Revoked>> {
+        &self.revocations
+    }
+
+    /// The `DPoP-Nonce` the token endpoint's proofs carry now (RFC 9449, section 8): what every
+    /// answer to a request with a proof gives, a `use_dpop_nonce` refusal among them.
+    pub fn dpop_nonce(&self) -> Option<String> {
+        self.dpop.nonce(self.now())
+    }
+
     /// Projects a security record of the change `applying` makes into the trail of `tenant`, the
     /// owner's, `administration` for the platform's, before the change writes anything: a record
     /// the trail does not take refuses the change, nothing written.
@@ -1028,7 +1080,7 @@ impl Authority {
         value: u8,
         by: &str,
         now: u64,
-    ) -> Result<Revoked, Failure<AccountsError>> {
+    ) -> Result<RevokedTokens, Failure<AccountsError>> {
         let longest = std::cell::Cell::new(0_u64);
         let picked = |token: &IssuedToken| {
             let picked = matches(token);
@@ -1046,7 +1098,7 @@ impl Authority {
             .registry
             .set_status(applying, &picked, value, by, now)
             .map_err(token_failure)?;
-        Ok(Revoked {
+        Ok(RevokedTokens {
             count: count as u64,
             longest: longest.get(),
         })
@@ -1060,7 +1112,7 @@ impl Authority {
         &self,
         operation_id: String,
         revision: u64,
-        revoked: Revoked,
+        revoked: RevokedTokens,
         now: u64,
         dry_run: bool,
     ) -> ManagementAnswer {
@@ -1103,6 +1155,7 @@ impl Authority {
                 token::Method::TlsClientAuth.as_str(),
             ],
             "tls_client_certificate_bound_access_tokens": true,
+            "dpop_signing_alg_values_supported": permguard_host::authz::dpop::ALGORITHMS,
             "authorization_details_types_supported": [permguard_core::authz::SCOPE_TYPE],
             "response_types_supported": [],
             "scopes_supported": operations::ALL
@@ -1704,8 +1757,9 @@ impl Authority {
         let account = Account::new(tenant, &name, &create.description, now);
         let key = account.held_as();
         let rebuilt = |operation_id: String| {
-            self.held(tenant, &name)
-                .map(|account| self.account_answer(operation_id, &account, Revoked::default(), now))
+            self.held(tenant, &name).map(|account| {
+                self.account_answer(operation_id, &account, RevokedTokens::default(), now)
+            })
         };
         self.transact(
             &principal,
@@ -1735,7 +1789,7 @@ impl Authority {
                     value: self.account_answer(
                         applying.operation_id().to_string(),
                         &written,
-                        Revoked::default(),
+                        RevokedTokens::default(),
                         now,
                     ),
                 })
@@ -1750,7 +1804,7 @@ impl Authority {
         &self,
         operation_id: String,
         account: &Account,
-        revoked: Revoked,
+        revoked: RevokedTokens,
         now: u64,
     ) -> AccountAnswer {
         AccountAnswer {
@@ -1813,14 +1867,14 @@ impl Authority {
                     value: self.account_answer(
                         applying.operation_id().to_string(),
                         &written,
-                        Revoked::default(),
+                        RevokedTokens::default(),
                         now,
                     ),
                 })
             },
             |operation_id| {
                 self.held(tenant, name).map(|account| {
-                    self.account_answer(operation_id, &account, Revoked::default(), now)
+                    self.account_answer(operation_id, &account, RevokedTokens::default(), now)
                 })
             },
         )
@@ -1845,13 +1899,14 @@ impl Authority {
         let key = held.held_as();
         let subject = self.account_subject(tenant, name);
         let now = self.now();
-        let (operation, action, wanted, from, to) = if suspended {
+        let (operation, action, wanted, from, to, change_made) = if suspended {
             (
                 "authority.accounts.suspend",
                 actions::SUSPENDED,
                 Status::Suspended,
                 status::VALID,
                 status::SUSPENDED,
+                crate::revocations::AccountChange::Suspended,
             )
         } else {
             // A resumed account obtains new tokens; those it held when suspended end for good,
@@ -1863,7 +1918,13 @@ impl Authority {
                 Status::Active,
                 status::SUSPENDED,
                 status::INVALID,
+                crate::revocations::AccountChange::Resumed,
             )
+        };
+        let revocation = Revocation::Account {
+            tenant: tenant.to_string(),
+            account: name.to_owned(),
+            change: change_made,
         };
         // Decided again on the account as it stands when the change is applied.
         let changed = |current: &Account| {
@@ -1890,6 +1951,7 @@ impl Authority {
             &key,
             || changed(&held).map(|_| ()),
             |applying| {
+                let taken = self.revocation_recorded(applying, &principal, tenant, &revocation)?;
                 let written = self
                     .accounts
                     .update(Some(applying), &key, &changed, &principal, now)
@@ -1901,6 +1963,7 @@ impl Authority {
                     &principal,
                     now,
                 )?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -1914,7 +1977,7 @@ impl Authority {
             },
             |operation_id| {
                 self.held(tenant, name).map(|account| {
-                    self.account_answer(operation_id, &account, Revoked::default(), now)
+                    self.account_answer(operation_id, &account, RevokedTokens::default(), now)
                 })
             },
         )
@@ -1961,6 +2024,16 @@ impl Authority {
                 Self::expect_revision(held, change.expected_revision)
             },
             |applying| {
+                let taken = self.revocation_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &Revocation::Account {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        change: crate::revocations::AccountChange::Deleted,
+                    },
+                )?;
                 // The revision the caller expects is the account's when it is deleted.
                 self.accounts
                     .delete(
@@ -1978,6 +2051,7 @@ impl Authority {
                     &principal,
                     now,
                 )?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 let revision = self.accounts.revision().map_err(failure)?;
                 Ok(Applied {
                     revision,
@@ -1999,7 +2073,7 @@ impl Authority {
                     answer: self.answer(
                         operation_id,
                         self.accounts.revision().map_err(refusal_of)?,
-                        Revoked::default(),
+                        RevokedTokens::default(),
                         now,
                         false,
                     ),
@@ -2079,7 +2153,7 @@ impl Authority {
                         self.answer(
                             applying.operation_id().to_string(),
                             written.revision,
-                            Revoked::default(),
+                            RevokedTokens::default(),
                             now,
                             false,
                         ),
@@ -2158,6 +2232,16 @@ impl Authority {
             &account_key,
             || without_key(&held).map(|_| ()),
             |applying| {
+                let taken = self.revocation_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &Revocation::AccessKey {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        access_key: access_key.to_owned(),
+                    },
+                )?;
                 let written = self
                     .accounts
                     .update(Some(applying), &account_key, &without_key, &principal, now)
@@ -2169,6 +2253,7 @@ impl Authority {
                     &principal,
                     now,
                 )?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision: written.revision,
                     target: Some(written.held_as()),
@@ -2189,7 +2274,7 @@ impl Authority {
                     answer: self.answer(
                         operation_id,
                         self.held(tenant, name)?.revision,
-                        Revoked::default(),
+                        RevokedTokens::default(),
                         now,
                         false,
                     ),
@@ -2235,7 +2320,7 @@ impl Authority {
                 answer: self.answer(
                     operation_id,
                     self.registry.revision().map_err(unavailable)?,
-                    Revoked::default(),
+                    RevokedTokens::default(),
                     now,
                     false,
                 ),
@@ -2264,6 +2349,20 @@ impl Authority {
                 Ok(())
             },
             |applying| {
+                let tenant = self
+                    .registry
+                    .token(&id)
+                    .map_err(token_failure)?
+                    .and_then(|token| token::tenant_of(&token.subject))
+                    .unwrap_or(Tenant::Administration);
+                let taken = self.revocation_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &Revocation::Token {
+                        jti: uuid_text(&id),
+                    },
+                )?;
                 let revoked = self.revoke(
                     Some(applying),
                     &|token: &IssuedToken| token.jti == id,
@@ -2277,6 +2376,7 @@ impl Authority {
                     .map_err(token_failure)?
                     .ok_or_else(|| failure(AccountsError::NotFound(format!("no token `{jti}`"))))?;
                 let revision = self.registry.revision().map_err(token_failure)?;
+                self.keep_seq(applying, taken, &principal, now)?;
                 Ok(Applied {
                     revision,
                     target: Some(jti.to_owned()),

@@ -58,7 +58,8 @@ pub use digest::digest;
 pub use guard::LimitedAcceptor;
 pub use idempotency::{Idempotent, idempotency_in, idempotency_of};
 pub use identity::{
-    EXPORTER_LABEL, PeerAcceptor, PeerAddress, WithPeer, channel_binding, fingerprint, identity_of,
+    EXPORTER_LABEL, ListenerUrl, PeerAcceptor, PeerAddress, WithPeer, channel_binding, fingerprint,
+    identity_of,
 };
 pub use material::{load_certificates, load_key, server_config};
 pub use measure::{ACCEPTED, CERTIFICATE_EXPIRY, CONNECTIONS, LATENCY, REFUSED, REQUESTS};

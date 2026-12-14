@@ -15,8 +15,12 @@
 //! | its account is suspended, and the token is `VALID`       | `SUSPENDED` |
 //! | its account is active, and the token is `SUSPENDED`      | `INVALID`   |
 //!
-//! A token an attestation obtained rests on no account: the authorities' changes revoke it in
-//! their own transaction.
+//! A token an attestation obtained rests on no account: the authorities' changes and the
+//! revocations end it in their own change, and a start completes what a crash between the change
+//! and its tokens left, from the state alone ([`complete_revocations`]): every token whose Host is
+//! revoked, whose key is denied, whose certificate its authority's CRL revokes, or whose authority
+//! no longer attests it as it did, `INVALID` (`req1-iam-community.md` When the Authority Plane is
+//! unreachable).
 //!
 //! Each row is what the change itself writes, so on tokens that are as their accounts say the
 //! pass changes nothing, and running it twice is running it once.
@@ -32,6 +36,9 @@
 use std::collections::BTreeMap;
 
 use crate::accounts::{Account, AccountStore, Status};
+use crate::authorities::Trusted;
+use crate::revocations::{Revoked, Standing};
+use crate::state::Table;
 use crate::tokens::{IssuedToken, TokenStore, status};
 
 /// Who the transitions a start writes are made by.
@@ -99,6 +106,29 @@ pub fn complete_tokens(
         invalidated,
         suspended,
     })
+}
+
+/// Completes the tokens from the authorities and the revocations at `now`: every token the state
+/// revokes `INVALID`. Answers how many changed; running it twice is running it once.
+pub fn complete_revocations(
+    tokens: &dyn TokenStore,
+    authorities: &dyn Table<Trusted>,
+    revocations: &dyn Table<Revoked>,
+    now: u64,
+) -> Result<usize, String> {
+    let standing = Standing::of(
+        &authorities.all().map_err(|error| error.to_string())?,
+        &revocations.all().map_err(|error| error.to_string())?,
+    );
+    tokens
+        .set_status(
+            None,
+            &|token: &IssuedToken| standing.revokes(token),
+            status::INVALID,
+            BY,
+            now,
+        )
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

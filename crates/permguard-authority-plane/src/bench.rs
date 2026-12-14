@@ -12,6 +12,8 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(test)]
+mod revocations;
+#[cfg(test)]
 mod rights_api;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -412,6 +414,12 @@ fn open_bench(
         Options::default(),
     )
     .expect("plans");
+    let (revocations_table, _) = FileTable::<crate::revocations::Revoked>::open(
+        &dir,
+        crate::revocations::DIRECTORY,
+        Options::default(),
+    )
+    .expect("revocations");
 
     let registration = Host::builder()
         .ring(AUTHORITY_TOKENS, Arc::clone(&rings.tokens) as Ring)
@@ -469,6 +477,12 @@ fn open_bench(
         authorities: authorities_table,
         security: security_table,
         plans: plans_table,
+        revocations: revocations_table,
+        dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+            permguard_host::authz::dpop::Settings::default(),
+            permguard_core::Metrics::none(),
+            time.now_secs(),
+        )),
         issuing: Issuing::volume(),
         tokens: Some(signer),
         lists: None,

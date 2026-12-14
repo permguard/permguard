@@ -90,7 +90,7 @@ fn tokens(
         &format!(
             "SELECT t.jti, t.list_id, t.entry, t.subject, t.access_key, t.audience, t.authority,
                     t.anchor, t.certificate, t.key, t.issued_at, t.expires_at, t.status,
-                    d.actions, d.selector
+                    d.actions, d.selector, t.serial
              FROM permguard_authority_tokens t
              LEFT JOIN permguard_authority_token_details d ON d.jti = t.jti
              WHERE {condition}
@@ -111,6 +111,7 @@ fn tokens(
                 anchor: row.get(7),
                 certificate: row.get(8),
                 key: row.get(9),
+                serial: row.get(15),
                 expires_at: unsigned(row.get(11), "a time")?,
             };
             let mut token = IssuedToken::of(
@@ -145,8 +146,8 @@ fn insert(unit: &Unit, token: &IssuedToken) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "INSERT INTO permguard_authority_tokens
              (jti, list_id, entry, subject, access_key, audience, authority, anchor,
-              certificate, key, issued_at, expires_at, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+              certificate, key, issued_at, expires_at, status, serial)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         &[
             &token.jti.as_slice(),
             &token.list_id.as_slice(),
@@ -161,6 +162,7 @@ fn insert(unit: &Unit, token: &IssuedToken) -> Result<(), Failure<TokenError>> {
             &kept(token.issued_at)?,
             &kept(token.expires_at)?,
             &i16::from(token.status),
+            &token.serial,
         ],
     )?;
     for (position, detail) in token.details.iter().enumerate() {

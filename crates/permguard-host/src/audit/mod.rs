@@ -191,6 +191,9 @@ pub const AUTHZ_TOKEN: &str = "host.authz.token";
 pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
 /// An entry of the rights table, whole before and after a change, with the move it records.
 pub const AUDIT_RIGHTS_RECORDED: &str = "authority.rights.recorded";
+/// A revocation of the Authority Plane, whole: a Host, a key, a token, an access key or an
+/// account, each a security mutation.
+pub const AUDIT_REVOCATION_RECORDED: &str = "authority.revocation.recorded";
 
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
@@ -218,6 +221,26 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.access_key.deleted", AUTHORITY),
     // An access token an administrator revoked.
     mutation("authority.token.revoked", AUTHORITY),
+    // A Host revoked at the Authority Plane: its tokens end, and it gets none again.
+    mutation("authority.host.revoked", AUTHORITY),
+    // Every revocation of the Authority Plane, whole, with the space's `security_seq`, in the
+    // trail of the tenant it is about, so `restore reconcile` replays it (`req1-iam-community.md`
+    // Revocation, Restore and clone).
+    ActionSchema {
+        action: AUDIT_REVOCATION_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("revocation", FactType::Text(16)),
+            ("after", FactType::Text(4 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
     // The authorities that attest identifiers at `/token`, changed at runtime: each a security
     // mutation, and the whole authority after it beside it, its certificates whole, so a replay
     // rebuilds it (`req1-iam-community.md` Trust the CA at the Authority Plane, Audit).

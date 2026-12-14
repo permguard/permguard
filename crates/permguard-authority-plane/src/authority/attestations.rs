@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use permguard_core::authz::{Actor, operations};
 use permguard_core::extension::Owner;
-use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::identifier::Tenant;
 use permguard_core::security::SecuritySeq;
 use permguard_core::{ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
@@ -30,12 +30,13 @@ use serde::{Deserialize, Serialize};
 
 use super::plans::{self, Controlled};
 use super::{
-    Authority, DEFAULT_PAGE, MAX_PAGE, Refusal, Revoked, actions, conflict, failure, invalid,
-    not_found, resource, tenant_resource, unavailable,
+    Authority, DEFAULT_PAGE, MAX_PAGE, Refusal, RevokedTokens, actions, conflict, failure, invalid,
+    not_found, resource, tenant_resource, token_failure, unavailable,
 };
 use crate::accounts::AccountsError;
 use crate::authorities::{self, Crl, State, Trusted};
 use crate::key::Key;
+use crate::revocations::{Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
 use crate::x509;
@@ -639,12 +640,15 @@ impl Authority {
                         true,
                     )
                     .map_err(failure)?;
+                let denied = self.crl_denials(&judged.after, now)?;
                 let taken = self.record_authorities(
                     applying,
                     &principal,
                     &[(before.as_ref(), &after)],
                     approval.as_ref(),
+                    &denied,
                 )?;
+                self.deny_keys(applying, &denied, &principal, now)?;
                 let revision = self
                     .authorities
                     .change(
@@ -813,7 +817,7 @@ impl Authority {
                 answer: self.answer(
                     String::new(),
                     judged.owner_revision,
-                    Revoked::default(),
+                    RevokedTokens::default(),
                     now,
                     true,
                 ),
@@ -836,7 +840,7 @@ impl Authority {
                     self.authorities
                         .owner_revision(&owner_name)
                         .map_err(unavailable)?,
-                    Revoked::default(),
+                    RevokedTokens::default(),
                     now,
                     false,
                 ),
@@ -879,8 +883,15 @@ impl Authority {
                         )
                     })
                     .collect();
-                let taken =
-                    self.record_authorities(applying, &principal, &recorded, approval.as_ref())?;
+                let denied = self.crl_denials(&judged.after, now)?;
+                let taken = self.record_authorities(
+                    applying,
+                    &principal,
+                    &recorded,
+                    approval.as_ref(),
+                    &denied,
+                )?;
+                self.deny_keys(applying, &denied, &principal, now)?;
                 let revision = self
                     .authorities
                     .change(
@@ -1077,51 +1088,77 @@ impl Authority {
         ))
     }
 
-    /// Revokes every live token whose credential `after` no longer attests as it did: its
-    /// identifier's authority moved to another, or is no longer `active`, or its anchor is out.
+    /// Revokes every live token the state now revokes, `after` the authorities a change leaves:
+    /// its identifier's authority moved to another, or is no longer `active`, or its anchor is
+    /// out, or its certificate is revoked by the CRL, or its key denied, or its Host revoked
+    /// (Revocation).
     pub(super) fn revoke_moved(
         &self,
         after: &[Trusted],
         by: &str,
         now: u64,
-    ) -> Result<Revoked, Failure<AccountsError>> {
-        let moved = |token: &IssuedToken| {
-            let Some(was) = &token.authority else {
-                return false;
-            };
-            let Ok(identifier) = Identifier::parse(&token.subject) else {
-                return true;
-            };
-            match authorities::attesting(after, &identifier) {
-                Some((now, _)) => {
-                    now.key() != *was
-                        || now.state != State::Active
-                        || !token.anchor.as_ref().is_some_and(|anchor| {
-                            now.anchors_der()
-                                .unwrap_or_default()
-                                .iter()
-                                .any(|der| x509::sha256_hex(der) == *anchor)
-                        })
-                }
-                None => true,
-            }
-        };
-        self.revoke(None, &moved, status::INVALID, by, now)
+    ) -> Result<RevokedTokens, Failure<AccountsError>> {
+        let revoked = self.revocations.all().map_err(state_failure)?;
+        let standing = crate::revocations::Standing::of(after, &revoked);
+        self.revoke(
+            None,
+            &|token: &IssuedToken| standing.revokes(token),
+            status::INVALID,
+            by,
+            now,
+        )
+    }
+
+    /// The keys a change leaving `after` denies: those of the live tokens whose certificate a CRL
+    /// of `after` revokes (Revocation, Certificate revoked), not denied already.
+    pub(super) fn crl_denials(
+        &self,
+        after: &[Trusted],
+        now: u64,
+    ) -> Result<Vec<Revoked>, Failure<AccountsError>> {
+        let revoked = self.revocations.all().map_err(state_failure)?;
+        let live = self.registry.live_tokens(now).map_err(token_failure)?;
+        Ok(crate::revocations::Standing::of(after, &revoked).crl_denials(&live, now))
+    }
+
+    /// Writes the keys `denied`, inside the change `applying` names, before the authorities it
+    /// changes: a crash between the two leaves a key denied that the CRL revoked, never a CRL in
+    /// force whose key is not.
+    pub(super) fn deny_keys(
+        &self,
+        applying: &Applying<'_>,
+        denied: &[Revoked],
+        by: &str,
+        now: u64,
+    ) -> Result<(), Failure<AccountsError>> {
+        if denied.is_empty() {
+            return Ok(());
+        }
+        self.revocations
+            .change(
+                Some(applying),
+                denied.iter().cloned().map(Written::put).collect(),
+                by,
+                now,
+            )
+            .map(|_| ())
+            .map_err(state_failure)
     }
 
     /// Records each authority a change writes, whole before and after, its certificates whole,
-    /// with the space's next `security_seq`, in the trail of its owner's tenant, `administration`
-    /// for the platform's, before the change writes anything: a replay rebuilds it. Answers the
-    /// number taken, which the change keeps once it has written.
+    /// and each key its CRL denies, with the space's next `security_seq`, in the trail of its
+    /// owner's tenant, `administration` for the platform's, before the change writes anything: a
+    /// replay rebuilds it. Answers the number taken, which the change keeps once it has written.
     pub(super) fn record_authorities(
         &self,
         applying: &Applying<'_>,
         principal: &str,
         changes: &[(Option<&Trusted>, &Trusted)],
         approval: Option<&plans::Approval>,
+        denied: &[Revoked],
     ) -> Result<SecuritySeq, Failure<AccountsError>> {
         let taken = self.counter.next().map_err(state_failure)?;
-        let parts = changes.len() as u64;
+        let parts = (changes.len() + denied.len()) as u64;
         for (part, (before, after)) in changes.iter().enumerate() {
             let encode = |authority: &Trusted| {
                 recorded_form(authority).map_err(|error| {
@@ -1158,6 +1195,17 @@ impl Authority {
                 tenant,
                 &after.key(),
                 &facts,
+            )?;
+        }
+        for (part, revoked) in denied.iter().enumerate() {
+            self.record_revocation(
+                applying,
+                principal,
+                Tenant::Administration,
+                &Revocation::from(revoked),
+                taken,
+                (changes.len() + part) as u64 + 1,
+                parts,
             )?;
         }
         Ok(taken)

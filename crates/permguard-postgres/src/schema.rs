@@ -786,6 +786,18 @@ pub const MIGRATIONS: &[Migration] = &[
             VALUES ('published', 0), ('plans', 0);
     ",
     },
+    Migration {
+        version: 27,
+        name: "the authority plane's revocations and each token's certificate serial",
+        // `req1-iam-community.md` Revocation: the Hosts revoked and the keys denied, a table of the
+        // Authority Plane's state, and the serial of the certificate each token was obtained with,
+        // which its authority's CRL names.
+        statements: "
+        INSERT INTO permguard_authority_revisions (store, revision) VALUES ('revocations', 0);
+        ALTER TABLE permguard_authority_tokens ADD COLUMN serial text;
+        CREATE INDEX permguard_authority_tokens_key ON permguard_authority_tokens (key);
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

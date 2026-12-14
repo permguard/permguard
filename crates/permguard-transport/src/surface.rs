@@ -313,6 +313,10 @@ impl<'a> Listener<'a> {
                         || (accepting.is_some() && authenticator.verifies_bearer_tokens()),
                 ),
             ));
+            // Where callers reach it, for a route that checks a DPoP proof itself.
+            let router = router.layer(axum::Extension(crate::ListenerUrl(Arc::from(
+                public_url.as_str(),
+            ))));
             let layer = crate::actor::ActorLayer::new(authenticator)
                 .refusing_clear_bearer(clear_bearer_refused)
                 .client_authentication(client_authentication)

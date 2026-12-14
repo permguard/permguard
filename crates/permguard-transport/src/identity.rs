@@ -53,6 +53,12 @@ use permguard_core::{ChannelBinding, PeerIdentity};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerAddress(pub std::net::IpAddr);
 
+/// The URL callers reach the listener a request came on at, its `public_url`, on every request:
+/// what a DPoP proof's `htu` names, joined to the request's path, never what the request says its
+/// host was. Read by a route that checks a proof itself, the token endpoint's (RFC 9449, section 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenerUrl(pub std::sync::Arc<str>);
+
 /// Accepts a cleartext connection and remembers the address it came from.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClearPeerAcceptor;

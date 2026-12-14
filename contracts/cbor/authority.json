@@ -72,7 +72,8 @@
         { "label": 15, "name": "authority", "type": "text", "occurs": "optional", "note": "token.issue: the authority that attested its credential, <owner>/<id>" },
         { "label": 16, "name": "anchor", "type": "text", "occurs": "optional", "note": "token.issue: the SHA-256 of the anchor the credential chained to, hex" },
         { "label": 17, "name": "certificate", "type": "text", "occurs": "optional", "note": "token.issue: the x5t#S256 of the certificate it was obtained with" },
-        { "label": 18, "name": "key", "type": "text", "occurs": "optional", "note": "token.issue: the RFC 7638 thumbprint of that certificate's key" }
+        { "label": 18, "name": "key", "type": "text", "occurs": "optional", "note": "token.issue: the RFC 7638 thumbprint of the key it is bound to, or of its certificate's key, whichever confirmation it carries" },
+        { "label": 19, "name": "serial", "type": "text", "occurs": "optional", "note": "token.issue: the serial number of the certificate it was obtained with, hex: what its authority's CRL names" }
       ]
     }
   },

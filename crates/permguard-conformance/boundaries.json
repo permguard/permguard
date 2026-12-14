@@ -1442,6 +1442,16 @@
     },
     {
       "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/x509.rs",
+      "item": "key_of",
+      "entry": "permguard_authority_plane::x509::key_of",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: the end entity arrives in the TLS handshake, under rustls's handshake message ceiling of 64 KiB, and its key is read before its chain is verified, when a DPoP proof comes with it to `/token`",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-authority-plane",
       "source": "crates/permguard-authority-plane/src/tokens/files.rs",
       "item": "TokenTransition::decode",
       "entry": "permguard_authority_plane::tokens::files::TokenTransition::decode",

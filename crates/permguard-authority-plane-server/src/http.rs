@@ -21,8 +21,8 @@ use permguard_transport::{ActorOf, Idempotent};
 
 use crate::authority::{
     ApplyAuthorities, ApplyRights, Authority, Change, CreateAccount, CreateKey, DeleteGrant,
-    Refusal, RetireAuthority, RevokeToken, SetAuthority, SetGrant, StateChange, TokenRefusal,
-    TokenRequest, UpdateAccount,
+    DpopProof, Refusal, RetireAuthority, RevokeHost, RevokeToken, SetAuthority, SetGrant,
+    StateChange, TokenRefusal, TokenRequest, UpdateAccount,
 };
 use crate::wire;
 
@@ -42,6 +42,10 @@ pub const RIGHTS_PATH: &str = "/authority/v1/rights";
 pub const ROLES_PATH: &str = "/authority/v1/roles";
 /// The plans of the changes under `operations.dual_control`, `PlanService`'s REST side.
 pub const PLANS_PATH: &str = "/authority/v1/plans";
+/// The Hosts revoked and the keys denied, `RevocationService`'s REST side.
+pub const REVOCATIONS_PATH: &str = "/authority/v1/revocations";
+/// The request header of a DPoP proof (RFC 9449, section 4.1).
+const DPOP: &str = "dpop";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
 
@@ -120,6 +124,8 @@ pub(crate) fn routes(served: Served) -> Router {
             &format!("{PLANS_PATH}/{{id}}"),
             get(get_plan).post(plan_action),
         )
+        .route(REVOCATIONS_PATH, get(list_revocations))
+        .route(&format!("{REVOCATIONS_PATH}/hosts"), post(revoke_host))
         .with_state(served)
 }
 
@@ -357,6 +363,24 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
             .extensions()
             .get::<Arc<permguard_core::PeerIdentity>>(),
     );
+    let dpop = match dpop_proof(
+        request
+            .headers()
+            .get_all(DPOP)
+            .iter()
+            .map(HeaderValue::to_str),
+        request
+            .extensions()
+            .get::<permguard_transport::ListenerUrl>(),
+        TOKEN_PATH,
+    ) {
+        Ok(dpop) => dpop,
+        Err(refusal) => {
+            served.authority.record_refused("", &source, &refusal).await;
+            return with_nonce(&served.authority, token_refused(&refusal));
+        }
+    };
+    let proved = dpop.is_some();
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), MAX_TOKEN_FORM_BYTES).await else {
         return token_refused(&TokenRefusal::InvalidRequest(format!(
             "the form is at most {MAX_TOKEN_FORM_BYTES} bytes"
@@ -376,16 +400,69 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
         })
         .collect();
     let parsed = match token_request(pairs, basic) {
-        Ok(parsed) => TokenRequest { chain, ..parsed },
+        Ok(parsed) => TokenRequest {
+            chain,
+            dpop,
+            ..parsed
+        },
         Err(refusal) => {
             served.authority.record_refused("", &source, &refusal).await;
             return token_refused(&refusal);
         }
     };
-    match issue(&served.authority, parsed, source).await {
+    let answered = match issue(&served.authority, parsed, source).await {
         Ok(answer) => no_store((StatusCode::OK, Json(answer)).into_response()),
         Err(refusal) => token_refused(&refusal),
+    };
+    // Every answer to a request with a proof carries the nonce the next proof signs (RFC 9449,
+    // section 8).
+    if proved {
+        with_nonce(&served.authority, answered)
+    } else {
+        answered
     }
+}
+
+/// The DPoP proof a token request carries, one at most, with the URL its `htu` must name: the
+/// listener's public URL and `path`. Two proofs, one that is not text, or a listener that cannot
+/// say its URL refuse the request as an invalid proof. Shared by both transports: the `DPoP` header
+/// on HTTP, the `dpop` metadata on gRPC.
+pub(crate) fn dpop_proof<'a, E>(
+    mut proofs: impl Iterator<Item = Result<&'a str, E>>,
+    listener: Option<&permguard_transport::ListenerUrl>,
+    path: &str,
+) -> Result<Option<DpopProof>, TokenRefusal> {
+    use permguard_host::authz::dpop::{self, Refusal as Proof};
+    let Some(proof) = proofs.next() else {
+        return Ok(None);
+    };
+    let invalid = |why| Err(TokenRefusal::Dpop(Proof::Invalid(why)));
+    if proofs.next().is_some() {
+        return invalid("a request carries one DPoP proof, not several");
+    }
+    let Ok(proof) = proof else {
+        return invalid("the DPoP proof is not text");
+    };
+    let Some(listener) = listener else {
+        return invalid("this listener cannot say its URL, which a DPoP proof names");
+    };
+    Ok(Some(DpopProof {
+        proof: proof.trim().to_owned(),
+        url: dpop::url_of(&listener.0, path),
+    }))
+}
+
+/// `response` with the token endpoint's current `DPoP-Nonce`.
+fn with_nonce(authority: &Authority, mut response: Response) -> Response {
+    if let Some(nonce) = authority
+        .dpop_nonce()
+        .and_then(|nonce| HeaderValue::from_str(&nonce).ok())
+    {
+        response
+            .headers_mut()
+            .insert(permguard_core::api::DPOP_NONCE_HEADER, nonce);
+    }
+    response
 }
 
 /// The chain of the client certificate the connection's TLS handshake proved the key of, on either
@@ -531,6 +608,41 @@ async fn revoke_token(
             revoke.idempotency = idempotency;
             blocking(&served, move |authority| {
                 authority.revoke_token(&actor, &jti, revoke)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/revocations[?page_size=…&page_token=…]`.
+async fn list_revocations(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = page_size(found[0].as_deref()).and_then(|size| {
+        served
+            .authority
+            .list_revocations(&actor, size, found[1].as_deref())
+    });
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `POST /authority/v1/revocations/hosts`.
+async fn revoke_host(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let result = match body::<RevokeHost>(&bytes) {
+        Ok(mut revoke) => {
+            revoke.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.revoke_host(&actor, revoke)
             })
             .await
         }
@@ -1173,5 +1285,45 @@ mod tests {
             Err(TokenRefusal::InvalidClient)
         ));
         assert_eq!(percent_decode("a%2Fb+c%zz"), "a/b c%zz");
+    }
+
+    /// A token request's DPoP proof: one at most, its `htu` the listener's public URL and the
+    /// endpoint's path, never what the request says its host was.
+    #[test]
+    fn a_token_request_carries_one_dpop_proof_named_by_the_listeners_url() {
+        use permguard_host::authz::dpop::Refusal as Proof;
+        let listener = permguard_transport::ListenerUrl(Arc::from("https://ap.acme.com:8443/"));
+        let none: [Result<&str, ()>; 0] = [];
+        assert!(matches!(
+            dpop_proof(none.into_iter(), Some(&listener), TOKEN_PATH),
+            Ok(None)
+        ));
+        let one = dpop_proof(
+            [Ok::<_, ()>(" a.b.c ")].into_iter(),
+            Some(&listener),
+            TOKEN_PATH,
+        )
+        .unwrap_or_else(|_| unreachable!("read"))
+        .unwrap_or_else(|| unreachable!("a proof"));
+        assert_eq!(one.proof, "a.b.c");
+        assert_eq!(one.url, "https://ap.acme.com:8443/authority/v1/token");
+        for refused in [
+            dpop_proof(
+                [Ok::<_, ()>("a.b.c"), Ok("d.e.f")].into_iter(),
+                Some(&listener),
+                TOKEN_PATH,
+            ),
+            dpop_proof(
+                [Err::<&str, ()>(())].into_iter(),
+                Some(&listener),
+                TOKEN_PATH,
+            ),
+            dpop_proof([Ok::<_, ()>("a.b.c")].into_iter(), None, TOKEN_PATH),
+        ] {
+            assert!(
+                matches!(refused, Err(TokenRefusal::Dpop(Proof::Invalid(_)))),
+                "{refused:?}"
+            );
+        }
     }
 }

@@ -134,7 +134,7 @@ impl Item for Move {
 }
 
 /// An identifier kept as its canonical text.
-mod identifier_text {
+pub(crate) mod identifier_text {
     use permguard_core::identifier::Identifier;
     use serde::{Deserialize, Deserializer, Serializer};
 

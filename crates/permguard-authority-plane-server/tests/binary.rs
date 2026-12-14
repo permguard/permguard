@@ -3,7 +3,9 @@
 
 //! The `permguard-authority-plane` binary (`2-security/8` Where it runs): it names its product,
 //! and started with `runtime.planes: [authority]` it serves the Authority Plane alone, making
-//! `admin` at its first start and issuing a token with its key, as the all-in-one does.
+//! `admin` at its first start and issuing a token with its key, as the all-in-one does: a bearer,
+//! or, with a DPoP proof carrying the nonce the token endpoint gave, a token bound to the proof's
+//! key (`req1-iam-community.md` Who can use mTLS, RFC 9449).
 
 #![allow(clippy::expect_used)]
 
@@ -137,6 +139,31 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
             .output()
             .expect("curl runs");
         let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
+        // With a proof of a key the client holds: refused first for the nonce, which the answer
+        // gives, then bound to the key.
+        let url = format!("http://127.0.0.1:{port}/authority/v1/token");
+        let client = Prover::new();
+        let ask = |proof: &str| {
+            let answered = Command::new("curl")
+                .args(["-sS", "--max-time", "10", "-D", "-", "-u"])
+                .arg(format!("{access_key}:{secret_key}"))
+                .args(["--data", "grant_type=client_credentials", "-H"])
+                .arg(format!("DPoP: {proof}"))
+                .arg(&url)
+                .output()
+                .expect("curl runs");
+            String::from_utf8_lossy(&answered.stdout).into_owned()
+        };
+        let challenged = ask(&client.proof(&url, None));
+        let nonce = challenged
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("dpop-nonce")
+                    .then(|| value.trim().to_owned())
+            })
+            .ok_or(format!("no DPoP-Nonce: {challenged}"))?;
+        let bound = ask(&client.proof(&url, Some(&nonce)));
         let discovery = Command::new("curl")
             .args(["-sS", "--max-time", "10"])
             .arg(format!(
@@ -147,16 +174,89 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         Ok::<_, String>((
             issued,
             String::from_utf8_lossy(&discovery.stdout).into_owned(),
+            (challenged, bound, client.jkt()),
         ))
     })();
     stop(child);
     let _ = std::fs::remove_dir_all(&dir);
-    let (issued, discovery) = outcome.unwrap_or_else(|reason| panic!("{reason}"));
+    let (issued, discovery, (challenged, bound, jkt)) =
+        outcome.unwrap_or_else(|reason| panic!("{reason}"));
     assert!(issued.trim_end().ends_with("200"), "{issued}");
     assert!(issued.contains("\"token_type\":\"Bearer\""), "{issued}");
+    assert!(challenged.starts_with("HTTP/1.1 400"), "{challenged}");
+    assert!(
+        challenged.contains("\"error\":\"use_dpop_nonce\""),
+        "{challenged}"
+    );
+    assert!(bound.starts_with("HTTP/1.1 200"), "{bound}");
+    assert!(bound.contains("\"token_type\":\"DPoP\""), "{bound}");
+    let body = bound.split("\r\n\r\n").nth(1).expect("a body");
+    let answer: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    let claims = permguard_host::authz::access_tokens::claims_of(
+        answer["access_token"].as_str().expect("a token"),
+    )
+    .expect("the claims read");
+    assert_eq!(claims["cnf"], serde_json::json!({ "jkt": jkt }));
     assert!(
         discovery.contains("\"plane\":\"authority-plane\""),
         "{discovery}"
     );
     assert!(seen.contains("authority.admin_created"), "{seen}");
+}
+
+/// A P-256 key a client signs its DPoP proofs with.
+struct Prover(ring::signature::EcdsaKeyPair);
+
+impl Prover {
+    fn new() -> Self {
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+        let random = ring::rand::SystemRandom::new();
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).expect("a key");
+        Self(
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random)
+                .expect("a key"),
+        )
+    }
+
+    fn jwk(&self) -> serde_json::Value {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let point = self.0.public_key().as_ref();
+        serde_json::json!({
+            "kty": "EC", "crv": "P-256", "x": encode(&point[1..33]), "y": encode(&point[33..65]),
+        })
+    }
+
+    fn jkt(&self) -> String {
+        permguard_host::authz::dpop::thumbprint(&self.jwk()).expect("a thumbprint")
+    }
+
+    /// A proof of `POST` to `url`, with `nonce` when given.
+    fn proof(&self, url: &str, nonce: Option<&str>) -> String {
+        use base64::Engine as _;
+        use ring::rand::SecureRandom as _;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let random = ring::rand::SystemRandom::new();
+        let mut jti = [0u8; 16];
+        random.fill(&mut jti).expect("random");
+        let iat = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_secs();
+        let mut claims =
+            serde_json::json!({ "jti": encode(&jti), "htm": "POST", "htu": url, "iat": iat });
+        if let Some(nonce) = nonce {
+            claims["nonce"] = serde_json::json!(nonce);
+        }
+        let header = serde_json::json!({ "typ": "dpop+jwt", "alg": "ES256", "jwk": self.jwk() });
+        let signing = format!(
+            "{}.{}",
+            encode(header.to_string().as_bytes()),
+            encode(claims.to_string().as_bytes())
+        );
+        let signature = self.0.sign(&random, signing.as_bytes()).expect("signed");
+        format!("{signing}.{}", encode(signature.as_ref()))
+    }
 }

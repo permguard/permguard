@@ -29,7 +29,8 @@
 //! | 15    | `authority`    | text, optional | `token.issue`: `<owner>/<id>` of the authority that attested it |
 //! | 16    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to |
 //! | 17    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate |
-//! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of that certificate's key |
+//! | 18    | `key`          | text, optional | `token.issue`: the RFC 7638 thumbprint of its key |
+//! | 19    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex |
 //!
 //! An index is the next of the counter of one of the open lists, and never drawn again in that
 //! list. Up to [`OPEN_LISTS`] lists are open, each until every entry is drawn; a list retires once
@@ -104,6 +105,7 @@ pub struct TokenTransition {
     pub anchor: Option<String>,
     pub certificate: Option<String>,
     pub key: Option<String>,
+    pub serial: Option<String>,
 }
 
 fn scope_value(scope: &AuthorizationDetail) -> Value {
@@ -160,11 +162,12 @@ impl TokenTransition {
             (16, self.anchor.clone().map(Value::Text)),
             (17, self.certificate.clone().map(Value::Text)),
             (18, self.key.clone().map(Value::Text)),
+            (19, self.serial.clone().map(Value::Text)),
         ]))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        let mut read = cbor::decode(bytes, 18)?;
+        let mut read = cbor::decode(bytes, 19)?;
         let transition = Self {
             kind: read.text(1)?,
             revision: read.uint(2)?,
@@ -187,6 +190,7 @@ impl TokenTransition {
             anchor: read.optional_text(16)?,
             certificate: read.optional_text(17)?,
             key: read.optional_text(18)?,
+            serial: read.optional_text(19)?,
         };
         read.finish()?;
         Ok(transition)
@@ -377,6 +381,7 @@ impl TokenStore for FileTokens {
         issued.anchor = draft.anchor;
         issued.certificate = draft.certificate;
         issued.key = draft.key;
+        issued.serial = draft.serial;
         issued.expires_at = Some(draft.expires_at);
         transitions.push(issued);
         self.write(&mut journal, &mut state, transitions)?;
@@ -602,6 +607,7 @@ fn replay(state: &mut State, transition: &TokenTransition) -> Result<(), TokenEr
                     anchor: transition.anchor.clone(),
                     certificate: transition.certificate.clone(),
                     key: transition.key.clone(),
+                    serial: transition.serial.clone(),
                     expires_at,
                 };
                 state.tokens.insert(
@@ -773,6 +779,8 @@ mod tests {
         transition.audience = Some("permguard://acme.com/global/eu-west-1/data-plane/x".to_owned());
         transition.authority = Some("platform/acme-ca".to_owned());
         transition.certificate = Some("x5t".to_owned());
+        transition.key = Some("jkt".to_owned());
+        transition.serial = Some("0a1b".to_owned());
         transition.expires_at = Some(NOW + 1);
         let bytes = transition.encode().expect("encoded");
         assert_eq!(

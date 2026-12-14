@@ -2564,6 +2564,7 @@ dependencies = [
  "permguard-server",
  "permguard-transport",
  "prost",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

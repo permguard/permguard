@@ -47,7 +47,9 @@ impl PlaneInfo {
                 "status_lists",
                 "attestations",
                 "tls_client_auth",
+                "dpop",
                 "authorization_details",
+                "revocations",
             ],
             "transports": {"http": true, "grpc": true},
         })
@@ -257,8 +259,11 @@ impl PlaneModule for AuthorityPlaneModule {
             served.clone(),
         ));
         grpc.add_service(crate::v1::roles_service_server::RolesServiceServer::new(
-            served,
+            served.clone(),
         ));
+        grpc.add_service(
+            crate::v1::revocation_service_server::RevocationServiceServer::new(served),
+        );
         grpc.routes().into_axum_router()
     }
 }

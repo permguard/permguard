@@ -10,11 +10,12 @@
 //! | 1-3  | an access key and its secret; or the certificate the handshake proved, chaining to the one `active` authority whose prefix is the longest for its URI SAN, within its CRL, read in the token's transaction |
 //! | 4    | the URI SAN equals `client_id`: it becomes `sub`; a service account is never attested |
 //! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector |
-//! | 7    | `cnf.x5t#S256` when a certificate is the credential                               |
+//! | 7    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
 //! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
 //!
-//! Every read runs under the tokens' revision row in share mode, so the token is issued under the
-//! state a change committed, or before it and then revoked by it.
+//! No token is issued to a Host revoked, or for a key denied, whatever certificate or proof
+//! carries it (Revocation). Every read runs under the tokens' revision row in share mode, so the
+//! token is issued under the state a change committed, or before it and then revoked by it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,11 +25,12 @@ use permguard_core::authz::{AuthorizationDetail, Principal, contained, operation
 use permguard_core::extension::{AdmissionRequest, Owner, TenantState};
 use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_core::platform::PlatformRecord;
+use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
 
 use super::{
-    Authority, CLIENT_CREDENTIALS, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenAnswer, TokenRefusal,
-    TokenRequest, max_lifetime, source_key,
+    Authority, CLIENT_CREDENTIALS, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenAnswer,
+    TokenRefusal, TokenRequest, max_lifetime, source_key,
 };
 use crate::accounts::{self, Status};
 use crate::authorities::{self, State};
@@ -40,6 +42,10 @@ use crate::{access_keys, x509};
 pub const WORKLOAD_LIFETIME: u64 = 600;
 /// A person's or the CLI's token, as today.
 pub const DEFAULT_LIFETIME: u64 = 3_600;
+/// The `token_type` of a token bound to a DPoP key (RFC 9449, section 5).
+pub const DPOP: &str = "DPoP";
+/// The `token_type` of a bearer token, or of one bound to a certificate (RFC 8705).
+pub const BEARER: &str = "Bearer";
 
 /// How a caller proved who it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,9 +257,9 @@ impl Authority {
         let by_key = if request.client_secret.is_empty() {
             None
         } else {
-            // An access key's token is a bearer: under `regulated` every token is bound, so it
-            // gets none (iteration 06, D17).
-            if self.profile == AssuranceProfile::Regulated {
+            // Without a DPoP proof an access key's token is a bearer: under `regulated` every
+            // token is bound, so it gets none (iteration 06, D17).
+            if self.profile == AssuranceProfile::Regulated && request.dpop.is_none() {
                 return Err(TokenRefusal::InvalidClient);
             }
             if !access_keys::is_access_key(&request.client_id)
@@ -301,6 +307,13 @@ impl Authority {
             .ready()
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
 
+        // The key a DPoP proof proves, checked once, before the transaction, which a database may
+        // run again: a proof is accepted once.
+        let jkt = request
+            .dpop
+            .as_ref()
+            .map(|proof| self.proved_key(proof, request, by_key.is_some(), now))
+            .transpose()?;
         let issued = self
             .issuing
             .share(|| {
@@ -308,7 +321,14 @@ impl Authority {
                     Some(method) => self.proved_by_key(&request.client_id, method, now)?,
                     None => self.proved_by_certificate(request, now)?,
                 };
-                self.record_token(&proved, &resource, request, requested_lifetime, now)
+                self.record_token(
+                    &proved,
+                    jkt.as_deref(),
+                    &resource,
+                    request,
+                    requested_lifetime,
+                    now,
+                )
             })
             .map_err(TokenRefusal::Unavailable)??;
         let (token, tenant, proved_method, attested) = issued;
@@ -335,10 +355,19 @@ impl Authority {
             claims[TENANT] = serde_json::to_value(tenant)
                 .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         }
-        // Bound to the certificate that proved the caller (RFC 8705 §3.1).
-        if let Some(certificate) = &token.certificate {
-            claims["cnf"] = serde_json::json!({ "x5t#S256": certificate });
-        }
+        // One confirmation: the key a DPoP proof proved (RFC 9449 §6), else the certificate that
+        // proved the caller (RFC 8705 §3.1); never both.
+        let token_type = match (&jkt, &token.certificate) {
+            (Some(jkt), _) => {
+                claims["cnf"] = serde_json::json!({ "jkt": jkt });
+                DPOP
+            }
+            (None, Some(certificate)) => {
+                claims["cnf"] = serde_json::json!({ "x5t#S256": certificate });
+                BEARER
+            }
+            (None, None) => BEARER,
+        };
         let bytes = serde_json::to_vec(&claims)
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         let parts = signer
@@ -365,7 +394,7 @@ impl Authority {
         Ok(Issued {
             answer: TokenAnswer {
                 access_token: compact,
-                token_type: "Bearer".to_owned(),
+                token_type: token_type.to_owned(),
                 expires_in: token.expires_at.saturating_sub(now),
                 scope: scope_words(&token.details),
                 authorization_details: token.details.clone(),
@@ -476,11 +505,58 @@ impl Authority {
         })
     }
 
+    /// The key a DPoP proof sent to `/token` proves (RFC 9449, section 5): checked as a Plane checks
+    /// one, with no access token and no `cnf.jkt` to match, its `jti` spent under the share of the
+    /// caller its credential proved: the access key, its secret verified, or the key of the
+    /// certificate the handshake proved, which signs the proof too, so one key proves both.
+    fn proved_key(
+        &self,
+        proof: &DpopProof,
+        request: &TokenRequest,
+        by_key: bool,
+        now: u64,
+    ) -> Result<String, TokenRefusal> {
+        let certificate_key = if by_key {
+            None
+        } else {
+            let key = request
+                .chain
+                .first()
+                .and_then(|leaf| crate::x509::key_of(leaf))
+                .ok_or(TokenRefusal::Dpop(dpop::Refusal::Invalid(
+                    "the certificate's key is of no type a DPoP proof's key may be",
+                )))?;
+            Some(key)
+        };
+        let principal = certificate_key.as_deref().unwrap_or(&request.client_id);
+        let accepted = self
+            .dpop
+            .check(
+                &proof.proof,
+                &dpop::Expected {
+                    method: "POST",
+                    url: &proof.url,
+                    access_token: None,
+                    jkt: None,
+                    principal,
+                },
+                now,
+            )
+            .map_err(TokenRefusal::Dpop)?;
+        if certificate_key.is_some_and(|key| key != accepted.jkt) {
+            return Err(TokenRefusal::Dpop(dpop::Refusal::Invalid(
+                "the proof is not signed by the key of the certificate that proves the caller",
+            )));
+        }
+        Ok(accepted.jkt)
+    }
+
     /// Steps 5 to 8 and the record, in the token's transaction.
     #[allow(clippy::type_complexity)]
     fn record_token(
         &self,
         proved: &Proved,
+        jkt: Option<&str>,
         resource: &Identifier,
         request: &TokenRequest,
         requested_lifetime: Option<u64>,
@@ -495,6 +571,27 @@ impl Authority {
         TokenRefusal,
     > {
         let identifier = &proved.identifier;
+        // A Host revoked, and a key denied, get no token, whatever certificate or proof carries
+        // them (Revocation).
+        let keys: Vec<&str> = proved
+            .attested
+            .as_ref()
+            .and_then(|(_, chain)| chain.key.as_deref())
+            .into_iter()
+            .chain(jkt)
+            .collect();
+        if self
+            .barred(identifier, &keys)
+            .map_err(TokenRefusal::Unavailable)?
+        {
+            tracing::info!(
+                event.name = "authority.attestation_refused",
+                component = crate::COMPONENT,
+                reason = "a Host revoked, or a key denied",
+                "a revoked credential was refused at the token endpoint"
+            );
+            return Err(TokenRefusal::InvalidClient);
+        }
         let tenant = match identifier.tenant() {
             None => None,
             Some(tenant) => {
@@ -612,7 +709,12 @@ impl Authority {
                     authority: authority.as_ref().map(crate::state::Item::key),
                     anchor: chain.map(|chain| chain.anchor.clone()),
                     certificate: chain.map(|chain| chain.certificate.clone()),
-                    key: chain.and_then(|chain| chain.key.clone()),
+                    // The key's thumbprint whichever confirmation the token carries: a revocation
+                    // of the key reaches it in both profiles.
+                    key: jkt
+                        .map(str::to_owned)
+                        .or_else(|| chain.and_then(|chain| chain.key.clone())),
+                    serial: chain.map(|chain| chain.serial.clone()),
                     expires_at,
                 },
                 now,

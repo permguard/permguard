@@ -522,6 +522,22 @@ fn authority_plane(
     .map_err(said)
     .context("importing the security_seq")?;
     imported.carried("security_seq", taken.items.len());
+    let (revoked, _) = FileTable::<permguard_authority_plane::revocations::Revoked>::open(
+        &dir,
+        permguard_authority_plane::revocations::DIRECTORY,
+        options,
+    )
+    .map_err(said)
+    .context("opening the revocations")?;
+    let revoked = revoked.export();
+    PostgresTable::<permguard_authority_plane::revocations::Revoked>::new(
+        database.clone(),
+        permguard_authority_plane::revocations::STORE,
+    )
+    .import(&revoked)
+    .map_err(said)
+    .context("importing the revocations")?;
+    imported.carried("revocations", revoked.items.len());
     Ok(())
 }
 

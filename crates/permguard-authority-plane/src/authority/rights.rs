@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use super::plans::{self, Controlled};
 use super::{
-    Authority, DEFAULT_PAGE, MAX_PAGE, ManagementAnswer, Refusal, Revoked, invalid, not_found,
-    resource, tenant_resource, unavailable,
+    Authority, DEFAULT_PAGE, MAX_PAGE, ManagementAnswer, Refusal, RevokedTokens, invalid,
+    not_found, resource, tenant_resource, unavailable,
 };
 use crate::accounts::AccountsError;
 use crate::authorities::{self, State, Trusted};
@@ -1097,13 +1097,19 @@ impl Authority {
                     let set = self
                         .bootstrap_authority(&held, proposed, &asked)
                         .map_err(Failure::Refused)?;
+                    let mut after = held.clone();
+                    after.retain(|before| before.key() != set.key());
+                    after.push(set.clone());
+                    let denied = self.crl_denials(&after, now)?;
                     // The rights' record below keeps the number this one takes: one mutation.
                     self.record_authorities(
                         applying,
                         by,
                         &[(held.iter().find(|before| before.key() == set.key()), &set)],
                         None,
+                        &denied,
                     )?;
+                    self.deny_keys(applying, &denied, by, now)?;
                     self.authorities
                         .change(
                             Some(applying),
@@ -1112,16 +1118,7 @@ impl Authority {
                             now,
                         )
                         .map_err(state_failure)?;
-                    self.revoke_moved(
-                        &{
-                            let mut after = held.clone();
-                            after.retain(|before| before.key() != set.key());
-                            after.push(set.clone());
-                            after
-                        },
-                        by,
-                        now,
-                    )?;
+                    self.revoke_moved(&after, by, now)?;
                     trusted = Some(set);
                 }
                 let before = self.rights.table().all().map_err(state_failure)?;
@@ -1436,7 +1433,7 @@ impl Authority {
         if written.is_empty() && plan.recorded.is_empty() && plan.ended.is_empty() {
             return Ok(Wrote {
                 revision: self.rights.table().revision().map_err(state_failure)?,
-                revoked: Revoked::default(),
+                revoked: RevokedTokens::default(),
             });
         }
         let taken = self.counter.next().map_err(state_failure)?;
@@ -1562,7 +1559,7 @@ impl Authority {
         after: &[Entry],
         by: &str,
         now: u64,
-    ) -> Result<Revoked, Failure<AccountsError>> {
+    ) -> Result<RevokedTokens, Failure<AccountsError>> {
         let admin = rights::admin_entry(&self.own);
         let with_admin = |entries: &[Entry]| {
             let mut all = entries.to_vec();
@@ -1604,7 +1601,7 @@ impl Authority {
 /// What a write left.
 struct Wrote {
     revision: u64,
-    revoked: Revoked,
+    revoked: RevokedTokens,
 }
 
 fn views(checked: &check::Checked) -> Vec<RightsChange> {

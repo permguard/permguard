@@ -70,4 +70,6 @@ zeroize.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 http.workspace = true
 http-body-util.workspace = true
+# The DPoP proofs a client signs at the token endpoint.
+ring.workspace = true
 tower.workspace = true

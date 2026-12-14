@@ -976,6 +976,7 @@ fn bootstrap(
                 authorities: std::sync::Arc::clone(&stores.authorities),
                 security: std::sync::Arc::clone(&stores.security),
                 plans: std::sync::Arc::clone(&stores.plans),
+                revocations: std::sync::Arc::clone(&stores.revocations),
                 issuing: permguard_authority_plane::issuing::Issuing::Database(
                     stores.database.clone(),
                 ),
@@ -1062,6 +1063,13 @@ fn bootstrap(
         )
         .map_err(|error| opened("plans", &error))?
         .0;
+        let revocations = FileTable::open(
+            &dir,
+            permguard_authority_plane::revocations::DIRECTORY,
+            options,
+        )
+        .map_err(|error| opened("revocations", &error))?
+        .0;
         let engine = std::sync::Arc::new(
             permguard_host::operations::mutation::Mutations::open_offline(
                 &held,
@@ -1082,6 +1090,7 @@ fn bootstrap(
                 authorities,
                 security,
                 plans,
+                revocations,
                 issuing: permguard_authority_plane::issuing::Issuing::volume(),
             },
             mutations,

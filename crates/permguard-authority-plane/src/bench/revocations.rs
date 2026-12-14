@@ -1,0 +1,684 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! DPoP-bound tokens and the Authority Plane's revocations, end to end on a whole Authority
+//! (`req1-iam-community.md` Token profiles, Exchange a credential for a token step 7, Revocation):
+//! one confirmation a token, the key a proof proves, and every revocation reaching the tokens it
+//! rests on, whatever their `cnf`, each a security mutation with its `security_seq`.
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::idempotency::Idempotency;
+use permguard_host::audit::record::{AuditRecord, FactValue};
+use permguard_host::authz::dpop;
+use ring::rand::{SecureRandom as _, SystemRandom};
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+
+use super::*;
+use crate::authorities::Crl;
+use crate::authority::{DpopProof, RevokeHost, RevokeToken};
+use crate::revocations::{Revocation, Revoked};
+use crate::security::Mutation;
+use crate::x509;
+
+/// The URL a proof sent to the bench's token endpoint names.
+const TOKEN_URL: &str = "https://authority.example:8443/authority/v1/token";
+const HOST: &str =
+    "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+const OTHER_HOST: &str =
+    "permguard://acme.com/global/eu-west-1/host/7d14c0e2-0000-7000-8000-0000000041b8";
+
+/// A key that signs DPoP proofs: a P-256 key, as a workload's attestation key is.
+struct Prover(EcdsaKeyPair);
+
+impl Prover {
+    /// The prover of `key`, the private key of an attestation.
+    fn of(key: &rcgen::KeyPair) -> Self {
+        Self(
+            EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                &key.serialize_der(),
+                &SystemRandom::new(),
+            )
+            .expect("a P-256 key"),
+        )
+    }
+
+    /// A key of its own, no certificate's.
+    fn new() -> Self {
+        Self::of(&rcgen::KeyPair::generate().expect("a key"))
+    }
+
+    fn jwk(&self) -> serde_json::Value {
+        let point = self.0.public_key().as_ref();
+        serde_json::json!({
+            "kty": "EC", "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+            "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+        })
+    }
+
+    fn jkt(&self) -> String {
+        dpop::thumbprint(&self.jwk()).expect("a thumbprint")
+    }
+
+    /// A proof of a request to `htu` carrying `nonce`, with a `jti` of its own.
+    fn proof(&self, htu: &str, nonce: Option<&str>) -> String {
+        let mut jti = [0u8; 16];
+        SystemRandom::new().fill(&mut jti).expect("random");
+        let mut claims = serde_json::json!({
+            "jti": URL_SAFE_NO_PAD.encode(jti), "htm": "POST", "htu": htu, "iat": now(),
+        });
+        if let Some(nonce) = nonce {
+            claims["nonce"] = serde_json::json!(nonce);
+        }
+        let header = serde_json::json!({"typ": "dpop+jwt", "alg": "ES256", "jwk": self.jwk()});
+        let signing = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature = self
+            .0
+            .sign(&SystemRandom::new(), signing.as_bytes())
+            .expect("signed");
+        format!("{signing}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()))
+    }
+
+    /// `request` with a proof of this key carrying the token endpoint's nonce.
+    fn proving(&self, bench: &Bench, request: &TokenRequest) -> TokenRequest {
+        let nonce = bench.authority.dpop_nonce().expect("a nonce");
+        TokenRequest {
+            dpop: Some(DpopProof {
+                proof: self.proof(TOKEN_URL, Some(&nonce)),
+                url: TOKEN_URL.to_owned(),
+            }),
+            ..request.clone()
+        }
+    }
+}
+
+/// A token request with the attestation `certificate` for `uri`, toward `resource`.
+fn with_certificate(certificate: &[u8], uri: &str, resource: &str) -> TokenRequest {
+    TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: uri.to_owned(),
+        resource: Some(resource.to_owned()),
+        chain: vec![certificate.to_vec()],
+        ..TokenRequest::default()
+    }
+}
+
+fn refused_dpop(result: Result<serde_json::Value, TokenRefusal>) -> dpop::Refusal {
+    match result {
+        Err(TokenRefusal::Dpop(refusal)) => refusal,
+        other => panic!("refused as a DPoP proof: {other:?}"),
+    }
+}
+
+/// A caller whose token gives `tokens.read` and `tokens.revoke` on `plane/authority`.
+fn revoker() -> Actor {
+    bearer(
+        MARIO,
+        &[(&["tokens.read", "tokens.revoke"], "plane/authority")],
+    )
+}
+
+fn revoke(identifier: &str) -> RevokeHost {
+    RevokeHost {
+        idempotency: Idempotency::none(),
+        identifier: identifier.to_owned(),
+    }
+}
+
+fn fact_uint(record: &AuditRecord, name: &str) -> u64 {
+    match record.facts.get(name) {
+        Some(FactValue::Uint(value)) => *value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+fn fact_text<'a>(record: &'a AuditRecord, name: &str) -> &'a str {
+    match record.facts.get(name) {
+        Some(FactValue::Text(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// The revocation a record carries, as `restore reconcile` replays it.
+fn replayed(record: &AuditRecord) -> Revocation {
+    let mut registry = permguard_core::security::MutationRegistry::default();
+    crate::security::register(&mut registry).expect("registered");
+    match registry
+        .decode(
+            crate::security::REVOCATIONS,
+            1,
+            fact_text(record, "after").as_bytes(),
+        )
+        .expect("replayed")
+    {
+        Mutation::Revocation(revocation) => revocation,
+        other => panic!("a revocation: {other:?}"),
+    }
+}
+
+fn status_of(bench: &Bench, jti: &str) -> u8 {
+    bench
+        .tokens
+        .token(&crate::tokens::parse_id(jti).expect("a jti"))
+        .expect("read")
+        .expect("held")
+        .status
+}
+
+/// SEC-004 and step 7 of `/token`: a token has one confirmation, the one the client asks. A DPoP
+/// proof signed by the certificate's key gives `cnf.jkt` and `token_type` `DPoP`, never the
+/// certificate's thumbprint beside it; without one, `cnf.x5t#S256` and `Bearer`. A proof by
+/// another key, of another request, without this replica's nonce, or replayed gives none.
+#[test]
+fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
+    let bench = bench("dpop-binding");
+    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    let (certificate, key) = bench.ca.attest(DP);
+    let prover = Prover::of(&key);
+    let asked = with_certificate(&certificate, DP, CP);
+
+    let bound = bench
+        .authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued");
+    assert_eq!(bound.answer.token_type, "Bearer");
+    let token = claims(&bound.answer.access_token);
+    assert_eq!(
+        token["cnf"],
+        serde_json::json!({
+            "x5t#S256": URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(&certificate))
+        })
+    );
+
+    // Without this replica's nonce, the client is told to sign again with it.
+    let unnonced = TokenRequest {
+        dpop: Some(DpopProof {
+            proof: prover.proof(TOKEN_URL, None),
+            url: TOKEN_URL.to_owned(),
+        }),
+        ..asked.clone()
+    };
+    let refused = refused_dpop(bench.issue(&unnonced));
+    assert_eq!(refused, dpop::Refusal::UseNonce);
+    assert_eq!(
+        TokenRefusal::Dpop(refused).error(),
+        codes::iam::USE_DPOP_NONCE
+    );
+
+    let proved = prover.proving(&bench, &asked);
+    let issued = bench
+        .authority
+        .issue_token(&proved, "192.0.2.1")
+        .expect("issued");
+    assert_eq!(issued.answer.token_type, "DPoP");
+    let token = claims(&issued.answer.access_token);
+    assert_eq!(
+        token["cnf"],
+        serde_json::json!({ "jkt": prover.jkt() }),
+        "one confirmation, never the certificate's beside it"
+    );
+    let kept = bench
+        .tokens
+        .token(&crate::tokens::parse_id(&issued.jti).expect("a jti"))
+        .expect("read")
+        .expect("held");
+    assert_eq!(kept.key.as_deref(), Some(prover.jkt().as_str()));
+    assert!(
+        kept.certificate.is_some() && kept.serial.is_some(),
+        "the certificate's thumbprint and serial are kept whichever confirmation it carries"
+    );
+
+    // The same proof twice: refused at this replica.
+    assert_eq!(refused_dpop(bench.issue(&proved)), dpop::Refusal::Replayed);
+    // A proof by another key than the certificate's: one key proves both, or none.
+    let other = Prover::new().proving(&bench, &asked);
+    assert!(matches!(
+        refused_dpop(bench.issue(&other)),
+        dpop::Refusal::Invalid(_)
+    ));
+    // A proof of another request.
+    let nonce = bench.authority.dpop_nonce().expect("a nonce");
+    let elsewhere = TokenRequest {
+        dpop: Some(DpopProof {
+            proof: prover.proof("https://elsewhere.example/authority/v1/token", Some(&nonce)),
+            url: TOKEN_URL.to_owned(),
+        }),
+        ..asked.clone()
+    };
+    assert!(matches!(
+        refused_dpop(bench.issue(&elsewhere)),
+        dpop::Refusal::Invalid(_)
+    ));
+
+    // An access key whose client bound a key gets a `jkt` token too; without a proof, a bearer.
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut by_key = request(&access_key, &secret);
+    by_key.resource = Some(DP.to_owned());
+    let bearer = bench
+        .authority
+        .issue_token(&by_key, "192.0.2.1")
+        .expect("issued");
+    assert_eq!(bearer.answer.token_type, "Bearer");
+    assert!(claims(&bearer.answer.access_token).get("cnf").is_none());
+    let client = Prover::new();
+    let bound = bench
+        .authority
+        .issue_token(&client.proving(&bench, &by_key), "192.0.2.1")
+        .expect("issued");
+    assert_eq!(bound.answer.token_type, "DPoP");
+    assert_eq!(
+        claims(&bound.answer.access_token)["cnf"],
+        serde_json::json!({ "jkt": client.jkt() })
+    );
+    // The metadata says which algorithms a proof may use (RFC 9449, section 5.1).
+    assert_eq!(
+        bench.authority.metadata()["dpop_signing_alg_values_supported"],
+        serde_json::json!(dpop::ALGORITHMS)
+    );
+}
+
+/// SEC-004 under `regulated`: every token is bound, so an access key gets one only bound to the
+/// key its client proved.
+#[test]
+fn sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key() {
+    let bench = bench_with(
+        "dpop-regulated",
+        AssuranceProfile::Regulated,
+        Authorization::permissive(),
+    );
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
+    assert!(matches!(
+        bench.issue(&asked),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    let client = Prover::new();
+    let issued = bench
+        .authority
+        .issue_token(&client.proving(&bench, &asked), "192.0.2.1")
+        .expect("issued");
+    assert_eq!(issued.answer.token_type, "DPoP");
+    assert_eq!(
+        claims(&issued.answer.access_token)["cnf"],
+        serde_json::json!({ "jkt": client.jkt() })
+    );
+}
+
+/// SEC-008 and Revocation, Host compromised: a Host revoked gets no token again, whatever
+/// certificate it shows, and every token it holds is marked revoked in its list; the revocation is
+/// a security mutation with its `security_seq`, in the platform's trail.
+#[test]
+fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
+    let bench = bench_with(
+        "revoke-host",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/host/",
+        &[(CP, &["hosts.enroll@plane/control/*"])],
+    ));
+    let (certificate, _) = bench.ca.attest(HOST);
+    let held = bench
+        .authority
+        .issue_token(&with_certificate(&certificate, HOST, CP), "192.0.2.1")
+        .expect("issued");
+    let (other, _) = bench.ca.attest(OTHER_HOST);
+
+    // Only a caller with `tokens.revoke` on `plane/authority`, only a Host.
+    let reader = bearer(MARIO, &[(&["tokens.read"], "plane/authority")]);
+    assert!(bench.authority.revoke_host(&reader, revoke(HOST)).is_err());
+    let refused = bench
+        .authority
+        .revoke_host(&revoker(), revoke(DP))
+        .expect_err("a Data Plane is not a Host");
+    assert!(
+        format!("{refused:?}").contains(codes::common::INVALID_ARGUMENT),
+        "{refused:?}"
+    );
+
+    let revoked = bench
+        .authority
+        .revoke_host(&revoker(), revoke(HOST))
+        .expect("revoked");
+    assert_eq!(revoked.answer.tokens_revoked, 1);
+    assert_eq!(revoked.answer.propagation, "bounded");
+    assert_eq!(revoked.revocation.identifier.as_deref(), Some(HOST));
+    assert_eq!(status_of(&bench, &held.jti), status::INVALID);
+    let kept = bench
+        .tokens
+        .token(&crate::tokens::parse_id(&held.jti).expect("a jti"))
+        .expect("read")
+        .expect("held");
+    let list = bench
+        .tokens
+        .list(&kept.list_id)
+        .expect("read")
+        .expect("the list");
+    assert_eq!(
+        list.list
+            .get(usize::try_from(kept.index).expect("an index"))
+            .expect("in range"),
+        status::INVALID,
+        "marked in the list every Plane reads"
+    );
+
+    // No token again, with this certificate or a new one; another Host is untouched.
+    assert!(matches!(
+        bench.issue(&with_certificate(&certificate, HOST, CP)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    let (renewed, _) = bench.ca.attest(HOST);
+    assert!(matches!(
+        bench.issue(&with_certificate(&renewed, HOST, CP)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    bench
+        .issue(&with_certificate(&other, OTHER_HOST, CP))
+        .expect("another Host");
+    let again = bench
+        .authority
+        .revoke_host(&revoker(), revoke(HOST))
+        .expect_err("revoked already");
+    assert!(
+        format!("{again:?}").contains(codes::common::CONFLICT),
+        "{again:?}"
+    );
+
+    let listed = bench
+        .authority
+        .list_revocations(&revoker(), Some(1), None)
+        .expect("listed");
+    assert_eq!(listed.revocations.len(), 1);
+    assert_eq!(listed.revocations[0].revoked, "host");
+    assert!(listed.next_page_token.is_empty());
+
+    let records = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::actions::REVOCATION_RECORDED,
+    );
+    assert_eq!(records.len(), 1);
+    assert_eq!(fact_text(&records[0], "revocation"), "host");
+    assert_eq!(fact_uint(&records[0], "security_number"), 1);
+    assert_eq!(
+        replayed(&records[0]),
+        Revocation::Host {
+            identifier: identifier(HOST),
+            at: match bench.authority.revocations().all().expect("read").first() {
+                Some(Revoked::Host { at, .. }) => *at,
+                other => panic!("a Host: {other:?}"),
+            },
+        }
+    );
+}
+
+/// SEC-008 and Revocation, Certificate revoked: a CRL that revokes a certificate marks every
+/// token issued for it or its key, whichever confirmation it carries, and denies the key, so a
+/// new certificate for it gets no token; another replica's certificate is untouched.
+#[test]
+fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key() {
+    let bench = bench("revoke-crl");
+    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    let (certificate, key) = bench.ca.attest(DP);
+    let prover = Prover::of(&key);
+    let asked = with_certificate(&certificate, DP, CP);
+    let x5t = bench
+        .authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued");
+    let jkt = bench
+        .authority
+        .issue_token(&prover.proving(&bench, &asked), "192.0.2.1")
+        .expect("issued");
+    let (replica, replica_key) = bench.ca.attest(DP);
+    let other = bench
+        .authority
+        .issue_token(&with_certificate(&replica, DP, CP), "192.0.2.1")
+        .expect("issued");
+
+    let answer = bench
+        .authority
+        .set_authority(
+            &operator(),
+            "acme-ca",
+            crate::authority::SetAuthority {
+                authority: crate::authority::AuthorityBody {
+                    id: "acme-ca".to_owned(),
+                    owner: None,
+                    state: None,
+                    format: authorities::X509.to_owned(),
+                    anchor: AnchorBody {
+                        pem: bench.ca.pem(),
+                    },
+                    crl: Some(Crl {
+                        url: None,
+                        pem: Some(bench.ca.crl_pem(&[&certificate])),
+                    }),
+                    prefixes: vec!["permguard://acme.com/global/eu-west-1/".to_owned()],
+                },
+                tenant: None,
+                expected_revision: None,
+                allow_widen: false,
+                plan: None,
+                idempotency: Idempotency::none(),
+            },
+        )
+        .expect("the CRL is set");
+    assert_eq!(answer.answer.tokens_revoked, 2, "both profiles");
+    assert_eq!(status_of(&bench, &x5t.jti), status::INVALID);
+    assert_eq!(status_of(&bench, &jkt.jti), status::INVALID);
+    assert_eq!(status_of(&bench, &other.jti), status::VALID);
+
+    let denied = bench.authority.revocations().all().expect("read");
+    let serial = x509::verify(
+        std::slice::from_ref(&certificate),
+        &[bench.ca.der()],
+        None,
+        now(),
+    )
+    .expect("proved")
+    .serial;
+    assert_eq!(
+        denied,
+        vec![Revoked::Key {
+            thumbprint: prover.jkt(),
+            authority: "platform/acme-ca".to_owned(),
+            serial,
+            at: match denied.first() {
+                Some(Revoked::Key { at, .. }) => *at,
+                other => panic!("a key: {other:?}"),
+            },
+        }]
+    );
+    // A new certificate for the denied key, which the CRL does not name: no token, with a proof
+    // of the key or without.
+    let renewed = bench.ca.attest_key(DP, &key);
+    let renewed_asked = with_certificate(&renewed, DP, CP);
+    assert!(matches!(
+        bench.issue(&renewed_asked),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    assert!(matches!(
+        bench.issue(&prover.proving(&bench, &renewed_asked)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    // The denied key as an access key's DPoP key: no token either.
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut by_key = request(&access_key, &secret);
+    by_key.resource = Some(DP.to_owned());
+    assert!(matches!(
+        bench.issue(&prover.proving(&bench, &by_key)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    // The other replica's key, and a new key, still get theirs.
+    let _ = replica_key;
+    bench
+        .issue(&with_certificate(&replica, DP, CP))
+        .expect("another replica");
+    let (fresh, _) = bench.ca.attest(DP);
+    bench
+        .issue(&with_certificate(&fresh, DP, CP))
+        .expect("a new key");
+
+    // One security mutation: the authority and the key it denies, under one number.
+    let authority = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::actions::AUTHORITY_RECORDED,
+    );
+    let key_record = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::actions::REVOCATION_RECORDED,
+    );
+    assert_eq!((authority.len(), key_record.len()), (1, 1));
+    assert_eq!(
+        fact_uint(&key_record[0], "security_number"),
+        fact_uint(&authority[0], "security_number")
+    );
+    assert_eq!(
+        (
+            fact_uint(&key_record[0], "part"),
+            fact_uint(&key_record[0], "parts")
+        ),
+        (2, 2)
+    );
+    assert!(matches!(replayed(&key_record[0]), Revocation::Key { .. }));
+}
+
+/// SEC-027, the Authority Plane's records: every revocation, of a token, an access key, an
+/// account or a Host, is a security mutation that takes the next number of the space's
+/// `security_seq`, recorded whole in the trail of the tenant it is about.
+#[test]
+fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
+    let bench = bench("revoke-seq");
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
+    let issued = bench
+        .authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued");
+    bench
+        .authority
+        .revoke_token(
+            &operator(),
+            &issued.jti,
+            RevokeToken {
+                idempotency: Idempotency::none(),
+            },
+        )
+        .expect("revoked");
+    bench
+        .authority
+        .delete_key(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            &access_key,
+            change(1),
+        )
+        .expect("deleted");
+    bench
+        .authority
+        .delete_account(&operator(), Tenant::Application, "billing", change(2))
+        .expect("deleted");
+    bench
+        .authority
+        .revoke_host(&operator(), revoke(HOST))
+        .expect("revoked");
+
+    let tenant = bench.recorded(
+        "plane/authority/tenant/application",
+        crate::authority::actions::REVOCATION_RECORDED,
+    );
+    let platform = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::actions::REVOCATION_RECORDED,
+    );
+    assert_eq!((tenant.len(), platform.len()), (3, 1));
+    let numbers: Vec<u64> = tenant
+        .iter()
+        .chain(&platform)
+        .map(|record| fact_uint(record, "security_number"))
+        .collect();
+    assert_eq!(numbers, vec![1, 2, 3, 4], "one order across the trails");
+    assert_eq!(
+        replayed(&tenant[0]),
+        Revocation::Token {
+            jti: issued.jti.clone()
+        }
+    );
+    assert_eq!(
+        replayed(&tenant[1]),
+        Revocation::AccessKey {
+            tenant: "application".to_owned(),
+            account: "billing".to_owned(),
+            access_key: access_key.clone(),
+        }
+    );
+    assert_eq!(
+        replayed(&tenant[2]),
+        Revocation::Account {
+            tenant: "application".to_owned(),
+            account: "billing".to_owned(),
+            change: crate::revocations::AccountChange::Deleted,
+        }
+    );
+    assert!(matches!(replayed(&platform[0]), Revocation::Host { .. }));
+}
+
+/// When the Authority Plane is unreachable, a start completes the tokens of a change a crash
+/// interrupted: a revocation written, its tokens not yet marked, ends them before anything is
+/// served; run twice, it changes nothing more.
+#[test]
+fn a_start_completes_the_tokens_a_revocation_left() {
+    let bench = bench("revoke-completion");
+    bench.seed(entry(
+        "permguard://acme.com/global/eu-west-1/host/",
+        &[(CP, &["hosts.enroll@plane/control/*"])],
+    ));
+    let (certificate, _) = bench.ca.attest(HOST);
+    let held = bench
+        .authority
+        .issue_token(&with_certificate(&certificate, HOST, CP), "192.0.2.1")
+        .expect("issued");
+    // The revocation alone, as a crash between it and its tokens leaves it.
+    bench
+        .authority
+        .revocations()
+        .change(
+            None,
+            vec![state::Written::put(Revoked::Host {
+                identifier: identifier(HOST),
+                at: now(),
+            })],
+            "bench",
+            now(),
+        )
+        .expect("written");
+    assert_eq!(status_of(&bench, &held.jti), status::VALID);
+    let complete = || {
+        crate::completion::complete_revocations(
+            &*bench.tokens,
+            &**bench.authority.authorities(),
+            &**bench.authority.revocations(),
+            now(),
+        )
+        .expect("completed")
+    };
+    assert_eq!(complete(), 1);
+    assert_eq!(status_of(&bench, &held.jti), status::INVALID);
+    assert_eq!(complete(), 0, "running it twice is running it once");
+}

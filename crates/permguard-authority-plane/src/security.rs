@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane's `security_seq` (`req1-iam-community.md` Restore and clone): each change of
-//! the rights or of the authorities, a security mutation, takes the next number of the space's
-//! counter in the operation that makes it, and the record of the change in the trail carries it.
+//! the rights or of the authorities, and each revocation, a security mutation, takes the next number
+//! of the space's counter in the operation that makes it, and the record of the change in the trail
+//! carries it.
 //!
 //! The counter is one item of a table of the Authority Plane's state, [`STORE`], raised inside the
 //! mutation's own operation: on PostgreSQL in its transaction, so a change rolled back takes no
@@ -105,6 +106,7 @@ impl Counter {
 /// (Restore and clone): each a name, a version and a decoder of its record.
 pub const RIGHTS: &str = crate::authority::rights_actions::RECORDED;
 pub const AUTHORITIES: &str = crate::authority::actions::AUTHORITY_RECORDED;
+pub const REVOCATIONS: &str = crate::authority::actions::REVOCATION_RECORDED;
 
 /// A security mutation of the Authority Plane, as its record replays it whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +122,8 @@ pub enum Mutation {
     },
     /// An authority as the change left it, its certificates whole.
     Authority(crate::authorities::Trusted),
+    /// A revocation, whole.
+    Revocation(crate::revocations::Revocation),
 }
 
 /// What a rights record replays: its `identifier` and its `after`, the entry whole or absent;
@@ -217,6 +221,13 @@ fn decode_authority(record: &[u8]) -> Result<Mutation, String> {
         .map_err(|error| error.to_string())
 }
 
+/// A revocation's record: the revocation whole.
+fn decode_revocation(record: &[u8]) -> Result<Mutation, String> {
+    serde_json::from_slice(record)
+        .map(Mutation::Revocation)
+        .map_err(|error| error.to_string())
+}
+
 /// Registers the Authority Plane's security mutation types in `registry`.
 pub fn register(
     registry: &mut permguard_core::security::MutationRegistry<Mutation>,
@@ -231,6 +242,11 @@ pub fn register(
         name: AUTHORITIES,
         version: 1,
         decode: decode_authority,
+    })?;
+    registry.register(MutationType {
+        name: REVOCATIONS,
+        version: 1,
+        decode: decode_revocation,
     })
 }
 

@@ -13,9 +13,9 @@ use permguard_core::Disclosure;
 use crate::authority::{
     AccountAnswer, AccountView, AnchorBody, ApplyAuthorities, ApplyRights, ApprovePlan,
     AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, Change, CreateAccount,
-    CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, RetireAuthority, RevokeToken,
-    RightsChange, RightsDocument, RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal,
-    TokenView, UpdateAccount,
+    CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, RetireAuthority,
+    RevocationView, RevokeHost, RevokeToken, RightsChange, RightsDocument, RoleView, SetAuthority,
+    SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
 };
 use crate::v1;
 use crate::wire;
@@ -35,6 +35,9 @@ pub(crate) const GET_STATUS_LIST_PATH: &str = "/permguard.authority.v1.TokenServ
 /// The gRPC path of the authorization server metadata, `/.well-known/oauth-authorization-server`.
 pub(crate) const GET_METADATA_PATH: &str = "/permguard.authority.v1.TokenService/GetMetadata";
 
+/// The metadata a DPoP nonce travels in, the `DPoP-Nonce` header of an HTTP/2 answer.
+const DPOP_NONCE: &str = "dpop-nonce";
+
 type Answer<T> = Result<Response<T>, Status>;
 
 /// What every rpc reaches.
@@ -48,6 +51,21 @@ pub(crate) struct Served {
 impl Served {
     fn refuse(&self, refusal: &Refusal) -> Status {
         wire::grpc_refusal(refusal, self.disclosure)
+    }
+
+    /// The token endpoint's current `DPoP-Nonce`, as `dpop-nonce` metadata.
+    fn nonce(&self) -> Option<tonic::metadata::MetadataValue<tonic::metadata::Ascii>> {
+        self.authority
+            .dpop_nonce()
+            .and_then(|nonce| nonce.parse().ok())
+    }
+
+    /// `status` with the token endpoint's current nonce.
+    fn with_nonce(&self, mut status: Status) -> Status {
+        if let Some(nonce) = self.nonce() {
+            status.metadata_mut().insert(DPOP_NONCE, nonce);
+        }
+        status
     }
 
     async fn blocking<T: Send + 'static>(
@@ -403,7 +421,28 @@ impl v1::token_service_server::TokenService for Served {
                 .extensions()
                 .get::<Arc<permguard_core::PeerIdentity>>(),
         );
+        // The proof as `dpop` metadata, its `htu` the listener's public URL and this method's
+        // path, Permguard's gRPC profile of RFC 9449.
+        let dpop = crate::http::dpop_proof(
+            request
+                .metadata()
+                .get_all("dpop")
+                .iter()
+                .map(tonic::metadata::MetadataValue::to_str),
+            request
+                .extensions()
+                .get::<permguard_transport::ListenerUrl>(),
+            ISSUE_TOKEN_PATH,
+        );
         let asked = request.into_inner();
+        let dpop = match dpop {
+            Ok(dpop) => dpop,
+            Err(refusal) => {
+                self.authority.record_refused("", &source, &refusal).await;
+                return Err(self.with_nonce(token_status(&refusal)));
+            }
+        };
+        let proved = dpop.is_some();
         let given = |text: String| (!text.trim().is_empty()).then_some(text);
         let parsed = crate::authority::TokenRequest {
             grant_type: asked.grant_type,
@@ -415,19 +454,29 @@ impl v1::token_service_server::TokenService for Served {
             resource: given(asked.resource),
             requested_lifetime: asked.requested_lifetime,
             chain,
+            dpop,
         };
-        match crate::http::issue(&self.authority, parsed, source).await {
-            Ok(answer) => Ok(Response::new(v1::IssueTokenResponse {
-                access_token: answer.access_token,
-                token_type: answer.token_type,
-                expires_in: answer.expires_in,
-                scope: answer.scope,
-                authorization_details: answer
-                    .authorization_details
-                    .into_iter()
-                    .map(detail_out)
-                    .collect(),
-            })),
+        let answered = crate::http::issue(&self.authority, parsed, source).await;
+        // Every answer to a request with a proof carries the nonce the next proof signs.
+        match answered {
+            Ok(answer) => {
+                let mut response = Response::new(v1::IssueTokenResponse {
+                    access_token: answer.access_token,
+                    token_type: answer.token_type,
+                    expires_in: answer.expires_in,
+                    scope: answer.scope,
+                    authorization_details: answer
+                        .authorization_details
+                        .into_iter()
+                        .map(detail_out)
+                        .collect(),
+                });
+                if proved && let Some(nonce) = self.nonce() {
+                    response.metadata_mut().insert(DPOP_NONCE, nonce);
+                }
+                Ok(response)
+            }
+            Err(refusal) if proved => Err(self.with_nonce(token_status(&refusal))),
             Err(refusal) => Err(token_status(&refusal)),
         }
     }
@@ -1214,5 +1263,65 @@ impl v1::roles_service_server::RolesService for Served {
                 })
             })
             .map_err(|refusal| self.refuse(&refusal))
+    }
+}
+
+fn revocation_out(revocation: RevocationView) -> v1::Revocation {
+    v1::Revocation {
+        revoked: revocation.revoked,
+        identifier: revocation.identifier,
+        thumbprint: revocation.thumbprint,
+        authority: revocation.authority,
+        serial: revocation.serial,
+        revoked_at: revocation.revoked_at,
+    }
+}
+
+#[tonic::async_trait]
+impl v1::revocation_service_server::RevocationService for Served {
+    async fn list_revocations(
+        &self,
+        request: Request<v1::ListRevocationsRequest>,
+    ) -> Answer<v1::ListRevocationsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let size = (asked.page_size > 0).then_some(asked.page_size as usize);
+        self.authority
+            .list_revocations(&actor, size, Some(&asked.page_token))
+            .map(|listed| {
+                Response::new(v1::ListRevocationsResponse {
+                    revision: listed.revision,
+                    revocations: listed.revocations.into_iter().map(revocation_out).collect(),
+                    next_page_token: listed.next_page_token,
+                })
+            })
+            .map_err(|refusal| self.refuse(&refusal))
+    }
+
+    async fn revoke_host(
+        &self,
+        request: Request<v1::RevokeHostRequest>,
+    ) -> Answer<v1::RevokeHostResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let revoked = self
+            .blocking(move |authority| {
+                authority.revoke_host(
+                    &actor,
+                    RevokeHost {
+                        idempotency,
+                        identifier: asked.identifier,
+                    },
+                )
+            })
+            .await?;
+        Ok(Response::new(v1::RevokeHostResponse {
+            answer: Some(answer_out(revoked.answer)),
+            revocation: Some(revocation_out(revoked.revocation)),
+        }))
     }
 }

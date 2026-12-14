@@ -124,8 +124,11 @@ pub struct TokenDraft {
     pub anchor: Option<String>,
     /// The `x5t#S256` of the certificate it was obtained with.
     pub certificate: Option<String>,
-    /// The RFC 7638 thumbprint of that certificate's key.
+    /// The RFC 7638 thumbprint of the key it is bound to, or of its certificate's key: the
+    /// key's thumbprint whichever confirmation the token carries.
     pub key: Option<String>,
+    /// The serial number of that certificate, lower-case hex: what its authority's CRL names.
+    pub serial: Option<String>,
     pub expires_at: u64,
 }
 
@@ -143,6 +146,7 @@ pub struct IssuedToken {
     pub anchor: Option<String>,
     pub certificate: Option<String>,
     pub key: Option<String>,
+    pub serial: Option<String>,
     pub issued_at: u64,
     pub expires_at: u64,
     pub status: u8,
@@ -163,6 +167,7 @@ impl IssuedToken {
             anchor: draft.anchor,
             certificate: draft.certificate,
             key: draft.key,
+            serial: draft.serial,
             issued_at: now,
             expires_at: draft.expires_at,
             status: status::VALID,

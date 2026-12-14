@@ -118,6 +118,15 @@ fn instance_feeding(
             database.clone(),
             crate::authority::PLANS_STORE,
         )),
+        revocations: Arc::new(PostgresTable::new(
+            database.clone(),
+            crate::revocations::STORE,
+        )),
+        dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+            permguard_host::authz::dpop::Settings::default(),
+            permguard_core::Metrics::none(),
+            permguard_core::time::unix_now(),
+        )),
         authorities: Arc::new(PostgresTable::new(
             database.clone(),
             crate::authorities::STORE,
@@ -507,5 +516,116 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
     assert_eq!(
         code(&other.set_grant(&admin, toward(next))),
         permguard_core::codes::iam::BARRIER_UNMET
+    );
+}
+
+/// SEC-008 and SEC-042 on PostgreSQL: a Host one instance revoked gets no token from the other,
+/// which reads the revocations in the token's own transaction, and a start of either completes
+/// the tokens the revocation left; each token keeps its certificate's serial and key.
+#[test]
+fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
+    use crate::authority::{CLIENT_CREDENTIALS, TokenRefusal, TokenRequest};
+    use crate::revocations::Revoked;
+    use crate::state::Written;
+
+    let Some(server) = server("a_host_revoked_gets_no_token_from_any_instance_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
+        "pg-authority-instances-revoked-{}",
+        std::process::id()
+    )));
+    let (one, other) = (instance(&database, &rings), instance(&database, &rings));
+    let now = permguard_core::time::unix_now();
+    const HOST: &str =
+        "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    let ca = crate::x509::testing::Ca::new("acme CA", None);
+    one.authorities()
+        .change(
+            None,
+            vec![Written::put(crate::authorities::Trusted {
+                owner: "platform".to_owned(),
+                id: "acme-ca".to_owned(),
+                state: crate::authorities::State::Active,
+                format: crate::authorities::X509.to_owned(),
+                anchors: vec![ca.pem()],
+                crl: None,
+                prefixes: vec![
+                    crate::key::Key::parse("permguard://acme.com/global/eu-west-1/")
+                        .expect("a prefix"),
+                ],
+            })],
+            "test",
+            now,
+        )
+        .expect("trusted");
+    one.rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse("permguard://acme.com/global/eu-west-1/host/")
+                    .expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(
+                        "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                    )
+                    .expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse("hosts.enroll@plane/control/*")
+                            .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let (certificate, _) = ca.attest(HOST);
+    let asked = TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: HOST.to_owned(),
+        resource: Some("permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned()),
+        chain: vec![certificate],
+        ..TokenRequest::default()
+    };
+    let issued = other.issue_token(&asked, "192.0.2.1").expect("issued");
+    let registry = PostgresTokens::new(database.clone());
+    let jti = crate::tokens::parse_id(&issued.jti).expect("a jti");
+    let kept = registry.token(&jti).expect("read").expect("held");
+    assert!(
+        kept.serial.is_some() && kept.key.is_some(),
+        "kept with the token"
+    );
+
+    // The revocation alone, committed by one instance.
+    one.revocations()
+        .change(
+            None,
+            vec![Written::put(Revoked::Host {
+                identifier: permguard_core::identifier::Identifier::parse(HOST)
+                    .expect("an identifier"),
+                at: now,
+            })],
+            "test",
+            now,
+        )
+        .expect("revoked");
+    assert!(matches!(
+        other.issue_token(&asked, "192.0.2.1"),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    let completed = crate::completion::complete_revocations(
+        &registry,
+        &**other.authorities(),
+        &**other.revocations(),
+        now,
+    )
+    .expect("completed");
+    assert_eq!(completed, 1);
+    assert_eq!(
+        registry.token(&jti).expect("read").expect("held").status,
+        status::INVALID
     );
 }

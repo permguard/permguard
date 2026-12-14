@@ -36,7 +36,7 @@
       "post": {
         "operationId": "issueAccessToken",
         "summary": "Issue an access token",
-        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): an access key and its secret key prove a service account, or a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; a token obtained with a certificate is bound to it (`cnf.x5t#S256`) and lives at most ten minutes, never past the certificate. Signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
+        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): an access key and its secret key prove a service account, or a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; a token has one confirmation: with a DPoP proof in the `DPoP` header (RFC 9449), signed by the certificate's key when a certificate is the credential, it is bound to the proof's key (`cnf.jkt`, `token_type` `DPoP`), for TLS listeners; a certificate's token without one is bound to the certificate (`cnf.x5t#S256`, `Bearer`), for mTLS listeners; an access key's without one is a bearer. A token obtained with a certificate lives at most ten minutes, never past the certificate. A Host revoked, and a key denied, get none, whatever certificate or proof carries them. Signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
         "requestBody": {
           "required": true,
           "description": "`grant_type=client_credentials`, the client's proof and, optionally, the destination, what is asked and the lifetime. The proof is `Authorization: Basic` (`client_secret_basic`), `client_id` and `client_secret` in the form (`client_secret_post`), never both, or the certificate the connection presented with its identifier as `client_id` (`tls_client_auth`).",
@@ -93,20 +93,36 @@
                   "$ref": "#/components/schemas/TokenAnswer"
                 }
               }
+            },
+            "headers": {
+              "DPoP-Nonce": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The nonce the next DPoP proof carries (RFC 9449, section 8): on every answer to a request with a proof."
+              }
             }
           },
           "400": {
-            "description": "`invalid_request`, `invalid_scope`, `invalid_target` (a destination the rights do not give, outside the partition, or a shared Plane the platform record does not name), `invalid_authorization_details`, `tenant_unknown` or `unsupported_grant_type`.",
+            "description": "`invalid_request`, `invalid_scope`, `invalid_target` (a destination the rights do not give, outside the partition, or a shared Plane the platform record does not name), `invalid_authorization_details`, `tenant_unknown` or `unsupported_grant_type`; with a DPoP proof, `use_dpop_nonce` (sign again with the nonce of `DPoP-Nonce`), `invalid_dpop_proof` (the proof does not verify, does not name this request, or is not signed by the certificate's key) or `dpop_proof_replayed`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OAuthError"
                 }
               }
+            },
+            "headers": {
+              "DPoP-Nonce": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The nonce the next DPoP proof carries (RFC 9449, section 8): on every answer to a request with a proof."
+              }
             }
           },
           "401": {
-            "description": "`invalid_client`: the access key and secret key prove no live account, or the certificate attests no identifier under an active authority. Carries `WWW-Authenticate: Basic realm=\"permguard\"`.",
+            "description": "`invalid_client`: the access key and secret key prove no live account, the certificate attests no identifier under an active authority, or the credential is of a Host revoked or a key denied. Carries `WWW-Authenticate: Basic realm=\"permguard\"`.",
             "headers": {
               "WWW-Authenticate": {
                 "schema": {
@@ -174,7 +190,20 @@
           "plane": "authority",
           "category": "tokens",
           "credential": "access key and secret key"
-        }
+        },
+        "parameters": [
+          {
+            "name": "DPoP",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A DPoP proof (RFC 9449, section 4): `htm` `POST`, `htu` the listener's public URL and `/authority/v1/token`, `iat` within a minute, the `nonce` this replica last gave in `DPoP-Nonce`, a `jti` used once, no `ath`. The token is then bound to its key. `dpop` metadata over gRPC, its `htu` `/permguard.authority.v1.TokenService/IssueToken`.",
+            "x-grpc-field": null,
+            "x-grpc-note": "the `dpop` metadata"
+          }
+        ]
       }
     },
     "/authority/v1/keys": {
@@ -4006,6 +4035,212 @@
           "target": "plane/authority | plane/authority/tenant/<tenant>"
         }
       }
+    },
+    "/authority/v1/revocations": {
+      "get": {
+        "operationId": "listRevocations",
+        "summary": "The Hosts revoked and the keys denied",
+        "description": "Under `tokens.read` on `plane/authority`: one page of what bars a token beside the authorities, by key: each Host revoked, and each key denied by its authority's CRL, with the table's revision (`req1-iam-community.md` Revocation).",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "At most this many, 1 to 1000; 100 when absent.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the previous page ended.",
+            "x-grpc-field": "page_token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of revocations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevocationList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is invalid (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `tokens.read` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The revocations could not be read (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.RevocationService/ListRevocations",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "tokens",
+          "credential": "access token",
+          "operation": "tokens.read",
+          "target": "plane/authority"
+        }
+      }
+    },
+    "/authority/v1/revocations/hosts": {
+      "post": {
+        "operationId": "revokeHost",
+        "summary": "Revoke a Host",
+        "description": "Under `tokens.revoke` on `plane/authority`: a compromised Host, `…/host/<host_id>`, revoked (`req1-iam-community.md` Revocation, Host compromised). Every token of its identifier is marked revoked in its list, at once on this Host and on each Plane once it holds the list, and it gets no token again. A security mutation with the space's `security_seq`. Answers the change, `bounded`, and the revocation.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The Host's identifier.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeHostBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The Host revoked, and how many tokens with it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostRevoked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, the identifier is not a Host of this Authority Plane's trust domain and partition, or the idempotency key is invalid (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `tokens.revoke` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Host is revoked already (`conflict`), or the idempotency key was used with another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.RevocationService/RevokeHost",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "tokens",
+          "credential": "access token",
+          "operation": "tokens.revoke",
+          "target": "plane/authority"
+        }
+      }
     }
   },
   "components": {
@@ -4515,9 +4750,10 @@
           },
           "token_type": {
             "type": "string",
-            "description": "`Bearer`.",
+            "description": "`DPoP` for a token bound to a DPoP proof's key (`cnf.jkt`), `Bearer` otherwise.",
             "enum": [
-              "Bearer"
+              "Bearer",
+              "DPoP"
             ],
             "x-grpc-field": "token_type"
           },
@@ -4569,9 +4805,12 @@
               "tenant_fenced",
               "access_denied",
               "slow_down",
-              "temporarily_unavailable"
+              "temporarily_unavailable",
+              "use_dpop_nonce",
+              "invalid_dpop_proof",
+              "dpop_proof_replayed"
             ],
-            "description": "RFC 6749 §5.2's code, RFC 8707's `invalid_target`, RFC 9396's `invalid_authorization_details`, or a tenant's refusal.",
+            "description": "RFC 6749 §5.2's code, RFC 8707's `invalid_target`, RFC 9396's `invalid_authorization_details`, RFC 9449's DPoP refusals, or a tenant's refusal.",
             "x-grpc-field": null,
             "x-grpc-note": "gRPC answers the matching status: `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED` or `UNAVAILABLE`, the code in `permguard-error-code`."
           },
@@ -5863,6 +6102,126 @@
           "plan_id",
           "idempotency_key"
         ]
+      },
+      "Revocation": {
+        "type": "object",
+        "properties": {
+          "revoked": {
+            "type": "string",
+            "enum": [
+              "host",
+              "key"
+            ],
+            "description": "A Host revoked, or a key denied.",
+            "x-grpc-field": "revoked"
+          },
+          "identifier": {
+            "type": "string",
+            "description": "The Host's identifier.",
+            "x-grpc-field": "identifier"
+          },
+          "thumbprint": {
+            "type": "string",
+            "description": "The key's RFC 7638 thumbprint.",
+            "x-grpc-field": "thumbprint"
+          },
+          "authority": {
+            "type": "string",
+            "description": "The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.",
+            "x-grpc-field": "authority"
+          },
+          "serial": {
+            "type": "string",
+            "description": "That certificate's serial number, hex.",
+            "x-grpc-field": "serial"
+          },
+          "revoked_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When.",
+            "x-grpc-field": "revoked_at"
+          }
+        },
+        "required": [
+          "revoked",
+          "revoked_at"
+        ],
+        "additionalProperties": false,
+        "description": "A Host revoked or a key denied: either gets no token.",
+        "x-grpc-message": "permguard.authority.v1.Revocation"
+      },
+      "RevocationList": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The revocations' revision.",
+            "x-grpc-field": "revision"
+          },
+          "revocations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Revocation"
+            },
+            "description": "One page, by key.",
+            "x-grpc-field": "revocations"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "Where the next page starts; empty after the last.",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "revision",
+          "revocations",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "One page of the Hosts revoked and the keys denied.",
+        "x-grpc-message": "permguard.authority.v1.ListRevocationsResponse"
+      },
+      "RevokeHostBody": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "`…/host/<host_id>`, of the Authority Plane's trust domain and partition.",
+            "x-grpc-field": "identifier"
+          }
+        },
+        "required": [
+          "identifier"
+        ],
+        "additionalProperties": false,
+        "description": "A Host to revoke.",
+        "x-grpc-message": "permguard.authority.v1.RevokeHostRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
+      },
+      "HostRevoked": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": "answer"
+          },
+          "revocation": {
+            "$ref": "#/components/schemas/Revocation",
+            "description": "The Host revoked.",
+            "x-grpc-field": "revocation"
+          }
+        },
+        "required": [
+          "answer",
+          "revocation"
+        ],
+        "additionalProperties": false,
+        "description": "What revoking a Host answers.",
+        "x-grpc-message": "permguard.authority.v1.RevokeHostResponse"
       }
     }
   },

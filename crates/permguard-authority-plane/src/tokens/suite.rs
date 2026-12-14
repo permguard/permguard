@@ -50,6 +50,7 @@ fn draft(subject: &str) -> TokenDraft {
         anchor: Some("ab".repeat(32)),
         certificate: Some("x5t".to_owned()),
         key: Some("jkt".to_owned()),
+        serial: Some("0a1b2c".to_owned()),
         expires_at: NOW + 3_600,
     }
 }
