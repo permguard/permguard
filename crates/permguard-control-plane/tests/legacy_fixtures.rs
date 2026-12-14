@@ -1,14 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A Control Plane zones root as this release writes it, kept so that every later layout can prove
-//! it still reads one.
+//! A Control Plane's data as this release writes it, kept so that every later layout can prove it
+//! still reads it.
 //!
-//! `tests/fixtures/legacy/v1/zones` is a zones root written by the current code: the catalog
-//! (`zones.json`, `<zone-id>/ledgers.json`) and, nested under it exactly where the Control Plane
-//! opens it, one ledger store at `<zone-id>/ledgers/<ledger-id>` with `FORMAT`, one
-//! content-addressed blob and one ref. In CI the fixture is copied aside, the ledger is found
-//! through the catalog and its store opened, which must find the same object and ref. Setting
+//! `tests/fixtures/legacy/v1/data` is a Control Plane's data in its space, written by the current
+//! code: the catalog (`tenants/<tenant>/zones.json`, `tenants/<tenant>/zones/<zone-id>/
+//! ledgers.json`) and, nested under it exactly where the Control Plane opens it, one ledger store
+//! at `tenants/<tenant>/zones/<zone-id>/ledgers/<ledger-id>` with `FORMAT`, one content-addressed
+//! blob and one ref. In CI the fixture is copied aside, the ledger is found through the catalog and
+//! its store opened, which must find the same object and ref. Setting
 //! `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the fixture from the current code instead; that
 //! is done once per layout version and reviewed, never to make a failing test pass.
 //!
@@ -24,13 +25,10 @@ use permguard_core::{Catalog, Selector, domains};
 use permguard_objects::object::Blob;
 use permguard_std::catalog::FileCatalog;
 
-const FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/legacy/v1/zones"
-);
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/legacy/v1/data");
 
 fn scratch() -> PathBuf {
-    let path = std::env::temp_dir().join(format!("permguard-legacy-zones-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("permguard-legacy-data-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).expect("the scratch directory is created");
     path
@@ -61,7 +59,9 @@ fn blob() -> Vec<u8> {
 /// The ledger directory, found through the catalog the way the Control Plane finds it.
 fn ledger_directory(root: &Path) -> PathBuf {
     let catalog = FileCatalog::new(root);
-    let zones = catalog.list_zones().expect("the zones list");
+    let zones = catalog
+        .list_zones(permguard_core::identifier::Tenant::Application)
+        .expect("the zones list");
     assert_eq!(
         zones
             .iter()
@@ -71,11 +71,18 @@ fn ledger_directory(root: &Path) -> PathBuf {
     );
     let ledger = catalog
         .get_ledger(
+            permguard_core::identifier::Tenant::Application,
             &Selector::Id(zones[0].id.clone()),
             &Selector::parse("invoices"),
         )
         .expect("the ledger is in the catalog");
-    root.join(&zones[0].id).join("ledgers").join(&ledger.id)
+    permguard_host::spaces::tenants::zone_directory(
+        root,
+        permguard_core::identifier::Tenant::Application,
+        &zones[0].id,
+    )
+    .join("ledgers")
+    .join(&ledger.id)
 }
 
 fn build(root: &Path) {
@@ -84,7 +91,11 @@ fn build(root: &Path) {
         .create_zone("billing", permguard_core::identifier::Tenant::Application)
         .expect("the zone is created");
     catalog
-        .create_ledger(&Selector::parse("billing"), "invoices")
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &Selector::parse("billing"),
+            "invoices",
+        )
         .expect("the ledger is created");
     let store = FileObjectStore::new(ledger_directory(root));
     let (digest, _) = store.put_object(&blob()).expect("the object lands");
@@ -116,7 +127,7 @@ fn verify(root: &Path) {
 }
 
 #[test]
-fn test_the_v1_zones_root_fixture_is_read_by_the_current_code() {
+fn test_the_v1_data_fixture_is_read_by_the_current_code() {
     let work = scratch();
     if std::env::var_os("PERMGUARD_CAPTURE_LEGACY_FIXTURES").is_some() {
         build(&work);

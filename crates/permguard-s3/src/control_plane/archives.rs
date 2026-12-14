@@ -17,6 +17,7 @@
 
 use permguard_control_plane::catalog::archives::{ArchiveError, ArchiveStore, Keeping, Requested};
 use permguard_control_plane::catalog::imports::ArchiveRecord;
+use permguard_core::identifier::Tenant;
 use permguard_postgres::{Database, Failure, Unit};
 
 use crate::{Bucket, Put};
@@ -76,9 +77,13 @@ impl PostgresArchives {
     }
 }
 
+/// A zone's id is unique across tenants, and its archives are keyed by it, with no tenant: the
+/// tenant a caller names is the one it resolved the zone in, and a request id names one import
+/// across the zones. Their keys by tenant are WP-17's.
 impl ArchiveStore for PostgresArchives {
     fn sweep_unnamed(
         &self,
+        _tenant: Tenant,
         zone: &str,
         older_than: std::time::Duration,
     ) -> Result<usize, ArchiveError> {
@@ -110,7 +115,7 @@ impl ArchiveStore for PostgresArchives {
         Ok(removed)
     }
 
-    fn archived(&self, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError> {
+    fn archived(&self, _tenant: Tenant, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError> {
         self.unit(|unit| {
             Ok(kept(unit, zone, None)?
                 .into_iter()
@@ -121,13 +126,18 @@ impl ArchiveStore for PostgresArchives {
 
     fn kept_by(
         &self,
+        _tenant: Tenant,
         zone: &str,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError> {
         self.unit(|unit| Ok(kept(unit, zone, Some(request_id))?.pop()))
     }
 
-    fn zones_keeping(&self, request_id: &str) -> Result<Vec<String>, ArchiveError> {
+    fn zones_keeping(
+        &self,
+        _tenant: Tenant,
+        request_id: &str,
+    ) -> Result<Vec<String>, ArchiveError> {
         self.unit(|unit| {
             Ok(unit
                 .query(
@@ -143,6 +153,7 @@ impl ArchiveStore for PostgresArchives {
 
     fn keep(
         &self,
+        _tenant: Tenant,
         zone: &str,
         archive: &[u8],
         asked: &Requested,

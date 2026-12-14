@@ -97,18 +97,18 @@ pub const ROOTS: [&str; 4] = ["host", "data", "operations", "spaces"];
 
 /// The stores the barrier holds: their journals never grow outside the mutation transaction, so a
 /// snapshot must hold them exactly as inventoried, never a prefix with frames past it (BUG-0184).
-const HELD_BY_THE_BARRIER: [&str; 6] = [
+const HELD_BY_THE_BARRIER: [&str; 5] = [
     "host/authz/",
     "host/keys/",
     "host/identity/",
     "host/holds/",
     "host/members/journal.cborseq",
-    "data/zones/",
 ];
 
 /// The stores of a space the barrier holds, below `spaces/<plane_id>/`: the Authority Plane's
-/// accounts, whose journal grows only inside the mutation transaction.
-const HELD_IN_A_SPACE: [&str; 1] = ["data/accounts/"];
+/// accounts, whose journal grows only inside the mutation transaction, and every tenant's data of
+/// a Control Plane, its catalog and ledgers, written only inside it too.
+const HELD_IN_A_SPACE: [&str; 2] = ["data/accounts/", "data/tenants/"];
 
 /// The path below its space of a file at `path` below the volume, `spaces/<plane_id>/<rest>`.
 fn in_a_space(path: &str) -> Option<&str> {
@@ -1913,7 +1913,10 @@ mod tests {
             ("host/VOLUME_ID", b"id".as_slice()),
             ("host/backups/x/STATE", b"left out"),
             ("host/.tmp-0123", b"left out"),
-            ("data/zones/z/journal.cborseq", b"\xa0"),
+            (
+                "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z/journal.cborseq",
+                b"\xa0",
+            ),
             ("operations/audit/seg-1.pgj", b"PGJRNSEG-and-frames"),
             ("operations/keys/key", b"wrapped"),
         ] {
@@ -1929,15 +1932,18 @@ mod tests {
         assert_eq!(
             paths,
             vec![
-                // The catalog is a store the barrier holds: bound exactly (BUG-0184).
-                ("data/zones/z/journal.cborseq", false),
                 ("host/VOLUME_ID", false),
                 ("operations/audit/seg-1.pgj", true),
                 ("operations/keys/key", false),
+                // A tenant's catalog is a store the barrier holds: bound exactly (BUG-0184).
+                (
+                    "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z/journal.cborseq",
+                    false
+                ),
             ]
         );
-        assert_eq!(entries[1].length, 2);
-        assert_eq!(entries[1].digest, <[u8; 32]>::from(Sha256::digest(b"id")));
+        assert_eq!(entries[0].length, 2);
+        assert_eq!(entries[0].digest, <[u8; 32]>::from(Sha256::digest(b"id")));
         let roots = roots_of(&entries).expect("roots");
         assert_eq!(
             roots
@@ -1946,9 +1952,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 ("host", 1, 2),
-                ("data", 1, 1),
+                ("data", 0, 0),
                 ("operations", 2, 26),
-                ("spaces", 0, 0)
+                ("spaces", 1, 1)
             ]
         );
         let mut expected = Sha256::new();

@@ -60,8 +60,12 @@ pub async fn create<'z>(
             actor,
             super::LEDGER_CREATE,
             change,
-            super::target::new_ledger(&resolved.id),
-            |write| facade.catalog.create_ledger_with(&zone_id, name, write),
+            super::target::new_ledger(resolved.tenant, &resolved.id),
+            |write| {
+                facade
+                    .catalog
+                    .create_ledger_with(resolved.tenant, &zone_id, name, write)
+            },
         )
         .await
         .map(Ledger::public)
@@ -84,9 +88,10 @@ pub(crate) async fn create_rehomed(
             actor,
             super::LEDGER_CREATE,
             change,
-            super::target::new_ledger(&zone.id),
+            super::target::new_ledger(zone.tenant, &zone.id),
             |write| {
                 facade.catalog.create_ledger_with(
+                    zone.tenant,
                     &zone_id,
                     name,
                     &Write {
@@ -111,7 +116,7 @@ pub fn list<'z>(
     let resolved = facade.resolve_zone_for_children(actor, operations::CATALOG_READ, zone)?;
     let ledgers: Vec<Ledger> = facade
         .catalog
-        .list_ledgers(&Selector::Id(resolved.id.clone()))
+        .list_ledgers(resolved.tenant, &Selector::Id(resolved.id.clone()))
         .map_err(super::catalog_refusal)?
         .into_iter()
         .filter(|ledger| {
@@ -128,7 +133,7 @@ pub fn list<'z>(
     window
         .apply(ledgers)
         .into_iter()
-        .map(|ledger| facade.answered(ledger))
+        .map(|ledger| facade.answered(resolved.tenant, ledger))
         .collect()
 }
 
@@ -154,7 +159,7 @@ pub fn get_served<'z>(
         })
         .unwrap_or_default();
     Ok(super::serving::LedgerServed {
-        ledger: facade.answered(ledger)?,
+        ledger: facade.answered(zone.tenant, ledger)?,
         serving_members,
     })
 }
@@ -200,9 +205,10 @@ pub async fn rename<'z>(
             actor,
             super::LEDGER_RENAME,
             change,
-            super::target::ledger(&zone.id, &resolved.id),
+            super::target::ledger(zone.tenant, &zone.id, &resolved.id),
             |write| {
                 facade.catalog.rename_ledger_with(
+                    zone.tenant,
                     &zone_id,
                     &id,
                     name,
@@ -254,9 +260,10 @@ pub async fn delete<'z>(
             actor,
             super::LEDGER_DELETE,
             change,
-            super::target::ledger(&zone.id, &resolved.id),
+            super::target::ledger(zone.tenant, &zone.id, &resolved.id),
             |write| {
                 facade.catalog.delete_ledger_with(
+                    zone.tenant,
                     &zone_id,
                     &id,
                     &Write {
@@ -357,9 +364,10 @@ async fn set_state(
             actor,
             mutation,
             change,
-            super::target::ledger(&zone.id, &resolved.id),
+            super::target::ledger(zone.tenant, &zone.id, &resolved.id),
             |write| {
                 facade.catalog.set_ledger_state_with(
+                    zone.tenant,
                     &zone_id,
                     &id,
                     state,

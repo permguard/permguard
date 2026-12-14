@@ -51,6 +51,7 @@ impl EngineRemote {
             key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
             enabled: permguard_languages::registry::Enabled::everything(),
             identity: LedgerIdentity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone-guid".into(),
                 ledger_id: ledger_id.into(),
             },

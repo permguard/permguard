@@ -12,7 +12,7 @@
 //! |                                          | every participant replica is cleaned or excluded   |
 //! |                                          | the tenant holds no zone (read under the zones' lock) and no hold |
 //! | leaves the tenant's tombstone            | a security mutation: the fence's last generation and every participant's record |
-//! | then removes the tenant's data           | its deleted zones' directories, the runs it received |
+//! | then removes the tenant's data           | its deleted zones' ledgers, the runs it received, then `data/tenants/<tenant>/` whole |
 //!
 //! The fixed tenants, `administration` and `application`, are never deleted (`invalid_argument`).
 //! The tombstone refuses every zone created under the tenant from then (`tenant_deleted`), and
@@ -120,11 +120,9 @@ impl TenantJob {
         }
         let zones = self
             .catalog
-            .list_zones()
+            .list_zones(tenant)
             .map_err(|error| GcError::Failed(error.to_string()))?
-            .into_iter()
-            .filter(|zone| zone.tenant == tenant)
-            .count();
+            .len();
         if zones > 0 {
             return Ok(Some(format!("the tenant still holds {zones} zone(s)")));
         }
@@ -282,7 +280,7 @@ impl GcJob for TenantJob {
         for zone in self.deleted_zones(tenant)? {
             if !self
                 .ledgers
-                .remove_zone(&zone)
+                .remove_zone(tenant, &zone)
                 .map_err(|error| GcError::Failed(error.to_string()))?
             {
                 continue;
@@ -308,6 +306,12 @@ impl GcJob for TenantJob {
                 ..Entry::default()
             });
         }
+        // Last, every record the catalog keeps of the tenant but its tombstone: on a volume its
+        // directory, `data/tenants/<tenant>/`, whole. What a crash leaves before it, the next run
+        // removes, finding the tombstone held.
+        self.catalog
+            .remove_tenant(tenant)
+            .map_err(|error| GcError::Failed(error.to_string()))?;
         tracing::info!(
             event.name = "catalog.tenant_deleted",
             component = crate::COMPONENT,
@@ -374,7 +378,8 @@ mod tests {
     /// force, every participant replica cleaned or excluded, and it holds no zone, else
     /// `deletion_incomplete`; the run leaves its tombstone, which keeps the fence's generation and
     /// every participant's record and refuses every new zone of it (`tenant_deleted`), and
-    /// removes what its deleted zones left; the fixed tenants are never deleted.
+    /// removes the tenant's directory, `data/tenants/<tenant>/`, whole, its zones' tombstones
+    /// included; the fixed tenants are never deleted.
     #[test]
     fn sec_039_a_tenant_is_deleted_only_when_complete_and_never_comes_back_by_a_zone() {
         let root = scratch("run");
@@ -402,7 +407,7 @@ mod tests {
         // A zone of the tenant, its ledger, both deleted: the zone's directory stays.
         let zone = catalog.create_zone("billing", tenant).expect("a zone");
         let ledger = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "orders")
+            .create_ledger(tenant, &Selector::Id(zone.id.clone()), "orders")
             .expect("a ledger");
         let held = catalog.create_zone("payments", tenant).expect("a zone");
         round(&fences, tenant, 0, false);
@@ -431,18 +436,38 @@ mod tests {
         round(&fences, tenant, 1, true);
         assert_eq!(refused(&job), codes::iam::DELETION_INCOMPLETE);
         catalog
-            .delete_zone(&Selector::Id(held.id.clone()))
+            .delete_zone(tenant, &Selector::Id(held.id.clone()))
             .expect("deleted");
         catalog
             .delete_ledger(
+                tenant,
                 &Selector::Id(zone.id.clone()),
                 &Selector::Id(ledger.id.clone()),
             )
             .expect("deleted");
         catalog
-            .delete_zone(&Selector::Id(zone.id.clone()))
+            .delete_zone(tenant, &Selector::Id(zone.id.clone()))
             .expect("deleted");
-        assert!(root.join("zones").join(&zone.id).is_dir());
+        // What the tenant keeps on the volume: its directory under the Plane's data, the deleted
+        // zones' directories and tombstones in it.
+        let data = root.join("zones");
+        let directory = permguard_host::spaces::tenants::tenant_directory(&data, tenant);
+        let zone_directory =
+            permguard_host::spaces::tenants::zone_directory(&data, tenant, &zone.id);
+        std::fs::create_dir_all(
+            zone_directory
+                .join("ledgers")
+                .join(&ledger.id)
+                .join("objects"),
+        )
+        .expect("what the ledger held");
+        assert!(zone_directory.is_dir());
+        assert!(
+            catalog
+                .zone_tombstone(tenant, &zone.id)
+                .expect("read")
+                .is_some()
+        );
 
         // Complete: planned, run, its tombstone left and what the zones left removed.
         let planned = job.plan(&scope).expect("planned");
@@ -452,8 +477,22 @@ mod tests {
             ran.entries.iter().map(|entry| entry.removed).sum::<u64>(),
             2
         );
-        assert!(!root.join("zones").join(&zone.id).exists());
-        assert!(!root.join("zones").join(&held.id).exists());
+        // `data/tenants/<tenant>/` is gone whole, its zones' tombstones with it; the tenant's
+        // tombstone stays, at the catalog's root.
+        assert!(!directory.exists(), "{} is removed", directory.display());
+        assert!(
+            catalog
+                .zone_tombstone(tenant, &zone.id)
+                .expect("read")
+                .is_none()
+        );
+        assert!(catalog.zone_tombstones(tenant).expect("read").is_empty());
+        assert!(
+            data.join("tombstones")
+                .join("tenants")
+                .join(format!("{tenant}.json"))
+                .is_file()
+        );
         let tombstone = catalog
             .tenant_tombstone(tenant)
             .expect("read")

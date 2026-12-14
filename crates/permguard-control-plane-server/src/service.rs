@@ -640,13 +640,30 @@ mod tests {
     /// stores' cursor keys (WP-3.3).
     fn registered<'a>(
         server: permguard_core::ServerContext<'a>,
-        _config: &permguard_core::Config,
+        config: &permguard_core::Config,
     ) -> permguard_core::ServerContext<'a> {
+        // The Control Plane keeps its fences in its space, on the volume its Host claimed.
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &config.working_dir().join("host-volume"),
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("the volume is claimed");
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/test",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a Plane's space");
         let registration = permguard_host::composition::Host::builder()
             .host_id([1; 16])
+            .volume(&volume)
+            .space(PLANE, space)
             .build()
             .register(crate::handles::declaration())
             .expect("the control plane registers");
+        std::mem::forget(volume);
         server.with_plane_handles(PLANE, std::sync::Arc::new(registration))
     }
 

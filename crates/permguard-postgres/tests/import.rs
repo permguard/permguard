@@ -594,19 +594,43 @@ fn the_catalog_is_imported_as_it_was() {
         .create_zone("payments", permguard_core::identifier::Tenant::Application)
         .expect("created");
     let by_id = Selector::Id(zone.id.clone());
-    files.create_ledger(&by_id, "orders").expect("created");
-    let gone = files.create_ledger(&by_id, "refunds").expect("created");
     files
-        .rename_ledger(&by_id, &Selector::Name("orders".to_owned()), "purchases")
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &by_id,
+            "orders",
+        )
+        .expect("created");
+    let gone = files
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &by_id,
+            "refunds",
+        )
+        .expect("created");
+    files
+        .rename_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &by_id,
+            &Selector::Name("orders".to_owned()),
+            "purchases",
+        )
         .expect("renamed");
     files
-        .delete_ledger(&by_id, &Selector::Name("refunds".to_owned()))
+        .delete_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &by_id,
+            &Selector::Name("refunds".to_owned()),
+        )
         .expect("deleted");
     let doomed = files
         .create_zone("scratch", permguard_core::identifier::Tenant::Application)
         .expect("created");
     files
-        .delete_zone(&Selector::Id(doomed.id.clone()))
+        .delete_zone(
+            permguard_core::identifier::Tenant::Application,
+            &Selector::Id(doomed.id.clone()),
+        )
         .expect("deleted");
     files
         .create_zone("billing", permguard_core::identifier::Tenant::Application)
@@ -618,30 +642,70 @@ fn the_catalog_is_imported_as_it_was() {
         .import(&files.export().expect("exported"))
         .expect("imported");
     assert_eq!(
-        target.list_zones().expect("listed"),
-        files.list_zones().expect("listed")
+        target
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed"),
+        files
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed")
     );
     assert_eq!(
-        target.list_ledgers(&by_id).expect("listed"),
-        files.list_ledgers(&by_id).expect("listed")
+        target
+            .list_ledgers(permguard_core::identifier::Tenant::Application, &by_id)
+            .expect("listed"),
+        files
+            .list_ledgers(permguard_core::identifier::Tenant::Application, &by_id)
+            .expect("listed")
     );
     assert_eq!(
-        target.ledger_tombstone(&zone.id, &gone.id).expect("read"),
-        files.ledger_tombstone(&zone.id, &gone.id).expect("read")
+        target
+            .ledger_tombstone(
+                permguard_core::identifier::Tenant::Application,
+                &zone.id,
+                &gone.id
+            )
+            .expect("read"),
+        files
+            .ledger_tombstone(
+                permguard_core::identifier::Tenant::Application,
+                &zone.id,
+                &gone.id
+            )
+            .expect("read")
     );
     assert!(
         target
-            .ledger_tombstone(&zone.id, &gone.id)
+            .ledger_tombstone(
+                permguard_core::identifier::Tenant::Application,
+                &zone.id,
+                &gone.id
+            )
             .expect("read")
             .is_some()
     );
     assert_eq!(
-        target.zone_tombstone(&doomed.id).expect("read"),
-        files.zone_tombstone(&doomed.id).expect("read")
+        target
+            .zone_tombstone(permguard_core::identifier::Tenant::Application, &doomed.id)
+            .expect("read"),
+        files
+            .zone_tombstone(permguard_core::identifier::Tenant::Application, &doomed.id)
+            .expect("read")
     );
     // A name a record left starts above what it reached, on both.
-    let again = target.create_ledger(&by_id, "orders").expect("created");
-    let on_files = files.create_ledger(&by_id, "orders").expect("created");
+    let again = target
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &by_id,
+            "orders",
+        )
+        .expect("created");
+    let on_files = files
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &by_id,
+            "orders",
+        )
+        .expect("created");
     assert_eq!(again.revision, on_files.revision);
     assert!(again.revision > 1);
     let _ = std::fs::remove_dir_all(root);

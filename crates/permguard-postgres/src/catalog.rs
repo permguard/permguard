@@ -25,6 +25,7 @@ use permguard_core::catalog::{
     Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance, Selector,
     Tombstone, Write, WriteFence, validate_name,
 };
+use permguard_core::identifier::Tenant;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use postgres::Row;
 
@@ -99,8 +100,7 @@ fn zone_of(row: &Row) -> Step<permguard_core::catalog::Zone> {
         updated_at: number(row, 3)?,
         revision: number(row, 4)?,
         operation: row.get(5),
-        tenant: permguard_core::identifier::Tenant::parse(&row.get::<_, String>(6))
-            .ok_or_else(|| unread("a tenant"))?,
+        tenant: Tenant::parse(&row.get::<_, String>(6)).ok_or_else(|| unread("a tenant"))?,
     })
 }
 
@@ -136,21 +136,41 @@ fn column(selector: &Selector) -> &'static str {
     }
 }
 
-fn find_zone(unit: &Unit, zone: &Selector) -> Step<Option<permguard_core::catalog::Zone>> {
+/// `tenant`'s zone `zone` names: a zone of another tenant is, to the call, one that does not exist.
+fn find_zone(
+    unit: &Unit,
+    tenant: Tenant,
+    zone: &Selector,
+) -> Step<Option<permguard_core::catalog::Zone>> {
     unit.query_opt(
         &format!(
-            "SELECT {ZONE} FROM permguard_zones WHERE {} = $1",
+            "SELECT {ZONE} FROM permguard_zones WHERE {} = $1 AND tenant = $2",
             column(zone)
         ),
-        &[&zone.as_str()],
+        &[&zone.as_str(), &tenant.to_string()],
     )?
     .as_ref()
     .map(zone_of)
     .transpose()
 }
 
-fn require_zone(unit: &Unit, zone: &Selector) -> Step<permguard_core::catalog::Zone> {
-    find_zone(unit, zone)?.map_or_else(|| refused(missing("zone", zone)), Ok)
+/// The zone of any tenant that holds `name`: zone names are unique across the catalog.
+fn name_holder(unit: &Unit, name: &str) -> Step<Option<permguard_core::catalog::Zone>> {
+    unit.query_opt(
+        &format!("SELECT {ZONE} FROM permguard_zones WHERE name = $1"),
+        &[&name],
+    )?
+    .as_ref()
+    .map(zone_of)
+    .transpose()
+}
+
+fn require_zone(
+    unit: &Unit,
+    tenant: Tenant,
+    zone: &Selector,
+) -> Step<permguard_core::catalog::Zone> {
+    find_zone(unit, tenant, zone)?.map_or_else(|| refused(missing("zone", zone)), Ok)
 }
 
 fn find_ledger(unit: &Unit, zone_id: &str, ledger: &Selector) -> Step<Option<Ledger>> {
@@ -248,7 +268,7 @@ fn bury(
     zone_id: Option<&str>,
     name: &str,
     revision: u64,
-    tenant: permguard_core::identifier::Tenant,
+    tenant: Tenant,
     write: &Write<'_>,
 ) -> Step<()> {
     unit.execute(
@@ -290,14 +310,14 @@ fn tombstone(unit: &Unit, id: &str, zone_id: Option<&str>) -> Step<Option<Tombst
 }
 
 /// A tenant as a row stores it.
-fn tenant_of(text: &str) -> Step<permguard_core::identifier::Tenant> {
-    permguard_core::identifier::Tenant::parse(text).ok_or_else(|| unread("a tenant"))
+fn tenant_of(text: &str) -> Step<Tenant> {
+    Tenant::parse(text).ok_or_else(|| unread("a tenant"))
 }
 
 /// The tombstone a deleted tenant left, when there is one.
 fn tenant_tombstone(
     unit: &Unit,
-    tenant: permguard_core::identifier::Tenant,
+    tenant: Tenant,
 ) -> Step<Option<permguard_core::catalog::TenantTombstone>> {
     unit.query_opt(
         "SELECT deleted_at, generation, participants, operation
@@ -468,7 +488,7 @@ impl Catalog for PostgresCatalog {
     fn create_zone_with(
         &self,
         name: &str,
-        tenant: permguard_core::identifier::Tenant,
+        tenant: Tenant,
         write: &Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         validate_name(name)?;
@@ -479,7 +499,7 @@ impl Catalog for PostgresCatalog {
             if tenant_tombstone(unit, tenant)?.is_some() {
                 return refused(CatalogError::TenantDeleted { tenant });
             }
-            if find_zone(unit, &Selector::Name(name.to_owned()))?.is_some() {
+            if name_holder(unit, name)?.is_some() {
                 return refused(CatalogError::NameTaken {
                     name: name.to_owned(),
                     scope: "this deployment's zones".to_owned(),
@@ -512,7 +532,34 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn list_zones(&self) -> Result<Vec<permguard_core::catalog::Zone>, CatalogError> {
+    fn tenants(&self) -> Result<Vec<Tenant>, CatalogError> {
+        self.unit(|unit| {
+            let mut tenants = unit
+                .query("SELECT DISTINCT tenant FROM permguard_zones", &[])?
+                .iter()
+                .map(|row| tenant_of(&row.get::<_, String>(0)))
+                .collect::<Step<Vec<_>>>()?;
+            tenants.sort();
+            Ok(tenants)
+        })
+    }
+
+    fn list_zones(
+        &self,
+        tenant: Tenant,
+    ) -> Result<Vec<permguard_core::catalog::Zone>, CatalogError> {
+        self.unit(|unit| {
+            unit.query(
+                &format!("SELECT {ZONE} FROM permguard_zones WHERE tenant = $1 ORDER BY position"),
+                &[&tenant.to_string()],
+            )?
+            .iter()
+            .map(zone_of)
+            .collect()
+        })
+    }
+
+    fn all_zones(&self) -> Result<Vec<permguard_core::catalog::Zone>, CatalogError> {
         self.unit(|unit| {
             unit.query(
                 &format!("SELECT {ZONE} FROM permguard_zones ORDER BY position"),
@@ -524,12 +571,17 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn get_zone(&self, zone: &Selector) -> Result<permguard_core::catalog::Zone, CatalogError> {
-        self.unit(|unit| require_zone(unit, zone))
+    fn get_zone(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+    ) -> Result<permguard_core::catalog::Zone, CatalogError> {
+        self.unit(|unit| require_zone(unit, tenant, zone))
     }
 
     fn rename_zone_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         name: &str,
         write: &Write<'_>,
@@ -537,14 +589,14 @@ impl Catalog for PostgresCatalog {
         validate_name(name)?;
         self.unit(|unit| {
             self.fenced(unit, write)?;
-            let found = find_zone(unit, zone)?;
+            let found = find_zone(unit, tenant, zone)?;
             // The revision first: a change that expected another one applies nothing.
             if let Some(found) = &found
                 && !write.admits(found.revision)
             {
                 return refused(stale("zone", zone, found.revision));
             }
-            let holder = find_zone(unit, &Selector::Name(name.to_owned()))?;
+            let holder = name_holder(unit, name)?;
             if holder
                 .as_ref()
                 .is_some_and(|holder| found.as_ref().is_none_or(|found| found.id != holder.id))
@@ -605,12 +657,13 @@ impl Catalog for PostgresCatalog {
 
     fn delete_zone_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         write: &Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, CatalogError> {
         self.unit(|unit| {
             self.fenced(unit, write)?;
-            let found = require_zone(unit, zone)?;
+            let found = require_zone(unit, tenant, zone)?;
             if !write.admits(found.revision) {
                 return refused(stale("zone", zone, found.revision));
             }
@@ -643,6 +696,7 @@ impl Catalog for PostgresCatalog {
 
     fn create_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         name: &str,
         write: &Write<'_>,
@@ -650,7 +704,7 @@ impl Catalog for PostgresCatalog {
         validate_name(name)?;
         self.unit(|unit| {
             self.fenced(unit, write)?;
-            let owner = require_zone(unit, zone)?;
+            let owner = require_zone(unit, tenant, zone)?;
             if find_ledger(unit, &owner.id, &Selector::Name(name.to_owned()))?.is_some() {
                 return refused(CatalogError::NameTaken {
                     name: name.to_owned(),
@@ -704,9 +758,9 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn list_ledgers(&self, zone: &Selector) -> Result<Vec<Ledger>, CatalogError> {
+    fn list_ledgers(&self, tenant: Tenant, zone: &Selector) -> Result<Vec<Ledger>, CatalogError> {
         self.unit(|unit| {
-            let owner = require_zone(unit, zone)?;
+            let owner = require_zone(unit, tenant, zone)?;
             unit.query(
                 &format!(
                     "SELECT {LEDGER} FROM permguard_ledgers WHERE zone_id = $1 ORDER BY position"
@@ -732,9 +786,14 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn get_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger, CatalogError> {
+    fn get_ledger(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        ledger: &Selector,
+    ) -> Result<Ledger, CatalogError> {
         self.unit(|unit| {
-            let owner = require_zone(unit, zone)?;
+            let owner = require_zone(unit, tenant, zone)?;
             find_ledger(unit, &owner.id, ledger)?
                 .map_or_else(|| refused(missing("ledger", ledger)), Ok)
         })
@@ -742,6 +801,7 @@ impl Catalog for PostgresCatalog {
 
     fn rename_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         name: &str,
@@ -750,7 +810,7 @@ impl Catalog for PostgresCatalog {
         validate_name(name)?;
         self.unit(|unit| {
             self.fenced(unit, write)?;
-            let owner = require_zone(unit, zone)?;
+            let owner = require_zone(unit, tenant, zone)?;
             let found = find_ledger(unit, &owner.id, ledger)?;
             if let Some(found) = &found
                 && !write.admits(found.revision)
@@ -799,13 +859,14 @@ impl Catalog for PostgresCatalog {
 
     fn delete_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError> {
         self.unit(|unit| {
             self.fenced(unit, write)?;
-            let owner = require_zone(unit, zone)?;
+            let owner = require_zone(unit, tenant, zone)?;
             let Some(found) = find_ledger(unit, &owner.id, ledger)? else {
                 return refused(missing("ledger", ledger));
             };
@@ -833,10 +894,7 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn zone_tombstones(
-        &self,
-        tenant: permguard_core::identifier::Tenant,
-    ) -> Result<Vec<Tombstone>, CatalogError> {
+    fn zone_tombstones(&self, tenant: Tenant) -> Result<Vec<Tombstone>, CatalogError> {
         self.unit(|unit| {
             unit.query(
                 "SELECT id FROM permguard_catalog_tombstones
@@ -852,7 +910,7 @@ impl Catalog for PostgresCatalog {
 
     fn tenant_tombstone(
         &self,
-        tenant: permguard_core::identifier::Tenant,
+        tenant: Tenant,
     ) -> Result<Option<permguard_core::catalog::TenantTombstone>, CatalogError> {
         self.unit(|unit| tenant_tombstone(unit, tenant))
     }
@@ -898,20 +956,53 @@ impl Catalog for PostgresCatalog {
         })
     }
 
-    fn zone_tombstone(&self, zone_id: &str) -> Result<Option<Tombstone>, CatalogError> {
-        self.unit(|unit| tombstone(unit, zone_id, None))
+    fn zone_tombstone(
+        &self,
+        tenant: Tenant,
+        zone_id: &str,
+    ) -> Result<Option<Tombstone>, CatalogError> {
+        self.unit(|unit| {
+            Ok(tombstone(unit, zone_id, None)?.filter(|buried| buried.tenant == tenant))
+        })
     }
 
     fn ledger_tombstone(
         &self,
+        tenant: Tenant,
         zone_id: &str,
         ledger_id: &str,
     ) -> Result<Option<Tombstone>, CatalogError> {
-        self.unit(|unit| tombstone(unit, ledger_id, Some(zone_id)))
+        self.unit(|unit| {
+            Ok(tombstone(unit, ledger_id, Some(zone_id))?.filter(|buried| buried.tenant == tenant))
+        })
+    }
+
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), CatalogError> {
+        self.unit(|unit| {
+            if tenant_tombstone(unit, tenant)?.is_none() {
+                return refused(CatalogError::backend(format!(
+                    "the tenant {tenant} is not deleted: nothing of it is removed"
+                )));
+            }
+            // The marks of its zones' ledgers' names, then the tombstones of its zones and
+            // ledgers; its own tombstone stays.
+            unit.execute(
+                "DELETE FROM permguard_catalog_marks WHERE scope IN (
+                     SELECT 'ledgers/' || id FROM permguard_catalog_tombstones
+                     WHERE zone_id IS NULL AND tenant = $1)",
+                &[&tenant.to_string()],
+            )?;
+            unit.execute(
+                "DELETE FROM permguard_catalog_tombstones WHERE tenant = $1",
+                &[&tenant.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     fn set_ledger_state_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         state: LedgerState,
@@ -919,7 +1010,7 @@ impl Catalog for PostgresCatalog {
     ) -> Result<Ledger, CatalogError> {
         self.unit(|unit| {
             self.fenced(unit, write)?;
-            let owner = require_zone(unit, zone)?;
+            let owner = require_zone(unit, tenant, zone)?;
             let Some(mut found) = find_ledger(unit, &owner.id, ledger)? else {
                 return refused(missing("ledger", ledger));
             };

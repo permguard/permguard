@@ -52,6 +52,8 @@ pub struct EngineLimits {
 /// The identity of the ledger being served, for the signed statement.
 #[derive(Debug, Clone)]
 pub struct LedgerIdentity {
+    /// The tenant of its zone.
+    pub tenant: permguard_core::identifier::Tenant,
     pub zone_id: String,
     pub ledger_id: String,
 }
@@ -746,6 +748,7 @@ impl Engine<'_> {
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
 
         let target = crate::store::RefDomain::target(
+            self.identity.tenant,
             &self.identity.zone_id,
             &self.identity.ledger_id,
             &request.r#ref,

@@ -200,14 +200,30 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         );
     }
     assert_eq!(created.iter().filter(|answer| answer.is_ok()).count(), 1);
-    assert_eq!(catalogs[0].list_zones().expect("listed").len(), 1);
+    assert_eq!(
+        catalogs[0]
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed")
+            .len(),
+        1
+    );
 
     let zone = Selector::parse("delivery");
     let created = together(&catalogs, |_, catalog| {
-        catalog.create_ledger(&zone, "policies")
+        catalog.create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "policies",
+        )
     });
     assert_eq!(created.iter().filter(|answer| answer.is_ok()).count(), 1);
-    assert_eq!(catalogs[0].list_ledgers(&zone).expect("listed").len(), 1);
+    assert_eq!(
+        catalogs[0]
+            .list_ledgers(permguard_core::identifier::Tenant::Application, &zone)
+            .expect("listed")
+            .len(),
+        1
+    );
 
     // A zone deleted while a ledger is created in it: the zone goes empty, or it stays with
     // its ledger, and never a ledger is left in a zone that is gone.
@@ -217,14 +233,20 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
     let leaving = Selector::parse("leaving");
     let answers = together(&catalogs, |instance, catalog| {
         if instance == 0 {
-            catalog.delete_zone(&leaving).map(|_| ())
+            catalog
+                .delete_zone(permguard_core::identifier::Tenant::Application, &leaving)
+                .map(|_| ())
         } else {
             catalog
-                .create_ledger(&leaving, &format!("ledger-{instance}"))
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &leaving,
+                    &format!("ledger-{instance}"),
+                )
                 .map(|_| ())
         }
     });
-    match catalogs[0].get_zone(&leaving) {
+    match catalogs[0].get_zone(permguard_core::identifier::Tenant::Application, &leaving) {
         Ok(_) => assert!(
             matches!(answers[0], Err(CatalogError::NotEmpty { .. })),
             "a zone that holds ledgers is kept: {:?}",
@@ -250,7 +272,12 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         fence: None,
     };
     let renamed = together(&catalogs, |instance, catalog| {
-        catalog.rename_zone_with(&zone, &format!("delivery-{instance}"), &held)
+        catalog.rename_zone_with(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &format!("delivery-{instance}"),
+            &held,
+        )
     });
     assert_eq!(renamed.iter().filter(|answer| answer.is_ok()).count(), 1);
     for answer in renamed.iter().filter(|answer| answer.is_err()) {

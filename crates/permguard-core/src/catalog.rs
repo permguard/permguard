@@ -376,6 +376,10 @@ pub fn is_guid_shaped(value: &str) -> bool {
 /// async wrap it the way they wrap every other blocking collaborator. Implementations must make
 /// each method atomic against concurrent callers — creating two zones with one name from two
 /// threads must fail for exactly one of them.
+///
+/// Every zone is of one tenant, and every call that names a zone names its tenant: a catalog
+/// keeps each tenant's zones apart and reads only that tenant's (`req1-iam-community.md`, Tenants
+/// on the volume), so a zone of another tenant is, to that call, a zone that does not exist.
 pub trait Catalog: Send + Sync {
     /// Names the implementation, for records.
     fn name(&self) -> &'static str;
@@ -394,20 +398,41 @@ pub trait Catalog: Send + Sync {
         write: &Write<'_>,
     ) -> Result<Zone, CatalogError>;
 
-    /// Lists every zone, ordered by creation.
-    fn list_zones(&self) -> Result<Vec<Zone>, CatalogError>;
+    /// The tenants this catalog holds a zone of, each once: what a listing across tenants walks,
+    /// one tenant at a time.
+    fn tenants(&self) -> Result<Vec<Tenant>, CatalogError>;
 
-    /// Returns the zone a selector refers to.
-    fn get_zone(&self, zone: &Selector) -> Result<Zone, CatalogError>;
+    /// Lists `tenant`'s zones, ordered by creation.
+    fn list_zones(&self, tenant: Tenant) -> Result<Vec<Zone>, CatalogError>;
+
+    /// Lists every tenant's zones, by their creation time: one tenant's listing for each tenant
+    /// the catalog holds, never a read across them.
+    fn all_zones(&self) -> Result<Vec<Zone>, CatalogError> {
+        let mut zones = Vec::new();
+        for tenant in self.tenants()? {
+            zones.extend(self.list_zones(tenant)?);
+        }
+        zones.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        Ok(zones)
+    }
+
+    /// Returns `tenant`'s zone a selector refers to.
+    fn get_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone, CatalogError>;
 
     /// Renames a zone. The id never changes; that is what it is for.
-    fn rename_zone(&self, zone: &Selector, name: &str) -> Result<Zone, CatalogError> {
-        self.rename_zone_with(zone, name, &Write::default())
+    fn rename_zone(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        name: &str,
+    ) -> Result<Zone, CatalogError> {
+        self.rename_zone_with(tenant, zone, name, &Write::default())
     }
 
     /// Renames a zone, held to `write` (WP-7.3a).
     fn rename_zone_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         name: &str,
         write: &Write<'_>,
@@ -415,57 +440,77 @@ pub trait Catalog: Send + Sync {
 
     /// Deletes a zone. Fails with [`CatalogError::NotEmpty`] while it still holds ledgers:
     /// deleting a tenant's containers should never be a side effect of a one-line command.
-    fn delete_zone(&self, zone: &Selector) -> Result<Zone, CatalogError> {
-        self.delete_zone_with(zone, &Write::default())
+    fn delete_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone, CatalogError> {
+        self.delete_zone_with(tenant, zone, &Write::default())
     }
 
     /// Deletes a zone, held to `write` (WP-7.3a).
-    fn delete_zone_with(&self, zone: &Selector, write: &Write<'_>) -> Result<Zone, CatalogError>;
+    fn delete_zone_with(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        write: &Write<'_>,
+    ) -> Result<Zone, CatalogError>;
 
     /// Creates a ledger inside a zone.
-    fn create_ledger(&self, zone: &Selector, name: &str) -> Result<Ledger, CatalogError> {
-        self.create_ledger_with(zone, name, &Write::default())
+    fn create_ledger(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        name: &str,
+    ) -> Result<Ledger, CatalogError> {
+        self.create_ledger_with(tenant, zone, name, &Write::default())
     }
 
     /// Creates a ledger inside a zone, held to `write` (WP-7.3a).
     fn create_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         name: &str,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError>;
 
     /// Lists a zone's ledgers, ordered by creation.
-    fn list_ledgers(&self, zone: &Selector) -> Result<Vec<Ledger>, CatalogError>;
+    fn list_ledgers(&self, tenant: Tenant, zone: &Selector) -> Result<Vec<Ledger>, CatalogError>;
 
     /// How many zones and ledgers the catalog holds: what the holdings gauges report after every
     /// change. By default each zone's ledgers are listed, which a local catalog answers from its
     /// directories; a backend that pays a round trip per zone counts in one (BUG-0484).
     fn holdings(&self) -> Result<(usize, usize), CatalogError> {
-        let zones = self.list_zones()?;
+        let zones = self.all_zones()?;
         let mut ledgers = 0;
         for zone in &zones {
-            ledgers += self.list_ledgers(&Selector::Id(zone.id.clone()))?.len();
+            ledgers += self
+                .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))?
+                .len();
         }
         Ok((zones.len(), ledgers))
     }
 
     /// Returns the ledger a selector refers to, inside a zone.
-    fn get_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger, CatalogError>;
+    fn get_ledger(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        ledger: &Selector,
+    ) -> Result<Ledger, CatalogError>;
 
     /// Renames a ledger within its zone.
     fn rename_ledger(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         name: &str,
     ) -> Result<Ledger, CatalogError> {
-        self.rename_ledger_with(zone, ledger, name, &Write::default())
+        self.rename_ledger_with(tenant, zone, ledger, name, &Write::default())
     }
 
     /// Renames a ledger within its zone, held to `write` (WP-7.3a).
     fn rename_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         name: &str,
@@ -473,32 +518,44 @@ pub trait Catalog: Send + Sync {
     ) -> Result<Ledger, CatalogError>;
 
     /// Deletes a ledger.
-    fn delete_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger, CatalogError> {
-        self.delete_ledger_with(zone, ledger, &Write::default())
+    fn delete_ledger(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        ledger: &Selector,
+    ) -> Result<Ledger, CatalogError> {
+        self.delete_ledger_with(tenant, zone, ledger, &Write::default())
     }
 
     /// Deletes a ledger, held to `write` (WP-7.3a): its tombstone is written and the id is never
     /// minted again, and what the ledger holds stays on disk (WP-7.3b).
     fn delete_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         write: &Write<'_>,
     ) -> Result<Ledger, CatalogError>;
 
-    /// The tombstone a deleted zone left, by its id (WP-7.3b); `None` for an id never deleted.
-    fn zone_tombstone(&self, zone_id: &str) -> Result<Option<Tombstone>, CatalogError> {
-        let _ = zone_id;
+    /// The tombstone `tenant`'s deleted zone left, by its id (WP-7.3b); `None` for an id never
+    /// deleted.
+    fn zone_tombstone(
+        &self,
+        tenant: Tenant,
+        zone_id: &str,
+    ) -> Result<Option<Tombstone>, CatalogError> {
+        let _ = (tenant, zone_id);
         Ok(None)
     }
 
-    /// The tombstone a deleted ledger left, by its ids (WP-7.3b).
+    /// The tombstone a deleted ledger of `tenant` left, by its ids (WP-7.3b).
     fn ledger_tombstone(
         &self,
+        tenant: Tenant,
         zone_id: &str,
         ledger_id: &str,
     ) -> Result<Option<Tombstone>, CatalogError> {
-        let _ = (zone_id, ledger_id);
+        let _ = (tenant, zone_id, ledger_id);
         Ok(None)
     }
 
@@ -516,9 +573,9 @@ pub trait Catalog: Send + Sync {
     }
 
     /// Deletes `tombstone.tenant`, held to `write`: its tombstone is kept, in the mutation domain
-    /// of the zones, and from then no zone is created under it. Refused
-    /// [`CatalogError::TenantHoldsZones`] while the catalog holds a zone of it; a tenant already
-    /// deleted is answered with the tombstone it holds, nothing written.
+    /// of the zones and never under the tenant's own records, and from then no zone is created
+    /// under it. Refused [`CatalogError::TenantHoldsZones`] while the catalog holds a zone of it;
+    /// a tenant already deleted is answered with the tombstone it holds, nothing written.
     fn delete_tenant_with(
         &self,
         tombstone: &TenantTombstone,
@@ -530,10 +587,22 @@ pub trait Catalog: Send + Sync {
         ))
     }
 
+    /// Removes every record the catalog keeps of `tenant` but its tombstone, once the tenant is
+    /// deleted: the tombstones of its zones and ledgers and the marks of their names
+    /// (`req1-iam-community.md`, Tenants on the volume, step 6). Refused unless the tenant's
+    /// tombstone is kept; a catalog that keeps them in the tenant's directory removes them with it.
+    fn remove_tenant(&self, tenant: Tenant) -> Result<(), CatalogError> {
+        let _ = tenant;
+        Err(CatalogError::backend(
+            "this catalog keeps no tenant's deletion",
+        ))
+    }
+
     /// Archives or restores a ledger, held to `write` (WP-7.3b). A ledger already in `state` is
     /// answered as it stands: nothing is written and its revision does not move (BUG-0147).
     fn set_ledger_state_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         state: LedgerState,

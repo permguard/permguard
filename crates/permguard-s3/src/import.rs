@@ -346,13 +346,31 @@ fn control_plane(
     use permguard_control_plane::store::{FileLedgers, Ledgers as _, copy_objects};
 
     let database = &connected.database;
-    let zones_root = config.zones_directory();
+    // The Control Plane's data in its space, as the Host's registry holds it: nothing to carry
+    // from a volume whose Host never ran one.
+    let Some(zones_root) = permguard_host::spaces::state_at(
+        config.working_dir(),
+        permguard_core::identifier::Kind::ControlPlane,
+    )
+    .map_err(anyhow::Error::msg)?
+    else {
+        for what in [
+            "zones",
+            "ledgers",
+            "ledger objects",
+            "archives",
+            "cursor roots",
+        ] {
+            imported.carried(what, 0);
+        }
+        return Ok(());
+    };
     let catalog = permguard_std::catalog::FileCatalog::new(&zones_root);
     pg::catalog::PostgresCatalog::new(database.clone())
         .import(&catalog.export().context("reading the catalog")?)
         .map_err(said)
         .context("importing the catalog")?;
-    let zones = catalog.list_zones().map_err(said)?;
+    let zones = catalog.all_zones().map_err(said)?;
     imported.carried("zones", zones.len());
 
     let files = FileLedgers::new(zones_root.clone());
@@ -364,11 +382,11 @@ fn control_plane(
     let (mut carried, mut objects, mut archived) = (0, 0, 0);
     for zone in &zones {
         for ledger in catalog
-            .list_ledgers(&Selector::Id(zone.id.clone()))
+            .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
             .map_err(said)?
         {
-            let from = files.file(&zone.id, &ledger.id);
-            let to = ledgers.ledger(&zone.id, &ledger.id);
+            let from = files.file(zone.tenant, &zone.id, &ledger.id);
+            let to = ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
             // The objects first: no ref names one the bucket lacks.
             objects += copy_objects(from.as_ref(), to.as_ref())
                 .with_context(|| format!("publishing the objects of the ledger {}", ledger.id))?;
@@ -377,9 +395,9 @@ fn control_plane(
                 .with_context(|| format!("importing the ledger {}", ledger.id))?;
             carried += 1;
         }
-        for (record, asked, archive) in archives.export(&zone.id).map_err(said)? {
+        for (record, asked, archive) in archives.export(zone.tenant, &zone.id).map_err(said)? {
             if kept
-                .keep(&zone.id, &archive, &asked, &record)
+                .keep(zone.tenant, &zone.id, &archive, &asked, &record)
                 .map_err(said)
                 .with_context(|| format!("importing the archive {}", record.id))?
                 != Keeping::Kept

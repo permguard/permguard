@@ -173,7 +173,7 @@ pub async fn ledger<'z>(
     facade
         .record(
             "ledger.exported",
-            &super::target::ledger(&zone.id, &ledger.id),
+            &super::target::ledger(zone.tenant, &zone.id, &ledger.id),
         )
         .await?;
     Ok(exported)
@@ -192,7 +192,7 @@ pub async fn zone<'z>(
     let zone = facade.resolve_zone(actor, operations::CATALOG_READ, zone)?;
     let ledgers = facade
         .catalog
-        .list_ledgers(&Selector::Id(zone.id.clone()))
+        .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
         .map_err(super::catalog_refusal)?;
     for ledger in &ledgers {
         facade.authorize(
@@ -203,7 +203,7 @@ pub async fn zone<'z>(
     }
     let exported = facade.exports()?.archive(&zone, &ledgers)?;
     facade
-        .record("zone.exported", &super::target::zone(&zone.id))
+        .record("zone.exported", &super::target::zone(zone.tenant, &zone.id))
         .await?;
     Ok(exported)
 }
@@ -222,7 +222,7 @@ impl Exports {
         let mut stores = Vec::new();
         let mut exported = Vec::new();
         for ledger in ledgers {
-            let store = self.ledgers.ledger(&zone.id, &ledger.id);
+            let store = self.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
             let refs = store.list_refs().map_err(internal)?;
             exported.push(ExportedLedger {
                 id: ledger.id.clone(),
@@ -418,10 +418,17 @@ pub mod tests {
             .create_zone("delivery", permguard_core::identifier::Tenant::Application)
             .expect("a zone");
         let ledger = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "release")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "release",
+            )
             .expect("a ledger");
         let store = crate::store::FileObjectStore::new(
             root.join("zones")
+                .join("tenants")
+                .join("application")
+                .join("zones")
                 .join(&zone.id)
                 .join("ledgers")
                 .join(&ledger.id),

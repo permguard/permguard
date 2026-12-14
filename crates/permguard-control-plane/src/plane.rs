@@ -65,7 +65,7 @@ pub struct ZoneStores {
     pub fences: std::sync::Arc<dyn crate::fences::FenceStore>,
 }
 
-/// The zone stores this plane composed, once per zones directory, for every surface and every
+/// The zone stores this plane composed, once per data directory, for every surface and every
 /// service: a store carries the holds of what it keeps, a ledger's compare-and-swap and its
 /// transfer sessions among them, and two stores over one ledger are two holds that do not see
 /// each other. A push, a collection, an export, an import and a recovery go through the same one.
@@ -74,36 +74,64 @@ pub struct ComposedStores(
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ZoneStores>>>,
 );
 
-/// Where a volume keeps the fences: `fences` beside the zones directory, `data/fences`.
-pub fn fences_directory(zones: &std::path::Path) -> std::path::PathBuf {
-    zones
-        .parent()
-        .map_or_else(|| zones.join("fences"), |data| data.join("fences"))
+/// Where a volume keeps the fences: `fences` at the root of the Control Plane's data, beside the
+/// tenants' directories and never under one, so a tenant's deletion keeps its fence.
+pub fn fences_directory(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("fences")
+}
+
+/// This plane's data on its Host's volume, `spaces/<plane_id>/data/`: `None` when the Host
+/// composes no volume or gave the plane no space.
+pub fn data_directory(context: &PlaneContext<'_>) -> Option<std::path::PathBuf> {
+    let registration = crate::handles::registration(context)?;
+    match registration.state_dir() {
+        Ok(state) => state.map(|(dir, _)| dir.path().to_path_buf()),
+        Err(error) => {
+            tracing::error!(
+                event.name = "control.data_unavailable",
+                component = COMPONENT,
+                error = %error,
+                "this plane's data in its space could not be opened: it keeps no zone"
+            );
+            None
+        }
+    }
 }
 
 impl ComposedStores {
-    /// The stores of the zones directory the configuration names; on a backend that is not a
-    /// volume, those the composition handed over (iteration 03, WP-28.1).
-    pub fn under(&self, context: &PlaneContext<'_>) -> ZoneStores {
+    /// The stores of this plane's data in its space; on a backend that is not a volume, those the
+    /// composition handed over (iteration 03, WP-28.1); `None` with neither.
+    pub fn under(&self, context: &PlaneContext<'_>) -> Option<ZoneStores> {
         if let Some(shared) = context.extension::<ZoneStores>() {
-            return ZoneStores::clone(&shared);
+            return Some(ZoneStores::clone(&shared));
         }
-        let directory = context.config().zones_directory();
+        let directory = data_directory(context)?;
         let mut held = match self.0.lock() {
             Ok(held) => held,
             Err(poisoned) => poisoned.into_inner(),
         };
-        held.entry(directory.clone())
-            .or_insert_with(|| ZoneStores {
-                ledgers: std::sync::Arc::new(crate::store::FileLedgers::new(directory.clone())),
-                archives: std::sync::Arc::new(crate::catalog::archives::FileArchives::new(
-                    directory.clone(),
-                )),
-                fences: std::sync::Arc::new(crate::fences::FileFences::new(fences_directory(
-                    &directory,
-                ))),
-            })
-            .clone()
+        Some(
+            held.entry(directory.clone())
+                .or_insert_with(|| ZoneStores {
+                    ledgers: std::sync::Arc::new(crate::store::FileLedgers::new(directory.clone())),
+                    archives: std::sync::Arc::new(crate::catalog::archives::FileArchives::new(
+                        directory.clone(),
+                    )),
+                    fences: std::sync::Arc::new(crate::fences::FileFences::new(fences_directory(
+                        &directory,
+                    ))),
+                })
+                .clone(),
+        )
+    }
+
+    /// The key the stores of `context` are composed once under: its data directory, or, on a
+    /// backend that is not a volume, the one set the composition handed over.
+    fn key(context: &PlaneContext<'_>) -> Option<std::path::PathBuf> {
+        if context.extension::<ZoneStores>().is_some() {
+            return Some(std::path::PathBuf::new());
+        }
+        data_directory(context)
     }
 }
 
@@ -185,11 +213,14 @@ impl Composition {
             .filter_map(|stream| registration.stream_consumer(stream).ok().flatten())
             .collect();
             // A Host that hands no holds cannot say a tenant holds none: no deletion is served.
-            let Ok(holds) = crate::handles::holds(context) else {
+            let (Ok(holds), Some(ledgers)) =
+                (crate::handles::holds(context), facade.ledgers.clone())
+            else {
                 tracing::error!(
                     event.name = "gc.job_unprovided",
                     component = COMPONENT,
-                    "the deletion of a tenant is not served: the Host hands this plane no holds"
+                    "the deletion of a tenant is not served: the Host hands this plane no holds, \
+                     or the plane keeps no data"
                 );
                 return;
             };
@@ -198,7 +229,7 @@ impl Composition {
                 fences: std::sync::Arc::clone(&facade.fences),
                 holds,
                 consumers,
-                ledgers: self.stores.under(context).ledgers,
+                ledgers,
                 mutations: facade.mutations.clone(),
             });
             if let Err(error) = registration.provide_gc_job(permguard_host::gc::TENANT, job) {
@@ -229,27 +260,31 @@ impl Composition {
                 &directory,
                 &self.event_store,
                 &self.event_trust,
-                self.fences(context),
+                self.fences(context)?,
             )
         })
     }
 
     /// The NOTP facade, composed once; its first composition serves the `policy.mirror` task.
-    /// The tenants' fences under `context`, composed once per zones directory.
-    pub fn fences(&self, context: &PlaneContext<'_>) -> std::sync::Arc<crate::fences::Fences> {
-        let directory = context.config().zones_directory();
-        let store = self.stores.under(context).fences;
+    /// The tenants' fences under `context`, composed once per data directory: `None` when the
+    /// plane keeps no data.
+    pub fn fences(
+        &self,
+        context: &PlaneContext<'_>,
+    ) -> Option<std::sync::Arc<crate::fences::Fences>> {
+        let directory = ComposedStores::key(context)?;
+        let store = self.stores.under(context)?.fences;
         let build = || std::sync::Arc::new(fences_of(context, std::sync::Arc::clone(&store)));
-        composed(&self.fences, directory, || Some(build())).unwrap_or_else(build)
+        composed(&self.fences, directory, || Some(build())).or_else(|| Some(build()))
     }
 
     pub fn notp_facade(&self, context: &PlaneContext<'_>) -> Option<crate::notp::NotpFacade> {
-        let directory = context.config().zones_directory();
+        let directory = ComposedStores::key(context)?;
         composed(&self.notp, directory, || {
             let facade = notp_facade(
                 context,
-                self.fences(context),
-                self.stores.under(context).ledgers,
+                self.fences(context)?,
+                self.stores.under(context)?.ledgers,
             )?;
             if let Some(registration) = crate::handles::registration(context) {
                 let mirror = std::sync::Arc::new(crate::notp::mirror::Mirror {
@@ -288,7 +323,7 @@ impl Composition {
                 context,
                 &directory,
                 &self.decision_state,
-                self.fences(context),
+                self.fences(context)?,
             )
         })
     }
@@ -849,7 +884,7 @@ pub fn catalog_facade(
     context: &PlaneContext<'_>,
 ) -> Option<CatalogFacade> {
     let catalog = context.catalog()?;
-    let stores = composition.stores.under(context);
+    let stores = composition.stores.under(context)?;
     Some(CatalogFacade {
         catalog: std::sync::Arc::clone(catalog),
         recorder: crate::handles::audit(context),
@@ -861,7 +896,7 @@ pub fn catalog_facade(
         mutations: catalog_mutations(context, catalog),
         ledgers: Some(std::sync::Arc::clone(&stores.ledgers)),
         exports: exports_of(context, stores),
-        fences: composition.fences(context),
+        fences: composition.fences(context)?,
     })
 }
 
@@ -870,11 +905,12 @@ pub fn declaration() -> permguard_host::composition::Declaration {
     crate::handles::declaration()
 }
 
-/// The content-addressed trees this plane keeps on the volume, for deep verification.
+/// The content-addressed trees this plane keeps on the volume, for deep verification: below
+/// `spaces/`, every space's ledgers' objects, `<plane_id>/data/tenants/<tenant>/zones/<zone>/
+/// ledgers/<ledger>/objects/`, whichever plane id the Host gave it.
 pub fn verified_trees() -> Vec<permguard_host::storage::verify::VerifiedTree> {
-    // `Config::zones_directory`, relative to the volume root: every ledger's objects.
     vec![(
-        std::path::Path::new("data").join("zones"),
+        std::path::PathBuf::from(permguard_host::spaces::DIRECTORY),
         std::sync::Arc::new(crate::store::object_check),
     )]
 }

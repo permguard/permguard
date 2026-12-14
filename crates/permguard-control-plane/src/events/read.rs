@@ -1150,11 +1150,16 @@ fn identify(
         return Ok((zone.clone(), ledger.clone()));
     }
 
-    let found = catalog.get_zone(&selected_zone).and_then(|found| {
-        let held = catalog.get_ledger(&Selector::Id(found.id.clone()), &selected_ledger)?;
-
-        Ok((found.id, held.id))
-    });
+    // The route names no tenant: the zone's own, the one whose zones hold it.
+    let found = crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &selected_zone)
+        .and_then(|found| {
+            let held = catalog.get_ledger(
+                found.tenant,
+                &Selector::Id(found.id.clone()),
+                &selected_ledger,
+            )?;
+            Ok((found.id, held.id))
+        });
 
     found.map_err(|_| {
         ReadError::Unknown(format!(
@@ -1185,11 +1190,14 @@ pub fn held_by_ids(
         return Ok(true);
     }
     let catalogued = catalog.is_some_and(|catalog| {
-        catalog
-            .get_ledger(
-                &Selector::Id(zone.to_owned()),
-                &Selector::Id(ledger.to_owned()),
-            )
+        crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &Selector::Id(zone.to_owned()))
+            .and_then(|found| {
+                catalog.get_ledger(
+                    found.tenant,
+                    &Selector::Id(zone.to_owned()),
+                    &Selector::Id(ledger.to_owned()),
+                )
+            })
             .is_ok()
     });
     if catalogued {
@@ -1301,7 +1309,11 @@ mod tests {
             .create_zone("acme", permguard_core::identifier::Tenant::Application)
             .expect("the zone is created");
         let ledger = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "agent-governance")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "agent-governance",
+            )
             .expect("the ledger is created");
 
         (std::sync::Arc::new(catalog), zone.id, ledger.id)
@@ -1449,6 +1461,7 @@ mod scope_tests {
         let (catalog, zone_id, ledger_id) = catalog("deleted-ledger");
         catalog
             .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(zone_id.clone()),
                 &Selector::Id(ledger_id.clone()),
             )

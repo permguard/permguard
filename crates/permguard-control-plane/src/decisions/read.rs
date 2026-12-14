@@ -282,11 +282,16 @@ pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError
              hold, or ids neither the catalog nor the Host's stream holds"
         ))
     };
-    let found = catalog.get_zone(&Selector::parse(&zone)).and_then(|found| {
-        let held =
-            catalog.get_ledger(&Selector::Id(found.id.clone()), &Selector::parse(&ledger))?;
-        Ok((found.id, held.id))
-    });
+    // The route names no tenant: the zone's own, the one whose zones hold it.
+    let found = crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &Selector::parse(&zone))
+        .and_then(|found| {
+            let held = catalog.get_ledger(
+                found.tenant,
+                &Selector::Id(found.id.clone()),
+                &Selector::parse(&ledger),
+            )?;
+            Ok((found.id, held.id))
+        });
     match found {
         Ok((zone, ledger)) => Ok(Scope::Tenant { zone, ledger }),
         Err(CatalogError::NotFound { .. }) => {
@@ -1278,7 +1283,11 @@ mod host_reads {
                 .create_zone("acme", permguard_core::identifier::Tenant::Application)
                 .expect("a zone");
             let ledger = catalog
-                .create_ledger(&Selector::Id(zone.id.clone()), "governance")
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(zone.id.clone()),
+                    "governance",
+                )
                 .expect("a ledger");
             let resource = Resource::ledger(
                 "data",
@@ -1605,7 +1614,11 @@ mod host_reads {
         };
         fixture
             .catalog
-            .delete_ledger(&Selector::Id(zone.clone()), &Selector::Id(ledger.clone()))
+            .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.clone()),
+                &Selector::Id(ledger.clone()),
+            )
             .expect("deleted");
         let page = fixture.read(&held, &Window::default()).expect("a page");
         assert_eq!(named(&page).len(), 5);
@@ -1631,18 +1644,30 @@ mod host_reads {
 
         fixture
             .catalog
-            .delete_ledger(&Selector::Id(zone.clone()), &Selector::Id(ledger.clone()))
+            .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.clone()),
+                &Selector::Id(ledger.clone()),
+            )
             .expect("deleted");
         assert!(
             fixture
                 .catalog
-                .ledger_tombstone(&zone, &ledger)
+                .ledger_tombstone(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone,
+                    &ledger
+                )
                 .expect("reads")
                 .is_some()
         );
         let recreated = fixture
             .catalog
-            .create_ledger(&Selector::Id(zone.clone()), "governance")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.clone()),
+                "governance",
+            )
             .expect("recreated under the old name");
         assert_ne!(recreated.id, ledger, "an id is never reused");
 
@@ -1679,6 +1704,7 @@ mod host_reads {
         fixture
             .catalog
             .rename_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(zone.clone()),
                 &Selector::parse("governance"),
                 "audit",
@@ -1701,7 +1727,11 @@ mod host_reads {
 
         fixture
             .catalog
-            .create_ledger(&Selector::Id(zone), "governance")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone),
+                "governance",
+            )
             .expect("recreated under the old name");
         let fresh = fixture.read(&tenant(), &Window::default()).expect("a page");
         assert!(

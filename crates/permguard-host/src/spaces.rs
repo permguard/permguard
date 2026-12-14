@@ -27,6 +27,8 @@
 
 use std::fmt;
 
+pub mod tenants;
+
 use permguard_core::codes::iam::SPACES_MISMATCH;
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_objects::cbor::Value;

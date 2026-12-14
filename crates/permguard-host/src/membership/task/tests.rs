@@ -2560,29 +2560,31 @@ async fn a_tasks_signed_rate_paces_its_batches() {
     active(&c, &m, None).await;
     let connector = loopback(&m, &c);
     let engine = Queue::default();
+    // The bucket reads the member's monotonic clock: held still here, so the round's own length,
+    // whatever a loaded machine makes it, refills nothing and the bound is the rate's alone.
+    let held = TimeGuard::new(
+        Arc::new(crate::time::SystemClock),
+        Arc::new(ManualMonotonic::default()),
+        Duration::from_secs(30),
+    );
     let acting = Member {
         shipping: Some(&engine),
+        time: &held,
         ..member(&m, &connector)
     };
     let kept = crate::membership::shipping::ShipSessions::default();
-    // 600 a minute: ten at once, and one more every 100 ms the round takes. More are queued than a
-    // round could take in any time a loaded machine gives it, so the bound is the rate's alone.
+    // 600 a minute: ten at once, then one every 100 ms.
     engine.add(200);
-    let started = std::time::Instant::now();
     let round = acting.ship_round(who(), &kept, false).await;
-    let refilled = usize::try_from(started.elapsed().as_millis() / 100).expect("small") + 1;
-    assert!(
-        round.shipped >= 10 && round.shipped <= 10 + refilled,
-        "{} shipped in {:?}",
-        round.shipped,
-        started.elapsed()
+    assert_eq!(
+        round.shipped, 10,
+        "a second's worth of the rate, and no more"
     );
-    assert!(round.shipped < 200, "the rate held some back");
     assert!(round.behind);
-    let wait = round.retry_after.expect("a token to wait for");
-    assert!(
-        wait > Duration::ZERO && wait <= Duration::from_millis(100),
-        "{wait:?}"
+    assert_eq!(
+        round.retry_after,
+        Some(Duration::from_millis(100)),
+        "the time until the next token"
     );
     assert_eq!(
         *engine.due.lock().expect("lock"),

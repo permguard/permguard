@@ -13,7 +13,7 @@
 //! | -------------------------------------- | ----------------------------------------------------------- |
 //! | `an_empty_catalog`                     | no zone listed, none found                                  |
 //! | `a_zone_lives_and_keeps_its_id`        | found by name and by id; a rename keeps the id              |
-//! | `a_zone_keeps_its_tenant`              | the tenant it was created under, read back and listed       |
+//! | `a_zone_keeps_its_tenant`              | its tenant, read back; another tenant's call finds none     |
 //! | `names_are_unique_in_their_scope`      | a zone name once; a ledger name once a zone                 |
 //! | `a_zone_holding_ledgers_is_kept`       | a zone is deleted only once it holds no ledger              |
 //! | `records_are_listed_as_created`        | zones and ledgers are listed in the order they were created |
@@ -90,9 +90,14 @@ fn together<T: Send + 'static>(call: impl Fn(usize) -> T + Send + Sync + 'static
 }
 
 fn an_empty_catalog(catalog: &dyn Catalog) {
-    assert!(catalog.list_zones().expect("listed").is_empty());
+    assert!(
+        catalog
+            .list_zones(Tenant::Application)
+            .expect("listed")
+            .is_empty()
+    );
     assert!(matches!(
-        catalog.get_zone(&Selector::parse("delivery")),
+        catalog.get_zone(Tenant::Application, &Selector::parse("delivery")),
         Err(CatalogError::NotFound { .. })
     ));
 }
@@ -101,24 +106,74 @@ fn a_zone_keeps_its_tenant(catalog: &dyn Catalog) {
     let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
     let created = catalog.create_zone("payroll", other).expect("created");
     assert_eq!(created.tenant, other);
-    catalog
+    let delivery = catalog
         .create_zone("delivery", Tenant::Application)
         .expect("another");
+    assert!(
+        matches!(
+            catalog.create_zone("payroll", Tenant::Application),
+            Err(CatalogError::NameTaken { .. })
+        ),
+        "a zone name is held once across the tenants"
+    );
     let renamed = catalog
-        .rename_zone(&Selector::parse("payroll"), "payroll-eu")
+        .rename_zone(other, &Selector::parse("payroll"), "payroll-eu")
         .expect("renamed");
     assert_eq!(renamed.tenant, other, "a rename keeps the tenant");
     let found = catalog
-        .get_zone(&Selector::Id(created.id.clone()))
+        .get_zone(other, &Selector::Id(created.id.clone()))
         .expect("found");
     assert_eq!(found.tenant, other);
-    let tenants: Vec<Tenant> = catalog
-        .list_zones()
+    // Another tenant's zone is, to a call naming this tenant, one that does not exist.
+    for selector in [
+        Selector::Id(created.id.clone()),
+        Selector::parse("payroll-eu"),
+    ] {
+        assert!(matches!(
+            catalog.get_zone(Tenant::Application, &selector),
+            Err(CatalogError::NotFound { .. })
+        ));
+    }
+    assert!(matches!(
+        catalog.create_ledger(
+            Tenant::Application,
+            &Selector::Id(created.id.clone()),
+            "main"
+        ),
+        Err(CatalogError::NotFound { .. })
+    ));
+    let listed = |tenant| -> Vec<String> {
+        catalog
+            .list_zones(tenant)
+            .expect("listed")
+            .into_iter()
+            .map(|zone| zone.id)
+            .collect()
+    };
+    assert_eq!(
+        listed(other),
+        std::slice::from_ref(&created.id),
+        "a tenant lists its own zones"
+    );
+    assert_eq!(
+        listed(Tenant::Application),
+        std::slice::from_ref(&delivery.id)
+    );
+    let mut tenants = catalog.tenants().expect("the tenants");
+    tenants.sort();
+    let mut expected = vec![other, Tenant::Application];
+    expected.sort();
+    assert_eq!(tenants, expected);
+    let mut every: Vec<(String, Tenant)> = catalog
+        .all_zones()
         .expect("listed")
         .into_iter()
-        .map(|zone| zone.tenant)
+        .map(|zone| (zone.id, zone.tenant))
         .collect();
-    assert_eq!(tenants, vec![other, Tenant::Application]);
+    every.sort();
+    let mut both = vec![(created.id, other), (delivery.id, Tenant::Application)];
+    both.sort();
+    assert_eq!(every, both, "every tenant's zones");
 }
 
 fn a_zone_lives_and_keeps_its_id(catalog: &dyn Catalog) {
@@ -129,31 +184,40 @@ fn a_zone_lives_and_keeps_its_id(catalog: &dyn Catalog) {
     assert_eq!(zone.tenant, Tenant::Application);
     assert!(super::is_guid_shaped(&zone.id), "the id is a GUID");
     let by_name = catalog
-        .get_zone(&Selector::parse("delivery"))
+        .get_zone(Tenant::Application, &Selector::parse("delivery"))
         .expect("found by name");
     let by_id = catalog
-        .get_zone(&Selector::parse(&zone.id))
+        .get_zone(Tenant::Application, &Selector::parse(&zone.id))
         .expect("found by id");
     assert_eq!(by_name, by_id);
 
     let renamed = catalog
-        .rename_zone(&Selector::parse("delivery"), "delivery-eu")
+        .rename_zone(
+            Tenant::Application,
+            &Selector::parse("delivery"),
+            "delivery-eu",
+        )
         .expect("renamed");
     assert_eq!(renamed.id, zone.id, "a rename keeps the id");
     assert!(matches!(
-        catalog.get_zone(&Selector::parse("delivery")),
+        catalog.get_zone(Tenant::Application, &Selector::parse("delivery")),
         Err(CatalogError::NotFound { .. })
     ));
 
     let deleted = catalog
-        .delete_zone(&Selector::parse("delivery-eu"))
+        .delete_zone(Tenant::Application, &Selector::parse("delivery-eu"))
         .expect("deleted");
     assert_eq!(deleted.id, zone.id);
     assert!(matches!(
-        catalog.get_zone(&Selector::parse(&zone.id)),
+        catalog.get_zone(Tenant::Application, &Selector::parse(&zone.id)),
         Err(CatalogError::NotFound { .. })
     ));
-    assert!(catalog.list_zones().expect("listed").is_empty());
+    assert!(
+        catalog
+            .list_zones(Tenant::Application)
+            .expect("listed")
+            .is_empty()
+    );
 }
 
 fn names_are_unique_in_their_scope(catalog: &dyn Catalog) {
@@ -168,27 +232,46 @@ fn names_are_unique_in_their_scope(catalog: &dyn Catalog) {
         Err(CatalogError::NameTaken { .. })
     ));
     assert!(matches!(
-        catalog.rename_zone(&Selector::parse("beta"), "alpha"),
+        catalog.rename_zone(Tenant::Application, &Selector::parse("beta"), "alpha"),
         Err(CatalogError::NameTaken { .. })
     ));
     let alpha = Selector::parse("alpha");
     catalog
-        .create_ledger(&alpha, "policies")
+        .create_ledger(Tenant::Application, &alpha, "policies")
         .expect("a ledger in alpha");
     assert!(matches!(
-        catalog.create_ledger(&alpha, "policies"),
+        catalog.create_ledger(Tenant::Application, &alpha, "policies"),
         Err(CatalogError::NameTaken { .. })
     ));
     catalog
-        .create_ledger(&Selector::parse("beta"), "policies")
+        .create_ledger(Tenant::Application, &Selector::parse("beta"), "policies")
         .expect("the same name in another zone is another ledger");
-    catalog.create_ledger(&alpha, "rules").expect("a second");
+    catalog
+        .create_ledger(Tenant::Application, &alpha, "rules")
+        .expect("a second");
     assert!(matches!(
-        catalog.rename_ledger(&alpha, &Selector::parse("rules"), "policies"),
+        catalog.rename_ledger(
+            Tenant::Application,
+            &alpha,
+            &Selector::parse("rules"),
+            "policies"
+        ),
         Err(CatalogError::NameTaken { .. })
     ));
-    assert_eq!(catalog.list_zones().expect("listed").len(), 2);
-    assert_eq!(catalog.list_ledgers(&alpha).expect("listed").len(), 2);
+    assert_eq!(
+        catalog
+            .list_zones(Tenant::Application)
+            .expect("listed")
+            .len(),
+        2
+    );
+    assert_eq!(
+        catalog
+            .list_ledgers(Tenant::Application, &alpha)
+            .expect("listed")
+            .len(),
+        2
+    );
 }
 
 fn a_zone_holding_ledgers_is_kept(catalog: &dyn Catalog) {
@@ -196,16 +279,22 @@ fn a_zone_holding_ledgers_is_kept(catalog: &dyn Catalog) {
     catalog
         .create_zone("keeper", Tenant::Application)
         .expect("a zone");
-    catalog.create_ledger(&zone, "held").expect("a ledger");
+    catalog
+        .create_ledger(Tenant::Application, &zone, "held")
+        .expect("a ledger");
     assert!(matches!(
-        catalog.delete_zone(&zone),
+        catalog.delete_zone(Tenant::Application, &zone),
         Err(CatalogError::NotEmpty { ledgers: 1, .. })
     ));
-    catalog.get_zone(&zone).expect("the zone is kept");
     catalog
-        .delete_ledger(&zone, &Selector::parse("held"))
+        .get_zone(Tenant::Application, &zone)
+        .expect("the zone is kept");
+    catalog
+        .delete_ledger(Tenant::Application, &zone, &Selector::parse("held"))
         .expect("the ledger goes first");
-    catalog.delete_zone(&zone).expect("then the zone");
+    catalog
+        .delete_zone(Tenant::Application, &zone)
+        .expect("then the zone");
 }
 
 /// BUG-0484: the holdings are the zones and ledgers the lists name, a deletion included.
@@ -217,16 +306,24 @@ fn holdings_count_what_is_held(catalog: &dyn Catalog) {
             .expect("a zone");
         for at in 0..ledgers {
             catalog
-                .create_ledger(&Selector::parse(zone), &format!("ledger-{at}"))
+                .create_ledger(
+                    Tenant::Application,
+                    &Selector::parse(zone),
+                    &format!("ledger-{at}"),
+                )
                 .expect("a ledger");
         }
     }
     assert_eq!(catalog.holdings().expect("counted"), (3, 5));
     catalog
-        .delete_ledger(&Selector::parse("north"), &Selector::parse("ledger-0"))
+        .delete_ledger(
+            Tenant::Application,
+            &Selector::parse("north"),
+            &Selector::parse("ledger-0"),
+        )
         .expect("deleted");
     catalog
-        .delete_zone(&Selector::parse("south"))
+        .delete_zone(Tenant::Application, &Selector::parse("south"))
         .expect("deleted");
     assert_eq!(catalog.holdings().expect("counted"), (2, 4));
 }
@@ -238,7 +335,7 @@ fn records_are_listed_as_created(catalog: &dyn Catalog) {
             .expect("a zone");
     }
     let listed: Vec<String> = catalog
-        .list_zones()
+        .list_zones(Tenant::Application)
         .expect("listed")
         .into_iter()
         .map(|zone| zone.name)
@@ -246,10 +343,12 @@ fn records_are_listed_as_created(catalog: &dyn Catalog) {
     assert_eq!(listed, ["first", "second", "third"]);
     let zone = Selector::parse("second");
     for name in ["policies", "rules", "audit"] {
-        catalog.create_ledger(&zone, name).expect("a ledger");
+        catalog
+            .create_ledger(Tenant::Application, &zone, name)
+            .expect("a ledger");
     }
     let listed: Vec<String> = catalog
-        .list_ledgers(&zone)
+        .list_ledgers(Tenant::Application, &zone)
         .expect("listed")
         .into_iter()
         .map(|ledger| ledger.name)
@@ -257,7 +356,7 @@ fn records_are_listed_as_created(catalog: &dyn Catalog) {
     assert_eq!(listed, ["policies", "rules", "audit"]);
     assert!(
         catalog
-            .list_ledgers(&Selector::parse("first"))
+            .list_ledgers(Tenant::Application, &Selector::parse("first"))
             .expect("listed")
             .is_empty(),
         "a zone lists its own ledgers"
@@ -283,26 +382,37 @@ fn a_revision_starts_at_1_and_moves(catalog: &dyn Catalog) {
     );
     let id = Selector::Id(zone.id.clone());
     let renamed = catalog
-        .rename_zone_with(&id, "delivery-eu", &at(1, "op-2"))
+        .rename_zone_with(Tenant::Application, &id, "delivery-eu", &at(1, "op-2"))
         .expect("renamed");
     assert_eq!(
         (renamed.revision, renamed.operation.as_deref()),
         (2, Some("op-2"))
     );
-    let ledger = catalog.create_ledger(&id, "policies").expect("a ledger");
+    let ledger = catalog
+        .create_ledger(Tenant::Application, &id, "policies")
+        .expect("a ledger");
     assert_eq!((ledger.revision, ledger.operation), (FIRST_REVISION, None));
     let ledger = catalog
-        .rename_ledger_with(&id, &Selector::Id(ledger.id), "audit", &at(1, "op-3"))
+        .rename_ledger_with(
+            Tenant::Application,
+            &id,
+            &Selector::Id(ledger.id),
+            "audit",
+            &at(1, "op-3"),
+        )
         .expect("renamed");
     assert_eq!(
         (ledger.revision, ledger.operation.as_deref()),
         (2, Some("op-3"))
     );
     // What a change answered is what is read afterwards.
-    assert_eq!(catalog.get_zone(&id).expect("read"), renamed);
+    assert_eq!(
+        catalog.get_zone(Tenant::Application, &id).expect("read"),
+        renamed
+    );
     assert_eq!(
         catalog
-            .get_ledger(&id, &Selector::parse("audit"))
+            .get_ledger(Tenant::Application, &id, &Selector::parse("audit"))
             .expect("read"),
         ledger
     );
@@ -314,15 +424,17 @@ fn a_stale_revision_changes_nothing(catalog: &dyn Catalog) {
         .expect("a zone");
     let zone_id = Selector::Id(zone.id.clone());
     let ledger = catalog
-        .create_ledger(&zone_id, "policies")
+        .create_ledger(Tenant::Application, &zone_id, "policies")
         .expect("a ledger");
     let ledger_id = Selector::Id(ledger.id.clone());
     let stale = at(7, "op-x");
     for refused in [
         catalog
-            .rename_zone_with(&zone_id, "elsewhere", &stale)
+            .rename_zone_with(Tenant::Application, &zone_id, "elsewhere", &stale)
             .err(),
-        catalog.delete_zone_with(&zone_id, &stale).err(),
+        catalog
+            .delete_zone_with(Tenant::Application, &zone_id, &stale)
+            .err(),
     ] {
         assert!(
             matches!(
@@ -338,13 +450,19 @@ fn a_stale_revision_changes_nothing(catalog: &dyn Catalog) {
     }
     for refused in [
         catalog
-            .rename_ledger_with(&zone_id, &ledger_id, "audit", &stale)
+            .rename_ledger_with(Tenant::Application, &zone_id, &ledger_id, "audit", &stale)
             .err(),
         catalog
-            .delete_ledger_with(&zone_id, &ledger_id, &stale)
+            .delete_ledger_with(Tenant::Application, &zone_id, &ledger_id, &stale)
             .err(),
         catalog
-            .set_ledger_state_with(&zone_id, &ledger_id, LedgerState::Archived, &stale)
+            .set_ledger_state_with(
+                Tenant::Application,
+                &zone_id,
+                &ledger_id,
+                LedgerState::Archived,
+                &stale,
+            )
             .err(),
     ] {
         assert!(
@@ -359,9 +477,16 @@ fn a_stale_revision_changes_nothing(catalog: &dyn Catalog) {
             "{refused:?}"
         );
     }
-    assert_eq!(catalog.get_zone(&zone_id).expect("kept"), zone);
     assert_eq!(
-        catalog.get_ledger(&zone_id, &ledger_id).expect("kept"),
+        catalog
+            .get_zone(Tenant::Application, &zone_id)
+            .expect("kept"),
+        zone
+    );
+    assert_eq!(
+        catalog
+            .get_ledger(Tenant::Application, &zone_id, &ledger_id)
+            .expect("kept"),
         ledger
     );
 }
@@ -375,27 +500,40 @@ fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Cat
         .expect("a zone");
     let gone_id = Selector::Id(gone.id.clone());
     let read = catalog
-        .create_ledger(&gone_id, "payments")
+        .create_ledger(Tenant::Application, &gone_id, "payments")
         .expect("a ledger");
     catalog
-        .delete_ledger_with(&gone_id, &Selector::Id(read.id.clone()), &at(1, "op-1"))
+        .delete_ledger_with(
+            Tenant::Application,
+            &gone_id,
+            &Selector::Id(read.id.clone()),
+            &at(1, "op-1"),
+        )
         .expect("the ledger deleted");
     catalog
-        .delete_zone_with(&gone_id, &at(gone.revision, "op-2"))
+        .delete_zone_with(Tenant::Application, &gone_id, &at(gone.revision, "op-2"))
         .expect("the zone deleted");
     let zone = catalog
         .create_zone("south", Tenant::Application)
         .expect("another zone");
     let zone_id = Selector::Id(zone.id.clone());
     let held = catalog
-        .create_ledger(&zone_id, "payments")
+        .create_ledger(Tenant::Application, &zone_id, "payments")
         .expect("its ledger");
-    let untouched = catalog.create_ledger(&zone_id, "billing").expect("another");
+    let untouched = catalog
+        .create_ledger(Tenant::Application, &zone_id, "billing")
+        .expect("another");
     catalog
-        .rename_zone_with(&zone_id, "north", &at(zone.revision, "op-3"))
+        .rename_zone_with(
+            Tenant::Application,
+            &zone_id,
+            "north",
+            &at(zone.revision, "op-3"),
+        )
         .expect("renamed onto the deleted zone's name");
     let refused = catalog
         .set_ledger_state_with(
+            Tenant::Application,
             &Selector::Name("north".to_owned()),
             &Selector::Name("payments".to_owned()),
             LedgerState::Archived,
@@ -410,13 +548,21 @@ fn a_zone_renamed_onto_a_deleted_zones_name_raises_its_ledgers(catalog: &dyn Cat
         "{refused:?}"
     );
     let moved = catalog
-        .get_ledger(&zone_id, &Selector::Id(held.id.clone()))
+        .get_ledger(
+            Tenant::Application,
+            &zone_id,
+            &Selector::Id(held.id.clone()),
+        )
         .expect("kept");
     assert!(moved.revision > read.revision, "{moved:?}");
     assert_eq!(moved.state, LedgerState::Active);
     assert_eq!(
         catalog
-            .get_ledger(&zone_id, &Selector::Id(untouched.id.clone()))
+            .get_ledger(
+                Tenant::Application,
+                &zone_id,
+                &Selector::Id(untouched.id.clone())
+            )
             .expect("kept")
             .revision,
         untouched.revision,
@@ -430,16 +576,17 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
         .expect("a zone");
     let zone_id = Selector::Id(zone.id.clone());
     let ledger = catalog
-        .create_ledger(&zone_id, "policies")
+        .create_ledger(Tenant::Application, &zone_id, "policies")
         .expect("a ledger");
     assert_eq!(
         catalog
-            .ledger_tombstone(&zone.id, &ledger.id)
+            .ledger_tombstone(Tenant::Application, &zone.id, &ledger.id)
             .expect("read"),
         None
     );
     let deleted = catalog
         .delete_ledger_with(
+            Tenant::Application,
             &zone_id,
             &Selector::Name("policies".to_owned()),
             &at(1, "op-delete"),
@@ -448,7 +595,7 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
     assert_eq!(deleted.id, ledger.id);
 
     let tombstone = catalog
-        .ledger_tombstone(&zone.id, &ledger.id)
+        .ledger_tombstone(Tenant::Application, &zone.id, &ledger.id)
         .expect("read")
         .expect("a tombstone");
     assert_eq!(tombstone.id, ledger.id);
@@ -457,25 +604,41 @@ fn a_deleted_ledger_leaves_a_tombstone(catalog: &dyn Catalog) {
     assert_eq!(tombstone.revision, 1);
     assert_eq!(tombstone.operation.as_deref(), Some("op-delete"));
     assert!(matches!(
-        catalog.get_ledger(&zone_id, &Selector::Id(ledger.id.clone())),
+        catalog.get_ledger(
+            Tenant::Application,
+            &zone_id,
+            &Selector::Id(ledger.id.clone())
+        ),
         Err(CatalogError::NotFound { .. })
     ));
-    assert!(catalog.list_ledgers(&zone_id).expect("listed").is_empty());
+    assert!(
+        catalog
+            .list_ledgers(Tenant::Application, &zone_id)
+            .expect("listed")
+            .is_empty()
+    );
     // What is no id names no tombstone.
     assert_eq!(
-        catalog.ledger_tombstone(&zone.id, "../x").expect("read"),
+        catalog
+            .ledger_tombstone(Tenant::Application, &zone.id, "../x")
+            .expect("read"),
         None
     );
-    assert_eq!(catalog.zone_tombstone("delivery").expect("read"), None);
+    assert_eq!(
+        catalog
+            .zone_tombstone(Tenant::Application, "delivery")
+            .expect("read"),
+        None
+    );
 
     // The name is free again, under an id that is not the deleted one.
     let again = catalog
-        .create_ledger(&zone_id, "policies")
+        .create_ledger(Tenant::Application, &zone_id, "policies")
         .expect("created again");
     assert_ne!(again.id, ledger.id);
     assert!(
         catalog
-            .ledger_tombstone(&zone.id, &ledger.id)
+            .ledger_tombstone(Tenant::Application, &zone.id, &ledger.id)
             .expect("read")
             .is_some(),
         "the tombstone stays"
@@ -487,16 +650,23 @@ fn a_deleted_zone_leaves_a_tombstone(catalog: &dyn Catalog) {
         .create_zone("delivery", Tenant::Application)
         .expect("a zone");
     let id = Selector::Id(zone.id.clone());
-    let ledger = catalog.create_ledger(&id, "policies").expect("a ledger");
+    let ledger = catalog
+        .create_ledger(Tenant::Application, &id, "policies")
+        .expect("a ledger");
     catalog
-        .delete_ledger(&id, &Selector::Id(ledger.id.clone()))
+        .delete_ledger(Tenant::Application, &id, &Selector::Id(ledger.id.clone()))
         .expect("the ledger deleted");
-    assert_eq!(catalog.zone_tombstone(&zone.id).expect("read"), None);
+    assert_eq!(
+        catalog
+            .zone_tombstone(Tenant::Application, &zone.id)
+            .expect("read"),
+        None
+    );
     catalog
-        .delete_zone_with(&id, &at(1, "op-delete"))
+        .delete_zone_with(Tenant::Application, &id, &at(1, "op-delete"))
         .expect("an emptied zone is deleted");
     let tombstone = catalog
-        .zone_tombstone(&zone.id)
+        .zone_tombstone(Tenant::Application, &zone.id)
         .expect("read")
         .expect("a tombstone");
     assert_eq!(
@@ -509,12 +679,12 @@ fn a_deleted_zone_leaves_a_tombstone(catalog: &dyn Catalog) {
         (zone.id.as_str(), "delivery", None, Some("op-delete"))
     );
     assert!(matches!(
-        catalog.get_zone(&id),
+        catalog.get_zone(Tenant::Application, &id),
         Err(CatalogError::NotFound { .. })
     ));
     assert!(
         catalog
-            .ledger_tombstone(&zone.id, &ledger.id)
+            .ledger_tombstone(Tenant::Application, &zone.id, &ledger.id)
             .expect("read")
             .is_some(),
         "its ledgers' tombstones stay"
@@ -530,31 +700,59 @@ fn a_ledger_is_archived_and_restored(catalog: &dyn Catalog) {
         .create_zone("delivery", Tenant::Application)
         .expect("a zone");
     let (zone, ledger) = (Selector::Id(zone.id), Selector::Name("policies".to_owned()));
-    let created = catalog.create_ledger(&zone, "policies").expect("a ledger");
+    let created = catalog
+        .create_ledger(Tenant::Application, &zone, "policies")
+        .expect("a ledger");
     assert_eq!(created.state, LedgerState::Active);
     let archived = catalog
-        .set_ledger_state_with(&zone, &ledger, LedgerState::Archived, &at(1, "op-1"))
+        .set_ledger_state_with(
+            Tenant::Application,
+            &zone,
+            &ledger,
+            LedgerState::Archived,
+            &at(1, "op-1"),
+        )
         .expect("archived");
     assert_eq!(
         (archived.state, archived.revision),
         (LedgerState::Archived, 2)
     );
     assert!(matches!(
-        catalog.set_ledger_state_with(&zone, &ledger, LedgerState::Active, &at(1, "op-2")),
+        catalog.set_ledger_state_with(
+            Tenant::Application,
+            &zone,
+            &ledger,
+            LedgerState::Active,
+            &at(1, "op-2")
+        ),
         Err(CatalogError::RevisionConflict { current: 2, .. })
     ));
     assert_eq!(
-        catalog.get_ledger(&zone, &ledger).expect("read"),
+        catalog
+            .get_ledger(Tenant::Application, &zone, &ledger)
+            .expect("read"),
         archived,
         "unchanged by the conflict"
     );
     // A state it is already in changes nothing: no revision moves.
     let again = catalog
-        .set_ledger_state_with(&zone, &ledger, LedgerState::Archived, &at(2, "op-3"))
+        .set_ledger_state_with(
+            Tenant::Application,
+            &zone,
+            &ledger,
+            LedgerState::Archived,
+            &at(2, "op-3"),
+        )
         .expect("archived already");
     assert_eq!(again, archived);
     let restored = catalog
-        .set_ledger_state_with(&zone, &ledger, LedgerState::Active, &at(2, "op-4"))
+        .set_ledger_state_with(
+            Tenant::Application,
+            &zone,
+            &ledger,
+            LedgerState::Active,
+            &at(2, "op-4"),
+        )
         .expect("restored");
     assert_eq!(
         (restored.state, restored.revision),
@@ -580,6 +778,7 @@ fn a_provenance_is_kept_from_creation(catalog: &dyn Catalog) {
     };
     let created = catalog
         .create_ledger_with(
+            Tenant::Application,
             &zone,
             "release",
             &Write {
@@ -592,7 +791,12 @@ fn a_provenance_is_kept_from_creation(catalog: &dyn Catalog) {
         .expect("created");
     assert_eq!(created.provenance.as_ref(), Some(&provenance));
     let renamed = catalog
-        .rename_ledger(&zone, &Selector::Id(created.id.clone()), "release-eu")
+        .rename_ledger(
+            Tenant::Application,
+            &zone,
+            &Selector::Id(created.id.clone()),
+            "release-eu",
+        )
         .expect("renamed");
     assert_eq!(
         renamed.provenance.as_ref(),
@@ -601,12 +805,14 @@ fn a_provenance_is_kept_from_creation(catalog: &dyn Catalog) {
     );
     assert_eq!(
         catalog
-            .get_ledger(&zone, &Selector::Id(created.id))
+            .get_ledger(Tenant::Application, &zone, &Selector::Id(created.id))
             .expect("read")
             .provenance,
         Some(provenance)
     );
-    let plain = catalog.create_ledger(&zone, "policies").expect("created");
+    let plain = catalog
+        .create_ledger(Tenant::Application, &zone, "policies")
+        .expect("created");
     assert_eq!(plain.provenance, None);
 }
 
@@ -624,7 +830,7 @@ fn zones_created_together_are_one(catalog: &Arc<dyn Catalog>) {
             "{answer:?}"
         );
     }
-    let listed = catalog.list_zones().expect("listed");
+    let listed = catalog.list_zones(Tenant::Application).expect("listed");
     assert_eq!(listed.len(), 1);
     assert_eq!(&listed[0], created[0]);
 }
@@ -637,7 +843,8 @@ fn ledgers_created_together_are_one(catalog: &Arc<dyn Catalog>) {
             .id,
     );
     let (racing, within) = (Arc::clone(catalog), zone.clone());
-    let answers = together(move |_| racing.create_ledger(&within, "contested"));
+    let answers =
+        together(move |_| racing.create_ledger(Tenant::Application, &within, "contested"));
     let created: Vec<_> = answers
         .iter()
         .filter_map(|answer| answer.as_ref().ok())
@@ -649,7 +856,9 @@ fn ledgers_created_together_are_one(catalog: &Arc<dyn Catalog>) {
             "{answer:?}"
         );
     }
-    let listed = catalog.list_ledgers(&zone).expect("listed");
+    let listed = catalog
+        .list_ledgers(Tenant::Application, &zone)
+        .expect("listed");
     assert_eq!(listed.len(), 1);
     assert_eq!(&listed[0], created[0]);
 }
@@ -662,6 +871,7 @@ fn changes_together_apply_once(catalog: &Arc<dyn Catalog>) {
     let (racing, held) = (Arc::clone(catalog), id.clone());
     let answers = together(move |caller| {
         racing.rename_zone_with(
+            Tenant::Application,
             &held,
             &format!("delivery-{caller}"),
             &Write {
@@ -686,6 +896,9 @@ fn changes_together_apply_once(catalog: &Arc<dyn Catalog>) {
             "{answer:?}"
         );
     }
-    assert_eq!(&catalog.get_zone(&id).expect("read"), applied[0]);
+    assert_eq!(
+        &catalog.get_zone(Tenant::Application, &id).expect("read"),
+        applied[0]
+    );
     assert_eq!(applied[0].revision, 2);
 }

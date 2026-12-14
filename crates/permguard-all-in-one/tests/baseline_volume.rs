@@ -265,31 +265,19 @@ operations:
         );
     }
 
-    /// Asks the Data Plane about one of `examples/basics`' requests, once the ledger is served.
-    fn decide(&self, request: &str) -> bool {
+    /// Asks the Data Plane about one of `examples/basics`' requests, once: its status and body.
+    fn ask(&self, request: &str) -> (u16, String) {
         let path = examples().join("basics/requests").join(request);
         let mut payload: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("a request"))
                 .expect("JSON");
         payload["zone"] = "acme".into();
         payload["ledger"] = "main-ledger".into();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let (status, body) = post(
-                self.data(),
-                permguard_languages::request::EVALUATION_PATH,
-                &payload,
-            );
-            if status == 200 {
-                let answer: Value = serde_json::from_str(&body).expect("an answer");
-                return answer["decision"].as_bool().expect("a decision");
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{request}: the ledger was never served: {status} {body}"
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        post(
+            self.data(),
+            permguard_languages::request::EVALUATION_PATH,
+            &payload,
+        )
     }
 
     /// Runs one of the server binary's offline commands.
@@ -404,14 +392,14 @@ fn captured() -> Value {
 }
 
 /// The answers of `examples/basics` the upgraded server gives, against the baseline's.
-fn answers_as_the_baseline(upgrade: &Upgrade) {
-    let decided = &captured()["decided"];
+/// The baseline's catalog, `data/zones`, is not read: the Control Plane keeps its zones in its
+/// space, by tenant, and nothing of the baseline's is migrated there (S-001, a first setup), so
+/// none of its ledgers is served.
+fn serves_none_of_the_baselines_ledgers(upgrade: &Upgrade) {
     for request in ["permit", "deny", "gateway-permit"] {
-        assert_eq!(
-            Value::Bool(upgrade.decide(&format!("{request}.json"))),
-            decided[request],
-            "{request}: answered otherwise than the baseline"
-        );
+        let (status, body) = upgrade.ask(&format!("{request}.json"));
+        assert_eq!(status, 404, "{request}: {body}");
+        assert!(body.contains("ledger_not_served"), "{request}: {body}");
     }
 }
 
@@ -525,10 +513,10 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
         "the baseline mirrored over a URL"
     );
 
-    // The first start migrates what it can itself, removes the URL mirrors, mirrors its own
-    // Control Plane in-process under this Host's authority, and answers as the baseline did.
+    // The first start migrates what it can itself and removes the URL mirrors; the baseline's
+    // catalog is not read (S-001), so none of its ledgers is served.
     let server = upgrade.start().expect("the upgraded server starts");
-    answers_as_the_baseline(&upgrade);
+    serves_none_of_the_baselines_ledgers(&upgrade);
     server.stop();
     assert!(
         url_shaped(&mirrors).is_empty(),
@@ -541,8 +529,8 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
             .flatten()
             .filter(|entry| entry.file_name() != "fences")
             .count(),
-        1,
-        "one authority, this Host's own, beside the fences it confirmed"
+        0,
+        "nothing mirrored: this Host's Control Plane holds none of the baseline's zones"
     );
 
     // The legacy event history is not archived: its shipper is gone with the configured link
@@ -625,7 +613,7 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
 
     // And the migrated volume serves as the baseline's did.
     let server = upgrade.start().expect("the migrated server starts again");
-    answers_as_the_baseline(&upgrade);
+    serves_none_of_the_baselines_ledgers(&upgrade);
     server.stop();
 }
 

@@ -43,18 +43,25 @@ pub fn audit_sink_for(
     }
 }
 
-/// The catalog of zones and ledgers, kept on the volume beside everything else the server owns.
-///
-/// `data/zones` under the working directory: the control plane's durable state, in the same volume
-/// the audit trail and the key ring already live in — one directory to mount, one to back up.
-pub fn catalog_for(config: &Config) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
-    Ok(Some(Arc::new(FileCatalog::new(config.zones_directory()))))
+/// The catalog of zones and ledgers, kept in `data`, the Control Plane's data in its space,
+/// `spaces/<plane_id>/data/`, each tenant's zones under `tenants/<tenant>/`.
+pub fn catalog_for(
+    _config: &Config,
+    data: &std::path::Path,
+) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
+    Ok(Some(Arc::new(FileCatalog::new(data))))
 }
 
 /// The catalog of the stopped server whose volume is `volume`, for an offline command to read:
-/// the same `data/zones` [`catalog_for`] names, the volume being the server's working directory.
-pub fn catalog_on(volume: &std::path::Path) -> Arc<dyn permguard_core::Catalog> {
-    Arc::new(FileCatalog::new(volume.join("data").join("zones")))
+/// the Control Plane's, in the space the Host's registry holds for it; `None` when the Host never
+/// ran a Control Plane.
+pub fn catalog_on(
+    volume: &std::path::Path,
+) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
+    let data =
+        permguard_host::spaces::state_at(volume, permguard_core::identifier::Kind::ControlPlane)
+            .map_err(|error| anyhow::anyhow!("the Host's space registry: {error}"))?;
+    Ok(data.map(|data| Arc::new(FileCatalog::new(data)) as Arc<dyn permguard_core::Catalog>))
 }
 
 /// The lifecycle every Host ring follows: one discipline for every ring this deployment

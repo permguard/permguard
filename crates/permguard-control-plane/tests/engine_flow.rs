@@ -128,7 +128,11 @@ impl Fixture {
         let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Some(Self {
             store: permguard_s3::control_plane::PostgresLedgers::new(database.clone(), bucket)
-                .ledger("zone-1", "ledger-1"),
+                .ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    "zone-1",
+                    "ledger-1",
+                ),
             root: PathBuf::new(),
             _backend: Some(Box::new(scratch)),
             key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
@@ -165,7 +169,11 @@ impl Fixture {
                             database.clone(),
                             bucket.clone(),
                         )
-                        .ledger("zone-1", "ledger-1"),
+                        .ledger(
+                            permguard_core::identifier::Tenant::Application,
+                            "zone-1",
+                            "ledger-1",
+                        ),
                         root: PathBuf::new(),
                         _backend: Some(Box::new(std::sync::Arc::clone(&scratch))),
                         key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
@@ -200,6 +208,7 @@ impl Fixture {
                 grace: std::time::Duration::from_secs(3600),
             },
             identity: LedgerIdentity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone-1".into(),
                 ledger_id: "ledger-1".into(),
             },
@@ -1798,16 +1807,22 @@ fn a_ref_update_names_its_operation_for_recovery() {
 
     let ledger = fixture.root.as_path();
     let zones = ledger.parent().unwrap().join("zones");
-    std::fs::create_dir_all(zones.join("zone-1").join("ledgers")).unwrap();
-    std::fs::rename(
-        ledger,
-        zones.join("zone-1").join("ledgers").join("ledger-1"),
-    )
-    .unwrap();
+    let zone = permguard_host::spaces::tenants::zone_directory(
+        &zones,
+        permguard_core::identifier::Tenant::Application,
+        "zone-1",
+    );
+    std::fs::create_dir_all(zone.join("ledgers")).unwrap();
+    std::fs::rename(ledger, zone.join("ledgers").join("ledger-1")).unwrap();
     let domain = permguard_control_plane::store::RefDomain {
         ledgers: std::sync::Arc::new(permguard_control_plane::store::FileLedgers::new(zones)),
     };
-    let target = permguard_control_plane::store::RefDomain::target("zone-1", "ledger-1", "main");
+    let target = permguard_control_plane::store::RefDomain::target(
+        permguard_core::identifier::Tenant::Application,
+        "zone-1",
+        "ledger-1",
+        "main",
+    );
     let observed = domain
         .observe(&OperationId::from_bytes(bytes), Some(&target))
         .expect("the domain answers")

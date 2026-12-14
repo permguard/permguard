@@ -135,8 +135,18 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
         )
         .expect("the configuration builds"),
     ));
+    // The Control Plane's space: its catalog and ledgers are in its data, by tenant.
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/test",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Plane's space");
     let catalog = Arc::new(permguard_std::catalog::FileCatalog::new(
-        config.zones_directory(),
+        dir.join(space.directory())
+            .join(permguard_host::spaces::DATA),
     ));
     catalog
         .create_zone("billing", permguard_core::identifier::Tenant::Application)
@@ -161,9 +171,10 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
         permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
             .expect("the mutation journal opens"),
     );
-    std::mem::forget(held);
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()
+        .volume(&held)
+        .space("control", space)
         .ring(CONTROL_ATTEST, keys)
         .host_id([0x11; 16])
         .mutations(mutations)
@@ -171,6 +182,7 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
         .build()
         .register(module.declaration(config))
         .expect("the control plane registers");
+    std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(
             ProductIdentity::new(

@@ -275,7 +275,9 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
                 lost += 1;
             }
             let catalog = &plane.facade.catalog;
-            let zones = catalog.list_zones().expect("the zones read");
+            let zones = catalog
+                .list_zones(permguard_core::identifier::Tenant::Application)
+                .expect("the zones read");
             assert_eq!(zones.len(), 1, "{point} pass {hit}: one zone");
             assert_eq!(
                 (zones[0].id.as_str(), zones[0].revision),
@@ -283,13 +285,20 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
             );
             assert!(
                 catalog
-                    .list_ledgers(&Selector::Id(zone.id.clone()))
+                    .list_ledgers(
+                        permguard_core::identifier::Tenant::Application,
+                        &Selector::Id(zone.id.clone())
+                    )
                     .expect("the ledgers read")
                     .is_empty(),
                 "{point} pass {hit}: the ledger was deleted"
             );
             let tombstone = catalog
-                .ledger_tombstone(&zone.id, &deleted)
+                .ledger_tombstone(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone.id,
+                    &deleted,
+                )
                 .expect("the tombstone reads")
                 .unwrap_or_else(|| panic!("{point} pass {hit}: the deleted ledger left none"));
             assert_eq!(

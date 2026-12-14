@@ -77,9 +77,12 @@ pub(crate) fn on_ledger(
 ) -> Result<(), AccessDenial> {
     use permguard_core::catalog::CatalogError;
     use permguard_core::identifier::Tenant;
-    let tenant = match catalog
-        .map(|catalog| catalog.get_zone(&permguard_core::catalog::Selector::Id(zone_id.to_owned())))
-    {
+    let tenant = match catalog.map(|catalog| {
+        crate::catalog::gate::zone_in_its_tenant(
+            catalog,
+            &permguard_core::catalog::Selector::Id(zone_id.to_owned()),
+        )
+    }) {
         Some(Ok(zone)) => zone.tenant,
         None | Some(Err(CatalogError::NotFound { .. })) => Tenant::Application,
         Some(Err(error)) => {
@@ -148,12 +151,14 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn list_zones(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
     ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
     fn get_zone(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -161,6 +166,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn rename_zone_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
@@ -170,6 +176,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn delete_zone_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -178,6 +185,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn create_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
@@ -187,6 +195,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn list_ledgers(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
     ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -194,6 +203,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn get_ledger(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -202,6 +212,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn rename_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: &str,
@@ -212,6 +223,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn delete_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Write<'_>,
@@ -221,11 +233,19 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn set_ledger_state_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: permguard_core::catalog::LedgerState,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        panic!("looked up before the gate")
+    }
+
+    fn tenants(
+        &self,
+    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 }
@@ -308,7 +328,11 @@ mod tests {
             ids.insert(zone.to_owned(), created.id.clone());
             for ledger in ["ledger-l1", "ledger-l2"] {
                 let made = catalog
-                    .create_ledger(&Named::Id(created.id.clone()), ledger)
+                    .create_ledger(
+                        permguard_core::identifier::Tenant::Application,
+                        &Named::Id(created.id.clone()),
+                        ledger,
+                    )
                     .expect("a ledger");
                 ids.insert(format!("{zone}/{ledger}"), made.id);
             }
@@ -382,6 +406,7 @@ mod tests {
 
         fn list_zones(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
         ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError>
         {
             Err(unanswered())
@@ -389,6 +414,7 @@ mod tests {
 
         fn get_zone(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
         ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
             Err(unanswered())
@@ -396,6 +422,7 @@ mod tests {
 
         fn rename_zone_with(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &str,
             _: &permguard_core::catalog::Write<'_>,
@@ -405,6 +432,7 @@ mod tests {
 
         fn delete_zone_with(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -413,6 +441,7 @@ mod tests {
 
         fn create_ledger_with(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &str,
             _: &permguard_core::catalog::Write<'_>,
@@ -423,6 +452,7 @@ mod tests {
 
         fn list_ledgers(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
         ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError>
         {
@@ -431,6 +461,7 @@ mod tests {
 
         fn get_ledger(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &permguard_core::catalog::Selector,
         ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
@@ -440,6 +471,7 @@ mod tests {
 
         fn rename_ledger_with(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &permguard_core::catalog::Selector,
             _: &str,
@@ -451,6 +483,7 @@ mod tests {
 
         fn delete_ledger_with(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &permguard_core::catalog::Selector,
             _: &permguard_core::catalog::Write<'_>,
@@ -461,6 +494,7 @@ mod tests {
 
         fn set_ledger_state_with(
             &self,
+            _tenant: permguard_core::identifier::Tenant,
             _: &permguard_core::catalog::Selector,
             _: &permguard_core::catalog::Selector,
             _: permguard_core::catalog::LedgerState,
@@ -468,6 +502,13 @@ mod tests {
         ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
         {
             Err(unanswered())
+        }
+
+        fn tenants(
+            &self,
+        ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
+        {
+            Ok(vec![permguard_core::identifier::Tenant::Application])
         }
     }
 

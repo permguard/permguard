@@ -121,7 +121,14 @@ impl PlaneTask for InventoryService {
 
                 return Ok(());
             };
-            let ledgers = self.ledgers.under(context).ledgers;
+            let Some(ledgers) = self.ledgers.under(context).map(|stores| stores.ledgers) else {
+                debug!(
+                    event.name = "inventory.disabled",
+                    component = COMPONENT,
+                    "this plane keeps no data: there is nothing to measure"
+                );
+                return Ok(());
+            };
             let metrics = context.metrics().clone();
             let every = self.every;
 
@@ -194,7 +201,7 @@ impl PlaneTask for InventoryService {
 /// One pass: every zone, every ledger, published as gauges.
 fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) {
     let started = Instant::now();
-    let zones = match catalog.list_zones() {
+    let zones = match catalog.all_zones() {
         Ok(zones) => zones,
         Err(error) => {
             warn!(
@@ -211,7 +218,7 @@ fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) 
     let mut total = 0u64;
     let mut objects = 0u64;
     for zone in &zones {
-        let ledgers = match catalog.list_ledgers(&Selector::Id(zone.id.clone())) {
+        let ledgers = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id.clone())) {
             Ok(ledgers) => ledgers,
             Err(error) => {
                 warn!(
@@ -226,7 +233,7 @@ fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) 
         };
         let mut zone_bytes = 0u64;
         for ledger in &ledgers {
-            let held = held_by(stores.ledger(&zone.id, &ledger.id).as_ref());
+            let held = held_by(stores.ledger(zone.tenant, &zone.id, &ledger.id).as_ref());
             zone_bytes += held.bytes;
             objects += held.objects;
         }

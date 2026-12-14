@@ -1243,7 +1243,10 @@ mod tests {
         assert!(created.get("operation").is_none(), "{created}");
         let id = created["id"].as_str().expect("an id").to_owned();
         let stored = catalog
-            .get_zone(&permguard_core::Selector::Id(id.clone()))
+            .get_zone(
+                permguard_core::identifier::Tenant::Application,
+                &permguard_core::Selector::Id(id.clone()),
+            )
             .expect("stored");
         assert_eq!(stored.operation.as_deref().map(str::len), Some(32));
         assert_eq!(
@@ -1273,9 +1276,10 @@ mod tests {
         .await;
         assert_eq!(status, 200, "{deleted}");
 
-        let zone = format!("zone/{id}");
+        // Every target names the zone's tenant: the catalog reads a record only in its tenant.
+        let zone = format!("zone/application/{id}");
         let expected: Vec<(String, &str, Option<String>)> = [
-            ("catalog.zone.created", "intent", "zone-new"),
+            ("catalog.zone.created", "intent", "zone-new/application"),
             ("catalog.zone.created", "applied", zone.as_str()),
             ("catalog.zone.renamed", "intent", zone.as_str()),
             ("catalog.zone.renamed", "applied", zone.as_str()),
@@ -2132,90 +2136,108 @@ mod tests {
             self.0.create_zone_with(name, tenant, write)?;
             Err(CatalogError::backend("the answer was lost"))
         }
-        fn list_zones(&self) -> Result<Vec<permguard_core::Zone>, CatalogError> {
-            self.0.list_zones()
+        fn tenants(&self) -> Result<Vec<permguard_core::identifier::Tenant>, CatalogError> {
+            self.0.tenants()
+        }
+        fn list_zones(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+        ) -> Result<Vec<permguard_core::Zone>, CatalogError> {
+            self.0.list_zones(tenant)
         }
         fn get_zone(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
         ) -> Result<permguard_core::Zone, CatalogError> {
-            self.0.get_zone(zone)
+            self.0.get_zone(tenant, zone)
         }
         fn rename_zone_with(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             name: &str,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Zone, CatalogError> {
-            self.0.rename_zone_with(zone, name, write)
+            self.0.rename_zone_with(tenant, zone, name, write)
         }
         fn delete_zone_with(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Zone, CatalogError> {
-            self.0.delete_zone_with(zone, write)?;
+            self.0.delete_zone_with(tenant, zone, write)?;
             Err(CatalogError::backend("the answer was lost"))
         }
         fn create_ledger_with(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             name: &str,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
-            self.0.create_ledger_with(zone, name, write)
+            self.0.create_ledger_with(tenant, zone, name, write)
         }
         fn list_ledgers(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
         ) -> Result<Vec<permguard_core::Ledger>, CatalogError> {
-            self.0.list_ledgers(zone)
+            self.0.list_ledgers(tenant, zone)
         }
         fn get_ledger(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             ledger: &permguard_core::Selector,
         ) -> Result<permguard_core::Ledger, CatalogError> {
-            self.0.get_ledger(zone, ledger)
+            self.0.get_ledger(tenant, zone, ledger)
         }
         fn rename_ledger_with(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             ledger: &permguard_core::Selector,
             name: &str,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
-            self.0.rename_ledger_with(zone, ledger, name, write)
+            self.0.rename_ledger_with(tenant, zone, ledger, name, write)
         }
         fn delete_ledger_with(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             ledger: &permguard_core::Selector,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
-            self.0.delete_ledger_with(zone, ledger, write)
+            self.0.delete_ledger_with(tenant, zone, ledger, write)
         }
         fn set_ledger_state_with(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone: &permguard_core::Selector,
             ledger: &permguard_core::Selector,
             state: permguard_core::LedgerState,
             write: &permguard_core::catalog::Write<'_>,
         ) -> Result<permguard_core::Ledger, CatalogError> {
-            self.0.set_ledger_state_with(zone, ledger, state, write)
+            self.0
+                .set_ledger_state_with(tenant, zone, ledger, state, write)
         }
         fn zone_tombstone(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone_id: &str,
         ) -> Result<Option<permguard_core::Tombstone>, CatalogError> {
-            self.0.zone_tombstone(zone_id)
+            self.0.zone_tombstone(tenant, zone_id)
         }
         fn ledger_tombstone(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             zone_id: &str,
             ledger_id: &str,
         ) -> Result<Option<permguard_core::Tombstone>, CatalogError> {
-            self.0.ledger_tombstone(zone_id, ledger_id)
+            self.0.ledger_tombstone(tenant, zone_id, ledger_id)
         }
     }
 
@@ -2523,7 +2545,11 @@ mod tests {
             .create_zone("delivery", permguard_core::identifier::Tenant::Application)
             .expect("a zone is created");
         let ledger = catalog
-            .create_ledger(&Selector::parse("delivery"), "policies")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::parse("delivery"),
+                "policies",
+            )
             .expect("a ledger is created");
 
         // An export's body, closed and empty, and its answer (WP-7.10).

@@ -34,8 +34,11 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
     permguard_control_plane::store::suite::run(
         &|| {
             let ledger = made.fetch_add(1, Ordering::Relaxed);
-            PostgresLedgers::new(cases.next(), bucket.clone())
-                .ledger("zone", &format!("ledger-{ledger}"))
+            PostgresLedgers::new(cases.next(), bucket.clone()).ledger(
+                permguard_core::identifier::Tenant::Application,
+                "zone",
+                &format!("ledger-{ledger}"),
+            )
         },
         &|work| cases.operate(REFS_DOMAIN, work),
     );
@@ -85,7 +88,11 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
     let cases = Cases::new(server);
     let database = cases.next();
     let held = PostgresLedgers::new(database.clone(), bucket)
-        .ledger("zone", "ledger")
+        .ledger(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "ledger",
+        )
         .put_object(
             &permguard_objects::object::Blob {
                 media_type: permguard_core::domains::media::POLICY_CEDAR.to_owned(),
@@ -96,7 +103,11 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
         )
         .expect("landed")
         .0;
-    let store = PostgresLedgers::new(database, unanswering).ledger("zone", "ledger");
+    let store = PostgresLedgers::new(database, unanswering).ledger(
+        permguard_core::identifier::Tenant::Application,
+        "zone",
+        "ledger",
+    );
 
     let read = store
         .get_object(&held)
@@ -202,6 +213,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
         .expect("published");
     let kept = store
         .keep(
+            permguard_core::identifier::Tenant::Application,
             "z1",
             b"the archive",
             &asked("import-1", "backup"),
@@ -215,6 +227,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
     );
     // Another request, another name, the id of the archive that is kept.
     let refused = store.keep(
+        permguard_core::identifier::Tenant::Application,
         "z1",
         b"another archive",
         &asked("import-2", "audit"),
@@ -228,7 +241,13 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
         bucket.get(key, 64).expect("read").as_deref(),
         Some(&b"the archive"[..])
     );
-    assert_eq!(store.archived("z1").expect("listed").len(), 1);
+    assert_eq!(
+        store
+            .archived(permguard_core::identifier::Tenant::Application, "z1")
+            .expect("listed")
+            .len(),
+        1
+    );
 }
 
 /// The deep verification on PostgreSQL and S3 reads each object through its ledger's store
@@ -250,10 +269,18 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
         .create_zone("payments", permguard_core::identifier::Tenant::Application)
         .expect("created");
     let ledger = catalog
-        .create_ledger(&Selector::Id(zone.id.clone()), "orders")
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &Selector::Id(zone.id.clone()),
+            "orders",
+        )
         .expect("created");
     let ledgers = PostgresLedgers::new(database, bucket.clone());
-    let store = ledgers.ledger(&zone.id, &ledger.id);
+    let store = ledgers.ledger(
+        permguard_core::identifier::Tenant::Application,
+        &zone.id,
+        &ledger.id,
+    );
     let digests: Vec<_> = ["one", "two", "three"]
         .iter()
         .map(|text| {
@@ -334,7 +361,13 @@ fn the_bytes_no_archive_record_names_are_swept() {
     };
     assert_eq!(
         archives
-            .keep(zone, b"a kept archive", &asked, &record)
+            .keep(
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                b"a kept archive",
+                &asked,
+                &record
+            )
             .expect("kept"),
         Keeping::Kept
     );
@@ -345,14 +378,22 @@ fn the_bytes_no_archive_record_names_are_swept() {
     // Within the grace a keeping may still be writing its record: nothing goes.
     assert_eq!(
         archives
-            .sweep_unnamed(zone, std::time::Duration::from_secs(3_600))
+            .sweep_unnamed(
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                std::time::Duration::from_secs(3_600)
+            )
             .expect("swept"),
         0
     );
     std::thread::sleep(std::time::Duration::from_millis(1_100));
     assert_eq!(
         archives
-            .sweep_unnamed(zone, std::time::Duration::ZERO)
+            .sweep_unnamed(
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                std::time::Duration::ZERO
+            )
             .expect("swept"),
         1
     );
@@ -417,6 +458,7 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     let generation = fence(FenceState::Suspended);
     let refused = catalog
         .create_ledger_with(
+            permguard_core::identifier::Tenant::Application,
             &Selector::Id(zone.id.clone()),
             "orders",
             &held(FencedCall::Other),
@@ -435,7 +477,10 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     );
     assert!(
         catalog
-            .list_ledgers(&Selector::Id(zone.id.clone()))
+            .list_ledgers(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone())
+            )
             .expect("listed")
             .is_empty(),
         "nothing written"
@@ -445,6 +490,7 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     fence(FenceState::Deleting);
     assert!(matches!(
         catalog.rename_zone_with(
+            permguard_core::identifier::Tenant::Application,
             &Selector::Id(zone.id.clone()),
             "renamed",
             &held(FencedCall::Other)
@@ -452,7 +498,11 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
         Err(CatalogError::Fenced(_))
     ));
     catalog
-        .delete_zone_with(&Selector::Id(zone.id.clone()), &held(FencedCall::Deletion))
+        .delete_zone_with(
+            permguard_core::identifier::Tenant::Application,
+            &Selector::Id(zone.id.clone()),
+            &held(FencedCall::Deletion),
+        )
         .expect("a deletion is served under `deleting`");
 
     // A write holding the fence keeps an update of it waiting until the write commits.
@@ -496,8 +546,8 @@ fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql(
     );
 }
 
-/// SEC-038, Tenants: on `postgresql-s3` a push's ref update reads its tenant's fence, the zone's,
-/// in its own transaction, never from a cache. A fence that commits between the push's check and
+/// SEC-038, Tenants: on `postgresql-s3` a push's ref update reads its tenant's fence, the one its
+/// ledger's identity carries, in its own transaction, never from a cache. A fence that commits between the push's check and
 /// its ref update refuses the update `tenant_fenced` and moves no ref, on any instance; once the
 /// fence serves writes again the same update moves it.
 #[test]
@@ -525,7 +575,7 @@ fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgres
     let instance = || {
         PostgresLedgers::new(database.clone(), bucket.clone())
             .with_fences(fences.clone())
-            .ledger(&zone.id, "orders")
+            .ledger(zone.tenant, &zone.id, "orders")
     };
     let (one, two) = (instance(), instance());
     let fence = |state| {

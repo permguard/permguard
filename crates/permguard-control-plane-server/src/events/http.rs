@@ -1301,10 +1301,18 @@ mod gate {
             .create_zone("acme", permguard_core::identifier::Tenant::Application)
             .expect("a zone");
         let main = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "main")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "main",
+            )
             .expect("a ledger");
         catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "audit")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "audit",
+            )
             .expect("another");
         let catalog: Arc<dyn permguard_core::catalog::Catalog> = Arc::new(catalog);
         let on = |tag: &str, selector: &str| EventFacade {

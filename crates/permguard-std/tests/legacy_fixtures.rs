@@ -114,12 +114,18 @@ fn test_the_v1_catalog_fixture_is_read_by_the_current_code() {
             .create_zone("billing", permguard_core::identifier::Tenant::Application)
             .expect("the zone is created");
         catalog
-            .create_ledger(&Selector::parse("billing"), "invoices")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::parse("billing"),
+                "invoices",
+            )
             .expect("the ledger is created");
     });
 
     let catalog = FileCatalog::new(&work);
-    let zones = catalog.list_zones().expect("the zones list");
+    let zones = catalog
+        .list_zones(permguard_core::identifier::Tenant::Application)
+        .expect("the zones list");
     assert_eq!(
         zones
             .iter()
@@ -128,7 +134,10 @@ fn test_the_v1_catalog_fixture_is_read_by_the_current_code() {
         ["billing"]
     );
     let ledgers = catalog
-        .list_ledgers(&Selector::parse("billing"))
+        .list_ledgers(
+            permguard_core::identifier::Tenant::Application,
+            &Selector::parse("billing"),
+        )
         .expect("the ledgers list");
     assert_eq!(
         ledgers
@@ -137,8 +146,15 @@ fn test_the_v1_catalog_fixture_is_read_by_the_current_code() {
             .collect::<Vec<_>>(),
         ["invoices"]
     );
-    assert!(work.join("zones.json").exists());
-    assert!(work.join(&zones[0].id).join("ledgers.json").exists());
+    let tenant = work.join("tenants").join("application");
+    assert!(tenant.join("zones.json").exists());
+    assert!(
+        tenant
+            .join("zones")
+            .join(&zones[0].id)
+            .join("ledgers.json")
+            .exists()
+    );
 }
 
 #[test]

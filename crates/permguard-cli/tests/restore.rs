@@ -359,6 +359,26 @@ fn vector(name: &str, n: usize) -> serde_json::Value {
     }
 }
 
+/// The Control Plane's data on `volume`, in the space the Host's registry holds for it, registered
+/// as a first start registers it: where its catalog and ledgers are.
+fn control_data(volume: &Path) -> PathBuf {
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/test",
+    )
+    .expect("an identifier");
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&held),
+        std::slice::from_ref(&control),
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    permguard_host::spaces::state_dir(volume, opened.spaces.of(&control).expect("its space"))
+        .expect("its data")
+        .path()
+        .to_path_buf()
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -678,7 +698,7 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
     let zone = {
         use permguard_core::Catalog as _;
 
-        permguard_std::catalog::FileCatalog::new(snapshot.volume.join("data").join("zones"))
+        permguard_std::catalog::FileCatalog::new(control_data(&snapshot.volume))
             .create_zone("incident", permguard_core::identifier::Tenant::Application)
             .expect("a zone")
             .id
@@ -831,7 +851,7 @@ fn a_clone_restore_is_a_new_host() {
 fn a_damaged_volume_is_not_restored() {
     let snapshot = Snapshot::new("damaged", "");
     snapshot.claim(snapshot.boot().generation + 1);
-    let objects = snapshot.volume.join("data/zones/z1/l1/objects/ab");
+    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1/ledgers/l1/objects/ab");
     std::fs::create_dir_all(&objects).expect("the tree");
     std::fs::write(objects.join("c".repeat(62)), b"not an object").expect("written");
     let plan = snapshot.dir.join("restore.plan");
@@ -960,7 +980,7 @@ fn damage_after_the_plan_refuses_the_run() {
     snapshot.claim(snapshot.boot().generation + 1);
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("dr", &plan));
-    let objects = snapshot.volume.join("data/zones/z1/l1/objects/ab");
+    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1/ledgers/l1/objects/ab");
     std::fs::create_dir_all(&objects).expect("the tree");
     std::fs::write(objects.join("c".repeat(62)), b"not an object").expect("written");
     let refused = snapshot.restore("dr", &plan);
@@ -972,7 +992,12 @@ fn damage_after_the_plan_refuses_the_run() {
     );
     assert_eq!(snapshot.marker(), None);
     // The plan is unspent: repaired, the volume restores under it.
-    std::fs::remove_dir_all(snapshot.volume.join("data/zones/z1")).expect("repaired");
+    std::fs::remove_dir_all(
+        snapshot
+            .volume
+            .join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1"),
+    )
+    .expect("repaired");
     json(&snapshot.restore("dr", &plan));
 }
 

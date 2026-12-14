@@ -175,14 +175,42 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         }
     }
 
-    let catalog = permguard_std::catalog::FileCatalog::new(config.zones_directory());
+    // The Control Plane's and the Authority Plane's spaces, in the Host's registry.
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/control-plane/billing",
+    )
+    .expect("an identifier");
+    let identifier = permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/authority-plane",
+    )
+    .expect("an identifier");
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&volume),
+        &[control.clone(), identifier.clone()],
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    let zones =
+        permguard_host::spaces::state_dir(&root, opened.spaces.of(&control).expect("its space"))
+            .expect("a directory")
+            .path()
+            .to_path_buf();
+    let catalog = permguard_std::catalog::FileCatalog::new(&zones);
     let zone = catalog
         .create_zone("payments", permguard_core::identifier::Tenant::Application)
         .expect("created");
     let ledger = catalog
-        .create_ledger(&Named::Id(zone.id.clone()), "orders")
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &Named::Id(zone.id.clone()),
+            "orders",
+        )
         .expect("created");
-    let files = FileLedgers::new(config.zones_directory()).file(&zone.id, &ledger.id);
+    let files = FileLedgers::new(&zones).file(
+        permguard_core::identifier::Tenant::Application,
+        &zone.id,
+        &ledger.id,
+    );
     let digest = files
         .put_object(
             &Blob {
@@ -210,16 +238,6 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
             .expect("minted");
 
     // The Authority Plane's state, in its space of the Host's registry.
-    let identifier = permguard_core::identifier::Identifier::parse(
-        "permguard://acme.com/global/eu-west-1/authority-plane",
-    )
-    .expect("an identifier");
-    let opened = permguard_host::spaces::open(
-        &permguard_host::spaces::VolumeSpaces::new(&volume),
-        std::slice::from_ref(&identifier),
-        1_797_096_425_000,
-    )
-    .expect("the spaces open");
     let authority =
         permguard_host::spaces::state_dir(&root, opened.spaces.of(&identifier).expect("its space"))
             .expect("a directory");
@@ -346,13 +364,22 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         3
     );
     assert_eq!(
-        shared.catalog.list_zones().expect("listed"),
-        catalog.list_zones().expect("listed")
+        shared
+            .catalog
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed"),
+        catalog
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed")
     );
     let zones = shared
         .handle::<permguard_control_plane::plane::ZoneStores>()
         .expect("the zones' stores");
-    let served = zones.ledgers.ledger(&zone.id, &ledger.id);
+    let served = zones.ledgers.ledger(
+        permguard_core::identifier::Tenant::Application,
+        &zone.id,
+        &ledger.id,
+    );
     assert_eq!(
         served.read_ref("main").expect("read"),
         files.read_ref("main").expect("read")

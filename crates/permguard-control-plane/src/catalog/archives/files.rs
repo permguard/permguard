@@ -1,11 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The file backend of [`ArchiveStore`]: `<zones>/<zone>/archives/<id>/`, three files written
-//! once each, the record last.
+//! The file backend of [`ArchiveStore`]: `<data>/tenants/<tenant>/zones/<zone>/archives/<id>/`,
+//! three files written once each, the record last.
 //!
 //! ```text
-//! <zones>/<zone>/archives/<id>/
+//! <data>/tenants/<tenant>/zones/<zone>/archives/<id>/
 //! ├── ARCHIVE        the archive, verbatim
 //! ├── REQUEST.json   the request that kept it
 //! └── RECORD.json    what it holds; an archive without one keeps nothing yet
@@ -13,6 +13,9 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+use permguard_core::identifier::Tenant;
+use permguard_host::spaces::tenants::{ZONES, tenant_directory, zone_directory};
 
 use permguard_host::storage::write::publish_immutable;
 use permguard_host::storage::{Dir, StorageError};
@@ -35,32 +38,37 @@ impl From<StorageError> for ArchiveError {
     }
 }
 
-/// The archives below a zones root.
+/// The archives below the Plane's data.
 pub struct FileArchives {
-    zones_root: PathBuf,
+    root: PathBuf,
     /// One archive kept at a time: the name and the request id checked free stay free until the
     /// archive is kept.
     keeping: Mutex<()>,
 }
 
 impl FileArchives {
-    /// The archives below `zones_root`; nothing is created until an archive is kept or asked for.
-    pub fn new(zones_root: impl Into<PathBuf>) -> Self {
+    /// The archives below `root`, the Plane's data; nothing is created until an archive is kept or
+    /// asked for.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            zones_root: zones_root.into(),
+            root: root.into(),
             keeping: Mutex::new(()),
         }
     }
 
     /// The zone's archives directory, created on first use.
-    fn directory(&self, zone: &str) -> Result<Dir, ArchiveError> {
-        Ok(Dir::create_root(&self.zones_root.join(zone))?.subdir(ARCHIVES, true)?)
+    fn directory(&self, tenant: Tenant, zone: &str) -> Result<Dir, ArchiveError> {
+        Ok(Dir::create_root(&zone_directory(&self.root, tenant, zone))?.subdir(ARCHIVES, true)?)
     }
 
     /// Every archive of `zone` that has its record, with what its request asked when it reads
     /// one.
-    fn kept(&self, zone: &str) -> Result<Vec<(ArchiveRecord, Option<Requested>)>, ArchiveError> {
-        let dir = self.directory(zone)?;
+    fn kept(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+    ) -> Result<Vec<(ArchiveRecord, Option<Requested>)>, ArchiveError> {
+        let dir = self.directory(tenant, zone)?;
         let mut kept = Vec::new();
         for id in dir.subdirs()? {
             let archive = dir.subdir(&id, false)?;
@@ -91,14 +99,18 @@ impl FileArchives {
     /// whose request does not read refuses: it could not be kept again as it was.
     pub fn export(
         &self,
+        tenant: Tenant,
         zone: &str,
     ) -> Result<Vec<(ArchiveRecord, Requested, Vec<u8>)>, ArchiveError> {
-        if !self.zones_root.join(zone).join(ARCHIVES).is_dir() {
+        if !zone_directory(&self.root, tenant, zone)
+            .join(ARCHIVES)
+            .is_dir()
+        {
             return Ok(Vec::new());
         }
-        let dir = self.directory(zone)?;
+        let dir = self.directory(tenant, zone)?;
         let mut exported = Vec::new();
-        for (record, asked) in self.kept(zone)? {
+        for (record, asked) in self.kept(tenant, zone)? {
             let asked = asked.ok_or_else(|| {
                 ArchiveError::Record(format!("the archive {} keeps no request", record.id))
             })?;
@@ -115,9 +127,9 @@ impl FileArchives {
 }
 
 impl ArchiveStore for FileArchives {
-    fn archived(&self, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError> {
+    fn archived(&self, tenant: Tenant, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError> {
         Ok(self
-            .kept(zone)?
+            .kept(tenant, zone)?
             .into_iter()
             .map(|(record, _)| record)
             .collect())
@@ -125,28 +137,33 @@ impl ArchiveStore for FileArchives {
 
     fn kept_by(
         &self,
+        tenant: Tenant,
         zone: &str,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError> {
-        Ok(self.kept(zone)?.into_iter().find_map(|(record, asked)| {
-            asked
-                .filter(|asked| asked.request_id == request_id)
-                .map(|asked| (record, asked))
-        }))
+        Ok(self
+            .kept(tenant, zone)?
+            .into_iter()
+            .find_map(|(record, asked)| {
+                asked
+                    .filter(|asked| asked.request_id == request_id)
+                    .map(|asked| (record, asked))
+            }))
     }
 
-    fn zones_keeping(&self, request_id: &str) -> Result<Vec<String>, ArchiveError> {
-        if !self.zones_root.is_dir() {
+    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<String>, ArchiveError> {
+        let zones_root = tenant_directory(&self.root, tenant).join(ZONES);
+        if !zones_root.is_dir() {
             return Ok(Vec::new());
         }
         let mut zones = Vec::new();
-        for zone in Dir::create_root(&self.zones_root)?.subdirs()? {
+        for zone in Dir::create_root(&zones_root)?.subdirs()? {
             // Read without writing: a zone that never kept an archive has no directory for them.
-            if !self.zones_root.join(&zone).join(ARCHIVES).is_dir() {
+            if !zones_root.join(&zone).join(ARCHIVES).is_dir() {
                 continue;
             }
             let kept = self
-                .kept(&zone)?
+                .kept(tenant, &zone)?
                 .into_iter()
                 .any(|(_, asked)| asked.is_some_and(|asked| asked.request_id == request_id));
             if kept {
@@ -159,6 +176,7 @@ impl ArchiveStore for FileArchives {
 
     fn keep(
         &self,
+        tenant: Tenant,
         zone: &str,
         archive: &[u8],
         asked: &Requested,
@@ -169,7 +187,7 @@ impl ArchiveStore for FileArchives {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut named = false;
-        for (held, held_asked) in self.kept(zone)? {
+        for (held, held_asked) in self.kept(tenant, zone)? {
             if let Some(held_asked) = held_asked
                 && held_asked.request_id == asked.request_id
             {
@@ -180,7 +198,7 @@ impl ArchiveStore for FileArchives {
         if named {
             return Ok(Keeping::Named);
         }
-        let dir = self.directory(zone)?.subdir(&record.id, true)?;
+        let dir = self.directory(tenant, zone)?.subdir(&record.id, true)?;
         let encoded = |what: &str, error: serde_json::Error| {
             ArchiveError::Record(format!("the archive {}'s {what}: {error}", record.id))
         };
@@ -211,6 +229,7 @@ mod tests {
     use crate::catalog::archives::suite;
 
     const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
+    const APP: Tenant = Tenant::Application;
 
     fn scratch(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -262,11 +281,19 @@ mod tests {
         let store = FileArchives::new(&root);
         assert_eq!(
             store
-                .keep(ZONE, b"the archive", &asked("import-1", &record), &record)
+                .keep(
+                    APP,
+                    ZONE,
+                    b"the archive",
+                    &asked("import-1", &record),
+                    &record
+                )
                 .expect("kept"),
             Keeping::Kept
         );
-        let directory = root.join(ZONE).join(ARCHIVES).join("archive-1");
+        let directory = zone_directory(&root, APP, ZONE)
+            .join(ARCHIVES)
+            .join("archive-1");
         assert_eq!(
             std::fs::read(directory.join(ARCHIVE)).expect("the archive"),
             b"the archive"
@@ -280,11 +307,11 @@ mod tests {
         );
         let again = FileArchives::new(&root);
         assert_eq!(
-            again.archived(ZONE).expect("listed"),
+            again.archived(APP, ZONE).expect("listed"),
             std::slice::from_ref(&record)
         );
         assert_eq!(
-            again.kept_by(ZONE, "import-1").expect("read"),
+            again.kept_by(APP, ZONE, "import-1").expect("read"),
             Some((record.clone(), asked("import-1", &record)))
         );
     }
@@ -295,7 +322,9 @@ mod tests {
     fn an_archive_without_its_record_keeps_nothing() {
         let root = scratch("cut");
         let record = record("archive-2", "backup");
-        let cut = root.join(ZONE).join(ARCHIVES).join("archive-1");
+        let cut = zone_directory(&root, APP, ZONE)
+            .join(ARCHIVES)
+            .join("archive-1");
         std::fs::create_dir_all(&cut).expect("the directory");
         std::fs::write(cut.join(ARCHIVE), b"the archive").expect("the archive");
         std::fs::write(
@@ -304,15 +333,21 @@ mod tests {
         )
         .expect("the request");
         let store = FileArchives::new(&root);
-        assert!(store.archived(ZONE).expect("listed").is_empty());
-        assert_eq!(store.kept_by(ZONE, "import-1").expect("read"), None);
+        assert!(store.archived(APP, ZONE).expect("listed").is_empty());
+        assert_eq!(store.kept_by(APP, ZONE, "import-1").expect("read"), None);
         assert_eq!(
             store
-                .keep(ZONE, b"the archive", &asked("import-1", &record), &record)
+                .keep(
+                    APP,
+                    ZONE,
+                    b"the archive",
+                    &asked("import-1", &record),
+                    &record
+                )
                 .expect("kept"),
             Keeping::Kept
         );
-        assert_eq!(store.archived(ZONE).expect("listed"), [record]);
+        assert_eq!(store.archived(APP, ZONE).expect("listed"), [record]);
     }
 
     /// A record or a request that does not read is an error, never an archive that is not there.
@@ -322,21 +357,32 @@ mod tests {
         let record = record("archive-1", "backup");
         let store = FileArchives::new(&root);
         store
-            .keep(ZONE, b"the archive", &asked("import-1", &record), &record)
+            .keep(
+                APP,
+                ZONE,
+                b"the archive",
+                &asked("import-1", &record),
+                &record,
+            )
             .expect("kept");
-        let directory = root.join(ZONE).join(ARCHIVES).join("archive-1");
+        let directory = zone_directory(&root, APP, ZONE)
+            .join(ARCHIVES)
+            .join("archive-1");
         let request = std::fs::read(directory.join(REQUEST)).expect("the request");
         std::fs::write(directory.join(REQUEST), b"rot").expect("damaged");
         assert!(matches!(
-            store.kept_by(ZONE, "import-1"),
+            store.kept_by(APP, ZONE, "import-1"),
             Err(ArchiveError::Record(_))
         ));
         std::fs::write(directory.join(REQUEST), request).expect("repaired");
         std::fs::write(directory.join(RECORD), b"rot").expect("damaged");
-        assert!(matches!(store.archived(ZONE), Err(ArchiveError::Record(_))));
+        assert!(matches!(
+            store.archived(APP, ZONE),
+            Err(ArchiveError::Record(_))
+        ));
         let other = self::record("archive-2", "other");
         assert!(matches!(
-            store.keep(ZONE, b"another", &asked("import-2", &other), &other),
+            store.keep(APP, ZONE, b"another", &asked("import-2", &other), &other),
             Err(ArchiveError::Record(_))
         ));
     }

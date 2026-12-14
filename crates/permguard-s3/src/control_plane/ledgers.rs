@@ -27,7 +27,7 @@
 //! there until it commits, through the [`FenceGuard`] the Control Plane composes over the same
 //! database (`req1-iam-community.md`, Tenants): a push the fence no longer serves moves no ref,
 //! and none moves after a change of the fence it was served under, on any instance. The tenant is
-//! the zone's, read in the same transaction from the catalog's row, where it is written once.
+//! the one the ledger's identity carries, the zone's own the caller resolved it in.
 
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -166,19 +166,23 @@ impl PostgresLedgers {
     }
 }
 
+/// A zone's id is unique across tenants, and its rows and objects are keyed by it: the tenant a
+/// caller names is the one it resolved the zone in, whose fence each ref update holds. Their keys
+/// by tenant are WP-17's.
 impl Ledgers for PostgresLedgers {
-    fn ledger(&self, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
+    fn ledger(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
         Arc::new(PostgresLedger {
             database: self.database.clone(),
             bucket: self.bucket.clone(),
             fences: self.fences.clone(),
+            tenant,
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
         })
     }
 
     /// The rows first, in one transaction, then the objects: no row names bytes the bucket lacks.
-    fn remove_zone(&self, zone: &str) -> std::result::Result<bool, StoreError> {
+    fn remove_zone(&self, _tenant: Tenant, zone: &str) -> std::result::Result<bool, StoreError> {
         let removed = self
             .database
             .transaction(|unit| {
@@ -215,6 +219,7 @@ struct PostgresLedger {
     database: Database,
     bucket: Bucket,
     fences: Option<Arc<dyn FenceGuard>>,
+    tenant: Tenant,
     zone: String,
     ledger: String,
 }
@@ -262,37 +267,17 @@ impl PostgresLedger {
         self.database.transaction(work).map_err(database)?
     }
 
-    /// Reads the fence of the zone's tenant in `unit` and holds it until `unit` ends: refused
+    /// Reads the fence of the ledger's tenant in `unit` and holds it until `unit` ends: refused
     /// [`StoreError::Fenced`] when it does not serve a write, which a ref update is.
     fn fenced(&self, unit: &Unit) -> std::result::Result<(), Failure<StoreError>> {
         let Some(fences) = &self.fences else {
             return Ok(());
         };
-        let row = unit
-            .query_opt(
-                "SELECT tenant FROM permguard_zones WHERE id = $1",
-                &[&self.zone],
-            )?
-            .ok_or_else(|| {
-                Failure::Refused(backend(
-                    "the ledger's zone",
-                    format!(
-                        "`{}` is not held, so its tenant's fence cannot be read",
-                        self.zone
-                    ),
-                ))
-            })?;
-        let tenant = Tenant::parse(row.get::<_, &str>(0)).ok_or_else(|| {
-            Failure::Refused(backend(
-                "the ledger's zone",
-                "its tenant does not read as one",
-            ))
-        })?;
         fences
             .hold(
                 unit,
                 WriteFence {
-                    tenant,
+                    tenant: self.tenant,
                     call: FencedCall::Other,
                 },
             )

@@ -189,7 +189,15 @@ impl Plane {
         let engine = Arc::new(Mutations::open_offline(&volume, "crash").expect("it opens"));
         std::mem::forget(volume);
         Self {
-            store: FileObjectStore::new(root.join("zones").join(ZONE).join("ledgers").join(LEDGER)),
+            store: FileObjectStore::new(
+                root.join("zones")
+                    .join("tenants")
+                    .join("application")
+                    .join("zones")
+                    .join(ZONE)
+                    .join("ledgers")
+                    .join(LEDGER),
+            ),
             mutations: MutationHandle::new(
                 Arc::clone(&engine),
                 permguard_control_plane::store::REFS_DOMAIN,
@@ -203,6 +211,7 @@ impl Plane {
         Engine {
             store: &self.store,
             identity: LedgerIdentity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: ZONE.into(),
                 ledger_id: LEDGER.into(),
             },

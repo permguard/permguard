@@ -336,6 +336,7 @@ mod tests {
             .expect("a zone");
         let ledger = catalog
             .create_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
                 "main-ledger",
             )
@@ -522,14 +523,22 @@ mod tests {
             .expect("a zone");
         for at in 0..300 {
             catalog
-                .create_ledger(&Selector::Id(crowded.id.clone()), &format!("l{at:062}"))
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(crowded.id.clone()),
+                    &format!("l{at:062}"),
+                )
                 .expect("a ledger");
         }
         let later = catalog
             .create_zone("bbb", permguard_core::identifier::Tenant::Application)
             .expect("a later zone");
         let later_ledger = catalog
-            .create_ledger(&Selector::Id(later.id.clone()), "main")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(later.id.clone()),
+                "main",
+            )
             .expect("its ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
@@ -1022,6 +1031,7 @@ mod tests {
         facade
             .catalog
             .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &permguard_core::catalog::Selector::Id(zone_id.clone()),
                 &permguard_core::catalog::Selector::Id(ledger_id.clone()),
             )
@@ -1604,6 +1614,7 @@ mod tests {
             facade
                 .catalog
                 .set_ledger_state_with(
+                    permguard_core::identifier::Tenant::Application,
                     &Selector::parse(&zone),
                     &Selector::parse(&ledger),
                     state,
@@ -1702,6 +1713,7 @@ mod tests {
         facade
             .catalog
             .create_ledger_with(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::parse(&zone),
                 "rehomed",
                 &Write {
@@ -1756,7 +1768,11 @@ mod tests {
 
         // What the same import run again does: the objects landed, then the head kept.
         let (zone_id, ledger_id) = facade.ledger_ids(&zone, "rehomed").expect("the ledger");
-        let store = facade.ledgers.ledger(&zone_id, &ledger_id);
+        let store = facade.ledgers.ledger(
+            permguard_core::identifier::Tenant::Application,
+            &zone_id,
+            &ledger_id,
+        );
         for bytes in &objects {
             store.publish_object(bytes).expect("landed");
         }
@@ -1794,6 +1810,7 @@ mod tests {
         facade
             .catalog
             .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(zone_id.clone()),
                 &Selector::Id(ledger_id.clone()),
             )
@@ -1816,7 +1833,11 @@ mod tests {
         assert_eq!(status, 404);
         let kept = facade
             .ledgers
-            .ledger(&zone_id, &ledger_id)
+            .ledger(
+                permguard_core::identifier::Tenant::Application,
+                &zone_id,
+                &ledger_id,
+            )
             .read_ref("main")
             .expect("the store reads");
         assert!(

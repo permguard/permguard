@@ -88,18 +88,14 @@ impl permguard_host::composition::RunReceipt for Receipt {
             )),
             other => unavailable(format!("the catalog did not answer: {other}")),
         };
-        let zone = self
-            .catalog
-            .get_zone(&Selector::Id(zone_id.clone()))
+        // Read in the tenant the resource names: a zone of another tenant is one it does not hold.
+        self.catalog
+            .get_zone(tenant, &Selector::Id(zone_id.clone()))
             .map_err(|error| refused(error, "zone"))?;
-        if zone.tenant != tenant {
-            return Err(not_held(format!(
-                "the zone {zone_id} is not of the tenant {tenant}"
-            )));
-        }
         if let Some(ledger_id) = ledger_id {
             self.catalog
                 .get_ledger(
+                    tenant,
                     &Selector::Id(zone_id.clone()),
                     &Selector::Id(ledger_id.clone()),
                 )
@@ -167,7 +163,11 @@ mod tests {
             .create_zone("billing", Tenant::Application)
             .expect("zone");
         let held = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "orders")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "orders",
+            )
             .expect("ledger");
         let code = |resource: &Resource| receipt.receives(resource).err().map(|r| r.code);
 
@@ -199,10 +199,11 @@ mod tests {
         let open = Tenant::parse("0198f2aa-0000-7000-8000-000000000098").expect("tenant");
         let zone = catalog.create_zone("payments", open).expect("zone");
         let gone = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "refunds")
+            .create_ledger(open, &Selector::Id(zone.id.clone()), "refunds")
             .expect("ledger");
         catalog
             .delete_ledger(
+                open,
                 &Selector::Id(zone.id.clone()),
                 &Selector::Id(gone.id.clone()),
             )

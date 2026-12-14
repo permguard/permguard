@@ -171,20 +171,18 @@ impl NotpFacade {
             zone,
             ledger,
         )
-        .map(drop)
     }
 
     /// Whether `actor` may push to the ledger `zone`/`ledger` names, by id or by name: a caller
     /// with nothing for `policy.push` under this plane is refused before any lookup, the exact
     /// ledger is authorized once resolved, and a name that resolves to nothing is out of scope
     /// unless the caller's grants cover the whole plane or zone (owner decision, 2026-10-06).
-    /// Answers the zone's tenant.
     fn authorize_push(
         &self,
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<permguard_core::identifier::Tenant, crate::refusal::Refusal> {
+    ) -> Result<(), crate::refusal::Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::POLICY_PUSH,
@@ -194,14 +192,14 @@ impl NotpFacade {
     }
 
     /// The two stages under `operation`, through the catalog's gate: the call's ledger resource
-    /// checked before the zone is read ([`crate::catalog::gate`]). Answers the zone's tenant.
+    /// checked before the zone is read ([`crate::catalog::gate`]).
     fn authorize_as(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: &str,
         ledger: &str,
-    ) -> Result<permguard_core::identifier::Tenant, crate::refusal::Refusal> {
+    ) -> Result<(), crate::refusal::Refusal> {
         crate::catalog::gate::Gate {
             authorization: &self.authorization,
             catalog: self.catalog.as_ref(),
@@ -209,7 +207,7 @@ impl NotpFacade {
             step: crate::catalog::gate::Step::Ordinary,
         }
         .ledger_in_its_tenant(actor, operation, zone, ledger)
-        .map(|(zone, _)| zone.tenant)
+        .map(|_| ())
     }
 
     /// Counts one finished operation and observes how long it took. The
@@ -247,15 +245,18 @@ impl NotpFacade {
         );
     }
 
-    /// The ids of the zone and ledger a request names, by name or id.
+    /// The ids of the zone and ledger a request names, by name or id, in the zone's tenant.
     pub fn ledger_ids(&self, zone: &str, ledger: &str) -> Result<(String, String), ApiError> {
-        let zone = self
-            .catalog
-            .get_zone(&Selector::parse(zone))
-            .map_err(crate::catalog::api_error)?;
+        let zone =
+            crate::catalog::gate::zone_in_its_tenant(self.catalog.as_ref(), &Selector::parse(zone))
+                .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
+            .get_ledger(
+                zone.tenant,
+                &Selector::Id(zone.id.clone()),
+                &Selector::parse(ledger),
+            )
             .map_err(crate::catalog::api_error)?;
         Ok((zone.id, ledger.id))
     }
@@ -270,13 +271,17 @@ impl NotpFacade {
         ledger: &str,
         access: Access,
     ) -> Result<(LedgerIdentity, Arc<dyn LedgerStore>), ApiError> {
-        let zone = self
-            .catalog
-            .get_zone(&Selector::parse(zone))
-            .map_err(crate::catalog::api_error)?;
+        // NOTP's routes name no tenant: the zone's own, the one whose zones hold it.
+        let zone =
+            crate::catalog::gate::zone_in_its_tenant(self.catalog.as_ref(), &Selector::parse(zone))
+                .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
+            .get_ledger(
+                zone.tenant,
+                &Selector::Id(zone.id.clone()),
+                &Selector::parse(ledger),
+            )
             .map_err(crate::catalog::api_error)?;
         if access == Access::Push && ledger.state == permguard_core::LedgerState::Archived {
             return Err(ApiError::new(
@@ -286,7 +291,7 @@ impl NotpFacade {
             ));
         }
 
-        let store = self.ledgers.ledger(&zone.id, &ledger.id);
+        let store = self.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
         // A re-homed ledger its re-home has not filled serves nothing and takes nothing: no part
         // of the imported history is answered as if it were whole, and no push starts a history
         // that leaves it behind (BUG-0390).
@@ -307,6 +312,7 @@ impl NotpFacade {
 
         Ok((
             LedgerIdentity {
+                tenant: zone.tenant,
                 zone_id: zone.id,
                 ledger_id: ledger.id,
             },
@@ -481,13 +487,17 @@ impl NotpFacade {
         ledger: &str,
         request: &CommitPushRequest,
     ) -> Result<CommitPushResponse, crate::refusal::Refusal> {
-        let tenant = self.authorize_push(actor, zone, ledger)?;
+        self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
         let result = match self.resolve(zone, ledger, Access::Push) {
             Ok((identity, store)) => {
                 // The ref update is recorded by the mutation transaction it runs in (WP-3.6).
                 let signer = self.signer();
-                let (zone_id, ledger_id) = (identity.zone_id.clone(), identity.ledger_id.clone());
+                let (tenant, zone_id, ledger_id) = (
+                    identity.tenant,
+                    identity.zone_id.clone(),
+                    identity.ledger_id.clone(),
+                );
                 // The tenant's fence, held from its read to the ref update's commit: no change of
                 // it commits in between (Tenants). On `postgresql-s3` the ref update reads it in
                 // its own transaction.
@@ -507,7 +517,7 @@ impl NotpFacade {
                 };
                 match pushed {
                     Ok(response) => {
-                        self.hint(&zone_id, &ledger_id, &request.r#ref, &response);
+                        self.hint(tenant, &zone_id, &ledger_id, &request.r#ref, &response);
                         Ok(response)
                     }
                     // The fence read where the ref update commits no longer serves the push.
@@ -605,24 +615,18 @@ impl NotpFacade {
 
     /// Tells the watches of the ledger that a ref moved (`WatchRefs`, WP-7.12): coalesced by the
     /// Host per ref, the newest counter winning. A hint grants nothing: the member pulls.
-    fn hint(&self, zone_id: &str, ledger_id: &str, name: &str, committed: &CommitPushResponse) {
-        // The zone's tenant names the resource its watches are on; a zone gone meanwhile has no
-        // watch left to tell.
-        let Ok(zone) = self
-            .catalog
-            .get_zone(&permguard_core::catalog::Selector::Id(zone_id.to_owned()))
-        else {
-            return;
-        };
+    fn hint(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        zone_id: &str,
+        ledger_id: &str,
+        name: &str,
+        committed: &CommitPushResponse,
+    ) {
         if let Some(hints) = &self.hints {
             hints.publish(
                 permguard_host::membership::record::TaskType::PolicyMirror,
-                &permguard_core::authz::Resource::ledger(
-                    crate::PLANE,
-                    zone.tenant,
-                    zone_id,
-                    ledger_id,
-                ),
+                &permguard_core::authz::Resource::ledger(crate::PLANE, tenant, zone_id, ledger_id),
                 &permguard_host::membership::record::WatchHint {
                     key: format!("{zone_id}/{ledger_id}/{name}"),
                     head: committed.head.to_string(),

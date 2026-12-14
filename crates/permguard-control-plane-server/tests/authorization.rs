@@ -96,7 +96,20 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     ));
     let storage: &'static MemoryStorage = Box::leak(Box::new(MemoryStorage::new()));
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
-    let catalog = Arc::new(FileCatalog::new(config.zones_directory()));
+    // The Control Plane's space: its catalog and ledgers are in its data, by tenant.
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/test",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Plane's space");
+    let catalog = Arc::new(FileCatalog::new(
+        volume
+            .join(space.directory())
+            .join(permguard_host::spaces::DATA),
+    ));
     let billing_zone = catalog
         .create_zone("billing", permguard_core::identifier::Tenant::Application)
         .expect("billing");
@@ -106,6 +119,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     for zone in [&billing_zone, &people_zone] {
         catalog
             .create_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
                 "main",
             )
@@ -144,10 +158,10 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
             .expect("the mutation journal opens"),
     );
-    std::mem::forget(held);
-
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()
+        .volume(&held)
+        .space("control", space)
         .ring(CONTROL_ATTEST, keys)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
         .host_id([0x11; 16])
@@ -157,6 +171,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         .build()
         .register(module.declaration(config))
         .expect("the control plane registers");
+    std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(identity(), config, storage, audit)
             .with_catalog(catalog)

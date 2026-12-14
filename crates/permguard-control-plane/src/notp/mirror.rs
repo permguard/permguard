@@ -107,13 +107,15 @@ impl TaskHandler for Mirror {
                 request.zone, request.ledger, context.resource
             ),
         };
-        // The zone's tenant names the ledger's resource: a zone this Control Plane does not hold
-        // is out of the session's reach, as any ledger outside it.
-        let Ok(held) = self
-            .facade
-            .catalog
-            .get_zone(&permguard_core::catalog::Selector::Id(request.zone.clone()))
-        else {
+        // The zone's tenant names the ledger's resource, the one the session names when it
+        // names one: a zone this Control Plane does not hold in it is out of the session's reach,
+        // as any ledger outside it.
+        let zone = permguard_core::catalog::Selector::Id(request.zone.clone());
+        let held = match session.tenant() {
+            Some(tenant) => self.facade.catalog.get_zone(tenant, &zone),
+            None => crate::catalog::gate::zone_in_its_tenant(self.facade.catalog.as_ref(), &zone),
+        };
+        let Ok(held) = held else {
             return Err(forbidden());
         };
         if !reading.contains(&crate::catalog::ledger_resource(
@@ -285,14 +287,26 @@ impl Mirror {
         budget: usize,
     ) -> Result<ListLedgersAnswer, Refusal> {
         let catalog = &self.facade.catalog;
+        let unread = |error| refused(crate::catalog::api_error(error));
+        // The tenant the session names, or, for a session over the whole Plane, each tenant in
+        // turn: never a read of a tenant the session does not reach.
+        let tenants = match session.tenant() {
+            Some(tenant) => vec![tenant],
+            None => catalog.tenants().map_err(unread)?,
+        };
+        let mut zones = Vec::new();
+        for tenant in &tenants {
+            zones.extend(catalog.list_zones(*tenant).map_err(unread)?);
+        }
+        zones.sort_by(|a, b| a.id.cmp(&b.id));
         let mut ledgers = Vec::new();
-        for zone in catalog
-            .list_zones()
-            .map_err(|error| refused(crate::catalog::api_error(error)))?
-        {
+        for zone in zones {
             for ledger in catalog
-                .list_ledgers(&permguard_core::catalog::Selector::Id(zone.id.clone()))
-                .map_err(|error| refused(crate::catalog::api_error(error)))?
+                .list_ledgers(
+                    zone.tenant,
+                    &permguard_core::catalog::Selector::Id(zone.id.clone()),
+                )
+                .map_err(unread)?
             {
                 let past = after.is_none_or(|after| {
                     (zone.id.as_str(), ledger.id.as_str())
@@ -330,14 +344,17 @@ impl Mirror {
                 )) {
                     continue;
                 }
-                let gone = catalog
-                    .ledger_tombstone(&ids.zone_id, &ids.ledger_id)
-                    .map_err(|error| refused(crate::catalog::api_error(error)))?
-                    .is_some()
-                    || catalog
-                        .zone_tombstone(&ids.zone_id)
-                        .map_err(|error| refused(crate::catalog::api_error(error)))?
-                        .is_some();
+                let mut gone = false;
+                for tenant in &tenants {
+                    gone |= catalog
+                        .ledger_tombstone(*tenant, &ids.zone_id, &ids.ledger_id)
+                        .map_err(unread)?
+                        .is_some()
+                        || catalog
+                            .zone_tombstone(*tenant, &ids.zone_id)
+                            .map_err(unread)?
+                            .is_some();
+                }
                 if gone {
                     gone_ledgers.push(ids.clone());
                 }

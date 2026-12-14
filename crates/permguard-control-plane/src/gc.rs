@@ -177,7 +177,14 @@ impl PlaneTask for GcService {
                 return Ok(());
             };
 
-            let stores = self.ledgers.under(context);
+            let Some(stores) = self.ledgers.under(context) else {
+                debug!(
+                    event.name = "gc.disabled",
+                    component = COMPONENT,
+                    "this plane keeps no data: there is nothing to sweep"
+                );
+                return Ok(());
+            };
             let sweep = Sweep {
                 catalog,
                 ledgers: stores.ledgers,
@@ -413,7 +420,7 @@ impl Sweep {
         let Some(archives) = &self.archives else {
             return;
         };
-        let zones = match self.catalog.list_zones() {
+        let zones = match self.catalog.all_zones() {
             Ok(zones) => zones,
             Err(error) => {
                 warn!(
@@ -426,7 +433,7 @@ impl Sweep {
             }
         };
         for zone in zones {
-            match archives.sweep_unnamed(&zone.id, self.grace) {
+            match archives.sweep_unnamed(zone.tenant, &zone.id, self.grace) {
                 Ok(0) => {}
                 Ok(removed) => info!(
                     event.name = "gc.archives_swept",
@@ -486,7 +493,7 @@ impl Sweep {
                 );
             }
         }
-        let zones = match self.catalog.list_zones() {
+        let zones = match self.catalog.all_zones() {
             Ok(zones) => zones,
             Err(error) => {
                 warn!(
@@ -502,9 +509,12 @@ impl Sweep {
         };
 
         let mut listed = std::collections::BTreeSet::new();
-        let mut order: Vec<(String, String)> = Vec::new();
+        let mut order: Vec<(permguard_core::identifier::Tenant, String, String)> = Vec::new();
         for zone in zones.iter().filter(|zone| scope.covers_zone(&zone.id)) {
-            let ledgers = match self.catalog.list_ledgers(&Selector::Id(zone.id.clone())) {
+            let ledgers = match self
+                .catalog
+                .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
+            {
                 Ok(ledgers) => ledgers,
                 Err(error) => {
                     warn!(
@@ -523,7 +533,7 @@ impl Sweep {
                 .filter(|ledger| scope.covers(&zone.id, &ledger.id))
             {
                 listed.insert(format!("{}/{}", zone.id, ledger.id));
-                order.push((zone.id.clone(), ledger.id.clone()));
+                order.push((zone.tenant, zone.id.clone(), ledger.id.clone()));
             }
         }
         // Where the last whole pass stopped at its bound, wrapping around: every ledger gets its
@@ -538,7 +548,7 @@ impl Sweep {
                 .and_then(|key| {
                     order
                         .iter()
-                        .position(|(zone, ledger)| format!("{zone}/{ledger}") == key)
+                        .position(|(_, zone, ledger)| format!("{zone}/{ledger}") == key)
                 })
                 .unwrap_or(0);
             order.rotate_left(start);
@@ -548,10 +558,10 @@ impl Sweep {
             Act::Sweep => self.max_removals,
             Act::Plan => usize::MAX,
         };
-        for (zone, ledger) in &order {
+        for (tenant, zone, ledger) in &order {
             let outcome = &mut pass.outcome;
             outcome.ledgers += 1;
-            let store = self.ledgers.ledger(zone, ledger);
+            let store = self.ledgers.ledger(*tenant, zone, ledger);
             let store = store.as_ref();
             if holds.iter().any(|hold| hold.keeps(zone, ledger, now)) {
                 outcome.held += 1;
@@ -851,8 +861,8 @@ impl ObjectsJob {
             let held = self
                 .sweep
                 .catalog
-                .get_zone(&Selector::Id(zone_id.to_owned()))
-                .is_ok_and(|zone| zone.tenant == tenant);
+                .get_zone(tenant, &Selector::Id(zone_id.to_owned()))
+                .is_ok();
             if !held {
                 return Err(permguard_host::gc::GcError::NotFound(format!(
                     "the catalog holds no zone {zone_id} of the tenant `{tenant}`"
@@ -922,7 +932,7 @@ fn report_of(pass: &Pass, catalog: &dyn Catalog) -> permguard_host::gc::Report {
     // Each ledger named under its zone's tenant; a zone the catalog no longer lists is named
     // by the Plane alone.
     let tenants: std::collections::BTreeMap<String, permguard_core::identifier::Tenant> = catalog
-        .list_zones()
+        .all_zones()
         .unwrap_or_default()
         .into_iter()
         .map(|zone| (zone.id, zone.tenant))
@@ -1321,9 +1331,17 @@ mod tests {
         let mut ledgers = Vec::new();
         for name in ["policies", "rules"] {
             let ledger = catalog
-                .create_ledger(&Selector::Id(zone.id.clone()), name)
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(zone.id.clone()),
+                    name,
+                )
                 .expect("a ledger");
-            let store = files.file(&zone.id, &ledger.id);
+            let store = files.file(
+                permguard_core::identifier::Tenant::Application,
+                &zone.id,
+                &ledger.id,
+            );
             let bytes = Blob {
                 media_type: "application/vnd.permguard.policy.cedar".to_owned(),
                 data: format!("permit (principal, action, resource); // {name}").into_bytes(),
@@ -1440,7 +1458,11 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let store = FileLedgers::new(root.join("zones")).file("zone", "ledger");
+        let store = FileLedgers::new(root.join("zones")).file(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "ledger",
+        );
         let orphans = REMOVALS_PER_CHECK + 6;
         for n in 0..orphans {
             let bytes = Blob {

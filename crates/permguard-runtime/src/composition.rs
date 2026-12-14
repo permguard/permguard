@@ -136,7 +136,7 @@ type RingFactory = Box<
 >;
 
 /// Builds the catalog of zones and ledgers a deployment keeps, from its effective configuration.
-type CatalogFactory = Box<dyn Fn(&Config) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync>;
+type CatalogFactory = Box<dyn Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync>;
 
 /// Opens the stores of a backend that is not a volume (iteration 03, WP-28.1), from the
 /// configuration and the secret store: what a build that serves `postgresql-s3` registers.
@@ -425,7 +425,7 @@ impl Composition {
 
     pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&Config) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
+        F: Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
     {
         self.catalog_factory = Some(Box::new(factory));
 
@@ -888,10 +888,11 @@ impl Composition {
         Ok(chosen.unwrap_or_else(|| Arc::clone(&self.audit)))
     }
 
-    /// Builds the catalog the effective configuration names, when this build composes one.
-    pub fn catalog_for(&self, config: &Config) -> Result<Option<Arc<dyn Catalog>>> {
+    /// Builds the catalog the effective configuration names, kept in `data`, the Control Plane's
+    /// data in its space, when this build composes one.
+    pub fn catalog_for(&self, config: &Config, data: &Path) -> Result<Option<Arc<dyn Catalog>>> {
         match &self.catalog_factory {
-            Some(factory) => factory(config),
+            Some(factory) => factory(config, data),
             None => Ok(None),
         }
     }
@@ -2305,9 +2306,22 @@ impl Composition {
             Arc::clone(&audit_engine),
             also,
         ));
-        let catalog = match &shared {
-            Some(shared) => Some(Arc::clone(&shared.catalog)),
-            None => self.catalog_for(config)?,
+        // On a volume the catalog is the Control Plane's, in its space: a Host running none keeps
+        // no catalog.
+        let catalog = match (
+            &shared,
+            &volume,
+            spaces.as_ref().and_then(|spaces| spaces.get("control")),
+        ) {
+            (Some(shared), _, _) => Some(Arc::clone(&shared.catalog)),
+            (None, Some(volume), Some(control)) => self.catalog_for(
+                config,
+                &volume
+                    .root()
+                    .join(control.directory())
+                    .join(permguard_host::spaces::DATA),
+            )?,
+            (None, _, _) => None,
         };
         // Which stream runs this Host keeps of what it receives: the Plane that receives them, its
         // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).

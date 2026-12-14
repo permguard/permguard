@@ -55,7 +55,25 @@ pub async fn start(volume: &Path) -> Plane {
     ));
     let storage: &'static MemoryStorage = Box::leak(Box::new(MemoryStorage::new()));
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
-    let catalog = Arc::new(FileCatalog::new(config.zones_directory()));
+    // The Control Plane's space: its catalog and ledgers are in its data, by tenant.
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/test",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Plane's space");
+    let held = permguard_host::storage::volume::Volume::claim(
+        &volume.join("host-volume"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let catalog = Arc::new(FileCatalog::new(
+        held.root()
+            .join(space.directory())
+            .join(permguard_host::spaces::DATA),
+    ));
     let keys = Arc::new(DirectoryKeyManager::new(
         volume.join("keys/control"),
         KeyPolicy {
@@ -71,20 +89,15 @@ pub async fn start(volume: &Path) -> Plane {
     // The control plane signs through the handle the Host registers for it, as in a server.
     let module = permguard_control_plane_server::module();
     let registration = permguard_host::composition::Host::builder()
+        .volume(&held)
+        .space("control", space)
         .ring(permguard_host::composition::CONTROL_ATTEST, keys)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
         .host_id([0x11; 16])
         // Every ref update runs in a mutation transaction (WP-7.12).
         .mutations(Arc::new(
-            permguard_host::operations::mutation::Mutations::open_offline(
-                &permguard_host::storage::volume::Volume::claim(
-                    &volume.join("host-volume"),
-                    permguard_core::assurance::AssuranceProfile::Development,
-                )
-                .expect("the volume is claimed"),
-                "test",
-            )
-            .expect("the mutation journal opens"),
+            permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
+                .expect("the mutation journal opens"),
         ))
         // This suite is about mirroring, not about who may read the catalog.
         .authorization(Arc::new(
@@ -93,6 +106,7 @@ pub async fn start(volume: &Path) -> Plane {
         .build()
         .register(module.declaration(config))
         .expect("the control plane registers");
+    std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(identity(), config, storage, audit)
             .with_catalog(catalog)

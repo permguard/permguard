@@ -352,22 +352,33 @@ fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
     use permguard_core::authz::Resource;
     use permguard_core::catalog::{CatalogError, Selector};
 
-    let (zone_id, ledger_id) = match Resource::parse(resource) {
-        Ok(Resource::Zone { zone_id, .. }) => (zone_id, None),
+    let (tenant, zone_id, ledger_id) = match Resource::parse(resource) {
+        Ok(Resource::Zone {
+            tenant, zone_id, ..
+        }) => (tenant, zone_id, None),
         Ok(Resource::Ledger {
-            zone_id, ledger_id, ..
-        }) => (zone_id, Some(ledger_id)),
+            tenant,
+            zone_id,
+            ledger_id,
+            ..
+        }) => (tenant, zone_id, Some(ledger_id)),
         _ => return Ok(()),
     };
-    let catalog = permguard_offline::factories::catalog_on(volume);
     let unavailable =
         |error: CatalogError| Failure::unavailable(format!("reading the catalog: {error}"));
-    match catalog.get_zone(&Selector::Id(zone_id.clone())) {
+    let Some(catalog) = permguard_offline::factories::catalog_on(volume)
+        .map_err(|error| Failure::unavailable(error.to_string()))?
+    else {
+        return Err(Failure::usage(format!(
+            "this volume's Host runs no Control Plane: no zone `{zone_id}` is held here"
+        )));
+    };
+    match catalog.get_zone(tenant, &Selector::Id(zone_id.clone())) {
         Ok(_) => {}
         Err(CatalogError::NotFound { .. }) => {
             return Err(Failure::usage(format!(
-                "no zone of this volume's catalog has the id `{zone_id}`: a hold names a zone and \
-                 a ledger by the ids `zones list` and `ledgers list` print"
+                "no zone of the tenant `{tenant}` in this volume's catalog has the id `{zone_id}`: \
+                 a hold names a zone and a ledger by the ids `zones list` and `ledgers list` print"
             )));
         }
         Err(error) => return Err(unavailable(error)),
@@ -376,6 +387,7 @@ fn held_in_catalog(volume: &Path, resource: &str) -> Result<(), Failure> {
         return Ok(());
     };
     match catalog.get_ledger(
+        tenant,
         &Selector::Id(zone_id.clone()),
         &Selector::Id(ledger_id.clone()),
     ) {

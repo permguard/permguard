@@ -145,13 +145,18 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
     // Nothing of it was made: the ledger is held, and no tombstone says it is gone.
     catalog
         .get_ledger(
+            permguard_core::identifier::Tenant::Application,
             &Selector::Id(zone.id.clone()),
             &Selector::Id(first.id.clone()),
         )
         .expect("still held");
     assert!(
         catalog
-            .ledger_tombstone(&zone.id, &first.id)
+            .ledger_tombstone(
+                permguard_core::identifier::Tenant::Application,
+                &zone.id,
+                &first.id
+            )
             .expect("read")
             .is_none(),
         "its tombstone was taken back"

@@ -211,12 +211,14 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn list_zones(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
     ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
     fn get_zone(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -224,6 +226,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn rename_zone_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
@@ -233,6 +236,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn delete_zone_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -241,6 +245,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn create_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
@@ -250,6 +255,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn list_ledgers(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
     ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -257,6 +263,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn get_ledger(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -265,6 +272,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn rename_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: &str,
@@ -275,6 +283,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn delete_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Write<'_>,
@@ -284,11 +293,19 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn set_ledger_state_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: permguard_core::catalog::LedgerState,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        panic!("looked up before the gate")
+    }
+
+    fn tenants(
+        &self,
+    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 }
@@ -339,10 +356,17 @@ pub mod exports {
             .create_zone("delivery", permguard_core::identifier::Tenant::Application)
             .expect("a zone");
         let ledger = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "release")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "release",
+            )
             .expect("a ledger");
         let store = FileObjectStore::new(
             root.join("zones")
+                .join("tenants")
+                .join("application")
+                .join("zones")
                 .join(&zone.id)
                 .join("ledgers")
                 .join(&ledger.id),

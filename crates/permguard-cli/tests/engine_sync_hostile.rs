@@ -69,6 +69,7 @@ impl EngineRemote {
                 grace: std::time::Duration::from_secs(3600),
             },
             identity: LedgerIdentity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone-guid".into(),
                 ledger_id: "ledger-guid".into(),
             },

@@ -334,7 +334,10 @@ impl App {
 
     pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&Config) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
+        F: Fn(&Config, &std::path::Path) -> Result<Option<Arc<dyn Catalog>>>
+            + Send
+            + Sync
+            + 'static,
     {
         self.composition = self.composition.with_catalog_factory(factory);
 

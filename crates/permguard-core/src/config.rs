@@ -5129,29 +5129,22 @@ produce: use `EdDSA` or `ES256`"
     /// second plane to it, which is exactly when a flat root stops being readable.
     ///
     /// ```text
-    /// <volume>/data/zones/<zone>/<ledger>/    the ledgers          (control plane)
     /// <volume>/data/mirrors/<zone>/<ledger>/  verified copies      (data plane)
     /// <volume>/data/decisions/store/          the decision log     (control plane)
     /// <volume>/data/decisions/spool/          records not yet shipped (data plane)
     /// ```
+    ///
+    /// The Control Plane's catalog and ledgers are not here: they are in its space,
+    /// `spaces/<plane_id>/data/tenants/<tenant>/zones/`, which the Host's registry names.
     pub fn data_directory(&self) -> PathBuf {
         self.working_dir().join("data")
-    }
-
-    /// Returns where the catalog of zones — and inside them, the ledgers' git-like stores — lives:
-    /// `<volume>/data/zones`. One expression, used by everything that touches that layout, so the
-    /// catalog and the object store can never disagree about where a ledger is.
-    pub fn zones_directory(&self) -> PathBuf {
-        self.data_directory().join("zones")
     }
 
     /// Returns where a data plane keeps its verified copies of ledgers:
     /// `<volume>/data/mirrors`.
     ///
-    /// Beside `zones` rather than at the root, and the reason is the same one: a mirror **is** a
-    /// ledger — the same objects, the same refs, verified before the checkpoint moved — so an
-    /// operator who has seen one has seen both. The all-in-one holds the two side by side and the
-    /// symmetry is the point.
+    /// A mirror **is** a ledger — the same objects, the same refs, verified before the checkpoint
+    /// moved — kept in the shape the Control Plane keeps its own in.
     pub fn mirrors_directory(&self) -> PathBuf {
         self.data_directory().join("mirrors")
     }

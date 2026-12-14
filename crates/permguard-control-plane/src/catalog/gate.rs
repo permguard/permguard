@@ -104,12 +104,22 @@ pub(crate) struct Gate<'a> {
     pub step: Step,
 }
 
-/// What a zone of another tenant than the call's is answered: a zone that does not exist.
-fn not_this_tenants(zone: &str) -> CatalogError {
-    CatalogError::NotFound {
-        kind: "zone",
-        selector: zone.to_owned(),
+/// The zone `zone` names in whichever tenant holds it, for a call whose route names no tenant
+/// (NOTP): each tenant's zones asked in turn, the first that holds it answering.
+pub(crate) fn zone_in_its_tenant(
+    catalog: &dyn Catalog,
+    zone: &Selector,
+) -> Result<Zone, CatalogError> {
+    for tenant in catalog.tenants()? {
+        match catalog.get_zone(tenant, zone) {
+            Err(CatalogError::NotFound { .. }) => continue,
+            answered => return answered,
+        }
     }
+    Err(CatalogError::NotFound {
+        kind: "zone",
+        selector: zone.to_string(),
+    })
 }
 
 impl Gate<'_> {
@@ -163,7 +173,7 @@ impl Gate<'_> {
                 self.authorization.may_act_under(actor, operation, &scope)?;
                 match self
                     .catalog
-                    .get_ledger(&Selector::Id(zone_id.clone()), &name)
+                    .get_ledger(zone.tenant, &Selector::Id(zone_id.clone()), &name)
                 {
                     Ok(found) => (found.id.clone(), Some(found)),
                     Err(error @ CatalogError::NotFound { .. }) => {
@@ -190,15 +200,19 @@ impl Gate<'_> {
             Some(found) => found,
             None => self
                 .catalog
-                .get_ledger(&Selector::Id(zone_id), &Selector::Id(ledger_id))
+                .get_ledger(
+                    zone.tenant,
+                    &Selector::Id(zone_id),
+                    &Selector::Id(ledger_id),
+                )
                 .map_err(unread)?,
         };
         Ok((zone, ledger))
     }
 
-    /// [`Self::ledger`] for a call whose route names no tenant (NOTP): the zone's own tenant, read
-    /// with it, is the call's. To a caller without standing the answer is the same whether the
-    /// zone exists or not, as for any zone it is not granted.
+    /// [`Self::ledger`] for a call whose route names no tenant (NOTP): the zone's own tenant, the
+    /// one whose zones hold it, is the call's. To a caller without standing the answer is the same
+    /// whether the zone exists or not, as for any zone it is not granted.
     pub fn ledger_in_its_tenant(
         &self,
         actor: &Actor,
@@ -208,7 +222,7 @@ impl Gate<'_> {
     ) -> Result<(Zone, Ledger), Refusal> {
         self.authorization
             .may_act_under(actor, operation, &plane_resource())?;
-        let tenant = match self.catalog.get_zone(&Selector::parse(zone)) {
+        let tenant = match zone_in_its_tenant(self.catalog, &Selector::parse(zone)) {
             Ok(found) => found.tenant,
             Err(error @ CatalogError::NotFound { .. }) => {
                 self.authorization
@@ -234,11 +248,9 @@ impl Gate<'_> {
     /// The zone of id `zone_id`, read once the call is authorized: one of another tenant than
     /// the call's is not found.
     fn read_zone(&self, tenant: Tenant, zone_id: &str) -> Result<Zone, Refusal> {
-        match self.catalog.get_zone(&Selector::Id(zone_id.to_owned())) {
-            Ok(found) if found.tenant == tenant => Ok(found),
-            Ok(_) => Err(super::catalog_refusal(not_this_tenants(zone_id))),
-            Err(error) => Err(super::catalog_refusal(error)),
-        }
+        self.catalog
+            .get_zone(tenant, &Selector::Id(zone_id.to_owned()))
+            .map_err(super::catalog_refusal)
     }
 
     /// The id of the zone `zone` names: the id itself, read nowhere, or the id its name resolves
@@ -251,25 +263,18 @@ impl Gate<'_> {
     ) -> Result<(String, Option<Zone>), Refusal> {
         match Selector::parse(zone.zone) {
             Selector::Id(id) => Ok((id, None)),
-            name @ Selector::Name(_) => {
-                let found = match self.catalog.get_zone(&name) {
-                    Ok(found) if found.tenant == zone.tenant => Ok(found),
-                    Ok(_) => Err(not_this_tenants(zone.zone)),
-                    Err(error) => Err(error),
-                };
-                match found {
-                    Ok(found) => Ok((found.id.clone(), Some(found))),
-                    Err(error @ CatalogError::NotFound { .. }) => {
-                        self.authorization.not_found_or_forbidden(
-                            actor,
-                            operation,
-                            &plane_resource(),
-                        )?;
-                        Err(super::catalog_refusal(error))
-                    }
-                    Err(error) => Err(super::catalog_refusal(error)),
+            name @ Selector::Name(_) => match self.catalog.get_zone(zone.tenant, &name) {
+                Ok(found) => Ok((found.id.clone(), Some(found))),
+                Err(error @ CatalogError::NotFound { .. }) => {
+                    self.authorization.not_found_or_forbidden(
+                        actor,
+                        operation,
+                        &plane_resource(),
+                    )?;
+                    Err(super::catalog_refusal(error))
                 }
-            }
+                Err(error) => Err(super::catalog_refusal(error)),
+            },
         }
     }
 }
@@ -411,10 +416,18 @@ mod tests {
             .create_zone("people", permguard_core::identifier::Tenant::Application)
             .expect("a zone");
         let main = catalog
-            .create_ledger(&Selector::Id(billing.id.clone()), "main")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(billing.id.clone()),
+                "main",
+            )
             .expect("a ledger");
         let other = catalog
-            .create_ledger(&Selector::Id(billing.id.clone()), "other")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(billing.id.clone()),
+                "other",
+            )
             .expect("a ledger");
         let authorization = Authorization::closed();
         let fences = Fences::open_for_tests();

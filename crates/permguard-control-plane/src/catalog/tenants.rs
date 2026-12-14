@@ -374,7 +374,10 @@ async fn sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones() {
     assert!(
         facade
             .catalog
-            .get_zone(&Selector::Id(deleted.zone.id))
+            .get_zone(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(deleted.zone.id)
+            )
             .is_err()
     );
 }

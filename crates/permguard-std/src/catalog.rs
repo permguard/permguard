@@ -1,17 +1,26 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The catalog on the local filesystem: directories named by GUID, indexes that are plain JSON.
+//! The catalog on the local filesystem: directories named by GUID, indexes that are plain JSON,
+//! each tenant's apart from every other's (`req1-iam-community.md`, Tenants on the volume).
 //!
 //! ```text
-//! <root>/zones.json                      what zones exist — the "database" of zones
-//! <root>/<zone-id>/ledgers.json          what ledgers that zone holds
-//! <root>/<zone-id>/ledgers/<ledger-id>/  the ledger's own directory, where its objects and refs
-//!                                        live; a delete leaves it as it is (WP-7.3b)
-//! <root>/tombstones/zones/<zone-id>.json what a deleted zone left
-//! <root>/<zone-id>/tombstones/<ledger-id>.json
-//!                                        what a deleted ledger left
+//! <root>/tenants/<tenant>/zones.json      what zones the tenant holds — its "database" of zones
+//! <root>/tenants/<tenant>/zones/<zone-id>/ledgers.json
+//!                                         what ledgers that zone holds
+//! <root>/tenants/<tenant>/zones/<zone-id>/ledgers/<ledger-id>/
+//!                                         the ledger's own directory, where its objects and refs
+//!                                         live; a delete leaves it as it is (WP-7.3b)
+//! <root>/tenants/<tenant>/tombstones/zones/<zone-id>.json
+//!                                         what a deleted zone left
+//! <root>/tenants/<tenant>/zones/<zone-id>/tombstones/<ledger-id>.json
+//!                                         what a deleted ledger left
+//! <root>/tombstones/tenants/<tenant>.json what a deleted tenant left, never under its directory
 //! ```
+//!
+//! `<root>` is the Plane's data in its space, `spaces/<plane_id>/data/`. A read for a tenant opens
+//! that tenant's directory alone, and a listing across tenants walks one tenant's directory after
+//! another; deleting a tenant removes its directory whole and keeps its tombstone.
 //!
 //! # Deletion
 //!
@@ -63,6 +72,7 @@ use permguard_core::catalog::{
     Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Selector, Tombstone,
     Write, Zone, is_guid_shaped, validate_name,
 };
+use permguard_core::identifier::Tenant;
 
 /// What the zone index file is called, beside the zone directories it describes.
 const ZONES_FILE: &str = "zones.json";
@@ -158,18 +168,23 @@ fn one() -> u32 {
     1
 }
 
+pub use permguard_host::spaces::tenants::{
+    TENANTS, ZONES, tenant_directory, tenants_in, zone_directory,
+};
+
 /// A catalog kept in a directory.
 pub struct FileCatalog {
     root: PathBuf,
-    /// Serialises zone mutations: names are unique across the deployment, so their
-    /// read-check-write is one critical section.
+    /// Serialises zone mutations: names are unique across the deployment, and a tenant's deletion
+    /// and the creation of its zones are one mutation domain, so their read-check-write is one
+    /// critical section.
     zones_lock: Mutex<()>,
     /// One lock per zone, taken for that zone's ledger mutations and nothing else's.
     ledger_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl FileCatalog {
-    /// Builds a catalog over `root`, creating nothing until something is stored.
+    /// Builds a catalog over `root`, the Plane's data, creating nothing until something is stored.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -193,23 +208,27 @@ impl FileCatalog {
         Ok(Arc::clone(locks.entry(zone_id.to_owned()).or_default()))
     }
 
-    fn zones_path(&self) -> PathBuf {
-        self.root.join(ZONES_FILE)
+    fn tenant_directory(&self, tenant: Tenant) -> PathBuf {
+        tenant_directory(&self.root, tenant)
     }
 
-    /// Where the zones' name marks are kept.
-    fn zone_names_path(&self) -> PathBuf {
-        self.root.join(NAMES_FILE)
+    fn zones_path(&self, tenant: Tenant) -> PathBuf {
+        self.tenant_directory(tenant).join(ZONES_FILE)
+    }
+
+    /// Where the tenant's zones' name marks are kept.
+    fn zone_names_path(&self, tenant: Tenant) -> PathBuf {
+        self.tenant_directory(tenant).join(NAMES_FILE)
     }
 
     /// Where a zone's ledgers' name marks are kept.
-    fn ledger_names_path(&self, zone_id: &str) -> PathBuf {
-        self.zone_directory(zone_id).join(NAMES_FILE)
+    fn ledger_names_path(&self, tenant: Tenant, zone_id: &str) -> PathBuf {
+        self.zone_directory(tenant, zone_id).join(NAMES_FILE)
     }
 
-    /// Where the ledgers' full-path marks are kept, across zones (BUG-0146).
-    fn ledger_paths_path(&self) -> PathBuf {
-        self.root.join(LEDGER_PATHS_FILE)
+    /// Where the tenant's ledgers' full-path marks are kept, across its zones (BUG-0146).
+    fn ledger_paths_path(&self, tenant: Tenant) -> PathBuf {
+        self.tenant_directory(tenant).join(LEDGER_PATHS_FILE)
     }
 
     /// The full path a ledger is addressed by, the key of its path mark.
@@ -239,45 +258,50 @@ impl FileCatalog {
         self.write_index(marks, &held)
     }
 
-    fn zone_directory(&self, zone_id: &str) -> PathBuf {
-        self.root.join(zone_id)
+    fn zone_directory(&self, tenant: Tenant, zone_id: &str) -> PathBuf {
+        zone_directory(&self.root, tenant, zone_id)
     }
 
-    fn ledgers_path(&self, zone_id: &str) -> PathBuf {
-        self.zone_directory(zone_id).join(LEDGERS_FILE)
+    fn ledgers_path(&self, tenant: Tenant, zone_id: &str) -> PathBuf {
+        self.zone_directory(tenant, zone_id).join(LEDGERS_FILE)
     }
 
-    fn ledger_directory(&self, zone_id: &str, ledger_id: &str) -> PathBuf {
-        self.zone_directory(zone_id)
+    fn ledger_directory(&self, tenant: Tenant, zone_id: &str, ledger_id: &str) -> PathBuf {
+        self.zone_directory(tenant, zone_id)
             .join(LEDGERS_DIRECTORY)
             .join(ledger_id)
     }
 
     /// A deleted zone's tombstone; `None` for an id that is not one, which forms no path.
-    fn zone_tombstone_path(&self, zone_id: &str) -> Option<PathBuf> {
+    fn zone_tombstone_path(&self, tenant: Tenant, zone_id: &str) -> Option<PathBuf> {
         is_guid_shaped(zone_id).then(|| {
-            self.root
+            self.tenant_directory(tenant)
                 .join(TOMBSTONES_DIRECTORY)
-                .join("zones")
+                .join(ZONES)
                 .join(format!("{zone_id}.json"))
         })
     }
 
     /// A deleted ledger's tombstone; `None` for ids that are not ones.
-    fn ledger_tombstone_path(&self, zone_id: &str, ledger_id: &str) -> Option<PathBuf> {
+    fn ledger_tombstone_path(
+        &self,
+        tenant: Tenant,
+        zone_id: &str,
+        ledger_id: &str,
+    ) -> Option<PathBuf> {
         (is_guid_shaped(zone_id) && is_guid_shaped(ledger_id)).then(|| {
-            self.zone_directory(zone_id)
+            self.zone_directory(tenant, zone_id)
                 .join(TOMBSTONES_DIRECTORY)
                 .join(format!("{ledger_id}.json"))
         })
     }
 
-    /// A deleted tenant's tombstone, beside the zones' and never under the tenant's own
-    /// directories: `tombstones/tenants/<tenant>.json`.
-    fn tenant_tombstone_path(&self, tenant: permguard_core::identifier::Tenant) -> PathBuf {
+    /// A deleted tenant's tombstone, at the catalog's root and never under the tenant's own
+    /// directory, which its deletion removes: `tombstones/tenants/<tenant>.json`.
+    fn tenant_tombstone_path(&self, tenant: Tenant) -> PathBuf {
         self.root
             .join(TOMBSTONES_DIRECTORY)
-            .join("tenants")
+            .join(TENANTS)
             .join(format!("{tenant}.json"))
     }
 
@@ -412,9 +436,9 @@ impl FileCatalog {
         })
     }
 
-    /// The zone a selector refers to, or the error that says so.
-    fn require_zone(&self, zone: &Selector) -> Result<Zone> {
-        let index: ZoneIndex = self.read_index(&self.zones_path())?;
+    /// `tenant`'s zone a selector refers to, or the error that says so.
+    fn require_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone> {
+        let index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
 
         Self::find_zone(&index, zone)
             .cloned()
@@ -423,12 +447,25 @@ impl FileCatalog {
                 selector: zone.to_string(),
             })
     }
+
+    /// The zone of any tenant that holds `name`: zone names are unique across the catalog, so a
+    /// create and a rename read each tenant's zones in turn, under the zones' lock.
+    fn name_holder(&self, name: &str) -> Result<Option<Zone>> {
+        for tenant in self.tenants()? {
+            let index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
+            if let Some(zone) = index.zones.into_iter().find(|zone| zone.name == name) {
+                return Ok(Some(zone));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl FileCatalog {
     /// Everything this catalog holds, read without writing: what an import carries to another
-    /// backend (iteration 03, WP-27.6). A zone's directory stays when the zone is deleted, so
-    /// the tombstones and the marks of its ledgers are read from every zone directory there is.
+    /// backend (iteration 03, WP-27.6), one tenant's directory after another. A zone's directory
+    /// stays when the zone is deleted, so the tombstones and the marks of its ledgers are read from
+    /// every zone directory there is.
     pub fn export(&self) -> Result<Exported> {
         let listing = |path: &Path| -> Result<Vec<std::fs::DirEntry>> {
             match fs::read_dir(path) {
@@ -459,39 +496,55 @@ impl FileCatalog {
             }
             Ok(found)
         };
-        let zones = self.read_index::<ZoneIndex>(&self.zones_path())?.zones;
-        let mut exported = Exported {
-            tombstones: tombstones_in(&self.root.join(TOMBSTONES_DIRECTORY).join("zones"))?,
-            zone_names: self.read_index::<NameMarks>(&self.zone_names_path())?.names,
-            ledger_paths: self
-                .read_index::<NameMarks>(&self.ledger_paths_path())?
-                .names,
-            ..Exported::default()
-        };
-        let mut directories: Vec<String> = listing(&self.root)?
-            .into_iter()
-            .filter(|entry| entry.path().is_dir())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| is_guid_shaped(name))
-            .collect();
-        directories.sort();
-        for zone_id in directories {
-            let marks = self
-                .read_index::<NameMarks>(&self.ledger_names_path(&zone_id))?
-                .names;
-            if !marks.is_empty() {
-                exported.ledger_names.insert(zone_id.clone(), marks);
-            }
+        let mut exported = Exported::default();
+        let mut zones = Vec::new();
+        for tenant in self.tenants()? {
+            let held = self
+                .read_index::<ZoneIndex>(&self.zones_path(tenant))?
+                .zones;
+            let tenant_root = self.tenant_directory(tenant);
             exported.tombstones.extend(tombstones_in(
-                &self.zone_directory(&zone_id).join(TOMBSTONES_DIRECTORY),
+                &tenant_root.join(TOMBSTONES_DIRECTORY).join(ZONES),
             )?);
-            if zones.iter().any(|zone| zone.id == zone_id) {
-                exported.ledgers.extend(
-                    self.read_index::<LedgerIndex>(&self.ledgers_path(&zone_id))?
-                        .ledgers,
-                );
+            // A name held in two tenants' marks keeps the higher of the two.
+            for (marks, into) in [
+                (self.zone_names_path(tenant), &mut exported.zone_names),
+                (self.ledger_paths_path(tenant), &mut exported.ledger_paths),
+            ] {
+                for (name, reached) in self.read_index::<NameMarks>(&marks)?.names {
+                    let kept = into.entry(name).or_insert(0);
+                    *kept = (*kept).max(reached);
+                }
             }
+            let mut directories: Vec<String> = listing(&tenant_root.join(ZONES))?
+                .into_iter()
+                .filter(|entry| entry.path().is_dir())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| is_guid_shaped(name))
+                .collect();
+            directories.sort();
+            for zone_id in directories {
+                let marks = self
+                    .read_index::<NameMarks>(&self.ledger_names_path(tenant, &zone_id))?
+                    .names;
+                if !marks.is_empty() {
+                    exported.ledger_names.insert(zone_id.clone(), marks);
+                }
+                exported.tombstones.extend(tombstones_in(
+                    &self
+                        .zone_directory(tenant, &zone_id)
+                        .join(TOMBSTONES_DIRECTORY),
+                )?);
+                if held.iter().any(|zone| zone.id == zone_id) {
+                    exported.ledgers.extend(
+                        self.read_index::<LedgerIndex>(&self.ledgers_path(tenant, &zone_id))?
+                            .ledgers,
+                    );
+                }
+            }
+            zones.extend(held);
         }
+        zones.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         // The ledgers in the order their zones are listed.
         exported.ledgers.sort_by_key(|ledger| {
             zones
@@ -558,12 +611,7 @@ impl Catalog for FileCatalog {
         "directory"
     }
 
-    fn create_zone_with(
-        &self,
-        name: &str,
-        tenant: permguard_core::identifier::Tenant,
-        write: &Write<'_>,
-    ) -> Result<Zone> {
+    fn create_zone_with(&self, name: &str, tenant: Tenant, write: &Write<'_>) -> Result<Zone> {
         validate_name(name)?;
 
         let _guard = self
@@ -578,9 +626,7 @@ impl Catalog for FileCatalog {
         }
 
         // Re-read inside the lock: the check and the write have to see the same world.
-        let mut index: ZoneIndex = self.read_index(&self.zones_path())?;
-
-        if index.zones.iter().any(|zone| zone.name == name) {
+        if self.name_holder(name)?.is_some() {
             return Err(CatalogError::NameTaken {
                 name: name.to_owned(),
                 scope: "this deployment's zones".to_owned(),
@@ -589,9 +635,9 @@ impl Catalog for FileCatalog {
 
         let at = permguard_core::time::unix_now();
         let id = fresh(guid, |id| {
-            Ok(Self::read_tombstone(self.zone_tombstone_path(id))?.is_some())
+            Ok(Self::read_tombstone(self.zone_tombstone_path(tenant, id))?.is_some())
         })?;
-        let revision = self.first_revision_for(&self.zone_names_path(), name)?;
+        let revision = self.first_revision_for(&self.zone_names_path(tenant), name)?;
         let zone = Zone {
             id,
             name: name.to_owned(),
@@ -604,25 +650,45 @@ impl Catalog for FileCatalog {
 
         // The zone's directory exists from birth, so everything that will live inside it — the
         // ledger index, the ledgers themselves — has a home whose address never changes.
-        fs::create_dir_all(self.zone_directory(&zone.id).join(LEDGERS_DIRECTORY)).map_err(
-            |error| CatalogError::backend(format!("creating the zone directory: {error}")),
-        )?;
+        fs::create_dir_all(
+            self.zone_directory(tenant, &zone.id)
+                .join(LEDGERS_DIRECTORY),
+        )
+        .map_err(|error| CatalogError::backend(format!("creating the zone directory: {error}")))?;
 
+        let mut index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
         index.zones.push(zone.clone());
-        self.write_index(&self.zones_path(), &index)?;
+        self.write_index(&self.zones_path(tenant), &index)?;
 
         Ok(zone)
     }
 
-    fn list_zones(&self) -> Result<Vec<Zone>> {
-        Ok(self.read_index::<ZoneIndex>(&self.zones_path())?.zones)
+    fn tenants(&self) -> Result<Vec<Tenant>> {
+        tenants_in(&self.root).map_err(|error| {
+            CatalogError::backend(format!(
+                "listing {}: {error}",
+                self.root.join(TENANTS).display()
+            ))
+        })
     }
 
-    fn get_zone(&self, zone: &Selector) -> Result<Zone> {
-        self.require_zone(zone)
+    fn list_zones(&self, tenant: Tenant) -> Result<Vec<Zone>> {
+        Ok(self
+            .read_index::<ZoneIndex>(&self.zones_path(tenant))?
+            .zones)
     }
 
-    fn rename_zone_with(&self, zone: &Selector, name: &str, write: &Write<'_>) -> Result<Zone> {
+    fn get_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone> {
+        self.require_zone(tenant, zone)
+    }
+
+    fn rename_zone_with(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        name: &str,
+        write: &Write<'_>,
+    ) -> Result<Zone> {
         validate_name(name)?;
 
         let _guard = self
@@ -630,7 +696,7 @@ impl Catalog for FileCatalog {
             .lock()
             .map_err(|_| CatalogError::backend("the zone lock is poisoned"))?;
 
-        let mut index: ZoneIndex = self.read_index(&self.zones_path())?;
+        let mut index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
         // The revision first, under the lock: a change that expected another one applies nothing
         // (WP-7.3a).
         if let Some(found) = Self::find_zone(&index, zone)
@@ -643,9 +709,10 @@ impl Catalog for FileCatalog {
             });
         }
 
-        if index.zones.iter().any(|candidate| {
-            candidate.name == name && !matches!(zone, Selector::Id(id) if *id == candidate.id)
-        }) {
+        if self
+            .name_holder(name)?
+            .is_some_and(|candidate| !matches!(zone, Selector::Id(id) if *id == candidate.id))
+        {
             // Renaming a zone to its own name is a no-op, not a conflict with itself.
             let is_self = Self::find_zone(&index, zone).is_some_and(|found| found.name == name);
 
@@ -673,7 +740,7 @@ impl Catalog for FileCatalog {
         if found.name == name {
             return Ok(found.clone());
         }
-        self.mark_name(&self.zone_names_path(), &found.name, found.revision)?;
+        self.mark_name(&self.zone_names_path(tenant), &found.name, found.revision)?;
         // Its ledgers leave their paths under the old name with it: a zone that takes that name
         // later creates its ledgers above them (BUG-0146). They take the paths under the new name
         // above every revision a ledger reached there, as a ledger created there would: a change
@@ -684,16 +751,17 @@ impl Catalog for FileCatalog {
             let _ledgers = ledger_lock
                 .lock()
                 .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
-            let mut ledgers: LedgerIndex = self.read_index(&self.ledgers_path(&found.id))?;
+            let mut ledgers: LedgerIndex =
+                self.read_index(&self.ledgers_path(tenant, &found.id))?;
             let mut raised = false;
             for ledger in &mut ledgers.ledgers {
                 self.mark_name(
-                    &self.ledger_paths_path(),
+                    &self.ledger_paths_path(tenant),
                     &Self::ledger_path_key(&found.name, &ledger.name),
                     ledger.revision,
                 )?;
                 let floor = self.first_revision_for(
-                    &self.ledger_paths_path(),
+                    &self.ledger_paths_path(tenant),
                     &Self::ledger_path_key(name, &ledger.name),
                 )?;
                 if ledger.revision < floor {
@@ -702,30 +770,30 @@ impl Catalog for FileCatalog {
                 }
             }
             if raised {
-                self.write_index(&self.ledgers_path(&found.id), &ledgers)?;
+                self.write_index(&self.ledgers_path(tenant, &found.id), &ledgers)?;
             }
         }
         found.name = name.to_owned();
         found.updated_at = permguard_core::time::unix_now();
         found.revision = found.revision.max(
-            self.first_revision_for(&self.zone_names_path(), name)?
+            self.first_revision_for(&self.zone_names_path(tenant), name)?
                 .saturating_sub(1),
         ) + 1;
         found.operation = write.operation.map(str::to_owned);
 
         let renamed = found.clone();
-        self.write_index(&self.zones_path(), &index)?;
+        self.write_index(&self.zones_path(tenant), &index)?;
 
         Ok(renamed)
     }
 
-    fn delete_zone_with(&self, zone: &Selector, write: &Write<'_>) -> Result<Zone> {
+    fn delete_zone_with(&self, tenant: Tenant, zone: &Selector, write: &Write<'_>) -> Result<Zone> {
         let _zones = self
             .zones_lock
             .lock()
             .map_err(|_| CatalogError::backend("the zone lock is poisoned"))?;
 
-        let mut index: ZoneIndex = self.read_index(&self.zones_path())?;
+        let mut index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
         let found =
             Self::find_zone(&index, zone)
                 .cloned()
@@ -748,7 +816,7 @@ impl Catalog for FileCatalog {
             .lock()
             .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
 
-        let ledgers: LedgerIndex = self.read_index(&self.ledgers_path(&found.id))?;
+        let ledgers: LedgerIndex = self.read_index(&self.ledgers_path(tenant, &found.id))?;
 
         if !ledgers.ledgers.is_empty() {
             return Err(CatalogError::NotEmpty {
@@ -759,7 +827,7 @@ impl Catalog for FileCatalog {
 
         // The tombstone first, the index second: every id that is gone has one. The directory
         // stays, with whatever its deleted ledgers held (WP-7.3b).
-        self.mark_name(&self.zone_names_path(), &found.name, found.revision)?;
+        self.mark_name(&self.zone_names_path(tenant), &found.name, found.revision)?;
         let tombstone = Tombstone {
             id: found.id.clone(),
             zone_id: None,
@@ -770,18 +838,24 @@ impl Catalog for FileCatalog {
             tenant: found.tenant,
         };
         let path = self
-            .zone_tombstone_path(&found.id)
+            .zone_tombstone_path(tenant, &found.id)
             .ok_or_else(|| CatalogError::backend("a zone id that is not a GUID"))?;
         index.zones.retain(|candidate| candidate.id != found.id);
-        self.bury(&path, &tombstone, &self.zones_path(), &index)?;
+        self.bury(&path, &tombstone, &self.zones_path(tenant), &index)?;
 
         Ok(found)
     }
 
-    fn create_ledger_with(&self, zone: &Selector, name: &str, write: &Write<'_>) -> Result<Ledger> {
+    fn create_ledger_with(
+        &self,
+        tenant: Tenant,
+        zone: &Selector,
+        name: &str,
+        write: &Write<'_>,
+    ) -> Result<Ledger> {
         validate_name(name)?;
 
-        let owner = self.require_zone(zone)?;
+        let owner = self.require_zone(tenant, zone)?;
         let lock = self.ledger_lock(&owner.id)?;
         let _guard = lock
             .lock()
@@ -790,9 +864,9 @@ impl Catalog for FileCatalog {
         // Re-proved under the lock: a concurrent zone deletion waits on this same lock, so after
         // acquiring it the zone either still exists or this create answers NotFound instead of
         // writing into a grave.
-        self.require_zone(&Selector::Id(owner.id.clone()))?;
+        self.require_zone(tenant, &Selector::Id(owner.id.clone()))?;
 
-        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(&owner.id))?;
+        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(tenant, &owner.id))?;
 
         if index.ledgers.iter().any(|ledger| ledger.name == name) {
             return Err(CatalogError::NameTaken {
@@ -803,12 +877,12 @@ impl Catalog for FileCatalog {
 
         let at = permguard_core::time::unix_now();
         let id = fresh(guid, |id| {
-            Ok(Self::read_tombstone(self.ledger_tombstone_path(&owner.id, id))?.is_some())
+            Ok(Self::read_tombstone(self.ledger_tombstone_path(tenant, &owner.id, id))?.is_some())
         })?;
         let revision = self
-            .first_revision_for(&self.ledger_names_path(&owner.id), name)?
+            .first_revision_for(&self.ledger_names_path(tenant, &owner.id), name)?
             .max(self.first_revision_for(
-                &self.ledger_paths_path(),
+                &self.ledger_paths_path(tenant),
                 &Self::ledger_path_key(&owner.name, name),
             )?);
         let ledger = Ledger {
@@ -827,27 +901,27 @@ impl Catalog for FileCatalog {
 
         // Born with its own directory: the address of whatever a ledger will hold is part of
         // creating one, even while what it holds is still being designed.
-        fs::create_dir_all(self.ledger_directory(&owner.id, &ledger.id)).map_err(|error| {
-            CatalogError::backend(format!("creating the ledger directory: {error}"))
-        })?;
+        fs::create_dir_all(self.ledger_directory(tenant, &owner.id, &ledger.id)).map_err(
+            |error| CatalogError::backend(format!("creating the ledger directory: {error}")),
+        )?;
 
         index.ledgers.push(ledger.clone());
-        self.write_index(&self.ledgers_path(&owner.id), &index)?;
+        self.write_index(&self.ledgers_path(tenant, &owner.id), &index)?;
 
         Ok(ledger)
     }
 
-    fn list_ledgers(&self, zone: &Selector) -> Result<Vec<Ledger>> {
-        let owner = self.require_zone(zone)?;
+    fn list_ledgers(&self, tenant: Tenant, zone: &Selector) -> Result<Vec<Ledger>> {
+        let owner = self.require_zone(tenant, zone)?;
 
         Ok(self
-            .read_index::<LedgerIndex>(&self.ledgers_path(&owner.id))?
+            .read_index::<LedgerIndex>(&self.ledgers_path(tenant, &owner.id))?
             .ledgers)
     }
 
-    fn get_ledger(&self, zone: &Selector, ledger: &Selector) -> Result<Ledger> {
-        let owner = self.require_zone(zone)?;
-        let index: LedgerIndex = self.read_index(&self.ledgers_path(&owner.id))?;
+    fn get_ledger(&self, tenant: Tenant, zone: &Selector, ledger: &Selector) -> Result<Ledger> {
+        let owner = self.require_zone(tenant, zone)?;
+        let index: LedgerIndex = self.read_index(&self.ledgers_path(tenant, &owner.id))?;
 
         Self::find_ledger(&index, ledger)
             .cloned()
@@ -859,6 +933,7 @@ impl Catalog for FileCatalog {
 
     fn rename_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         name: &str,
@@ -866,13 +941,13 @@ impl Catalog for FileCatalog {
     ) -> Result<Ledger> {
         validate_name(name)?;
 
-        let owner = self.require_zone(zone)?;
+        let owner = self.require_zone(tenant, zone)?;
         let lock = self.ledger_lock(&owner.id)?;
         let _guard = lock
             .lock()
             .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
 
-        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(&owner.id))?;
+        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(tenant, &owner.id))?;
         if let Some(found) = Self::find_ledger(&index, ledger)
             && !write.admits(found.revision)
         {
@@ -911,10 +986,10 @@ impl Catalog for FileCatalog {
         if found.name == name {
             return Ok(found.clone());
         }
-        let marks = self.ledger_names_path(&owner.id);
+        let marks = self.ledger_names_path(tenant, &owner.id);
         self.mark_name(&marks, &found.name, found.revision)?;
         self.mark_name(
-            &self.ledger_paths_path(),
+            &self.ledger_paths_path(tenant),
             &Self::ledger_path_key(&owner.name, &found.name),
             found.revision,
         )?;
@@ -925,7 +1000,7 @@ impl Catalog for FileCatalog {
             .max(self.first_revision_for(&marks, name)?.saturating_sub(1))
             .max(
                 self.first_revision_for(
-                    &self.ledger_paths_path(),
+                    &self.ledger_paths_path(tenant),
                     &Self::ledger_path_key(&owner.name, name),
                 )?
                 .saturating_sub(1),
@@ -934,24 +1009,25 @@ impl Catalog for FileCatalog {
         found.operation = write.operation.map(str::to_owned);
 
         let renamed = found.clone();
-        self.write_index(&self.ledgers_path(&owner.id), &index)?;
+        self.write_index(&self.ledgers_path(tenant, &owner.id), &index)?;
 
         Ok(renamed)
     }
 
     fn delete_ledger_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         write: &Write<'_>,
     ) -> Result<Ledger> {
-        let owner = self.require_zone(zone)?;
+        let owner = self.require_zone(tenant, zone)?;
         let lock = self.ledger_lock(&owner.id)?;
         let _guard = lock
             .lock()
             .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
 
-        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(&owner.id))?;
+        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(tenant, &owner.id))?;
         let found =
             Self::find_ledger(&index, ledger)
                 .cloned()
@@ -970,12 +1046,12 @@ impl Catalog for FileCatalog {
         // The tombstone first, the index second; the ledger's directory, its objects and refs,
         // stays for the garbage collection (WP-7.3b).
         self.mark_name(
-            &self.ledger_names_path(&owner.id),
+            &self.ledger_names_path(tenant, &owner.id),
             &found.name,
             found.revision,
         )?;
         self.mark_name(
-            &self.ledger_paths_path(),
+            &self.ledger_paths_path(tenant),
             &Self::ledger_path_key(&owner.name, &found.name),
             found.revision,
         )?;
@@ -989,28 +1065,34 @@ impl Catalog for FileCatalog {
             tenant: owner.tenant,
         };
         let path = self
-            .ledger_tombstone_path(&owner.id, &found.id)
+            .ledger_tombstone_path(tenant, &owner.id, &found.id)
             .ok_or_else(|| CatalogError::backend("a ledger id that is not a GUID"))?;
         index.ledgers.retain(|candidate| candidate.id != found.id);
-        self.bury(&path, &tombstone, &self.ledgers_path(&owner.id), &index)?;
+        self.bury(
+            &path,
+            &tombstone,
+            &self.ledgers_path(tenant, &owner.id),
+            &index,
+        )?;
 
         Ok(found)
     }
 
     fn set_ledger_state_with(
         &self,
+        tenant: Tenant,
         zone: &Selector,
         ledger: &Selector,
         state: LedgerState,
         write: &Write<'_>,
     ) -> Result<Ledger> {
-        let owner = self.require_zone(zone)?;
+        let owner = self.require_zone(tenant, zone)?;
         let lock = self.ledger_lock(&owner.id)?;
         let _guard = lock
             .lock()
             .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
 
-        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(&owner.id))?;
+        let mut index: LedgerIndex = self.read_index(&self.ledgers_path(tenant, &owner.id))?;
         let found = index
             .ledgers
             .iter_mut()
@@ -1040,26 +1122,45 @@ impl Catalog for FileCatalog {
         found.operation = write.operation.map(str::to_owned);
 
         let changed = found.clone();
-        self.write_index(&self.ledgers_path(&owner.id), &index)?;
+        self.write_index(&self.ledgers_path(tenant, &owner.id), &index)?;
 
         Ok(changed)
     }
 
-    fn zone_tombstones(
-        &self,
-        tenant: permguard_core::identifier::Tenant,
-    ) -> Result<Vec<Tombstone>> {
-        Ok(self
-            .export()?
-            .tombstones
-            .into_iter()
-            .filter(|tombstone| tombstone.zone_id.is_none() && tombstone.tenant == tenant)
-            .collect())
+    fn zone_tombstones(&self, tenant: Tenant) -> Result<Vec<Tombstone>> {
+        let directory = self
+            .tenant_directory(tenant)
+            .join(TOMBSTONES_DIRECTORY)
+            .join(ZONES);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(CatalogError::backend(format!(
+                    "listing {}: {error}",
+                    directory.display()
+                )));
+            }
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                CatalogError::backend(format!("listing {}: {error}", directory.display()))
+            })?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".json")
+                && let Some(tombstone) = Self::read_tombstone(self.zone_tombstone_path(tenant, id))?
+            {
+                found.push(tombstone);
+            }
+        }
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(found)
     }
 
     fn tenant_tombstone(
         &self,
-        tenant: permguard_core::identifier::Tenant,
+        tenant: Tenant,
     ) -> Result<Option<permguard_core::catalog::TenantTombstone>> {
         Self::read_tenant_tombstone(&self.tenant_tombstone_path(tenant))
     }
@@ -1079,12 +1180,10 @@ impl Catalog for FileCatalog {
         if let Some(held) = Self::read_tenant_tombstone(&path)? {
             return Ok(held);
         }
-        let index: ZoneIndex = self.read_index(&self.zones_path())?;
-        let zones = index
+        let zones = self
+            .read_index::<ZoneIndex>(&self.zones_path(tombstone.tenant))?
             .zones
-            .iter()
-            .filter(|zone| zone.tenant == tombstone.tenant)
-            .count();
+            .len();
         if zones > 0 {
             return Err(CatalogError::TenantHoldsZones {
                 tenant: tombstone.tenant,
@@ -1099,12 +1198,43 @@ impl Catalog for FileCatalog {
         Ok(kept)
     }
 
-    fn zone_tombstone(&self, zone_id: &str) -> Result<Option<Tombstone>> {
-        Self::read_tombstone(self.zone_tombstone_path(zone_id))
+    fn remove_tenant(&self, tenant: Tenant) -> Result<()> {
+        let _guard = self
+            .zones_lock
+            .lock()
+            .map_err(|_| CatalogError::backend("the zone lock is poisoned"))?;
+        if Self::read_tenant_tombstone(&self.tenant_tombstone_path(tenant))?.is_none() {
+            return Err(CatalogError::backend(format!(
+                "the tenant {tenant} is not deleted: nothing of it is removed"
+            )));
+        }
+        let tenants = self.root.join(TENANTS);
+        if !tenants.is_dir() {
+            return Ok(());
+        }
+        // The tenant's directory whole: its zones' and ledgers' tombstones and marks, and what
+        // the Plane keeps beside them under it, its ledgers' objects and its indexes.
+        Dir::open(&tenants)
+            .and_then(|dir| dir.remove_tree(&tenant.to_string()).map(|_| ()))
+            .map_err(|error| {
+                CatalogError::backend(format!(
+                    "removing {}: {error}",
+                    self.tenant_directory(tenant).display()
+                ))
+            })
     }
 
-    fn ledger_tombstone(&self, zone_id: &str, ledger_id: &str) -> Result<Option<Tombstone>> {
-        Self::read_tombstone(self.ledger_tombstone_path(zone_id, ledger_id))
+    fn zone_tombstone(&self, tenant: Tenant, zone_id: &str) -> Result<Option<Tombstone>> {
+        Self::read_tombstone(self.zone_tombstone_path(tenant, zone_id))
+    }
+
+    fn ledger_tombstone(
+        &self,
+        tenant: Tenant,
+        zone_id: &str,
+        ledger_id: &str,
+    ) -> Result<Option<Tombstone>> {
+        Self::read_tombstone(self.ledger_tombstone_path(tenant, zone_id, ledger_id))
     }
 }
 

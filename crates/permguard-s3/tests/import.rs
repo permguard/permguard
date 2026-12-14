@@ -98,7 +98,11 @@ fn a_ledger_is_imported_as_it_was() {
 
     let cases = Cases::new(server);
     let ledgers = PostgresLedgers::new(cases.next(), bucket);
-    let target = ledgers.ledger(ZONE, LEDGER);
+    let target = ledgers.ledger(
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    );
     assert_eq!(copy_objects(&files, target.as_ref()).expect("copied"), 3);
     ledgers
         .import(ZONE, LEDGER, &files.export().expect("exported"))
@@ -200,16 +204,33 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
         };
         assert_eq!(
             files
-                .keep(ZONE, format!("archive {n}").as_bytes(), &asked, &record)
+                .keep(
+                    permguard_core::identifier::Tenant::Application,
+                    ZONE,
+                    format!("archive {n}").as_bytes(),
+                    &asked,
+                    &record
+                )
                 .expect("kept"),
             Keeping::Kept
         );
     }
     let cases = Cases::new(server);
     let target = PostgresArchives::new(cases.next(), bucket.clone());
-    for (record, asked, archive) in files.export(ZONE).expect("exported") {
+    for (record, asked, archive) in files
+        .export(permguard_core::identifier::Tenant::Application, ZONE)
+        .expect("exported")
+    {
         assert_eq!(
-            target.keep(ZONE, &archive, &asked, &record).expect("kept"),
+            target
+                .keep(
+                    permguard_core::identifier::Tenant::Application,
+                    ZONE,
+                    &archive,
+                    &asked,
+                    &record
+                )
+                .expect("kept"),
             Keeping::Kept
         );
         assert_eq!(
@@ -219,14 +240,30 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
             Some(archive)
         );
     }
-    let mut held = target.archived(ZONE).expect("read");
+    let mut held = target
+        .archived(permguard_core::identifier::Tenant::Application, ZONE)
+        .expect("read");
     held.sort_by(|left, right| left.id.cmp(&right.id));
-    let mut kept = files.archived(ZONE).expect("read");
+    let mut kept = files
+        .archived(permguard_core::identifier::Tenant::Application, ZONE)
+        .expect("read");
     kept.sort_by(|left, right| left.id.cmp(&right.id));
     assert_eq!(held, kept);
     assert_eq!(
-        target.kept_by(ZONE, "request-2").expect("read"),
-        files.kept_by(ZONE, "request-2").expect("read")
+        target
+            .kept_by(
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                "request-2"
+            )
+            .expect("read"),
+        files
+            .kept_by(
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                "request-2"
+            )
+            .expect("read")
     );
     let _ = std::fs::remove_dir_all(root);
 }

@@ -20,8 +20,6 @@
 //! tenants the caller's scopes reach, by tenant, and only those the tenant's fence serves it: a
 //! listing or a get of a zone is, under `deleting`, a step of the deletion sequence (Tenants).
 
-use std::collections::BTreeMap;
-
 use permguard_core::Zone;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::{Selector, Write};
@@ -95,7 +93,7 @@ pub async fn create(
             actor,
             super::ZONE_CREATE,
             change,
-            super::target::NEW_ZONE.to_owned(),
+            super::target::new_zone(tenant),
             |write| {
                 facade
                     .catalog
@@ -110,7 +108,9 @@ pub async fn create(
 /// One page of the zones the caller may read, those of `tenant` only when it names one: at most
 /// `page_size`, 100 by default and 1 000 at most, after `page_token`, in the order of their ids. A
 /// caller with no `catalog.read` anywhere under the plane is refused; one with grants on some zones
-/// sees those and no other, and none of a tenant whose fence does not serve it the listing.
+/// sees those and no other, and none of a tenant whose fence does not serve it the listing. The
+/// catalog is read one tenant at a time, and only the tenants the caller reaches (Tenants on the
+/// volume, At rest, by directory).
 pub fn list(
     facade: &CatalogFacade,
     actor: &Actor,
@@ -120,39 +120,46 @@ pub fn list(
     facade
         .authorization
         .may_act_under(actor, operations::CATALOG_READ, &plane_resource())?;
-    let mut served: BTreeMap<Tenant, bool> = BTreeMap::new();
+    let tenants = match tenant {
+        Some(tenant) => vec![tenant],
+        None => facade.catalog.tenants().map_err(super::catalog_refusal)?,
+    };
     let mut zones = Vec::new();
-    for zone in facade
-        .catalog
-        .list_zones()
-        .map_err(super::catalog_refusal)?
-    {
-        if tenant.is_some_and(|tenant| tenant != zone.tenant)
+    for tenant in tenants {
+        let reached = facade
+            .authorization
+            .may_act_under(
+                actor,
+                operations::CATALOG_READ,
+                &permguard_core::authz::Resource::plane_tenant(crate::PLANE, tenant),
+            )
+            .is_ok();
+        if !reached
             || facade
+                .fences
+                .check(tenant, FencedCall::listing(actor.tenant_type()))
+                .is_err()
+        {
+            continue;
+        }
+        for zone in facade
+            .catalog
+            .list_zones(tenant)
+            .map_err(super::catalog_refusal)?
+        {
+            if facade
                 .authorize(
                     actor,
                     operations::CATALOG_READ,
                     &zone_resource(zone.tenant, &zone.id),
                 )
-                .is_err()
-        {
-            continue;
-        }
-        let serves = match served.get(&zone.tenant) {
-            Some(serves) => *serves,
-            None => {
-                let serves = facade
-                    .fences
-                    .check(zone.tenant, FencedCall::listing(actor.tenant_type()))
-                    .is_ok();
-                served.insert(zone.tenant, serves);
-                serves
+                .is_ok()
+            {
+                zones.push(zone.public());
             }
-        };
-        if serves {
-            zones.push(zone.public());
         }
     }
+    zones.sort_by(|a, b| a.id.cmp(&b.id));
     let (zones, next_page_token) = page.apply(zones, |zone| zone.id.clone())?;
 
     Ok(ZonePage {
@@ -213,11 +220,12 @@ pub async fn rename<'z>(
             actor,
             super::ZONE_RENAME,
             change,
-            super::target::zone(&resolved.id),
+            super::target::zone(resolved.tenant, &resolved.id),
             |write| {
                 facade
                     .catalog
                     .rename_zone_with(
+                        resolved.tenant,
                         &id,
                         name,
                         &Write {
@@ -267,11 +275,12 @@ pub async fn delete<'z>(
             actor,
             super::ZONE_DELETE,
             change,
-            super::target::zone(&resolved.id),
+            super::target::zone(resolved.tenant, &resolved.id),
             |write| {
                 facade
                     .catalog
                     .delete_zone_with(
+                        resolved.tenant,
                         &id,
                         &Write {
                             expected_revision: Some(expected_revision),

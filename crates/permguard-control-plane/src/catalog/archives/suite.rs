@@ -24,11 +24,15 @@
 
 use std::sync::{Arc, Barrier};
 
+use permguard_core::identifier::Tenant;
+
 use super::{ArchiveStore, Keeping, Requested};
 use crate::catalog::imports::{ArchiveRecord, ArchivedLedger};
 
 const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
 const OTHER: &str = "01a00000-0000-7000-8000-00000000000b";
+/// The tenant of both zones.
+const APP: Tenant = Tenant::Application;
 
 /// How many callers a concurrency case releases at once, and how many times it does.
 const TOGETHER: usize = 8;
@@ -80,6 +84,7 @@ fn keep(store: &dyn ArchiveStore, zone: &str, n: usize, name: &str, request_id: 
     let record = record(n, name);
     store
         .keep(
+            APP,
             zone,
             format!("archive {n}").as_bytes(),
             &asked(request_id, &record),
@@ -89,21 +94,21 @@ fn keep(store: &dyn ArchiveStore, zone: &str, n: usize, name: &str, request_id: 
 }
 
 fn an_empty_store(store: &dyn ArchiveStore) {
-    assert!(store.archived(ZONE).expect("listed").is_empty());
-    assert_eq!(store.kept_by(ZONE, "import-1").expect("read"), None);
+    assert!(store.archived(APP, ZONE).expect("listed").is_empty());
+    assert_eq!(store.kept_by(APP, ZONE, "import-1").expect("read"), None);
 }
 
 fn an_archive_is_kept_and_found(store: &dyn ArchiveStore) {
     assert_eq!(keep(store, ZONE, 1, "backup", "import-1"), Keeping::Kept);
     assert_eq!(keep(store, ZONE, 2, "audit", "import-2"), Keeping::Kept);
-    let mut listed = store.archived(ZONE).expect("listed");
+    let mut listed = store.archived(APP, ZONE).expect("listed");
     listed.sort_by(|a, b| a.id.cmp(&b.id));
     assert_eq!(listed, [record(1, "backup"), record(2, "audit")]);
     assert_eq!(
-        store.kept_by(ZONE, "import-2").expect("read"),
+        store.kept_by(APP, ZONE, "import-2").expect("read"),
         Some((record(2, "audit"), asked("import-2", &record(2, "audit"))))
     );
-    assert_eq!(store.kept_by(ZONE, "import-3").expect("read"), None);
+    assert_eq!(store.kept_by(APP, ZONE, "import-3").expect("read"), None);
 }
 
 fn a_request_keeps_one_archive(store: &dyn ArchiveStore) {
@@ -117,15 +122,21 @@ fn a_request_keeps_one_archive(store: &dyn ArchiveStore) {
             Keeping::Requested(Box::new(first.0.clone()), first.1.clone())
         );
     }
-    assert_eq!(store.archived(ZONE).expect("listed"), [record(1, "backup")]);
+    assert_eq!(
+        store.archived(APP, ZONE).expect("listed"),
+        [record(1, "backup")]
+    );
 }
 
 fn a_zone_keeps_one_archive_a_name(store: &dyn ArchiveStore) {
     assert_eq!(keep(store, ZONE, 1, "backup", "import-1"), Keeping::Kept);
     assert_eq!(keep(store, ZONE, 2, "backup", "import-2"), Keeping::Named);
-    assert_eq!(store.archived(ZONE).expect("listed"), [record(1, "backup")]);
     assert_eq!(
-        store.kept_by(ZONE, "import-2").expect("read"),
+        store.archived(APP, ZONE).expect("listed"),
+        [record(1, "backup")]
+    );
+    assert_eq!(
+        store.kept_by(APP, ZONE, "import-2").expect("read"),
         None,
         "a refused keep leaves nothing a retry would find"
     );
@@ -135,14 +146,17 @@ fn a_zone_keeps_one_archive_a_name(store: &dyn ArchiveStore) {
 fn zones_keep_their_own(store: &dyn ArchiveStore) {
     assert_eq!(keep(store, ZONE, 1, "backup", "import-1"), Keeping::Kept);
     assert_eq!(keep(store, OTHER, 2, "backup", "import-1"), Keeping::Kept);
-    assert_eq!(store.archived(ZONE).expect("listed"), [record(1, "backup")]);
     assert_eq!(
-        store.archived(OTHER).expect("listed"),
+        store.archived(APP, ZONE).expect("listed"),
+        [record(1, "backup")]
+    );
+    assert_eq!(
+        store.archived(APP, OTHER).expect("listed"),
         [record(2, "backup")]
     );
     assert_eq!(
         store
-            .kept_by(OTHER, "import-1")
+            .kept_by(APP, OTHER, "import-1")
             .expect("read")
             .map(|(record, _)| record.id),
         Some(record(2, "backup").id)
@@ -150,18 +164,28 @@ fn zones_keep_their_own(store: &dyn ArchiveStore) {
 }
 
 fn the_zones_keeping_a_request_id(store: &dyn ArchiveStore) {
-    assert!(store.zones_keeping("import-1").expect("read").is_empty());
+    assert!(
+        store
+            .zones_keeping(APP, "import-1")
+            .expect("read")
+            .is_empty()
+    );
     assert_eq!(keep(store, OTHER, 1, "backup", "import-1"), Keeping::Kept);
     assert_eq!(keep(store, ZONE, 2, "audit", "import-2"), Keeping::Kept);
-    assert_eq!(store.zones_keeping("import-1").expect("read"), [OTHER]);
+    assert_eq!(store.zones_keeping(APP, "import-1").expect("read"), [OTHER]);
     assert_eq!(keep(store, ZONE, 3, "backup", "import-1"), Keeping::Kept);
     assert_eq!(
-        store.zones_keeping("import-1").expect("read"),
+        store.zones_keeping(APP, "import-1").expect("read"),
         [ZONE, OTHER],
         "in the order of their ids"
     );
-    assert_eq!(store.zones_keeping("import-2").expect("read"), [ZONE]);
-    assert!(store.zones_keeping("import-3").expect("read").is_empty());
+    assert_eq!(store.zones_keeping(APP, "import-2").expect("read"), [ZONE]);
+    assert!(
+        store
+            .zones_keeping(APP, "import-3")
+            .expect("read")
+            .is_empty()
+    );
 }
 
 /// Releases `TOGETHER` callers at once on `call` and answers what each was answered.
@@ -197,7 +221,7 @@ fn requests_together_keep_one(store: &dyn ArchiveStore) {
             )
         });
         let kept = store
-            .kept_by(ZONE, &request_id)
+            .kept_by(APP, ZONE, &request_id)
             .expect("read")
             .expect("one was kept");
         let mut won = 0;
@@ -211,7 +235,7 @@ fn requests_together_keep_one(store: &dyn ArchiveStore) {
             }
         }
         assert_eq!(won, 1, "one request id, one archive: {answers:?}");
-        assert_eq!(store.archived(ZONE).expect("listed").len(), round + 1);
+        assert_eq!(store.archived(APP, ZONE).expect("listed").len(), round + 1);
     }
 }
 
@@ -238,6 +262,6 @@ fn names_together_keep_one(store: &dyn ArchiveStore) {
                 .all(|answer| matches!(answer, Keeping::Kept | Keeping::Named)),
             "{answers:?}"
         );
-        assert_eq!(store.archived(ZONE).expect("listed").len(), round + 1);
+        assert_eq!(store.archived(APP, ZONE).expect("listed").len(), round + 1);
     }
 }
