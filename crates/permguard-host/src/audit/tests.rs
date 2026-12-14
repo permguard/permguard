@@ -1900,8 +1900,13 @@ fn every_trail_is_checkpointed_at_once_and_one_that_cannot_be_read_refuses_it() 
 struct Floor(std::sync::Mutex<Option<Option<String>>>);
 
 impl EgressFloor for Floor {
-    fn acknowledged(&self, class: Class, resource: &str) -> Option<Option<String>> {
-        if (class, resource) != (Class::Operations, HOST) {
+    fn acknowledged(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Option<Option<String>> {
+        if apart.is_some() || (class, resource) != (Class::Operations, HOST) {
             return None;
         }
         self.0.lock().expect("the floor").clone()
@@ -3114,6 +3119,100 @@ mod shipping {
             "deleted once acknowledged"
         );
         let _ = std::fs::remove_dir_all(&f.root);
+    }
+
+    /// Host Space Capabilities and Audit Plane (One per Host): two Planes of one kind on one Host,
+    /// `control-plane/billing` and `control-plane/payments`, keep their trails of one resource
+    /// apart, and each ships its own, by its space, with its own records; the Host's trail of
+    /// that resource goes by the Host. What each acknowledged is what retention reads for its
+    /// trail alone.
+    #[test]
+    fn sec_018_two_planes_of_one_kind_ship_each_its_own_trail_by_its_space() {
+        let root = scratch("ship-apart");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let (billing, payments) = (
+            identifier("control-plane/billing"),
+            identifier("control-plane/payments"),
+        );
+        let opened = crate::spaces::open(
+            &crate::spaces::VolumeSpaces::new(&volume),
+            &[billing.clone(), payments.clone()],
+            1_800_000_000_000,
+        )
+        .expect("the registry");
+        let space_of = |identifier: &Identifier| {
+            *opened
+                .spaces
+                .of(identifier)
+                .expect("its space")
+                .plane_id()
+                .as_bytes()
+        };
+        let (billing, payments) = (space_of(&billing), space_of(&payments));
+        let (_, time) = guard();
+        let engine = Arc::new(
+            Engine::with_registry(&volume, REGISTRY, stamp(), Arc::clone(&time), None)
+                .expect("opens"),
+        );
+        engine.seal_with(operations_ring(&volume, time));
+        let shipped = Arc::new(VolumeShipped::new(&root));
+        let shipping = Shipping::new(
+            Arc::clone(&engine),
+            Arc::clone(&shipped) as Arc<dyn ShippedStore>,
+            stamp().host_id,
+        );
+        for (space, records) in [(billing, 1), (payments, 2)] {
+            for _ in 0..records {
+                engine
+                    .append(
+                        &AuditEvent::new("zone.created", Subject::System("catalog"))
+                            .in_resource(ZONE_ONE)
+                            .in_space(space),
+                        None,
+                    )
+                    .expect("a Plane's record, in its space");
+            }
+        }
+        plain(&engine, ZONE_ONE);
+        engine.sweep().expect("sealed");
+        let audit = StandIn::new(
+            "permguard://localhost/global/local/audit-plane",
+            keys_of(&volume),
+        );
+        let pass =
+            block_on(shipping.pass(&record_naming("audit-plane", &[]), &audit)).expect("a pass");
+        assert_eq!((pass.behind, pass.waiting), (0, 0), "{pass:?}");
+        let trail = format!("security:{ZONE_ONE}");
+        for (shipper, plane_id, records) in [
+            (Shipper::Space(billing), Some(billing), vec![0]),
+            (Shipper::Space(payments), Some(payments), vec![0, 1]),
+            (Shipper::Host, None, vec![0]),
+        ] {
+            let batch = audit
+                .received()
+                .into_iter()
+                .find(|(by, batch)| *by == shipper && batch.trail == trail)
+                .unwrap_or_else(|| panic!("{shipper:?} ships its own trail"));
+            assert_eq!(batch.1.plane_id, plane_id, "{shipper:?}");
+            assert_eq!(audit.kept_records(plane_id, &trail), records, "{shipper:?}");
+        }
+        let floor = ShippedFloor {
+            engine: Arc::clone(&engine),
+            shipped: Arc::clone(&shipped) as Arc<dyn ShippedStore>,
+        };
+        let kept = shipped.load().expect("kept");
+        for space in [billing, payments] {
+            let sealed = kept
+                .of(Shipper::Space(space), &trail)
+                .and_then(|acked| acked.seal.as_ref().map(|(name, _)| name.clone()));
+            assert!(sealed.is_some(), "its seal acknowledged");
+            assert_eq!(
+                floor.acknowledged(Some(space), Class::Security, ZONE_ONE),
+                Some(sealed),
+                "retention reads what its own space's trail acknowledged"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The acknowledgements the Host keeps read back as written, and refuse what `encode` never

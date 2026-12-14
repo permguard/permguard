@@ -2562,8 +2562,9 @@ fn evidence_degraded(side: &Side) -> bool {
 }
 
 /// Iteration 04, `1-architecture/6` Shipping: with the shipper running, a record appended on a
-/// member reaches its coordinator within the linger and a round trip, never at a pass; records
-/// appended later ride the session kept open, and nothing is left behind.
+/// member reaches its coordinator in the round its append wakes, after the linger, never at a
+/// later round a retry or a pass runs: no round leaves anything behind; records appended later
+/// ride the session kept open.
 #[tokio::test]
 async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pass() {
     use permguard_host::membership::Capabilities;
@@ -2612,10 +2613,33 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         .api
         .register_subscriptions()
         .expect("the subscriptions are kept");
-    let _shipping =
-        permguard_server::shipping::drive(Arc::clone(&member.api), Duration::from_millis(50))
-            .expect("the member ships");
+    let rounds = Arc::new(permguard_std::metrics::Registry::new());
+    let _shipping = permguard_server::shipping::drive_observed(
+        Arc::clone(&member.api),
+        Duration::from_millis(50),
+        Some(permguard_server::shipping::Observing {
+            health: permguard_core::Health::new(),
+            metrics: permguard_core::Metrics::new(Arc::clone(&rounds) as _),
+            objective: None,
+        }),
+    )
+    .expect("the member ships");
+    // The rounds the shipper ran, by outcome: `ok` shipped and left nothing behind.
+    let ran = |outcome: &str| -> f64 {
+        permguard_core::metrics::Recorder::snapshot(rounds.as_ref())
+            .into_iter()
+            .filter(|sample| {
+                sample.metric.name() == permguard_server::shipping::SHIP_ROUNDS.name()
+                    && sample.labels.iter().any(|(_, value)| value == outcome)
+            })
+            .map(|sample| match sample.reading {
+                permguard_core::metrics::Reading::Value(value) => value,
+                permguard_core::metrics::Reading::Distribution { .. } => 0.0,
+            })
+            .sum()
+    };
     for (n, through) in [(1_u64, 1_u64), (5, 6), (1, 7)] {
+        let shipped_before = ran("ok");
         for seq in through - n + 1..=through {
             producer
                 .append(&resource, &decision_record(seq))
@@ -2630,10 +2654,16 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let took = started.elapsed();
+        // Delivered by the rounds the appends woke, and no round was left behind for a retry to
+        // finish, whatever the machine's load made a round take.
         assert!(
-            took < Duration::from_secs(3),
-            "records through {through} took {took:?}: a pass, not the linger"
+            ran("ok") > shipped_before,
+            "records through {through}: shipped by a round an append woke"
+        );
+        assert_eq!(
+            (ran("partial"), ran("deferred")),
+            (0.0, 0.0),
+            "records through {through}: no round left anything behind"
         );
     }
     assert!(!member.api.shipping_behind().expect("read"));
@@ -3783,17 +3813,17 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
     let floor = permguard_host::membership::egress::ExportFloor {
         store: Arc::clone(&member.members),
     };
-    assert_eq!(floor.acknowledged(Class::Security, HOST), Some(None));
+    assert_eq!(floor.acknowledged(None, Class::Security, HOST), Some(None));
     let not_exported = permguard_host::membership::egress::ExportFloor {
         store: Arc::clone(&coordinator.members),
     };
-    assert_eq!(not_exported.acknowledged(Class::Security, HOST), None);
+    assert_eq!(not_exported.acknowledged(None, Class::Security, HOST), None);
 
     // Exported: kept by the coordinator in the trail's order, and acknowledged.
     assert!(member.api.export_checkpoints_due().await >= sealed.len());
     assert!(
         floor
-            .acknowledged(Class::Security, HOST)
+            .acknowledged(None, Class::Security, HOST)
             .is_some_and(|acked| acked.is_some()),
         "retention may now go up to the acknowledged seal"
     );
@@ -4161,7 +4191,7 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
         store: Arc::clone(&member.members),
     };
     assert_eq!(
-        floor.acknowledged(Class::Security, HOST),
+        floor.acknowledged(None, Class::Security, HOST),
         Some(None),
         "the other acknowledged nothing: nothing goes"
     );

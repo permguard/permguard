@@ -3951,6 +3951,122 @@ struct Attested {
     identifier: permguard_core::identifier::Identifier,
 }
 
+/// The identifiers of this Host's spaces attested by an X.509-SVID (`req1-iam-community.md`
+/// Authority Plane and SPIFFE, One SVID per space; Who the server is): what the published mapping
+/// gives each SPIFFE ID, read from the published authorities the Host holds in force, else once
+/// from the Authority Plane its platform record names, or, with none held, the Platform Plane's
+/// document names, each server proved under `platform.anchor`.
+struct SvidIdentities<'a> {
+    client: Option<&'a dyn SvidClient>,
+    config: &'a Config,
+    volume: Option<&'a permguard_host::storage::volume::Volume>,
+    shared: Option<&'a permguard_host::backend::Shared>,
+    now: u64,
+    read: std::sync::OnceLock<Result<permguard_host::authz::published::PublishedDocument, String>>,
+}
+
+impl SvidIdentities<'_> {
+    /// The identifier of `space`, attested by the SVID `id` the Workload API at `socket` gives.
+    fn identifier(
+        &self,
+        space: &permguard_host::attestation::Space,
+        socket: &str,
+        id: &str,
+    ) -> Result<permguard_core::identifier::Identifier> {
+        use permguard_core::identifier::Kind;
+
+        // The Platform Plane and the Authority Plane are proved under `platform.anchor` by a URI
+        // SAN of their own identifier, before any mapping can be read (Who the server is).
+        if matches!(space.kind, Kind::PlatformPlane | Kind::AuthorityPlane) {
+            bail!(
+                "{}'s attestation is an SVID: every Host and client proves it under                  `platform.anchor` by the identifier its certificate names, before any SPIFFE                  mapping is read; give it a certificate ({}.cert and .key)",
+                space.what,
+                space.section
+            );
+        }
+        let client = self.client.context(
+            "this build reads no SVID from the Workload API: give the space a certificate",
+        )?;
+        let chain = off_the_runtime(|| client.svid(socket, id))
+            .map_err(|why| anyhow::anyhow!("reading {}'s SVID {id}: {why}", space.what))?;
+        let document = self
+            .read
+            .get_or_init(|| self.published())
+            .as_ref()
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .with_context(|| {
+                format!(
+                    "{}'s identifier is what its authority's published mapping gives the SVID                      {id}",
+                    space.what
+                )
+            })?;
+        permguard_host::authz::server::mapped_identifier(document, &chain, space.kind, self.now)
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .with_context(|| format!("{}'s SVID {id} maps to no identifier of it", space.what))
+    }
+
+    /// The published authorities in force: the ones the Host holds, else read now.
+    fn published(&self) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+        let store: Arc<dyn permguard_host::authz::held::HeldStore> =
+            match (self.volume, self.shared) {
+                (Some(volume), _) => Arc::new(
+                    permguard_host::authz::held::files::FileHeld::open(volume)
+                        .map_err(|error| error.to_string())?,
+                ),
+                (None, Some(shared)) => Arc::clone(&shared.held),
+                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+            };
+        let held = permguard_host::authz::AuthorityTrust::kept_in(
+            store,
+            None,
+            permguard_host::authz::authority::DEFAULT_AUDIENCE,
+            self.now,
+        )
+        .authorities(self.now);
+        if let Some(held) = held {
+            return Ok(held);
+        }
+        let record = match (self.volume, self.shared) {
+            (Some(volume), _) => {
+                use permguard_host::platform::PlatformStore as _;
+                permguard_host::platform::VolumePlatform::new(volume.root()).load()?
+            }
+            (None, Some(shared)) => shared.platform.load()?,
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        };
+        let named = self
+            .config
+            .platform()
+            .ok_or("`platform` names no Platform Plane")?;
+        let anchor = Arc::new(permguard_host::authz::server::PlatformAnchor::read(
+            &self.config.resolve(named.anchor()),
+        )?);
+        let client = self.client.ok_or("no SVID client")?;
+        off_the_runtime(|| {
+            client.published(
+                named.url(),
+                named.identifier(),
+                anchor,
+                record.as_ref(),
+                self.now,
+            )
+        })
+    }
+}
+
+/// Runs `work`, which blocks on a runtime of its own, on a thread outside the one the caller runs
+/// on: a runtime is never started inside another.
+pub(crate) fn off_the_runtime<T: Send>(
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(work)
+            .join()
+            .unwrap_or_else(|_| Err("the read stopped unexpectedly".to_owned()))
+    })
+}
+
 /// A Plane this Host runs: the key its handles, identifier and lifecycle are kept under, the kind's
 /// Plane id when the Host runs one Plane of the kind, else one of its space's own; and its space,
 /// from the registry.
@@ -3962,7 +4078,8 @@ struct Placed<'a> {
 
 /// The Planes `attested` names, each given its key and its space in `registry`. Several Planes of
 /// one kind are told apart by their plane id alone; on the shared backend, `shared`, they are
-/// refused, since its stores do not keep each Plane's state under its plane id yet.
+/// refused, since its audit trails keep one space a kind, reached by the resources its records
+/// name, and keep no two Planes of one kind apart yet.
 fn placed<'a>(
     attested: &'a [Attested],
     registry: &permguard_host::spaces::Spaces,
@@ -3996,8 +4113,9 @@ fn placed<'a>(
                 }
                 (true, true) => bail!(
                     "{} is configured as a list, several Planes of one kind: on `postgresql-s3` \
-                     each Plane keeps its state under its own plane id, which this release's \
-                     shared stores do not do yet, so give the section one mapping",
+                     each Plane keeps its audit trails under its own plane id, which the shared \
+                     backend's trails do not do yet for two Planes of one kind, so give the \
+                     section one mapping",
                     attested.space.what
                 ),
             };

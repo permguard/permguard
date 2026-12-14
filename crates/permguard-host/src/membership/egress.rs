@@ -761,7 +761,16 @@ pub struct ExportFloor {
 }
 
 impl EgressFloor for ExportFloor {
-    fn acknowledged(&self, class: Class, resource: &str) -> Option<Option<String>> {
+    fn acknowledged(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Option<Option<String>> {
+        // A task exports the Host's trails by resource: never one a space keeps apart.
+        if apart.is_some() {
+            return None;
+        }
         let trail = format!("{}:{resource}", class.as_str());
         let required: Vec<_> = self
             .store

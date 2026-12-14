@@ -232,14 +232,30 @@ impl PostgresMutations {
             })
     }
 
-    /// One attempt at the whole operation, in one transaction.
+    /// One attempt at the whole operation, in one transaction. An attempt of an operation that
+    /// does not hold its domain's queue first takes the domain's scope shared, in its
+    /// transaction, without waiting: while an operation that kept losing holds the scope alone,
+    /// an attempt of its domain is not made, and is made again later, so the holder's turn is
+    /// never lost to a newcomer, and no connection waits on its lock.
     fn attempt(
         &self,
         begin: &Begin,
+        queued: bool,
         check: &mut dyn FnMut() -> bool,
         apply: &mut dyn FnMut(&Applying<'_>) -> Result<AppliedBytes, Declined>,
     ) -> Result<Ended, Attempted> {
         let unit = self.database.begin().map_err(unavailable)?;
+        if !queued {
+            let shared: bool = unit
+                .query_one(
+                    "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))",
+                    &[&self.database.scope_key(&queue_of(begin))],
+                )?
+                .get(0);
+            if !shared {
+                return Err(Attempted::Queued);
+            }
+        }
         if let Some(answer) = lookup(&unit, begin)? {
             return Ok(answer);
         }
@@ -399,10 +415,27 @@ impl PostgresMutations {
     }
 }
 
+/// Whether `attempted` is made again: it lost to another operation, or was not made while one
+/// of its domain held the queue.
+fn attempted_again(attempted: &Result<Ended, Attempted>) -> bool {
+    match attempted {
+        Err(Attempted::Sql(error)) => again(error),
+        Err(Attempted::Queued) => true,
+        _ => false,
+    }
+}
+
+/// The scope an operation of `begin`'s domain queues on once it keeps losing to the others.
+fn queue_of(begin: &Begin) -> String {
+    format!("mutation/{}", begin.domain)
+}
+
 /// Why an attempt did not end: what the caller is told, or the database's failure to read.
 enum Attempted {
     Stopped(Stopped),
     Sql(SqlError),
+    /// Not made: an operation of its domain that kept losing holds the domain's queue.
+    Queued,
 }
 
 impl From<Stopped> for Attempted {
@@ -445,14 +478,16 @@ impl PostgresMutations {
         let mut queued = None;
         let ended = loop {
             attempt += 1;
-            let attempted = self.attempt(&begin, check, apply);
+            let attempted = self.attempt(&begin, queued.is_some(), check, apply);
             match attempted {
-                Err(Attempted::Sql(error)) if again(&error) && attempt < ATTEMPTS => {
+                Err(Attempted::Sql(_) | Attempted::Queued)
+                    if attempted_again(&attempted) && attempt < ATTEMPTS =>
+                {
                     self.database.retried();
                     if attempt >= OPTIMISTIC && queued.is_none() {
                         queued = Some(
                             self.database
-                                .hold_queued(&format!("mutation/{}", begin.domain))
+                                .hold_queued(&queue_of(&begin))
                                 .map_err(unavailable)?,
                         );
                     } else {
@@ -475,6 +510,10 @@ impl PostgresMutations {
                     None => Err(unavailable(error)),
                 }
             }
+            Err(Attempted::Queued) => Err(Stopped::Unavailable(format!(
+                "the mutation waited {ATTEMPTS} attempts for an operation of its domain that \
+                 holds its queue, and kept nothing"
+            ))),
             Err(Attempted::Sql(error)) if again(&error) => Err(Stopped::Unavailable(format!(
                 "the mutation could not be serialized with another in {ATTEMPTS} attempts and \
                  kept nothing: {error}"

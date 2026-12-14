@@ -469,14 +469,15 @@ impl Shipping {
         let mut shipped = self.shipped.load()?;
         let mut pass = Pass::default();
         let mut due = Vec::new();
-        for (class, resource) in self
+        for (apart, class, resource) in self
             .engine
-            .trails_held()
+            .every_trail()
             .map_err(|error| error.to_string())?
         {
-            let shipper = self
-                .engine
-                .space_of(&resource)
+            // A trail a space keeps apart, beside another Plane of its kind, is that space's; any
+            // other is the space its resource names, or the Host's own.
+            let shipper = apart
+                .or_else(|| self.engine.space_of(&resource))
                 .map_or(Shipper::Host, Shipper::Space);
             let trail = format!("{}:{resource}", class.as_str());
             let acked = shipped.of(shipper, &trail);
@@ -484,7 +485,7 @@ impl Shipping {
                 pass.waiting += 1;
                 continue;
             }
-            match self.due(shipper, class, resource, trail.clone(), acked) {
+            match self.due(shipper, apart, class, resource, trail.clone(), acked) {
                 Ok(held) => due.push(held),
                 Err(error) => {
                     tracing::warn!(
@@ -601,10 +602,12 @@ impl Shipping {
         Ok(pass)
     }
 
-    /// The records and seals of `trail` not yet acknowledged.
+    /// The records and seals of `trail` not yet acknowledged, read where it is kept: apart in the
+    /// space `apart`, or with the Host's.
     fn due(
         &self,
         shipper: Shipper,
+        apart: Option<[u8; 16]>,
         class: Class,
         resource: String,
         trail: String,
@@ -614,7 +617,7 @@ impl Shipping {
             .and_then(|acked| acked.through)
             .map_or(0, |seq| seq + 1);
         let mut records = Vec::new();
-        if let Some(store) = self.engine.trail_view(class, &resource)? {
+        if let Some(store) = self.engine.trail_view_in(apart, class, &resource)? {
             // Newest day first, down to the first day holding a record not acknowledged.
             let mut days = Vec::new();
             for day in trail::days(store.as_ref())
@@ -640,7 +643,7 @@ impl Shipping {
         }
         let listing = self
             .engine
-            .checkpoints(class, &resource, None)
+            .checkpoints_in(apart, class, &resource, None)
             .map_err(|error| format!("{error:?}"))?;
         let start = match acked.and_then(|acked| acked.seal.as_ref()) {
             None if listing.omitted > 0 => {
@@ -675,7 +678,7 @@ impl Shipping {
         let first = acked.is_none();
         let anchor = if first {
             self.engine
-                .anchor_bytes(class, &resource)
+                .anchor_bytes_in(apart, class, &resource)
                 .map_err(|error| error.to_string())?
         } else {
             None
@@ -774,10 +777,14 @@ pub struct ShippedFloor {
 }
 
 impl EgressFloor for ShippedFloor {
-    fn acknowledged(&self, class: Class, resource: &str) -> Option<Option<String>> {
-        let shipper = self
-            .engine
-            .space_of(resource)
+    fn acknowledged(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Option<Option<String>> {
+        let shipper = apart
+            .or_else(|| self.engine.space_of(resource))
             .map_or(Shipper::Host, Shipper::Space);
         let trail = format!("{}:{resource}", class.as_str());
         Some(self.shipped.load().ok().and_then(|shipped| {

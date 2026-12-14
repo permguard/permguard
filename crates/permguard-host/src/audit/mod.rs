@@ -1040,12 +1040,21 @@ struct Inner {
 /// A trail the Host holds, with the plane id of the space it is kept apart in, when it is.
 type SpacedTrail = (Option<[u8; 16]>, Listed);
 
+/// A trail the Host holds: the space it is kept apart in, when it is, its class and its resource.
+pub type HeldTrail = (Option<[u8; 16]>, Class, String);
+
 /// What the export of a trail allows retention to delete (WP-5.9, owner decision of 2026-10-16).
 pub trait EgressFloor: Send + Sync {
-    /// `None` when no required task exports the trail of `(class, resource)`: retention as
+    /// `None` when no required task exports the trail of `(class, resource)`, kept apart in the
+    /// space `apart` beside another Plane of its kind or with the Host's when `None`: retention as
     /// configured. Otherwise the last checkpoint a coordinator acknowledged, by its file name, and
     /// `Some(None)` while none is.
-    fn acknowledged(&self, class: Class, resource: &str) -> Option<Option<String>>;
+    fn acknowledged(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Option<Option<String>>;
 }
 
 /// Where a `security` record was written: its trail as the audit routes name it
@@ -1337,7 +1346,9 @@ impl Engine {
                 &resource,
                 self.inner.retention_of(class),
                 &mut |trail| {
-                    swept = self.inner.maintain(trail, class, &resource, &today, true);
+                    swept = self
+                        .inner
+                        .maintain(trail, space, class, &resource, &today, true);
                     true
                 },
             );
@@ -1389,9 +1400,40 @@ impl Engine {
             .collect()
     }
 
+    /// Every trail the Host holds by class and resource, those a space keeps apart beside another
+    /// Plane of its kind included, each with that space: what the Host ships to its Audit Plane
+    /// (`req1-iam-community.md` Audit Plane, One per Host). A trail whose `META.cbor` cannot be
+    /// read refuses the listing rather than being skipped.
+    pub fn every_trail(&self) -> Result<Vec<HeldTrail>, Refused> {
+        self.trails()?
+            .into_iter()
+            .map(|(space, (class, digest, resource))| {
+                resource
+                    .map(|resource| (space, class, resource))
+                    .map_err(|error| {
+                        Refused::Storage(format!(
+                            "the {} trail {digest} cannot be read: {error}",
+                            class.as_str()
+                        ))
+                    })
+            })
+            .collect()
+    }
+
     /// The bytes of the `ANCHOR.cbor` of `(class, resource)`, when retention deleted a prefix.
     pub fn anchor_bytes(&self, class: Class, resource: &str) -> Result<Option<Vec<u8>>, Refused> {
-        match self.inner.trails.view(class, resource) {
+        self.anchor_bytes_in(None, class, resource)
+    }
+
+    /// [`Engine::anchor_bytes`] of the trail the space `space` keeps apart, or the Host's when
+    /// `None`.
+    pub fn anchor_bytes_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<Vec<u8>>, Refused> {
+        match self.inner.trails_in(space).view(class, resource) {
             Ok(Some(held)) => held
                 .anchor()
                 .map_err(|error| Refused::Storage(error.to_string())),
@@ -1501,7 +1543,18 @@ impl Engine {
         class: Class,
         resource: &str,
     ) -> Result<Option<Box<dyn trail::TrailStore>>, String> {
-        self.inner.trails.view(class, resource)
+        self.trail_view_in(None, class, resource)
+    }
+
+    /// [`Engine::trail_view`] of the trail the space `space` keeps apart, or the Host's when
+    /// `None`.
+    pub fn trail_view_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<Box<dyn trail::TrailStore>>, String> {
+        self.inner.trails_in(space).view(class, resource)
     }
 
     /// One page of the records of `(class, resource)`, with the gaps it cannot show.
@@ -1559,7 +1612,19 @@ impl Engine {
         resource: &str,
         period: Option<&str>,
     ) -> Result<CheckpointList, QueryError> {
-        match self.inner.trails.view(class, resource) {
+        self.checkpoints_in(None, class, resource, period)
+    }
+
+    /// [`Engine::checkpoints`] of the trail the space `space` keeps apart, or the Host's when
+    /// `None`.
+    pub fn checkpoints_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        period: Option<&str>,
+    ) -> Result<CheckpointList, QueryError> {
+        match self.inner.trails_in(space).view(class, resource) {
             Ok(Some(held)) => query::checkpoints(held.as_ref(), period),
             Ok(None) => Ok(CheckpointList::default()),
             Err(error) => Err(QueryError::Storage(error)),
@@ -1898,7 +1963,7 @@ impl Inner {
                         digest: trail.head().clone(),
                     };
                     if new_day && let Some(today) = trail.last_day().map(ToOwned::to_owned) {
-                        self.maintain(trail, class, &resource, &today, false);
+                        self.maintain(trail, record.plane_id, class, &resource, &today, false);
                     }
                     outcome = Ok(recorded);
                     true
@@ -1915,10 +1980,12 @@ impl Inner {
     /// Seals the days of `trail` before the day file `today`, and with `interval` takes the
     /// checkpoint of the interval besides ([`Trail::seal_interval`]), then deletes what its
     /// retention allows; a failure is logged and degrades a capability, and the record that led
-    /// here stands. Answers the checkpoints written.
+    /// here stands. Answers the checkpoints written. `space` is the space whose record or sweep
+    /// led here.
     fn maintain(
         &self,
         trail: &mut Trail,
+        space: Option<[u8; 16]>,
         class: Class,
         resource: &str,
         today: &str,
@@ -1940,10 +2007,11 @@ impl Inner {
                 Err(error) => self.seal_failed(class, resource, &error),
             }
         }
+        let apart = space.filter(|space| self.apart.contains_key(space));
         let egress = self
             .egress
             .get()
-            .and_then(|floor| floor.acknowledged(class, resource));
+            .and_then(|floor| floor.acknowledged(apart, class, resource));
         if let Err(error) = trail.prune(today, egress.as_ref().map(|held| held.as_deref())) {
             tracing::error!(
                 event.name = "audit.retention_failed",
