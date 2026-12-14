@@ -89,6 +89,10 @@
       "reason": "a page of a trail and its checkpoints read from the day files: the audit engine's file backend, reached through `audit::Engine` alone"
     },
     {
+      "path": "crates/permguard-host/src/audit/ship.rs",
+      "reason": "the volume's implementation of `audit::ship::ShippedStore`, `host/shipped.cbor`, what the Audit Plane acknowledged of each trail"
+    },
+    {
       "path": "crates/permguard-host/src/audit/store.rs",
       "reason": "the trails of a volume: the file implementation of `audit::store::Trails`, and the audit engine's way in on the file backend"
     },

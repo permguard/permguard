@@ -1,18 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The audit sweep (WP-3.7, owner decisions of 2026-10-11): at start and every hour, every ended
-//! day of every trail on the volume is sealed by a checkpoint, the sealed days past their
-//! retention are deleted, and a registered witness is asked for the co-signatures still missing.
-//! A sweep runs on a blocking thread: it reads day files, signs and may wait on the witness.
+//! The audit sweep (WP-3.7, owner decisions of 2026-10-11): at start and every
+//! `audit.checkpoint_interval`, one hour by default, every trail is checkpointed, a trail with
+//! nothing recorded since its newest checkpoint with a silent one, so no trail is ever silent
+//! (`req1-iam-community.md` Audit Plane, Never silent); the sealed days past their retention are
+//! deleted, and a registered witness is asked for the co-signatures still missing. A sweep runs on
+//! a blocking thread: it reads day files, signs and may wait on the witness.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_host::audit::Engine;
 
-/// How often the sweep runs; the first run is at start.
-pub const SWEEP: Duration = Duration::from_secs(3600);
 /// The single job the sweep is (WP-28.2).
 pub const JOB: &str = "audit/sweep";
 
@@ -25,18 +25,19 @@ impl Drop for Sweeping {
     }
 }
 
-/// Sweeps `engine` now and every [`SWEEP`] until the handle is dropped.
-pub fn sweep(engine: Arc<Engine>, jobs: permguard_host::jobs::Jobs) -> Sweeping {
+/// Sweeps `engine` now and every `every`, `audit.checkpoint_interval`, until the handle is
+/// dropped.
+pub fn sweep(engine: Arc<Engine>, jobs: permguard_host::jobs::Jobs, every: Duration) -> Sweeping {
     Sweeping(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(SWEEP);
+        let mut interval = tokio::time::interval(every);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
             let (engine, jobs) = (Arc::clone(&engine), jobs.clone());
-            // One instance sweeps the trails an hour: the job's lease (WP-28.2).
+            // One instance sweeps the trails an interval: the job's lease (WP-28.2).
             match tokio::task::spawn_blocking(move || {
                 let mut swept = Ok(Vec::new());
-                jobs.run(JOB, SWEEP, &mut || {
+                jobs.run(JOB, every, &mut || {
                     swept = engine.sweep();
                     swept.is_ok()
                 });
@@ -55,13 +56,13 @@ pub fn sweep(engine: Arc<Engine>, jobs: permguard_host::jobs::Jobs) -> Sweeping 
                     event.name = "audit.sweep_failed",
                     component = "host",
                     error = %error,
-                    "the audit sweep failed; it runs again within the hour"
+                    "the audit sweep failed; it runs again at the next interval"
                 ),
                 Err(error) => tracing::error!(
                     event.name = "audit.sweep_failed",
                     component = "host",
                     error = %error,
-                    "the audit sweep stopped; it runs again within the hour"
+                    "the audit sweep stopped; it runs again at the next interval"
                 ),
             }
         }

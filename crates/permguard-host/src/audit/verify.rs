@@ -40,7 +40,7 @@ use crate::storage::{Dir, StorageError};
 
 use super::checkpoint::{
     Anchor, Checkpoint, Keys, envelope_digest, no_checkpoint, ordered, parse_name, read_unverified,
-    witness_name,
+    silent_at, witness_name,
 };
 use super::record::{TrailMeta, genesis};
 use super::trail::{self, CHECKPOINTS, META};
@@ -749,6 +749,20 @@ fn check(
                 "checkpoint {file} does not chain to the checkpoint before it"
             ));
         }
+        // A silent checkpoint repeats the head the one before it sealed: nothing was recorded
+        // between them.
+        if silent_at(&file).is_some()
+            && verified.last().is_none_or(|before| {
+                checkpoint.first_seq != before.checkpoint.last_seq
+                    || checkpoint.last_seq != before.checkpoint.last_seq
+                    || checkpoint.head_digest != before.checkpoint.head_digest
+            })
+        {
+            report.problem(format!(
+                "checkpoint {file} is silent and does not repeat the head of the checkpoint \
+                 before it"
+            ));
+        }
         if verified
             .last()
             .is_some_and(|before| checkpoint.last_seq < before.checkpoint.last_seq)
@@ -931,8 +945,12 @@ fn check(
         }
     }
 
-    // Each checkpoint against the records it covers.
-    for entry in &verified {
+    // Each checkpoint against the records it covers; a silent one covers none, its head checked
+    // against the checkpoint before it.
+    for entry in verified
+        .iter()
+        .filter(|entry| silent_at(&entry.file).is_none())
+    {
         let (file, checkpoint) = (&entry.file, &entry.checkpoint);
         let seal = parse_name(file).is_some_and(|(_, seq)| seq.is_none());
         match ranges.get(&checkpoint.period) {

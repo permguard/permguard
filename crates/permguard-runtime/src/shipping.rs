@@ -403,26 +403,7 @@ pub fn drive_observed(
             // bucket refills, or after a wait that grows while nothing moves.
             let behind = round.behind || api.shipping_behind().unwrap_or(false);
             if let Some(observing) = &observing {
-                let outcome = match (round.shipped > 0, behind) {
-                    (true, false) => "ok",
-                    (true, true) => "partial",
-                    (false, true) => "deferred",
-                    (false, false) => "empty",
-                };
-                if round.dropped > 0 {
-                    #[allow(clippy::cast_precision_loss)]
-                    observing
-                        .metrics
-                        .add(&SHIP_DROPPED, &[], round.dropped as f64);
-                }
-                observing.metrics.count(
-                    &SHIP_ROUNDS,
-                    &[(permguard_core::metrics::labels::OUTCOME, outcome)],
-                );
-                #[allow(clippy::cast_precision_loss)]
-                observing
-                    .metrics
-                    .set(&SHIP_SESSIONS, &[], api.ship_sessions_open() as f64);
+                observe_round(&observing.metrics, &round, behind, api.ship_sessions_open());
             }
             // Caught up: everything due when the oldest pending append woke the shipper is
             // acknowledged, and that wait is one freshness sample.
@@ -528,12 +509,97 @@ impl permguard_core::Service for EvidenceDrain {
     }
 }
 
+/// Counts one shipping round on `metrics`: its outcome, the batches it dropped on
+/// `ledger_not_held`, and the sessions kept open after it.
+fn observe_round(
+    metrics: &permguard_core::Metrics,
+    round: &permguard_host::membership::member::ShipRound,
+    behind: bool,
+    sessions: usize,
+) {
+    let outcome = match (round.shipped > 0, behind) {
+        (true, false) => "ok",
+        (true, true) => "partial",
+        (false, true) => "deferred",
+        (false, false) => "empty",
+    };
+    if round.dropped > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        metrics.add(&SHIP_DROPPED, &[], round.dropped as f64);
+    }
+    metrics.count(
+        &SHIP_ROUNDS,
+        &[(permguard_core::metrics::labels::OUTCOME, outcome)],
+    );
+    #[allow(clippy::cast_precision_loss)]
+    metrics.set(&SHIP_SESSIONS, &[], sessions as f64);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// What a round records, by metric name.
+    #[derive(Debug, Default)]
+    struct Counted(std::sync::Mutex<Vec<(&'static str, f64)>>);
+
+    #[allow(clippy::expect_used)]
+    impl permguard_core::metrics::Recorder for Counted {
+        fn record(
+            &self,
+            metric: &permguard_core::metrics::Metric,
+            _: &[permguard_core::metrics::Label<'_>],
+            value: f64,
+        ) {
+            self.0.lock().expect("held").push((metric.name(), value));
+        }
+
+        fn snapshot(&self) -> Vec<permguard_core::metrics::Sample> {
+            Vec::new()
+        }
+    }
+
+    /// Tenants on the volume (Refused, dropped): the batches a round dropped on
+    /// `ledger_not_held` are counted, `permguard_stream_ship_dropped_total`, and a round that
+    /// dropped none adds nothing to it.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn sec_024_the_batches_dropped_on_ledger_not_held_are_counted() {
+        let counted = std::sync::Arc::new(Counted::default());
+        let metrics = permguard_core::Metrics::new(std::sync::Arc::clone(&counted)
+            as std::sync::Arc<dyn permguard_core::metrics::Recorder>);
+        let round = |shipped, dropped| permguard_host::membership::member::ShipRound {
+            shipped,
+            dropped,
+            ..Default::default()
+        };
+        observe_round(&metrics, &round(1, 2), false, 1);
+        observe_round(&metrics, &round(1, 0), false, 1);
+        let dropped: Vec<f64> = counted
+            .0
+            .lock()
+            .expect("held")
+            .iter()
+            .filter(|(name, _)| *name == SHIP_DROPPED.name())
+            .map(|(_, value)| *value)
+            .collect();
+        assert_eq!(
+            dropped,
+            vec![2.0],
+            "two batches dropped, counted once by the round"
+        );
+        let rounds = counted
+            .0
+            .lock()
+            .expect("held")
+            .iter()
+            .filter(|(name, _)| *name == SHIP_ROUNDS.name())
+            .count();
+        assert_eq!(rounds, 2, "every round counted");
     }
 
     /// Iteration 04, `1-architecture/8` (evidence freshness): the p99 is the window's, five

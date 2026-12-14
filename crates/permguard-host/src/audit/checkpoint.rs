@@ -8,6 +8,7 @@
 //! | ---------------------------------- | ------------------------------------------------------------- |
 //! | `checkpoints/YYYY-MM-DD.cose`      | the day's seal: a COSE_Sign1 `permguard.audit.checkpoint.v1`  |
 //! | `checkpoints/YYYY-MM-DD.<seq>.cose`| an on-demand checkpoint of the day, up to the record `<seq>`   |
+//! | `checkpoints/YYYY-MM-DD.<seq>.<at>.cose` | a silent checkpoint: nothing recorded since the one before, sealed at `<at>` |
 //! | `checkpoints/<name>.witness.cose`  | a registered witness's co-signature over `<name>.cose`        |
 //! | `ANCHOR.cbor`                      | what retention deleted: the first sequence kept and its seal  |
 //!
@@ -18,6 +19,12 @@
 //! `host.operations` with its key's kid, and its `key_set_epoch` is the epoch of the ring whose
 //! key signs. Checkpoints are never deleted; the anchor binds the deleted prefix to the seal of
 //! its last day.
+//!
+//! A Host seals a checkpoint of every trail at a fixed interval, `audit.checkpoint_interval`, even
+//! with nothing to record (`req1-iam-community.md` Audit Plane, Never silent): a trail with no
+//! record since its newest checkpoint gets a silent one, of the day it is sealed in, repeating the
+//! head the one before it sealed (`first_seq` and `last_seq` that record's sequence), so a
+//! suppressed tail shows as a checkpoint missing.
 
 use permguard_core::encoding::hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,6 +205,12 @@ pub fn file_name(period: &str, on_demand: Option<u64>) -> String {
     }
 }
 
+/// The file name of a silent checkpoint of `period`, repeating the record `last_seq`, sealed at
+/// `at`, seconds since the epoch.
+pub fn silent_name(period: &str, last_seq: u64, at: u64) -> String {
+    format!("{period}.{last_seq}.{at}{CHECKPOINT_SUFFIX}")
+}
+
 /// The co-signature file of the checkpoint `name`.
 pub fn witness_name(name: &str) -> String {
     format!(
@@ -206,30 +219,49 @@ pub fn witness_name(name: &str) -> String {
     )
 }
 
-/// The period and, for an on-demand checkpoint, the last sequence a checkpoint file name says;
-/// `None` for anything else, a co-signature included.
-pub fn parse_name(name: &str) -> Option<(String, Option<u64>)> {
+/// A checkpoint file name, read: its day, the last sequence of an on-demand or silent checkpoint,
+/// and when a silent one was sealed.
+fn parts(name: &str) -> Option<(String, Option<u64>, Option<u64>)> {
     if name.ends_with(WITNESS_SUFFIX) {
         return None;
     }
     let stem = name.strip_suffix(CHECKPOINT_SUFFIX)?;
-    let (period, seq) = match stem.split_once('.') {
-        None => (stem, None),
-        Some((period, seq)) => {
-            if seq.is_empty() || !seq.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            (period, Some(seq.parse().ok()?))
+    let number = |text: &str| -> Option<u64> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
+        text.parse().ok()
+    };
+    let mut split = stem.splitn(3, '.');
+    let period = split.next()?;
+    let seq = split.next().map(number);
+    let at = split.next().map(number);
+    let (seq, at) = match (seq, at) {
+        (None, None) => (None, None),
+        (Some(seq), None) => (Some(seq?), None),
+        (Some(seq), Some(at)) => (Some(seq?), Some(at?)),
+        (None, Some(_)) => return None,
     };
     permguard_core::time::Date::from_iso(period)?;
-    Some((period.to_owned(), seq))
+    Some((period.to_owned(), seq, at))
+}
+
+/// The period and, for an on-demand or a silent checkpoint, the last sequence a checkpoint file
+/// name says; `None` for anything else, a co-signature included.
+pub fn parse_name(name: &str) -> Option<(String, Option<u64>)> {
+    parts(name).map(|(period, seq, _)| (period, seq))
+}
+
+/// When the silent checkpoint `name` was sealed; `None` for any other name.
+pub fn silent_at(name: &str) -> Option<u64> {
+    parts(name).and_then(|(_, _, at)| at)
 }
 
 /// The checkpoint files among `names`, in the order they were sealed: by day, and within a day
-/// the on-demand ones by sequence before the day's seal, which closes the day.
+/// the on-demand and silent ones by sequence, then by when they were sealed, before the day's
+/// seal, which closes the day.
 pub fn ordered(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut found: Vec<((String, u64), String)> = names
+    let mut found: Vec<((String, u64, u64), String)> = names
         .into_iter()
         .filter_map(|name| order_of(&name).map(|key| (key, name)))
         .collect();
@@ -237,10 +269,11 @@ pub fn ordered(names: impl IntoIterator<Item = String>) -> Vec<String> {
     found.into_iter().map(|(_, name)| name).collect()
 }
 
-/// Where the checkpoint file `name` stands in its trail's order: its day, then its sequence, the
-/// day's seal last; `None` for a name that is not a checkpoint's.
-pub fn order_of(name: &str) -> Option<(String, u64)> {
-    parse_name(name).map(|(period, seq)| (period, seq.unwrap_or(u64::MAX)))
+/// Where the checkpoint file `name` stands in its trail's order: its day, then its sequence, then
+/// when a silent one was sealed, the day's seal last; `None` for a name that is not a
+/// checkpoint's.
+pub fn order_of(name: &str) -> Option<(String, u64, u64)> {
+    parts(name).map(|(period, seq, at)| (period, seq.unwrap_or(u64::MAX), at.unwrap_or(0)))
 }
 
 /// What signs a checkpoint: the server's `host.operations` ring.
@@ -603,5 +636,42 @@ mod tests {
             "2026-10-11.3.witness.cose"
         );
         assert_eq!(file_name("2026-10-11", Some(4)), "2026-10-11.4.cose");
+    }
+
+    #[test]
+    fn a_silent_checkpoint_is_named_by_its_day_sequence_and_time_and_ordered_before_the_seal() {
+        let silent = silent_name("2026-10-11", 3, 1_800_000_000);
+        assert_eq!(silent, "2026-10-11.3.1800000000.cose");
+        assert_eq!(
+            parse_name(&silent),
+            Some(("2026-10-11".to_owned(), Some(3)))
+        );
+        assert_eq!(silent_at(&silent), Some(1_800_000_000));
+        assert_eq!(silent_at("2026-10-11.3.cose"), None);
+        let names = [
+            "2026-10-11.cose",
+            "2026-10-11.4.cose",
+            "2026-10-11.3.1800003600.cose",
+            "2026-10-11.3.1800000000.cose",
+            "2026-10-11.3.cose",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            ordered(names),
+            [
+                "2026-10-11.3.cose",
+                "2026-10-11.3.1800000000.cose",
+                "2026-10-11.3.1800003600.cose",
+                "2026-10-11.4.cose",
+                "2026-10-11.cose"
+            ]
+        );
+        for refused in [
+            "2026-10-11.3..cose",
+            "2026-10-11.3.x.cose",
+            "2026-10-11.3.4.5.cose",
+        ] {
+            assert_eq!(parse_name(refused), None, "{refused}");
+        }
     }
 }

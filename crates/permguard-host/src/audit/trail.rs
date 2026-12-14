@@ -39,7 +39,7 @@ use crate::storage::{Dir, Result as StorageResult, StorageError, tombstone};
 use super::Class;
 use super::checkpoint::{
     ANCHOR, Anchor, Checkpoint, CheckpointSigner, envelope_digest, file_name, no_checkpoint,
-    order_of, ordered, parse_name, read_unverified,
+    order_of, ordered, parse_name, read_unverified, silent_name,
 };
 use super::record::{AuditRecord, MAX_RECORD_BYTES, TrailMeta, digest_of, genesis};
 
@@ -487,6 +487,55 @@ impl Trail {
         Ok(written)
     }
 
+    /// The checkpoint of the interval (`audit.checkpoint_interval`, `req1-iam-community.md` Audit
+    /// Plane, Never silent): what [`Trail::checkpoint_now`] writes, and when it writes nothing
+    /// because no record came since the newest checkpoint, a silent checkpoint of the day file
+    /// `today` repeating the head that one sealed. Answers the checkpoints written; a trail no
+    /// checkpoint covers yet and holding no record writes none.
+    pub fn seal_interval(
+        &mut self,
+        today: &str,
+        signer: &dyn CheckpointSigner,
+        host_id: [u8; 16],
+        now: u64,
+    ) -> Result<Vec<String>, String> {
+        let written = self.checkpoint_now(today, signer, host_id, now)?;
+        if !written.is_empty() {
+            return Ok(written);
+        }
+        let Some(newest) = self.last_checkpoint.clone() else {
+            return Ok(written);
+        };
+        let period = period_of(today);
+        let name = silent_name(&period, newest.last_seq, now);
+        if newest.name == name {
+            // Two intervals within one second: the one sealed stands for both.
+            return Ok(written);
+        }
+        let mut checkpoint = Checkpoint {
+            trail: self.name.clone(),
+            period,
+            first_seq: newest.last_seq,
+            last_seq: newest.last_seq,
+            head_digest: newest.head.clone(),
+            previous_checkpoint: newest.digest.clone(),
+            host_id,
+            key_set_epoch: 0,
+            created_at: now,
+        };
+        let envelope = signer.seal(&mut checkpoint)?;
+        self.store
+            .publish_checkpoint(&name, &envelope)
+            .map_err(|error| error.to_string())?;
+        self.last_checkpoint = Some(Sealed {
+            name: name.clone(),
+            digest: envelope_digest(&envelope),
+            last_seq: checkpoint.last_seq,
+            head: checkpoint.head_digest,
+        });
+        Ok(vec![name])
+    }
+
     /// Writes the checkpoint of the day file `day` up to its last record: its seal, or an
     /// on-demand checkpoint, which is skipped when the newest checkpoint already covers that
     /// record.
@@ -575,7 +624,7 @@ impl Trail {
             .filter(|day| {
                 acknowledged
                     .as_ref()
-                    .is_none_or(|acknowledged| (period_of(day), u64::MAX) <= *acknowledged)
+                    .is_none_or(|acknowledged| (period_of(day), u64::MAX, 0) <= *acknowledged)
             })
             .collect();
         let Some((through, envelope)) = doomed

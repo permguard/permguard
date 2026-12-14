@@ -3369,8 +3369,14 @@ impl Composition {
             recorder.clone(),
             Arc::clone(&time),
         );
-        // The ended days a stopped process left unsealed, sealed now and every hour after.
-        let _sweeping = crate::checkpoints::sweep(Arc::clone(&audit_engine), jobs.clone());
+        // Every trail checkpointed now and every `audit.checkpoint_interval` after, a trail with
+        // nothing new with a silent checkpoint, and the ended days a stopped process left unsealed
+        // sealed with it.
+        let _sweeping = crate::checkpoints::sweep(
+            Arc::clone(&audit_engine),
+            jobs.clone(),
+            config.audit_checkpoint_interval(),
+        );
         // Readiness held while a measured lag or headroom is past its objective's margin (TS-5).
         let _objectives = crate::objectives::drive(
             objectives.clone(),

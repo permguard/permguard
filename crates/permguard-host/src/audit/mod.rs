@@ -27,7 +27,9 @@
 //!
 //! With a [`CheckpointSigner`] registered, every ended day of every trail is sealed by a signed
 //! checkpoint (WP-3.7, owner decisions of 2026-10-11): when a record starts a new day, at each
-//! [`Engine::sweep`] (at start and every hour) and on demand ([`Engine::checkpoint`]). A
+//! [`Engine::sweep`] and on demand ([`Engine::checkpoint`]). The sweep runs at start and every
+//! `audit.checkpoint_interval`, and checkpoints every trail each time, a trail with nothing new
+//! with a silent checkpoint, so no trail is ever silent (`req1-iam-community.md` Audit Plane). A
 //! checkpoint that cannot be signed leaves the record standing, is logged, degrades
 //! `audit_checkpoint`, and is sealed at the next sweep. A registered [`CheckpointWitness`] is
 //! asked to co-sign each checkpoint at the sweep and on demand, outside every trail's lock; an
@@ -41,6 +43,7 @@ pub mod order;
 pub mod pseudonym;
 pub mod query;
 pub mod record;
+pub mod ship;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
@@ -1299,9 +1302,12 @@ impl Engine {
         Ok(held)
     }
 
-    /// Seals every ended day of every trail on the volume that no seal closed yet, deletes what
-    /// retention allows, and asks the witness for the co-signatures still missing; answers the
-    /// checkpoints written. A trail that fails is logged and the others go on.
+    /// The checkpoint of the interval of every trail (`audit.checkpoint_interval`): every ended
+    /// day no seal closed yet sealed, the last day checkpointed up to its last record, and a trail
+    /// with no record since its newest checkpoint given a silent one, so no trail is ever silent
+    /// (`req1-iam-community.md` Audit Plane, Never silent); then deletes what retention allows,
+    /// and asks the witness for the co-signatures still missing; answers the checkpoints written.
+    /// A trail that fails is logged and the others go on.
     pub fn sweep(&self) -> Result<Vec<String>, Refused> {
         let today = trail::day_name(self.inner.time.now_secs());
         let mut written = Vec::new();
@@ -1328,7 +1334,7 @@ impl Engine {
                 &resource,
                 self.inner.retention_of(class),
                 &mut |trail| {
-                    swept = self.inner.maintain(trail, class, &resource, &today);
+                    swept = self.inner.maintain(trail, class, &resource, &today, true);
                     true
                 },
             );
@@ -1389,6 +1395,11 @@ impl Engine {
             Ok(None) => Ok(None),
             Err(error) => Err(Refused::Storage(error)),
         }
+    }
+
+    /// The space whose trails keep the records of `resource`: `None` for the Host's own.
+    pub fn space_of(&self, resource: &str) -> Option<[u8; 16]> {
+        self.inner.trails.space_of(resource)
     }
 
     /// Whether a checkpoint signer is registered: without one this process seals nothing.
@@ -1884,7 +1895,7 @@ impl Inner {
                         digest: trail.head().clone(),
                     };
                     if new_day && let Some(today) = trail.last_day().map(ToOwned::to_owned) {
-                        self.maintain(trail, class, &resource, &today);
+                        self.maintain(trail, class, &resource, &today, false);
                     }
                     outcome = Ok(recorded);
                     true
@@ -1898,24 +1909,27 @@ impl Inner {
         outcome
     }
 
-    /// Seals the days of `trail` before the day file `today` and deletes what its retention
-    /// allows; a failure is logged and degrades a capability, and the record that led here
-    /// stands. Answers the checkpoints written.
+    /// Seals the days of `trail` before the day file `today`, and with `interval` takes the
+    /// checkpoint of the interval besides ([`Trail::seal_interval`]), then deletes what its
+    /// retention allows; a failure is logged and degrades a capability, and the record that led
+    /// here stands. Answers the checkpoints written.
     fn maintain(
         &self,
         trail: &mut Trail,
         class: Class,
         resource: &str,
         today: &str,
+        interval: bool,
     ) -> Vec<String> {
         let mut written = Vec::new();
         if let Some(signer) = self.signer.get() {
-            match trail.seal_before(
-                today,
-                signer.as_ref(),
-                self.stamp.host_id,
-                self.time.now_secs(),
-            ) {
+            let (host_id, now) = (self.stamp.host_id, self.time.now_secs());
+            let sealed = if interval {
+                trail.seal_interval(today, signer.as_ref(), host_id, now)
+            } else {
+                trail.seal_before(today, signer.as_ref(), host_id, now)
+            };
+            match sealed {
                 Ok(names) => {
                     written = names;
                     self.sealed(class, resource);

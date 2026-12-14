@@ -3570,6 +3570,7 @@ fn samples(file: &str) -> Vec<Sample> {
 fn audit_samples() -> Vec<Sample> {
     use permguard_host::audit::checkpoint::{Anchor, Checkpoint};
     use permguard_host::audit::record::{AuditRecord, FactValue, TrailMeta, genesis};
+    use permguard_host::audit::ship;
     use permguard_host::membership::egress::{Ack, Acked, Acks, Kept, Ship};
     use permguard_objects::digest::Digest;
 
@@ -3733,6 +3734,111 @@ fn audit_samples() -> Vec<Sample> {
             .expect("encodes"),
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(Kept::decode(bytes)))),
+        ),
+        // WP-19: `audit.ship`, the Host's side.
+        sample(
+            "audit_ship",
+            ship::Batch {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "security:plane/control/tenant/application/profile/native/zone/z1"
+                    .to_owned(),
+                host_id: HOST_ID,
+                plane_id: Some([0x0A; 16]),
+                tenant: "application".to_owned(),
+                zone: Some("z1".to_owned()),
+                records: vec![full.encode().expect("encodes")],
+                seals: vec![vec![0x84, 1]],
+                anchor: Some(vec![0xa4, 3]),
+            }
+            .encode()
+            .expect("encodes"),
+            &[
+                "audit_ship.plane_id",
+                "audit_ship.zone",
+                "audit_ship.anchor",
+            ],
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Batch::decode(bytes)))),
+        ),
+        sample(
+            "audit_ship",
+            ship::Batch {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "operations:host".to_owned(),
+                host_id: HOST_ID,
+                plane_id: None,
+                tenant: "administration".to_owned(),
+                zone: None,
+                records: Vec::new(),
+                seals: Vec::new(),
+                anchor: None,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Batch::decode(bytes)))),
+        ),
+        sample(
+            "audit_ship_ack",
+            ship::Ack {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "operations:host".to_owned(),
+                through: Some(4),
+                seal: Some([7; 32]),
+                received_at: 1_800_086_400,
+            }
+            .encode()
+            .expect("encodes"),
+            &["audit_ship_ack.through", "audit_ship_ack.seal"],
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Ack::decode(bytes)))),
+        ),
+        sample(
+            "audit_ship_ack",
+            ship::Ack {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "operations:host".to_owned(),
+                through: None,
+                seal: None,
+                received_at: 1_800_086_400,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Ack::decode(bytes)))),
+        ),
+        sample(
+            "audit_shipped",
+            ship::Shipped(std::collections::BTreeMap::from([
+                (
+                    (ship::Shipper::Host, "operations:host".to_owned()),
+                    ship::Acked {
+                        audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                        through: Some(4),
+                        seal: Some(("2027-01-15.4.cose".to_owned(), [8; 32])),
+                    },
+                ),
+                (
+                    (
+                        ship::Shipper::Space([0x0A; 16]),
+                        "security:plane/control".to_owned(),
+                    ),
+                    ship::Acked {
+                        audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                        through: None,
+                        seal: None,
+                    },
+                ),
+            ]))
+            .encode()
+            .expect("encodes"),
+            &[
+                "audit_shipped_trail.plane_id",
+                "audit_shipped_trail.through",
+                "audit_shipped_trail.seal",
+                "audit_shipped_trail.seal_digest",
+            ],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::Shipped::decode(bytes))
+            })),
         ),
     ]
 }

@@ -120,7 +120,7 @@ What they carry is already read back by the REST and gRPC contracts: an Audit Pl
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------- |
 | Host enrollment              | `host_id` and its identity key, a challenge signed by it, with the Host's own token                                    | WP-21            |
 | Space key registration       | the body of Key registration, one COSE message signed by `host/identity`, the attestation key and every key registered | WP-21            |
-| `audit.ship` batch           | one trail's records and seals in order, each record naming its tenant, a zone only when it has one                     | WP-26            |
+| `audit.ship` batch           | one trail's records and seals in order, each record naming its tenant, a zone only when it has one                     | WP-19            |
 | Handover record              | the old Audit Plane's identifier and the digest of the last checkpoint it acknowledged                                 | WP-26            |
 | `audit.ship` heartbeat       | `host_id`, `boot_id`, the generation, each trail's last sequence and checkpoint                                        | WP-26            |
 | `inventory.report`           | the report of Inventory Plane: its Host, boot, generation and sequence, its `peer`, each space's `endpoint`            | WP-26            |

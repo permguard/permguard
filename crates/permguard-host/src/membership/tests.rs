@@ -4436,3 +4436,67 @@ fn a_membership_another_instance_just_made_is_found_at_once() {
     let held = other.membership(&id).expect("found at once");
     assert_eq!(held.status, Status::Pending);
 }
+
+/// Tenants on the volume (Refused, dropped): a run its coordinator refused `ledger_not_held` is
+/// recorded in the Host's own security trail as it is dropped, with its task, its stream, its run
+/// and how far it was dropped, under the membership it was shipped in.
+#[test]
+fn sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail() {
+    use crate::audit::record::FactValue;
+
+    let root = crate::api::testing::scratch("dropped-recorded");
+    let volume = Volume::claim(
+        &root,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("claimed");
+    let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
+    let stamp = crate::audit::Stamp::draw(
+        volume.id(),
+        "9.9.9",
+        crate::audit::config_revision(std::iter::empty()),
+    )
+    .expect("a stamp");
+    let engine = Arc::new(
+        crate::audit::Engine::open(&volume, stamp, Arc::clone(&time), None).expect("opens"),
+    );
+    let mutations = crate::operations::mutation::Mutations::open(
+        &volume,
+        Arc::clone(&engine) as Arc<dyn crate::operations::mutation::Projection>,
+        time,
+    )
+    .expect("the mutation engine opens");
+    let stream = "plane/data/tenant/application/profile/native/zone/z1/ledger/l1";
+    member::record_dropped(&mutations, &[9; 16], "decisions-ship", stream, "ab12", 7);
+    let page = engine
+        .read(
+            crate::audit::Class::Security,
+            crate::audit::HOST,
+            &crate::audit::query::Query::default(),
+        )
+        .expect("read");
+    let dropped = page
+        .records
+        .iter()
+        .find(|record| record.action == member::AUDIT_STREAM_DROPPED)
+        .expect("the drop is recorded");
+    assert_eq!(
+        dropped.target.as_deref(),
+        Some(uuid_text(&[9; 16]).as_str())
+    );
+    assert_eq!(dropped.outcome, "ok");
+    assert_eq!(
+        dropped.facts.get("stream"),
+        Some(&FactValue::Text(stream.to_owned()))
+    );
+    assert_eq!(
+        dropped.facts.get("task"),
+        Some(&FactValue::Text("decisions-ship".to_owned()))
+    );
+    assert_eq!(
+        dropped.facts.get("run"),
+        Some(&FactValue::Text("ab12".to_owned()))
+    );
+    assert_eq!(dropped.facts.get("through"), Some(&FactValue::Uint(7)));
+    let _ = std::fs::remove_dir_all(root);
+}

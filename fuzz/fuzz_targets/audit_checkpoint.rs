@@ -6,6 +6,7 @@
 use libfuzzer_sys::fuzz_target;
 
 use permguard_host::audit::checkpoint::{Anchor, Checkpoint, Keys};
+use permguard_host::audit::ship::{Ack, Batch, Shipped};
 
 /// The RFC 8032 section 7.1 test 2 key as a `host.operations` JWK: a set no fuzzed envelope is
 /// signed by.
@@ -18,6 +19,17 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(anchor) = Anchor::decode(data) {
         assert_eq!(anchor.encode().ok().as_deref(), Some(data));
+    }
+    // An `audit.ship` batch, its acknowledgement, and the acknowledgements a Host keeps: one
+    // encoding each.
+    if let Ok(batch) = Batch::decode(data) {
+        assert_eq!(batch.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(ack) = Ack::decode(data) {
+        assert_eq!(ack.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(shipped) = Shipped::decode(data) {
+        assert_eq!(shipped.encode().ok().as_deref(), Some(data));
     }
     // An envelope from a volume or an export, under a key it was not signed by: refused, never a
     // panic.
