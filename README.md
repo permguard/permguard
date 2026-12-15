@@ -530,6 +530,7 @@ The CLI names every Plane by its identifier, never by its address: `control-plan
 A workspace remote is a Control Plane's identifier, proved at first contact by its attestation under the authorities the Authority Plane publishes, checked from `auth.client.platform_anchor` (the development volume's `tls/ca.pem`) at the Authority Plane the Platform Plane names (`auth.client.platform`, `auth.client.platform_endpoint`); without the anchor every remote is refused.
 `permguard platform show` prints the document the Platform Plane publishes.
 `permguard audit trails`, `records`, `export`, `query` and `hosts` read the Audit Plane the Platform Plane names: a tenant's trails, whole and with their seals, and each Host's liveness, under `audit.read`.
+`permguard inventory show` prints the partition the Inventory Plane it names holds, by region, cluster, Host and space, and `permguard inventory host <host_id>` one Host, its endpoints and whether it is `live`, `stale` or `dead`.
 
 The Data Plane mirrors it, verifies the signed head, compiles each partition once, and serves:
 
@@ -671,6 +672,7 @@ task build                         # build the workspace
 task run:all                       # Control Plane + Data Plane in one process
 task run:control                   # Control Plane only
 task run:data                      # Data Plane only
+task run:inventory                 # Inventory Plane only, beside the Platform Plane that names it
 task run-as-tls:all                # all-in-one with TLS
 task run-as-mtls:all               # all-in-one with HTTP+gRPC mTLS on each plane role port
 task run:experimental              # all-in-one with the temporal interface on
@@ -684,6 +686,7 @@ make run-all
 make run-authority
 make run-control
 make run-data
+make run-inventory
 make run-as-tls-all
 make run-as-mtls-all
 ```

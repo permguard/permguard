@@ -464,6 +464,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Platform { action } => {
             commands::platform::platform_command(&globals, action, &trace)
         }
+        Command::Inventory { action } => {
+            commands::inventory::inventory_command(&globals, action, &trace)
+        }
         Command::Init { name, language } => workspace_command(
             &globals,
             WorkspaceOp::Init {
@@ -594,6 +597,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Discover { .. } => ("discover", Class::Local),
         Command::Audit { .. } => ("audit", Class::Planes),
         Command::Platform { .. } => ("platform", Class::Planes),
+        Command::Inventory { .. } => ("inventory", Class::Planes),
         Command::Authority {
             action:
                 crate::args::AuthorityAction::AdminKey { .. }

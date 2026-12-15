@@ -53,6 +53,8 @@ impl PlaneId {
     pub const PLATFORM: Self = Self::new("platform", "platform-plane");
     /// The Audit Plane, which keeps the trails every Host of the partition ships.
     pub const AUDIT: Self = Self::new("audit", "audit-plane");
+    /// The Inventory Plane, where every Host of the partition reports what it runs.
+    pub const INVENTORY: Self = Self::new("inventory", "inventory-plane");
 
     /// A plane named `id` in configuration and `public_name` in documents and logs.
     pub const fn new(id: &'static str, public_name: &'static str) -> Self {

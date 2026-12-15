@@ -290,7 +290,7 @@ tasks:
         --all-targets --all-features {{.ARGS}} -- -D warnings
 
   plane:run:
-    desc: Run one plane locally. PLANE is platform, authority, audit, control or data.
+    desc: Run one plane locally. PLANE is platform, authority, audit, control, data or inventory.
     vars:
       PLANE: '{{.PLANE | default .DEFAULT_PLANE}}'
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
@@ -333,11 +333,17 @@ tasks:
       - task: plane:run
         vars: { PLANE: data, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
+  run:inventory:
+    desc: Run the inventory plane locally, beside the platform plane that names it.
+    cmds:
+      - task: plane:run
+        vars: { PLANE: inventory, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+
   run:all:
     desc: Run the all-in-one Permguard runtime locally.
     vars:
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
-      PLANES: '{{.PLANES | default "platform,authority,control,data"}}'
+      PLANES: '{{.PLANES | default "platform,authority,control,data,inventory"}}'
       RELEASE: '{{.RELEASE | default ""}}'
       ARGS: '{{.ARGS | default ""}}'
     cmds:

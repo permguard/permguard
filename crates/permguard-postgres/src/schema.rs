@@ -1411,6 +1411,22 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 36,
+        name: "the inventory plane's hosts",
+        // What a volume keeps under `spaces/<plane_id>/data/hosts/<host_id>/`
+        // (`req1-iam-community.md` Tenants on the volume, the Inventory Plane's row): each Host's
+        // last report, its contact and its history, a row a Host of the Inventory Plane's space,
+        // never under a tenant, since a report is infrastructure.
+        statements: "
+        CREATE TABLE permguard_inventory_hosts (
+            plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+            host_id text NOT NULL CHECK (char_length(host_id) = 36),
+            kept bytea NOT NULL,
+            PRIMARY KEY (plane_id, host_id)
+        );
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

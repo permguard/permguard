@@ -118,6 +118,8 @@ pub mod events_grpc;
 pub mod host;
 #[cfg(all(feature = "host", feature = "grpc"))]
 mod host_proto;
+#[cfg(feature = "inventory")]
+pub mod inventory;
 #[cfg(feature = "pdp")]
 pub mod pdp;
 #[cfg(feature = "peer")]

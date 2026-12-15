@@ -26,6 +26,7 @@ pub mod gc;
 pub mod hardening;
 pub mod holds;
 pub mod identity;
+pub mod inventory;
 pub mod jobs;
 pub mod keys;
 pub mod membership;

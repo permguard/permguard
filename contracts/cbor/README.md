@@ -87,6 +87,7 @@ Forward compatibility is carried by versions, never by silently ignored fields.
 | `operation-plan.json` | plan receipt, approval and the plan body                         | `plan_receipt`, `plan_approval`, `plan_body`                                                                                                |
 | `ledger-export.json`  | a ledger or zone export's archive, bundle entries and manifest   | `export_archive`, `bundle_entry`, `export_manifest`                                                                                         |
 | `restore.json`        | the restore marker `host/RESTORE`                                | `restore_marker`                                                                                                                            |
+| `inventory.json`      | the `inventory.report`, its heartbeat and its acknowledgement    | `inventory_report`, `inventory_heartbeat`, `inventory_ack`                                                                                  |
 
 `notp.json` also registers `ref_answer`, the `GET …/refs/{name}` body, and `ref_state`, the bytes a `ref_digest` is taken over, which never travel.
 It registers `get_ref_request` and `mirror_request` too, the messages of the `policy.mirror` task that carry a pull over the Host task transport.
@@ -123,6 +124,6 @@ What they carry is already read back by the REST and gRPC contracts: an Audit Pl
 | `audit.ship` batch           | one trail's records and seals in order, each record naming its tenant, a zone only when it has one                     | WP-19            |
 | Handover record              | the old Audit Plane's identifier and the digest of the last checkpoint it acknowledged                                 | WP-26            |
 | `audit.ship` heartbeat       | `host_id`, `boot_id`, the generation, each trail's last sequence and checkpoint                                        | WP-26            |
-| `inventory.report`           | the report of Inventory Plane: its Host, boot, generation and sequence, its `peer`, each space's `endpoint`            | WP-26            |
-| `inventory.report` heartbeat | `host_id`, `boot_id`, the generation, `sequence`, the digest of the report it stands for                               | WP-26            |
+| `inventory.report`           | the report of Inventory Plane: its Host, boot, generation and sequence, its `peer`, each space's `endpoint`            | WP-23            |
+| `inventory.report` heartbeat | `host_id`, `boot_id`, the generation, `sequence`, the digest of the report it stands for                               | WP-23            |
 | `policy.mirror` cleanup      | the directories a replica removes before it acknowledges its cleanup under `deleting`                                  | WP-40            |

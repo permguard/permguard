@@ -125,6 +125,17 @@ pub const AUDIT_PLANE: Space = Space {
     development_identifier: Some("permguard://localhost/global/local/audit-plane"),
 };
 
+/// The Inventory Plane's space: the partition's Inventory Plane, where every Host reports what it
+/// runs.
+pub const INVENTORY_PLANE: Space = Space {
+    what: "the Inventory Plane",
+    section: "inventoryPlane.attestation",
+    keys: permguard_core::planes::settings::PlaneSettingKeys::INVENTORY.attestation(),
+    kind: Kind::InventoryPlane,
+    development: ("tls/inventory-plane.pem", "tls/inventory-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/inventory-plane"),
+};
+
 /// A person the local authority attests beside the development Authority Plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Person {
@@ -150,8 +161,8 @@ pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
 ];
 
 impl Space {
-    /// The space of the Plane `plane` (`platform`, `authority`, `audit`, `control`, `data`);
-    /// `None` for another, which this release gives no identifier.
+    /// The space of the Plane `plane` (`platform`, `authority`, `audit`, `control`, `data`,
+    /// `inventory`); `None` for another, which this release gives no identifier.
     pub fn of_plane(plane: &str) -> Option<Self> {
         match plane {
             "platform" => Some(PLATFORM_PLANE),
@@ -159,6 +170,7 @@ impl Space {
             "audit" => Some(AUDIT_PLANE),
             "control" => Some(CONTROL_PLANE),
             "data" => Some(DATA_PLANE),
+            "inventory" => Some(INVENTORY_PLANE),
             _ => None,
         }
     }

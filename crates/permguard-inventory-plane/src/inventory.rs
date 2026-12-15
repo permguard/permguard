@@ -1,0 +1,706 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Inventory Plane's facade: what every route and every `inventory.report` calls.
+//!
+//! A report, or a heartbeat, is taken in order:
+//!
+//! | Step | Check                                                                              | Refused        |
+//! | ---: | ---------------------------------------------------------------------------------- | -------------- |
+//! | 1    | the platform record names this Plane, active: one in `history` reads only          | `infrastructure_mismatch` |
+//! | 2    | the call's token holds `inventory.report` on `plane/inventory`, and its `sub` is a Host of this partition | denied |
+//! | 3    | the report reads, and its `host` and `host_id` are the token's `sub` and its name  | `invalid_argument`, denied |
+//! | 4    | in the step that keeps it: step 1 again, and the token of this very call still stands, so a write begun under a valid token never commits past its expiry | `infrastructure_mismatch`, denied |
+//! | 5    | ordered by Host: a higher generation wins; within one boot a higher sequence; between two boots of one generation the last to arrive; an older one changes nothing, the same one again neither | — |
+//!
+//! Nothing here is read by an authorization, a revocation, a uniqueness check or a liveness that
+//! decides anything: the Inventory is advisory (`req1-iam-community.md` Inventory Plane).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use permguard_core::authz::{Actor, Principal, Resource, operations};
+use permguard_core::codes;
+use permguard_core::identifier::{Identifier, Kind, Tenant};
+use permguard_core::platform::PlatformRecord;
+use permguard_core::{AccessDenial, ApiError, ErrorClass};
+use permguard_host::authz::Authorization;
+use permguard_host::inventory::{Ack, Heartbeat, Report, digest};
+use permguard_host::platform::HeldPlatform;
+use permguard_host::time::TimeGuard;
+
+use crate::hosts::{Arrival, Counted, HISTORY, HostStore, Kept, Step, VERSION};
+use crate::views::{self, HostView, PartitionView, ReportView, TenantView};
+
+/// The Plane every selector of the Inventory Plane names.
+pub const SELECTOR_PLANE: &str = "inventory";
+
+/// Why the Inventory Plane refused a call: a refusal with its code, or a denial at the token.
+#[derive(Debug, Clone)]
+pub enum Refusal {
+    Api(ApiError),
+    Denied(AccessDenial),
+}
+
+impl Refusal {
+    /// The stable code of the refusal.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Api(error) => error.code(),
+            Self::Denied(denial) => denial.code(),
+        }
+    }
+
+    fn mismatch(message: impl Into<String>) -> Self {
+        Self::Api(ApiError::new(
+            ErrorClass::Validation,
+            codes::iam::INFRASTRUCTURE_MISMATCH,
+            message,
+        ))
+    }
+
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::Api(ApiError::new(
+            ErrorClass::Validation,
+            codes::common::INVALID_ARGUMENT,
+            message,
+        ))
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self::Api(ApiError::new(
+            ErrorClass::NotFound,
+            codes::common::NOT_FOUND,
+            message,
+        ))
+    }
+
+    /// The store or the record cannot answer now: retrying is reasonable.
+    pub(crate) fn unavailable(detail: &str) -> Self {
+        Self::Api(
+            ApiError::new(
+                ErrorClass::Unavailable,
+                codes::common::UNAVAILABLE,
+                "the Inventory Plane cannot answer now",
+            )
+            .with_internal(detail.to_owned()),
+        )
+    }
+}
+
+impl From<AccessDenial> for Refusal {
+    fn from(denial: AccessDenial) -> Self {
+        Self::Denied(denial)
+    }
+}
+
+/// How this Inventory Plane stands in the platform record its Host holds (`req1-iam-community.md`
+/// Platform Plane, One partition, one set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The Host holds no record yet: it is not ready, and neither is this Plane.
+    Unread,
+    /// The record names it: it takes reports and serves reads.
+    Active,
+    /// The record lists it in the Inventory Plane's `history`: it serves reads only, the reports
+    /// as they were, and refuses every report.
+    History,
+    /// The record neither names it nor lists it: it is not ready, `infrastructure_mismatch`.
+    Unnamed,
+}
+
+impl Standing {
+    /// How `own` stands in `record`.
+    pub fn of(record: Option<&PlatformRecord>, own: &Identifier) -> Self {
+        let Some(record) = record else {
+            return Self::Unread;
+        };
+        let inventory = record.inventory();
+        if inventory.identifier == *own {
+            Self::Active
+        } else if inventory
+            .history
+            .iter()
+            .any(|before| before.identifier == *own)
+        {
+            Self::History
+        } else {
+            Self::Unnamed
+        }
+    }
+}
+
+/// The liveness settings: `inventory.report_interval` and `inventory.host_dead_after`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Liveness {
+    pub report_interval: Duration,
+    pub host_dead_after: Duration,
+}
+
+impl Liveness {
+    /// The settings `config` states.
+    pub fn of(config: &permguard_core::Config) -> Self {
+        Self {
+            report_interval: config.inventory_report_interval(),
+            host_dead_after: config.inventory_host_dead_after(),
+        }
+    }
+}
+
+/// The Inventory Plane: the Hosts it keeps, read and changed under the token of each call.
+pub struct Inventory {
+    own: Identifier,
+    hosts: Arc<dyn HostStore>,
+    authorization: Arc<Authorization>,
+    platform: Arc<HeldPlatform>,
+    time: Arc<TimeGuard>,
+    liveness: Liveness,
+}
+
+/// Who reports: a Host of this partition, by its token's `sub`.
+struct Reporter {
+    host: Identifier,
+    host_id: [u8; 16],
+}
+
+impl Inventory {
+    /// The Inventory Plane `own`, keeping its Hosts in `hosts`, deciding with `authorization`,
+    /// standing as the platform record `platform` holds says, its clock `time`.
+    pub fn new(
+        own: Identifier,
+        hosts: Arc<dyn HostStore>,
+        authorization: Arc<Authorization>,
+        platform: Arc<HeldPlatform>,
+        time: Arc<TimeGuard>,
+        liveness: Liveness,
+    ) -> Self {
+        Self {
+            own,
+            hosts,
+            authorization,
+            platform,
+            time,
+            liveness,
+        }
+    }
+
+    /// Its identifier, its attestation's.
+    pub fn own(&self) -> &Identifier {
+        &self.own
+    }
+
+    /// How it stands in the record its Host holds now.
+    pub fn standing(&self) -> Standing {
+        Standing::of(self.platform.current().as_ref(), &self.own)
+    }
+
+    /// Takes a Host's report, sent whole, under the token of this call.
+    pub fn report(&self, actor: &Actor, bytes: &[u8]) -> Result<Ack, Refusal> {
+        self.writable()?;
+        let reporter = self.reporter(actor)?;
+        let report = Report::decode(bytes)
+            .map_err(|error| Refusal::invalid(format!("not an inventory.report: {}", error.0)))?;
+        self.check(&reporter, &report)?;
+        let digest = digest(bytes);
+        let host_id = views::uuid(&reporter.host_id);
+        let taken = ReportView::of(&report);
+        let generation = report.generation.value();
+        self.store(&host_id, actor, &|held: Option<Kept>| {
+            let now = self.time.now_secs();
+            let order = held.as_ref().map_or(Order::Take, |held| {
+                Order::of(held, generation, &taken.boot_id, report.sequence)
+            });
+            let digest_text = hex(&digest);
+            match (order, held) {
+                (Order::Older, Some(held)) => Ok(self.unchanged(&held, now)),
+                (Order::Same, Some(held)) if held.digest == digest_text => {
+                    Ok(self.unchanged(&held, now))
+                }
+                (Order::Same, Some(_)) => Err(Refusal::invalid(
+                    "another report under a sequence already taken of this boot",
+                )),
+                (_, held) => {
+                    let kept = taken_report(held.as_ref(), &taken, digest_text, generation, now);
+                    Ok(Step {
+                        ack: self.ack(&kept, now),
+                        keep: Some(kept),
+                    })
+                }
+            }
+        })
+    }
+
+    /// Takes a Host's heartbeat: the report it stands for, by its digest, unchanged.
+    pub fn heartbeat(&self, actor: &Actor, bytes: &[u8]) -> Result<Ack, Refusal> {
+        self.writable()?;
+        let reporter = self.reporter(actor)?;
+        let heartbeat = Heartbeat::decode(bytes).map_err(|error| {
+            Refusal::invalid(format!("not an inventory.report heartbeat: {}", error.0))
+        })?;
+        if heartbeat.host_id != reporter.host_id {
+            return Err(bound(&reporter.host, "its `host_id`"));
+        }
+        let host_id = views::uuid(&reporter.host_id);
+        let boot_id = views::uuid(&heartbeat.boot_id);
+        let generation = heartbeat.generation.value();
+        let standing_for = hex(&heartbeat.digest);
+        self.store(&host_id, actor, &|held: Option<Kept>| {
+            let now = self.time.now_secs();
+            let Some(held) = held else {
+                return Err(Refusal::not_found(
+                    "no report of this Host is held here: send the report whole",
+                ));
+            };
+            match Order::of(&held, generation, &boot_id, heartbeat.sequence) {
+                Order::Older | Order::Same => Ok(self.unchanged(&held, now)),
+                Order::Take if held.digest != standing_for => Err(Refusal::not_found(
+                    "the report this heartbeat stands for is not the one held: send the report \
+                     whole",
+                )),
+                Order::Take => {
+                    let kept = Kept {
+                        generation,
+                        boot_id: boot_id.clone(),
+                        sequence: heartbeat.sequence,
+                        last_contact: now,
+                        ..held
+                    };
+                    Ok(Step {
+                        ack: self.ack(&kept, now),
+                        keep: Some(kept),
+                    })
+                }
+            }
+        })
+    }
+
+    /// The partition by region, cluster, Host and space; `region`'s part alone when asked.
+    pub fn partition(&self, actor: &Actor, region: Option<&str>) -> Result<PartitionView, Refusal> {
+        self.readable()?;
+        self.authorization.authorize(
+            actor,
+            operations::INVENTORY_READ,
+            &Resource::plane(SELECTOR_PLANE),
+        )?;
+        if let Some(region) = region {
+            self.region(region)?;
+        }
+        let hosts = self
+            .hosts
+            .all()
+            .map_err(|error| Refusal::unavailable(&error.0))?;
+        Ok(views::partition(
+            &self.own.partition().to_string(),
+            &hosts,
+            region,
+        ))
+    }
+
+    /// The Control and Data Planes that hold or serve `tenant`, their Hosts, and its usage.
+    pub fn tenant(&self, actor: &Actor, tenant: &str) -> Result<TenantView, Refusal> {
+        self.readable()?;
+        let parsed = Tenant::parse(tenant).ok_or_else(|| {
+            Refusal::invalid(
+                "a tenant is `administration`, `application` or a UUID in lower case with hyphens",
+            )
+        })?;
+        self.authorization.authorize(
+            actor,
+            operations::INVENTORY_READ,
+            &Resource::plane_tenant(SELECTOR_PLANE, parsed),
+        )?;
+        let hosts = self
+            .hosts
+            .all()
+            .map_err(|error| Refusal::unavailable(&error.0))?;
+        Ok(views::tenant(tenant, &hosts))
+    }
+
+    /// One Host's last report, its endpoints, its last contact and its liveness.
+    pub fn host(&self, actor: &Actor, host_id: &str) -> Result<HostView, Refusal> {
+        self.readable()?;
+        self.authorization.authorize(
+            actor,
+            operations::INVENTORY_READ,
+            &Resource::plane(SELECTOR_PLANE),
+        )?;
+        self.host_identifier(host_id)?;
+        let kept = self
+            .hosts
+            .get(host_id)
+            .map_err(|error| Refusal::unavailable(&error.0))?
+            .ok_or_else(|| Refusal::not_found("no Host of that id has reported here"))?;
+        Ok(views::host(
+            &kept,
+            self.time.now_secs(),
+            self.liveness.report_interval,
+            self.liveness.host_dead_after,
+        ))
+    }
+
+    /// Refused unless the record names this Plane: one in `history` takes no report.
+    fn writable(&self) -> Result<(), Refusal> {
+        match self.standing() {
+            Standing::Active => Ok(()),
+            Standing::History => Err(Refusal::mismatch(format!(
+                "{} is in the platform record's history: it serves reads only, and takes no report",
+                self.own
+            ))),
+            standing => self.readable_in(standing),
+        }
+    }
+
+    /// Refused unless the record names this Plane or lists it in its `history`.
+    fn readable(&self) -> Result<(), Refusal> {
+        self.readable_in(self.standing())
+    }
+
+    fn readable_in(&self, standing: Standing) -> Result<(), Refusal> {
+        match standing {
+            Standing::Active | Standing::History => Ok(()),
+            Standing::Unread => Err(Refusal::unavailable(
+                "the Host holds no platform record yet: the Inventory Plane is not ready",
+            )),
+            Standing::Unnamed => Err(Refusal::mismatch(format!(
+                "{} is not the Inventory Plane the platform record names, nor one of its history",
+                self.own
+            ))),
+        }
+    }
+
+    /// The Host the call's token is for: `inventory.report` on `plane/inventory`, a `sub` of the
+    /// kind `host` in this Plane's org and partition, its name the `host_id`.
+    fn reporter(&self, actor: &Actor) -> Result<Reporter, Refusal> {
+        self.authorization.authorize(
+            actor,
+            operations::INVENTORY_REPORT,
+            &Resource::plane(SELECTOR_PLANE),
+        )?;
+        let principal = match actor {
+            Actor::Authenticated(context) if context.token().is_some() => {
+                context.authorization_principal()
+            }
+            _ => {
+                return Err(AccessDenial::forbidden(
+                    "a Host reports with its own token, `inventory.report`",
+                )
+                .into());
+            }
+        };
+        let Principal::Identifier { identifier, .. } = principal else {
+            return Err(AccessDenial::forbidden("a Host reports with its own token").into());
+        };
+        if identifier.kind() != Kind::Host
+            || identifier.org() != self.own.org()
+            || identifier.partition() != self.own.partition()
+        {
+            return Err(AccessDenial::forbidden(
+                "only a Host of this Inventory Plane's partition reports here",
+            )
+            .into());
+        }
+        let host_id = identifier
+            .name()
+            .and_then(|name| uuid_bytes(name.as_str()))
+            .ok_or_else(|| AccessDenial::forbidden("a Host's name is its `host_id`"))?;
+        Ok(Reporter {
+            host: identifier.clone(),
+            host_id,
+        })
+    }
+
+    /// The report is the token's Host's, and what it names reads: every space a Plane of this
+    /// partition run in a space, each tenant in its form, each address `https`.
+    fn check(&self, reporter: &Reporter, report: &Report) -> Result<(), Refusal> {
+        if Identifier::parse(&report.host).ok().as_ref() != Some(&reporter.host) {
+            return Err(bound(&reporter.host, "its `host`"));
+        }
+        if report.host_id != reporter.host_id {
+            return Err(bound(&reporter.host, "its `host_id`"));
+        }
+        if let Some(peer) = &report.peer {
+            address(peer, "the Host's `peer`")?;
+        }
+        let mut planes = std::collections::BTreeSet::new();
+        let mut identifiers = std::collections::BTreeSet::new();
+        for space in &report.spaces {
+            let identifier = self.of_partition(&space.identifier, "a space's identifier")?;
+            // A Host runs each identifier in one space (Host, One identifier, one space).
+            if !planes.insert(space.plane_id) || !identifiers.insert(identifier.clone()) {
+                return Err(Refusal::invalid(
+                    "a report names each space once, and each identifier in one space",
+                ));
+            }
+            if !matches!(
+                identifier.kind(),
+                Kind::PlatformPlane
+                    | Kind::AuthorityPlane
+                    | Kind::AuditPlane
+                    | Kind::InventoryPlane
+                    | Kind::ControlPlane
+                    | Kind::DataPlane
+            ) || identifier.tenant().is_some()
+            {
+                return Err(Refusal::invalid(format!(
+                    "`{}` is no Plane a Host runs in a space",
+                    space.identifier
+                )));
+            }
+            if let Some(endpoint) = &space.endpoint {
+                address(endpoint, "a space's `endpoint`")?;
+            }
+            if space.state.is_empty() || space.state.len() > 64 {
+                return Err(Refusal::invalid("a space's `state` is a word"));
+            }
+            let mut tenants = std::collections::BTreeSet::new();
+            for served in &space.tenants {
+                let tenant = Tenant::parse(&served.tenant).ok_or_else(|| {
+                    Refusal::invalid(format!("`{}` is not a tenant", served.tenant))
+                })?;
+                if !tenants.insert(tenant) {
+                    return Err(Refusal::invalid("a space names each tenant once"));
+                }
+                for zone in &served.zones {
+                    Resource::parse(&format!(
+                        "plane/control/tenant/{tenant}/profile/native/zone/{zone}"
+                    ))
+                    .map_err(|_| Refusal::invalid(format!("`{zone}` is not a zone's id")))?;
+                }
+            }
+            for membership in &space.memberships {
+                self.of_partition(&membership.with, "a membership's `with`")?;
+                if membership.state.is_empty() || membership.state.len() > 64 {
+                    return Err(Refusal::invalid("a membership's `state` is a word"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `text` read as an identifier of this Plane's org and partition.
+    fn of_partition(&self, text: &str, what: &str) -> Result<Identifier, Refusal> {
+        let identifier = Identifier::parse(text)
+            .map_err(|error| Refusal::invalid(format!("{what} `{text}`: {error}")))?;
+        if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
+            return Err(Refusal::invalid(format!(
+                "{what} `{text}` is of another org or partition than this Inventory Plane's"
+            )));
+        }
+        Ok(identifier)
+    }
+
+    /// A `host_id`, read as the name of a Host of this partition is.
+    fn host_identifier(&self, host_id: &str) -> Result<Identifier, Refusal> {
+        Identifier::parse(&format!(
+            "permguard://{}/{}/{}/host/{host_id}",
+            self.own.org(),
+            self.own.partition(),
+            self.own.region()
+        ))
+        .map_err(|_| Refusal::invalid("a `host_id` is a UUID in lower case with hyphens"))
+    }
+
+    /// A region, read as the segment of an identifier is.
+    fn region(&self, region: &str) -> Result<(), Refusal> {
+        Identifier::parse(&format!(
+            "permguard://{}/{}/{region}/inventory-plane",
+            self.own.org(),
+            self.own.partition()
+        ))
+        .map(|_| ())
+        .map_err(|_| Refusal::invalid("a region is a segment of an identifier"))
+    }
+
+    /// Runs `decide` on what is kept of `host_id` and keeps what it answers, in one step that first
+    /// checks again, in it, that the record names this Plane and that the call's token stands.
+    fn store(
+        &self,
+        host_id: &str,
+        actor: &Actor,
+        decide: &(dyn Fn(Option<Kept>) -> Result<Step, Refusal> + Sync),
+    ) -> Result<Ack, Refusal> {
+        let committed = self.hosts.change(host_id, &|held| {
+            self.writable()?;
+            self.authorization.token_stands(actor)?;
+            decide(held)
+        });
+        match committed {
+            Ok(answered) => answered,
+            Err(error) => Err(Refusal::unavailable(&error.0)),
+        }
+    }
+
+    /// The Host is heard from, and nothing it says changes what is kept: an older report, or the
+    /// same one again, is acknowledged with what is held, and is a contact.
+    fn unchanged(&self, held: &Kept, now: u64) -> Step {
+        let kept = Kept {
+            last_contact: now,
+            ..held.clone()
+        };
+        Step {
+            ack: self.ack(&kept, now),
+            keep: Some(kept),
+        }
+    }
+
+    fn ack(&self, kept: &Kept, now: u64) -> Ack {
+        Ack {
+            inventory_plane: self.own.to_string(),
+            host_id: uuid_bytes(&kept.report.host_id).unwrap_or_default(),
+            sequence: kept.sequence,
+            digest: unhex(&kept.digest),
+            received_at: now,
+        }
+    }
+}
+
+/// Where a report or a heartbeat falls against what is kept of its Host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// Newer: it is taken.
+    Take,
+    /// The same boot and sequence as the last taken.
+    Same,
+    /// Older: it changes nothing.
+    Older,
+}
+
+impl Order {
+    /// A higher generation wins; within one boot, a higher sequence; between two boots of one
+    /// generation, the last to arrive, since a `boot_id` is never ordered.
+    fn of(held: &Kept, generation: u64, boot_id: &str, sequence: u64) -> Self {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+
+        match generation.cmp(&held.generation) {
+            Greater => Self::Take,
+            Less => Self::Older,
+            Equal if boot_id != held.boot_id => Self::Take,
+            Equal => match sequence.cmp(&held.sequence) {
+                Greater => Self::Take,
+                Equal => Self::Same,
+                Less => Self::Older,
+            },
+        }
+    }
+}
+
+/// What is kept once `taken` is: its counters' differences from what `held` last reported of the
+/// same boot added to each tenant's sums, a whole counter where the boot is new.
+fn taken_report(
+    held: Option<&Kept>,
+    taken: &ReportView,
+    digest: String,
+    generation: u64,
+    now: u64,
+) -> Kept {
+    let mut usage = held.map(|held| held.usage.clone()).unwrap_or_default();
+    let before = held.filter(|held| held.report.boot_id == taken.boot_id);
+    for space in &taken.spaces {
+        for served in &space.tenants {
+            let last = before
+                .and_then(|held| {
+                    held.report
+                        .spaces
+                        .iter()
+                        .find(|was| was.plane_id == space.plane_id)
+                })
+                .and_then(|was| was.tenants.iter().find(|was| was.tenant == served.tenant))
+                .map(|was| was.usage);
+            let (decisions, events) = match last {
+                Some(last) => (
+                    served.usage.decisions.saturating_sub(last.decisions),
+                    served.usage.events.saturating_sub(last.events),
+                ),
+                None => (served.usage.decisions, served.usage.events),
+            };
+            match usage.iter_mut().find(|counted| {
+                counted.plane_id == space.plane_id && counted.tenant == served.tenant
+            }) {
+                Some(counted) => {
+                    counted.decisions = counted.decisions.saturating_add(decisions);
+                    counted.events = counted.events.saturating_add(events);
+                }
+                None => usage.push(Counted {
+                    plane_id: space.plane_id.clone(),
+                    tenant: served.tenant.clone(),
+                    decisions,
+                    events,
+                }),
+            }
+        }
+    }
+    let mut history = held.map(|held| held.history.clone()).unwrap_or_default();
+    history.push(Arrival {
+        received_at: now,
+        boot_id: taken.boot_id.clone(),
+        generation,
+        sequence: taken.sequence,
+        digest: digest.clone(),
+    });
+    if history.len() > HISTORY {
+        history.drain(..history.len() - HISTORY);
+    }
+    Kept {
+        version: VERSION,
+        report: taken.clone(),
+        digest,
+        generation,
+        boot_id: taken.boot_id.clone(),
+        sequence: taken.sequence,
+        last_contact: now,
+        usage,
+        history,
+    }
+}
+
+/// A report or a heartbeat that is not the token's Host's: refused, never filed under another.
+fn bound(host: &Identifier, what: &str) -> Refusal {
+    AccessDenial::forbidden(format!(
+        "{what} is not that of the Host the token is for, {host}"
+    ))
+    .into()
+}
+
+/// An address a report states: where a listener answers, an `https` URL.
+fn address(text: &str, what: &str) -> Result<(), Refusal> {
+    let rest = text.strip_prefix("https://").unwrap_or_default();
+    if rest.is_empty()
+        || text.len() > 2048
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(Refusal::invalid(format!("{what} is an `https` URL")));
+    }
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (at, byte) in out.iter_mut().enumerate() {
+        *byte = text
+            .get(at * 2..at * 2 + 2)
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .unwrap_or_default();
+    }
+    out
+}
+
+/// A UUID's text, in its one spelling, as 16 bytes.
+fn uuid_bytes(text: &str) -> Option<[u8; 16]> {
+    let digits: String = text.chars().filter(|c| *c != '-').collect();
+    if text.len() != 36 || digits.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (at, byte) in out.iter_mut().enumerate() {
+        let pair = digits.get(at * 2..at * 2 + 2)?;
+        if pair.chars().any(|c| c.is_ascii_uppercase()) {
+            return None;
+        }
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    (views::uuid(&out) == text).then_some(out)
+}

@@ -1,0 +1,712 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Inventory Plane against the real token check, the real platform record and its store on a
+//! volume: what it takes, in which order, under which token, and what it answers.
+
+#![allow(clippy::expect_used)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presented};
+use permguard_core::codes;
+use permguard_core::identifier::Identifier;
+use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
+use permguard_host::authz::access_tokens::TokenStanding;
+use permguard_host::authz::testing::TestAuthority;
+use permguard_host::authz::{Authorization, PrincipalMapper};
+use permguard_host::inventory::{
+    Generation, Heartbeat, Membership, Report, SpaceReport, TenantServed, Usage, digest,
+};
+use permguard_host::platform::HeldPlatform;
+use permguard_host::storage::Dir;
+use permguard_host::time::TimeGuard;
+
+use crate::hosts::HostStore;
+use crate::hosts::files::FileHosts;
+use crate::views::Liveness as State;
+use crate::{Inventory, Liveness, Standing};
+
+const PARTITION: &str = "permguard://acme.com/global/eu-west-1";
+const HOST: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+const HOST_ID: [u8; 16] = [
+    0x01, 0xa2, 0x64, 0x37, 0x4a, 0xf8, 0x7c, 0xdf, 0xa8, 0x62, 0x9e, 0xf8, 0xd5, 0x8f, 0x9a, 0xbf,
+];
+/// A second Host.
+const OTHER: &str = "7d14c0e2-0000-7000-8000-0000000041b8";
+const OTHER_ID: [u8; 16] = [
+    0x7d, 0x14, 0xc0, 0xe2, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0x41, 0xb8,
+];
+const BOOT: [u8; 16] = [0xb1; 16];
+const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+const REPORTS: &[&str] = &["hosts.enroll", "members.join", "inventory.report"];
+const LIVENESS: Liveness = Liveness {
+    report_interval: Duration::from_secs(60),
+    host_dead_after: Duration::from_secs(900),
+};
+
+fn id(path: &str) -> Identifier {
+    Identifier::parse(&format!("{PARTITION}/{path}")).expect("an identifier")
+}
+
+/// The record the Platform Plane publishes naming `inventory`, with `history` before it.
+fn record(inventory: &str, history: &[&str]) -> PlatformRecord {
+    let history: String = history
+        .iter()
+        .map(|former| {
+            format!("\n    - {{ identifier: \"{PARTITION}/{former}\", url: \"https://old.acme.com:10443\" }}")
+        })
+        .collect();
+    let text = format!(
+        "attestation:
+  cert: /etc/permguard/attestation/platform-plane.pem
+  key: /etc/permguard/attestation/platform-plane.key
+authority:
+  identifier: {PARTITION}/authority-plane
+  url: https://ap.acme.com:8443
+audit:
+  identifier: {PARTITION}/audit-plane
+  peer: https://audit.acme.internal:5445
+  url: https://audit.acme.com:9443
+  history: []
+inventory:
+  identifier: {PARTITION}/{inventory}
+  peer: https://inventory.acme.internal:5445
+  url: https://inventory.acme.com:10443
+  history:{}
+",
+        if history.is_empty() {
+            " []".to_owned()
+        } else {
+            history
+        }
+    );
+    let section: permguard_core::Value = serde_norway::from_str(&text).expect("YAML");
+    let config = PlatformPlaneConfig::parse(&section).expect("a platformPlane section");
+    permguard_host::platform::document::publish(&config, &id("platform-plane")).expect("published")
+}
+
+/// A directory of a test's own.
+fn scratch(tag: &str) -> Dir {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "pg-inventory-{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    Dir::create_root(&path).expect("a scratch directory")
+}
+
+/// An Inventory Plane, its Hosts on a volume, its Host's platform record and the Authority Plane
+/// whose tokens it verifies.
+struct Bench {
+    authority: TestAuthority,
+    platform: Arc<HeldPlatform>,
+    hosts: Arc<dyn HostStore>,
+    own: Identifier,
+}
+
+impl Bench {
+    /// The Inventory Plane `own`, its Host holding the record that names `named`.
+    fn new(own: &str, named: &str) -> Self {
+        let platform = Arc::new(HeldPlatform::in_memory(id("platform-plane")));
+        platform.offer(record(named, &[]));
+        Self {
+            authority: TestAuthority::new(),
+            platform,
+            hosts: Arc::new(FileHosts::new(&scratch("hosts")).expect("the Hosts")),
+            own: id(own),
+        }
+    }
+
+    /// The Inventory Plane at `now` on its clock, a token's standing read at `standing`.
+    fn at(&self, now: u64, standing: u64) -> Inventory {
+        let authorization = Authorization::closed().with_standing(
+            self.authority.trust() as Arc<dyn TokenStanding>,
+            Arc::new(TimeGuard::fixed(standing)),
+        );
+        Inventory::new(
+            self.own.clone(),
+            Arc::clone(&self.hosts),
+            Arc::new(authorization),
+            Arc::clone(&self.platform),
+            Arc::new(TimeGuard::fixed(now)),
+            LIVENESS,
+        )
+    }
+
+    /// The Inventory Plane now.
+    fn inventory(&self) -> Inventory {
+        let now = permguard_core::time::unix_now();
+        self.at(now, now)
+    }
+
+    /// `subject` with its own certificate-bound token toward this Inventory Plane, holding
+    /// `scopes`, as the listener verified it.
+    fn actor(&self, subject: &str, scopes: &[(&[&str], &str)]) -> Actor {
+        let hex: String = std::iter::repeat_n("07".to_owned(), 32).collect();
+        let peer = permguard_core::PeerIdentity::new("CN=host", Some("host".to_owned()), hex, "01");
+        let token = self.authority.workload_token(
+            subject,
+            &self.own.to_string(),
+            serde_json::json!({ "x5t#S256": URL_SAFE_NO_PAD.encode([7u8; 32]) }),
+            scopes,
+            600,
+        );
+        let authenticator = self
+            .authority
+            .authenticator(Arc::new(PrincipalMapper::empty()));
+        let audiences = [self.own.clone()];
+        authenticator
+            .authenticate(
+                &Presented::new(Some(&peer), Some(&token))
+                    .on(ListenerProfile::Attestation, &audiences),
+            )
+            .expect("the token verifies")
+    }
+
+    /// The Host's own token, `host-member@plane/inventory/*`.
+    fn host(&self) -> Actor {
+        self.host_of(HOST)
+    }
+
+    /// The token of the Host `host_id`, `host-member@plane/inventory/*`.
+    fn host_of(&self, host_id: &str) -> Actor {
+        self.actor(
+            &format!("{PARTITION}/host/{host_id}"),
+            &[(REPORTS, "plane/inventory/*")],
+        )
+    }
+
+    /// An administrator's token, `inventory-reader@plane/inventory/*`.
+    fn reader(&self) -> Actor {
+        self.actor(
+            &format!("{PARTITION}/application/ops"),
+            &[(&["inventory.read"], "plane/inventory/*")],
+        )
+    }
+}
+
+fn space(path: &str, plane: u8, with: Option<&str>, decisions: u64) -> SpaceReport {
+    SpaceReport {
+        plane_id: [plane; 16],
+        identifier: format!("{PARTITION}/{path}"),
+        endpoint: Some(format!("https://{plane}.acme.internal:7443")),
+        state: "ready".to_owned(),
+        tenants: vec![TenantServed {
+            tenant: "application".to_owned(),
+            zones: vec![ZONE.to_owned()],
+            usage: Usage {
+                bytes: 1024,
+                decisions,
+                events: 2,
+            },
+        }],
+        memberships: with
+            .map(|with| Membership {
+                with: format!("{PARTITION}/{with}"),
+                state: "active".to_owned(),
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn report(generation: u64, boot: [u8; 16], sequence: u64, spaces: Vec<SpaceReport>) -> Report {
+    Report {
+        host: format!("{PARTITION}/host/{HOST}"),
+        host_id: HOST_ID,
+        boot_id: boot,
+        generation: Generation::Claim(generation),
+        sequence,
+        issued_at: 1_797_096_425,
+        peer: Some("https://h-01a26437.acme.internal:5445".to_owned()),
+        spaces,
+    }
+}
+
+fn billing(sequence: u64, decisions: u64) -> Vec<u8> {
+    report(
+        4,
+        BOOT,
+        sequence,
+        vec![
+            space("control-plane/billing", 1, None, 0),
+            space(
+                "data-plane/billing-dp-01",
+                2,
+                Some("control-plane/billing"),
+                decisions,
+            ),
+        ],
+    )
+    .encode()
+    .expect("encoded")
+}
+
+/// SEC-047: an Inventory Plane the record neither names nor lists in its `history` is not ready
+/// and serves nothing, `infrastructure_mismatch`; with no record held, nothing either.
+#[test]
+fn sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing() {
+    let bench = Bench::new("inventory-plane/elsewhere", "inventory-plane");
+    let inventory = bench.inventory();
+    assert_eq!(inventory.standing(), Standing::Unnamed);
+    let refused = inventory
+        .report(&bench.host(), &billing(1, 10))
+        .expect_err("refused");
+    assert_eq!(refused.code(), codes::iam::INFRASTRUCTURE_MISMATCH);
+    let refused = inventory
+        .partition(&bench.reader(), None)
+        .expect_err("refused");
+    assert_eq!(refused.code(), codes::iam::INFRASTRUCTURE_MISMATCH);
+    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+
+    let unread = Bench {
+        platform: Arc::new(HeldPlatform::in_memory(id("platform-plane"))),
+        ..Bench::new("inventory-plane", "inventory-plane")
+    };
+    let inventory = unread.inventory();
+    assert_eq!(inventory.standing(), Standing::Unread);
+    assert_eq!(
+        inventory
+            .report(&unread.host(), &billing(1, 10))
+            .expect_err("refused")
+            .code(),
+        codes::common::UNAVAILABLE
+    );
+}
+
+/// SEC-047: once the Platform Plane declares a successor, the Inventory Plane moved to its
+/// `history` takes no report, `infrastructure_mismatch`, and still answers every read, the reports
+/// as they were; the successor takes them.
+#[test]
+fn sec_047_an_inventory_plane_in_history_serves_reads_only() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let inventory = bench.inventory();
+    inventory
+        .report(&bench.host(), &billing(1, 10))
+        .expect("taken while named");
+    bench
+        .platform
+        .offer(record("inventory-plane/2027", &["inventory-plane"]));
+    assert_eq!(inventory.standing(), Standing::History);
+    let refused = inventory
+        .report(&bench.host(), &billing(2, 20))
+        .expect_err("refused");
+    assert_eq!(refused.code(), codes::iam::INFRASTRUCTURE_MISMATCH);
+    let heartbeat = Heartbeat {
+        host_id: HOST_ID,
+        boot_id: BOOT,
+        generation: Generation::Claim(4),
+        sequence: 2,
+        digest: digest(&billing(1, 10)),
+    };
+    assert_eq!(
+        inventory
+            .heartbeat(&bench.host(), &heartbeat.encode().expect("encoded"))
+            .expect_err("refused")
+            .code(),
+        codes::iam::INFRASTRUCTURE_MISMATCH
+    );
+    let held = inventory.host(&bench.reader(), HOST).expect("read");
+    assert_eq!(held.report.sequence, 1, "the report as it was");
+
+    let successor = Bench {
+        own: id("inventory-plane/2027"),
+        platform: Arc::clone(&bench.platform),
+        authority: TestAuthority::new(),
+        hosts: Arc::new(FileHosts::new(&scratch("successor")).expect("the Hosts")),
+    };
+    assert_eq!(successor.inventory().standing(), Standing::Active);
+    successor
+        .inventory()
+        .report(&successor.host(), &billing(2, 20))
+        .expect("the successor takes the next report whole");
+}
+
+/// SEC-047: a report is checked against the token of its own call when it is kept, not only when
+/// it is accepted: a write begun under a valid token that would commit past its expiry is refused,
+/// and nothing of it is kept.
+#[test]
+fn sec_047_a_report_is_checked_against_its_token_at_commit() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let now = permguard_core::time::unix_now();
+    let host = bench.host();
+    // The token verified at acceptance; the step that keeps it reads its standing an hour later,
+    // past its ten minutes and their tolerance.
+    let refused = bench
+        .at(now, now + 3_600)
+        .report(&host, &billing(1, 10))
+        .expect_err("refused at commit");
+    assert_eq!(refused.code(), codes::common::UNAUTHENTICATED);
+    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    bench
+        .at(now, now)
+        .report(&host, &billing(1, 10))
+        .expect("taken under the token while it stands");
+}
+
+/// SEC-047: a report is bound to its token: its `host` and `host_id` are the token's `sub` and its
+/// name, only a Host reports, only with `inventory.report`, and nothing refused is kept.
+#[test]
+fn sec_047_a_report_is_the_hosts_its_token_names() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let inventory = bench.inventory();
+    let mut other = report(4, BOOT, 1, vec![]);
+    other.host = format!("{PARTITION}/host/{OTHER}");
+    let refused = inventory
+        .report(&bench.host(), &other.encode().expect("encoded"))
+        .expect_err("refused");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+    let mut other = report(4, BOOT, 1, vec![]);
+    other.host_id = [0x7d; 16];
+    assert_eq!(
+        inventory
+            .report(&bench.host(), &other.encode().expect("encoded"))
+            .expect_err("refused")
+            .code(),
+        codes::common::FORBIDDEN
+    );
+    let data_plane = bench.actor(
+        &format!("{PARTITION}/data-plane/billing-dp-01"),
+        &[(REPORTS, "plane/inventory/*")],
+    );
+    assert_eq!(
+        inventory
+            .report(&data_plane, &billing(1, 10))
+            .expect_err("refused")
+            .code(),
+        codes::common::FORBIDDEN
+    );
+    let reader = bench.reader();
+    assert!(inventory.report(&reader, &billing(1, 10)).is_err());
+    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    // One identifier in two spaces of one Host is no report a Host sends.
+    let twice = report(
+        4,
+        BOOT,
+        1,
+        vec![
+            space("data-plane/billing-dp-01", 2, None, 0),
+            space("data-plane/billing-dp-01", 3, None, 0),
+        ],
+    );
+    assert_eq!(
+        inventory
+            .report(&bench.host(), &twice.encode().expect("encoded"))
+            .expect_err("refused")
+            .code(),
+        codes::common::INVALID_ARGUMENT
+    );
+    // A space of another partition, or no Plane, is no report of this Inventory Plane's.
+    let mut foreign = report(
+        4,
+        BOOT,
+        1,
+        vec![space("data-plane/billing-dp-01", 2, None, 0)],
+    );
+    foreign.spaces[0].identifier =
+        "permguard://acme.com/0198f2aa-0000-7000-8000-000000000099/eu-west-1/data-plane/x"
+            .to_owned();
+    assert_eq!(
+        inventory
+            .report(&bench.host(), &foreign.encode().expect("encoded"))
+            .expect_err("refused")
+            .code(),
+        codes::common::INVALID_ARGUMENT
+    );
+}
+
+/// Ordered by Host: a higher generation wins, then a higher sequence of one boot, then the last to
+/// arrive of two boots of one generation; an older report changes nothing, the same one again
+/// neither, and a heartbeat stands only for the report held.
+#[test]
+fn reports_are_ordered_by_generation_boot_and_sequence_and_taken_once() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let inventory = bench.inventory();
+    let host = bench.host();
+    let first = billing(5, 10);
+    let ack = inventory.report(&host, &first).expect("taken");
+    assert_eq!(ack.digest, digest(&first));
+    assert_eq!(ack.sequence, 5);
+    // The same report again changes nothing.
+    assert_eq!(
+        inventory.report(&host, &first).expect("again").digest,
+        ack.digest
+    );
+    // An older sequence of the boot, or an older generation, is ignored.
+    let older = billing(4, 99);
+    assert_eq!(
+        inventory.report(&host, &older).expect("ignored").digest,
+        ack.digest
+    );
+    let lower = report(3, [0xb2; 16], 50, vec![]).encode().expect("encoded");
+    assert_eq!(
+        inventory.report(&host, &lower).expect("ignored").digest,
+        ack.digest
+    );
+    // Another report under the sequence already taken is refused.
+    assert_eq!(
+        inventory
+            .report(&host, &billing(5, 11))
+            .expect_err("refused")
+            .code(),
+        codes::common::INVALID_ARGUMENT
+    );
+    // A heartbeat stands for the report held.
+    let heartbeat = |sequence: u64, digest: [u8; 32]| {
+        Heartbeat {
+            host_id: HOST_ID,
+            boot_id: BOOT,
+            generation: Generation::Claim(4),
+            sequence,
+            digest,
+        }
+        .encode()
+        .expect("encoded")
+    };
+    let beat = inventory
+        .heartbeat(&host, &heartbeat(6, digest(&first)))
+        .expect("taken");
+    assert_eq!((beat.sequence, beat.digest), (6, digest(&first)));
+    assert_eq!(
+        inventory
+            .heartbeat(&host, &heartbeat(7, [0; 32]))
+            .expect_err("refused")
+            .code(),
+        codes::common::NOT_FOUND,
+        "a heartbeat for another report: the report is sent whole"
+    );
+    // Another boot of the same generation: the last to arrive.
+    let reboot = report(4, [0xb2; 16], 1, vec![]).encode().expect("encoded");
+    assert_eq!(
+        inventory.report(&host, &reboot).expect("taken").digest,
+        digest(&reboot)
+    );
+    // A higher generation wins over any sequence.
+    let next = report(5, [0xb3; 16], 1, vec![]).encode().expect("encoded");
+    inventory.report(&host, &next).expect("taken");
+    let held = inventory.host(&bench.reader(), HOST).expect("read");
+    assert_eq!(held.report.claim_generation, Some(5));
+    let kept = bench.hosts.get(HOST).expect("read").expect("kept");
+    assert_eq!(
+        kept.history.len(),
+        3,
+        "each report taken, never an ignored one"
+    );
+}
+
+/// Each Host's endpoints, its last contact and its state: `live`, `stale` after three intervals
+/// without a contact, `dead` after `inventory.host_dead_after`, live again at the next contact.
+#[test]
+fn a_hosts_endpoints_last_contact_and_liveness_are_kept() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let now = permguard_core::time::unix_now();
+    let host = bench.host();
+    bench
+        .at(1_000, now)
+        .report(&host, &billing(1, 10))
+        .expect("taken");
+    let read = |at: u64| bench.at(at, now).host(&bench.reader(), HOST).expect("read");
+    let held = read(1_000);
+    assert_eq!(held.state, State::Live);
+    assert_eq!(
+        held.report.peer.as_deref(),
+        Some("https://h-01a26437.acme.internal:5445")
+    );
+    assert_eq!(
+        held.report.spaces[1].endpoint.as_deref(),
+        Some("https://2.acme.internal:7443")
+    );
+    assert_eq!(held.last_contact, permguard_core::time::to_rfc3339(1_000));
+    assert_eq!(read(1_180).state, State::Live);
+    assert_eq!(read(1_181).state, State::Stale);
+    assert_eq!(read(1_901).state, State::Dead);
+    let beat = Heartbeat {
+        host_id: HOST_ID,
+        boot_id: BOOT,
+        generation: Generation::Claim(4),
+        sequence: 2,
+        digest: digest(&billing(1, 10)),
+    };
+    bench
+        .at(2_000, now)
+        .heartbeat(&host, &beat.encode().expect("encoded"))
+        .expect("taken");
+    assert_eq!(
+        read(2_000).state,
+        State::Live,
+        "live again at its next contact"
+    );
+    assert_eq!(
+        bench
+            .inventory()
+            .host(&bench.reader(), "01A26437-4AF8-7CDF-A862-9EF8D58F9ABF")
+            .expect_err("refused")
+            .code(),
+        codes::common::INVALID_ARGUMENT
+    );
+}
+
+/// The partition by region and cluster, read from the memberships each space reports; an
+/// identifier whose spaces report two Control Planes is flagged `cluster_split`; a tenant's
+/// usage is the differences of its counters between reports, summed across boots.
+#[test]
+fn the_partition_shows_each_cluster_and_flags_a_split_and_sums_usage() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let inventory = bench.inventory();
+    let host = bench.host();
+    inventory.report(&host, &billing(1, 10)).expect("taken");
+    inventory.report(&host, &billing(2, 25)).expect("taken");
+    // A new boot counts from zero again: its counters are whole.
+    let mut reboot = report(
+        4,
+        [0xb2; 16],
+        1,
+        vec![
+            space("control-plane/billing", 1, None, 0),
+            space(
+                "data-plane/billing-dp-01",
+                2,
+                Some("control-plane/billing"),
+                5,
+            ),
+            space("inventory-plane", 4, None, 0),
+        ],
+    );
+    // A shared Plane serves the whole partition, never a tenant.
+    reboot.spaces[2].tenants.clear();
+    inventory
+        .report(&host, &reboot.encode().expect("encoded"))
+        .expect("taken");
+    // Another Host runs a replica of the same Data Plane, following another Control Plane.
+    let mut elsewhere = report(
+        1,
+        BOOT,
+        1,
+        vec![space(
+            "data-plane/billing-dp-01",
+            3,
+            Some("control-plane/payments"),
+            0,
+        )],
+    );
+    elsewhere.host = format!("{PARTITION}/host/{OTHER}");
+    elsewhere.host_id = OTHER_ID;
+    inventory
+        .report(&bench.host_of(OTHER), &elsewhere.encode().expect("encoded"))
+        .expect("taken");
+    let reader = bench.reader();
+    let tenant = inventory.tenant(&reader, "application").expect("read");
+    let dp = tenant
+        .spaces
+        .iter()
+        .find(|space| space.plane_id == crate::views::uuid(&[2; 16]))
+        .expect("the Data Plane");
+    assert_eq!(
+        dp.usage.decisions, 30,
+        "10, then 15 more, then 5 of the new boot"
+    );
+    assert_eq!(
+        dp.usage.bytes, 1024,
+        "what its tenant holds there, as last reported"
+    );
+    assert_eq!(tenant.total.decisions, 30);
+    assert_eq!(tenant.spaces.len(), 3);
+    assert_eq!(dp.zones, vec![ZONE.to_owned()]);
+
+    let partition = inventory.partition(&reader, None).expect("read");
+    assert_eq!(partition.partition, "global");
+    let region = &partition.regions[0];
+    assert_eq!(region.region, "eu-west-1");
+    assert_eq!(
+        region.shared[0].identifier,
+        format!("{PARTITION}/inventory-plane"),
+        "a shared Plane under its region, never under a tenant"
+    );
+    let billing = region
+        .clusters
+        .iter()
+        .find(|cluster| cluster.control_plane == format!("{PARTITION}/control-plane/billing"))
+        .expect("the cluster of billing");
+    assert_eq!(billing.spaces.len(), 2);
+    assert_eq!(
+        partition.splits,
+        vec![crate::views::ClusterSplit {
+            identifier: format!("{PARTITION}/data-plane/billing-dp-01"),
+            control_planes: vec![
+                format!("{PARTITION}/control-plane/billing"),
+                format!("{PARTITION}/control-plane/payments"),
+            ],
+        }]
+    );
+    assert!(
+        inventory
+            .partition(&reader, Some("us-east-1"))
+            .expect("read")
+            .regions
+            .is_empty()
+    );
+    // Only administrators read it: a token without `inventory.read` reads nothing.
+    assert!(inventory.partition(&host, None).is_err());
+}
+
+/// ARCH-007: nothing reads the Inventory's usage to allow or refuse: a report is taken, ordered
+/// and acknowledged the same whatever usage it carries.
+#[test]
+fn arch_007_no_usage_allows_or_refuses_a_report() {
+    for decisions in [0, i64::MAX.unsigned_abs()] {
+        let bench = Bench::new("inventory-plane", "inventory-plane");
+        let ack = bench
+            .inventory()
+            .report(&bench.host(), &billing(1, decisions))
+            .expect("taken whatever its usage");
+        assert_eq!(ack.sequence, 1);
+    }
+}
+
+/// ARCH-007: no crate reads the Inventory to allow or refuse: the Inventory Plane is depended on
+/// only by what serves it, the composition roots that run it and the backend that stores it.
+#[test]
+fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let allowed = [
+        "permguard-inventory-plane",
+        "permguard-inventory-plane-server",
+        "permguard-all-in-one",
+        "permguard-s3",
+    ];
+    let mut readers = Vec::new();
+    for entry in std::fs::read_dir(crates).expect("the crates directory reads") {
+        let path = entry.expect("an entry").path();
+        let Ok(manifest) = std::fs::read_to_string(path.join("Cargo.toml")) else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let depends = manifest.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("permguard-inventory-plane ")
+                || line.starts_with("permguard-inventory-plane=")
+                || line.starts_with("permguard-inventory-plane.")
+                || line.starts_with("permguard-inventory-plane-server")
+        });
+        if depends && !allowed.contains(&name.as_str()) {
+            readers.push(name);
+        }
+    }
+    assert!(
+        readers.is_empty(),
+        "these crates depend on the Inventory Plane, which no decision may read: {readers:?}"
+    );
+}

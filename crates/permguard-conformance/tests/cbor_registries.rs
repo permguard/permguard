@@ -38,12 +38,13 @@ use serde_json::Value as Json;
 
 /// Every registry file. A new file under `contracts/cbor/` is listed here and given samples below,
 /// or the wiring test fails: a registry nothing checks is a registry that drifts.
-const REGISTRIES: [&str; 22] = [
+const REGISTRIES: [&str; 23] = [
     "audit.json",
     "authority.json",
     "drain-receipt.json",
     "head-statement.json",
     "identity.json",
+    "inventory.json",
     "journal.json",
     "kdf.json",
     "key-set.json",
@@ -3565,6 +3566,7 @@ fn samples(file: &str) -> Vec<Sample> {
         "keys.json" => keys_samples(),
         "keys-bundle.json" => keys_bundle_samples(),
         "membership.json" => membership_samples(),
+        "inventory.json" => inventory_samples(),
         other => panic!("{other} has no samples: wire it into `samples`"),
     }
 }
@@ -4544,4 +4546,101 @@ fn member_record() -> permguard_host::membership::record::MemberRecord {
         name: "dp-eu-1".to_owned(),
         groups: vec!["eu".to_owned()],
     }
+}
+
+/// WP-23: the `inventory.report` a Host sends, its heartbeat and the Inventory Plane's answer.
+fn inventory_samples() -> Vec<Sample> {
+    use permguard_host::inventory::{
+        Ack, Generation, Heartbeat, Membership, Report, SpaceReport, TenantServed, Usage,
+    };
+
+    let report = |generation: Generation, full: bool| Report {
+        host: "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            .to_owned(),
+        host_id: HOST_ID,
+        boot_id: [0xb1; 16],
+        generation,
+        sequence: 118,
+        issued_at: 1_797_096_425,
+        peer: full.then(|| "https://h-01a26437.acme.internal:5445".to_owned()),
+        spaces: vec![SpaceReport {
+            plane_id: [0x02; 16],
+            identifier: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            endpoint: full.then(|| "https://dp01.billing.acme.internal:7443".to_owned()),
+            state: "ready".to_owned(),
+            tenants: vec![TenantServed {
+                tenant: "application".to_owned(),
+                zones: if full {
+                    vec!["0198f2aa-0000-7000-8000-000000000010".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                usage: Usage {
+                    bytes: 18_874_368,
+                    decisions: 41_250,
+                    events: 3_120,
+                },
+            }],
+            memberships: vec![Membership {
+                with: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+                state: "active".to_owned(),
+            }],
+        }],
+    };
+    let heartbeat = |generation: Generation| Heartbeat {
+        host_id: HOST_ID,
+        boot_id: [0xb1; 16],
+        generation,
+        sequence: 119,
+        digest: [7; 32],
+    };
+    vec![
+        sample(
+            "inventory_report",
+            report(Generation::Claim(4), true)
+                .encode()
+                .expect("encodes"),
+            &[
+                "inventory_report.claim_generation",
+                "inventory_report.peer",
+                "inventory_space.endpoint",
+                "inventory_tenant.zones",
+            ],
+            Some(Box::new(|bytes: &[u8]| verdict(Report::decode(bytes)))),
+        ),
+        sample(
+            "inventory_report",
+            report(Generation::Lease(9), false)
+                .encode()
+                .expect("encodes"),
+            &["inventory_report.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Report::decode(bytes)))),
+        ),
+        sample(
+            "inventory_heartbeat",
+            heartbeat(Generation::Claim(4)).encode().expect("encodes"),
+            &["inventory_heartbeat.claim_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Heartbeat::decode(bytes)))),
+        ),
+        sample(
+            "inventory_heartbeat",
+            heartbeat(Generation::Lease(9)).encode().expect("encodes"),
+            &["inventory_heartbeat.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Heartbeat::decode(bytes)))),
+        ),
+        sample(
+            "inventory_ack",
+            Ack {
+                inventory_plane: "permguard://acme.com/global/eu-west-1/inventory-plane".to_owned(),
+                host_id: HOST_ID,
+                sequence: 119,
+                digest: [7; 32],
+                received_at: 1_797_096_426,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| verdict(Ack::decode(bytes)))),
+        ),
+    ]
 }

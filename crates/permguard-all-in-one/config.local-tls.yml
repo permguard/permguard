@@ -80,6 +80,7 @@ runtime:
     - authority
     - control
     - data
+    - inventory
   # Every selected plane gates readiness unless it is listed here: an optional plane that
   # fails or waits for a remote is listed as such by `GET /health`, and the rest serves.
   # optional_planes:
@@ -98,8 +99,8 @@ platform:
 # The Platform Plane, first of this process's Planes: it names the partition's Authority, Audit and
 # Inventory Plane, publishes them read only at `/.well-known/permguard-platform` and `/platform/v1`,
 # needs no other Plane to start, and serves its listener with its own attestation (the development
-# one under `autogenerate`). No Audit or Inventory Plane runs yet: what it names of them is where
-# they will be.
+# one under `autogenerate`). The Inventory Plane runs below, where it names it; no Audit Plane runs
+# yet: what it names of it is where it will be.
 platformPlane:
   public:
     http:
@@ -118,6 +119,27 @@ platformPlane:
     peer: "https://localhost:5445"
     url: "https://localhost:10443"
     history: []
+
+# The Inventory Plane: where every Host of the partition reports what it runs, by `inventory.report`
+# with its own token, and where administrators read the partition under `inventory.read`, a platform
+# operation. Not ready unless the Platform Plane names it; one in the record's `history` serves reads
+# only. Advisory: nothing reads it to authorize. Its readers trust its listener by its DNS name, the
+# `url` the Platform Plane publishes.
+inventoryPlane:
+  public:
+    http:
+      enabled: true
+      addr: 127.0.0.1:10443
+      public_url: "https://localhost:10443"
+      tls:
+        cert: tls/server.pem
+        key: tls/server.key
+    grpc:
+      enabled: true
+      addr: 127.0.0.1:10443
+      tls:
+        cert: tls/server.pem
+        key: tls/server.key
 
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
 # Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on

@@ -58,6 +58,12 @@ async fn serve() -> ExitCode {
             permguard_data_plane_server::module(),
             addresses_for_plane("data").expect("data plane addresses are known"),
         )
+        // The Inventory Plane, where every Host of the partition reports what it runs: dormant
+        // without its section, as every Plane given no address is.
+        .with_plane(
+            permguard_inventory_plane_server::module(),
+            addresses_for_plane("inventory").expect("inventory plane addresses are known"),
+        )
         .run()
         .await
 }

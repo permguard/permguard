@@ -7,6 +7,7 @@
     "permguard-control-plane-server",
     "permguard-events",
     "permguard-host",
+    "permguard-inventory-plane",
     "permguard-offline",
     "permguard-postgres",
     "permguard-runtime",
@@ -191,6 +192,18 @@
     {
       "path": "crates/permguard-host/src/time/files.rs",
       "reason": "the file implementation of `time::ClockMark`"
+    },
+    {
+      "path": "crates/permguard-inventory-plane/src/hosts/files.rs",
+      "reason": "the file implementation of `hosts::HostStore`: each Host's last report under `data/hosts/<host_id>/`"
+    },
+    {
+      "path": "crates/permguard-inventory-plane/src/hosts/postgres.rs",
+      "reason": "the PostgreSQL implementation of `hosts::HostStore`: a row of `permguard_inventory_hosts` a Host"
+    },
+    {
+      "path": "crates/permguard-inventory-plane/src/plane.rs",
+      "reason": "the Inventory Plane's composition: opens its file store in its space, or the shared backend's by its plane id"
     },
     {
       "path": "crates/permguard-offline/src/migrate.rs",

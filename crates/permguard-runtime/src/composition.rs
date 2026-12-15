@@ -1681,7 +1681,7 @@ impl Composition {
         use permguard_host::attestation::Space;
 
         let mut planes = Vec::new();
-        for plane in ["platform", "authority", "audit", "control", "data"] {
+        for plane in ["platform", "authority", "audit", "control", "data", "inventory"] {
             let Some(space) = Space::of_plane(plane) else {
                 continue;
             };

@@ -2514,6 +2514,7 @@ dependencies = [
  "permguard-core",
  "permguard-data-plane-server",
  "permguard-host",
+ "permguard-inventory-plane-server",
  "permguard-languages",
  "permguard-platform-plane-server",
  "permguard-s3",
@@ -3040,6 +3041,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-inventory-plane"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "permguard-core",
+ "permguard-host",
+ "permguard-postgres",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tracing",
+]
+
+[[package]]
+name = "permguard-inventory-plane-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "permguard-contracts",
+ "permguard-core",
+ "permguard-host",
+ "permguard-inventory-plane",
+ "permguard-s3",
+ "permguard-server",
+ "permguard-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tracing",
+]
+
+[[package]]
 name = "permguard-language-cedar"
 version = "0.1.0"
 dependencies = [
@@ -3268,6 +3303,7 @@ dependencies = [
  "permguard-control-plane",
  "permguard-core",
  "permguard-host",
+ "permguard-inventory-plane",
  "permguard-notp",
  "permguard-objects",
  "permguard-postgres",

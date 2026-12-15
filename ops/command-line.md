@@ -212,6 +212,15 @@ A secret key is written once to a new file only its owner reads, and never print
 | `host audit copy`        | offline            | present |     |
 | `audit verify`           | offline            | server  |     |
 
+## Inventory
+
+What every Host of the partition reports it runs, read at the Inventory Plane the Platform Plane names, with a token toward it.
+
+| Command          | Grant            | State   | Why |
+| ---------------- | ---------------- | ------- | --- |
+| `inventory show` | `inventory.read` | present |     |
+| `inventory host` | `inventory.read` | present |     |
+
 ## Streams
 
 | Command                      | Grant              | State   | Why                                                           |

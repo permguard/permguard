@@ -1,0 +1,298 @@
+{
+  "artifact": "The `inventory.report` a Host sends its Inventory Plane, whole at start and at every change, its heartbeat at every `inventory.report_interval` with no change, and the Inventory Plane's acknowledgement",
+  "authority": "req1-iam-community.md, Inventory Plane (the report, Bound, Ordered, Tenants, Usage, Endpoints, Heartbeat); crates/permguard-host/src/inventory.rs (Report, Heartbeat, Ack)",
+  "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
+  "maps": {
+    "inventory_report": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "version",
+          "type": "const:1",
+          "occurs": "required",
+          "note": "the contract version of `inventory.report`"
+        },
+        {
+          "label": 2,
+          "name": "host",
+          "type": "text",
+          "occurs": "required",
+          "note": "`permguard://{org}/{partition}/{region}/host/{host_id}`: the token's `sub`, or the report is refused"
+        },
+        {
+          "label": 3,
+          "name": "host_id",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "16 bytes: the name of `host`"
+        },
+        {
+          "label": 4,
+          "name": "boot_id",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "16 bytes, drawn at each start; never ordered"
+        },
+        {
+          "label": 5,
+          "name": "claim_generation",
+          "type": "uint",
+          "occurs": "optional",
+          "note": "on a volume; exactly one of labels 5 and 6"
+        },
+        {
+          "label": 6,
+          "name": "lease_generation",
+          "type": "uint",
+          "occurs": "optional",
+          "note": "on a shared Host; exactly one of labels 5 and 6"
+        },
+        {
+          "label": 7,
+          "name": "sequence",
+          "type": "uint",
+          "occurs": "required",
+          "note": "rises with every report and heartbeat of one boot"
+        },
+        {
+          "label": 8,
+          "name": "issued_at",
+          "type": "uint",
+          "occurs": "required",
+          "note": "the Host's clock, seconds since the epoch"
+        },
+        {
+          "label": 9,
+          "name": "peer",
+          "type": "text",
+          "occurs": "optional",
+          "note": "the Host's Peer API, the `public_url` its listener is configured with; absent when it is not reachable from outside; the Operations API is never reported"
+        },
+        {
+          "label": 10,
+          "name": "spaces",
+          "type": "array<map:inventory_space>",
+          "occurs": "required",
+          "note": "each space of the Host once, at most 1024"
+        }
+      ]
+    },
+    "inventory_space": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "plane_id",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "16 bytes"
+        },
+        {
+          "label": 2,
+          "name": "identifier",
+          "type": "text",
+          "occurs": "required",
+          "note": "the Plane the space runs"
+        },
+        {
+          "label": 3,
+          "name": "endpoint",
+          "type": "text",
+          "occurs": "optional",
+          "note": "the space's public listener, the `public_url` it is configured with; absent for a listener not reachable from outside"
+        },
+        {
+          "label": 4,
+          "name": "state",
+          "type": "text",
+          "occurs": "required",
+          "note": "the space's phase, as its health answers it: `ready` once it serves"
+        },
+        {
+          "label": 5,
+          "name": "tenants",
+          "type": "array<map:inventory_tenant>",
+          "occurs": "required",
+          "note": "a Control Plane's, the tenants of the zones it holds; any other's, those its memberships' selectors reach"
+        },
+        {
+          "label": 6,
+          "name": "memberships",
+          "type": "array<map:inventory_membership>",
+          "occurs": "required"
+        }
+      ]
+    },
+    "inventory_tenant": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "tenant",
+          "type": "text",
+          "occurs": "required",
+          "note": "`administration`, `application` or a UUID in lower case"
+        },
+        {
+          "label": 2,
+          "name": "zones",
+          "type": "array<text>",
+          "occurs": "optional",
+          "note": "the zones of the tenant the space holds, by id; only when it holds some, never empty"
+        },
+        {
+          "label": 3,
+          "name": "usage",
+          "type": "map:inventory_usage",
+          "occurs": "required"
+        }
+      ]
+    },
+    "inventory_usage": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "bytes",
+          "type": "uint",
+          "occurs": "required",
+          "note": "what the tenant's `tenants/<tenant>/` holds in the space"
+        },
+        {
+          "label": 2,
+          "name": "decisions",
+          "type": "uint",
+          "occurs": "required",
+          "note": "decisions evaluated, rising within one `boot_id`"
+        },
+        {
+          "label": 3,
+          "name": "events",
+          "type": "uint",
+          "occurs": "required",
+          "note": "events submitted, rising within one `boot_id`"
+        }
+      ]
+    },
+    "inventory_membership": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "with",
+          "type": "text",
+          "occurs": "required",
+          "note": "the coordinator's identifier: a Data Plane's Control Plane"
+        },
+        {
+          "label": 2,
+          "name": "state",
+          "type": "text",
+          "occurs": "required",
+          "note": "the membership's status, as the space holds it"
+        }
+      ]
+    },
+    "inventory_heartbeat": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "version",
+          "type": "const:1",
+          "occurs": "required",
+          "note": "the contract version of `inventory.report`"
+        },
+        {
+          "label": 2,
+          "name": "host_id",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "16 bytes: the name of the token's `sub`"
+        },
+        {
+          "label": 3,
+          "name": "boot_id",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "16 bytes"
+        },
+        {
+          "label": 4,
+          "name": "claim_generation",
+          "type": "uint",
+          "occurs": "optional",
+          "note": "on a volume; exactly one of labels 4 and 5"
+        },
+        {
+          "label": 5,
+          "name": "lease_generation",
+          "type": "uint",
+          "occurs": "optional",
+          "note": "on a shared Host; exactly one of labels 4 and 5"
+        },
+        {
+          "label": 6,
+          "name": "sequence",
+          "type": "uint",
+          "occurs": "required",
+          "note": "rises with every report and heartbeat of one boot"
+        },
+        {
+          "label": 7,
+          "name": "digest",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "32 bytes: the SHA-256 of the bytes of the report it stands for, the last acknowledged"
+        }
+      ]
+    },
+    "inventory_ack": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "inventory_plane",
+          "type": "text",
+          "occurs": "required",
+          "note": "the Inventory Plane that answers"
+        },
+        {
+          "label": 2,
+          "name": "host_id",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "16 bytes"
+        },
+        {
+          "label": 3,
+          "name": "sequence",
+          "type": "uint",
+          "occurs": "required",
+          "note": "the last report or heartbeat it took of the Host"
+        },
+        {
+          "label": 4,
+          "name": "digest",
+          "type": "bytes",
+          "occurs": "required",
+          "note": "32 bytes: the SHA-256 of the report it holds of the Host"
+        },
+        {
+          "label": 5,
+          "name": "received_at",
+          "type": "uint",
+          "occurs": "required",
+          "note": "the Inventory Plane's clock, seconds"
+        }
+      ]
+    }
+  },
+  "arrays": {},
+  "root": [
+    "inventory_report",
+    "inventory_heartbeat",
+    "inventory_ack"
+  ]
+}

@@ -1,0 +1,69 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Inventory Plane (`req1-iam-community.md` Inventory Plane): one per partition, the one its
+# Platform Plane names, `permguard://{org}/{partition}/{region}/inventory-plane`, or
+# `…/inventory-plane/<name>` for a successor. Every Host of the partition reports there what it
+# runs, with its own token (`inventory.report`); administrators read the partition by region,
+# cluster, Host and space under `inventory.read`, at `/inventory/v1` and `permguard.inventory.v1`.
+# It is not ready unless the Platform Plane names it, and one in the record's `history` serves reads
+# only. Advisory: nothing reads it to authorize, revoke or decide.
+development_mode: false
+autogenerate: false
+
+working_dir: /var/lib/permguard
+
+host:
+  addr: 0.0.0.0:5443
+
+runtime:
+  planes:
+    - inventory
+
+# Every Host names its Platform Plane, this one's included: never its Authority, Audit or Inventory
+# Plane, which the Platform Plane names.
+platform:
+  url: "https://platform.acme.com:11443"
+  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  anchor: /etc/permguard/attestation/chain.pem
+
+# The Host's own attestation.
+attestation:
+  cert: /etc/permguard/attestation/host.pem
+  key: /etc/permguard/attestation/host.key
+  chain: /etc/permguard/attestation/chain.pem
+
+# Where it keeps its Hosts: `files`, a volume with one writer, the default; or `postgresql-s3`, any
+# instance behind one address answering.
+# storage:
+#   backend: postgresql-s3
+
+inventoryPlane:
+  # Its own attestation: its identifier, the one the Platform Plane names.
+  attestation:
+    cert: /etc/permguard/attestation/inventory-plane.pem
+    key: /etc/permguard/attestation/inventory-plane.key
+    chain: /etc/permguard/attestation/chain.pem
+  # Its public listener, `10443`, where readers read: the `url` the Platform Plane publishes, its
+  # certificate the DNS name readers trust it by.
+  public:
+    http:
+      enabled: true
+      addr: 0.0.0.0:10443
+      public_url: "https://inventory.acme.com:10443"
+      tls:
+        cert: /etc/permguard/tls/server.pem
+        key: /etc/permguard/tls/server.key
+    grpc:
+      enabled: true
+      addr: 0.0.0.0:10443
+      tls:
+        cert: /etc/permguard/tls/server.pem
+        key: /etc/permguard/tls/server.key
+
+# Each Host's liveness, from its reports and heartbeats: `live`; `stale` after three
+# `report_interval` without one; `dead` after `host_dead_after`, which is longer.
+inventory:
+  report_interval: "60s"               # the default
+  host_dead_after: "15m"               # the default

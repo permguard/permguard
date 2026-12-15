@@ -705,6 +705,16 @@ pub enum Command {
         #[command(subcommand)]
         action: PlatformAction,
     },
+    /// The partition's Inventory Plane: what every Host reports it runs, the one the Platform
+    /// Plane names.
+    ///
+    /// Read under `inventory.read`, a platform operation, with a token toward the Inventory
+    /// Plane, at the address the Platform Plane publishes. Advisory: an address says where, never
+    /// who.
+    Inventory {
+        #[command(subcommand)]
+        action: InventoryAction,
+    },
     /// Walk the discovery chain from one address: the process, each plane, each interface.
     ///
     /// The address is a process's telemetry listener or a plane's public one; every link is
@@ -4167,6 +4177,37 @@ pub enum AuditPlaneAction {
         /// The page after the one that answered this token.
         #[arg(long)]
         page_token: Option<String>,
+    },
+}
+
+/// `permguard inventory …`.
+#[derive(Debug, Subcommand)]
+pub enum InventoryAction {
+    /// The partition by region, cluster, Host and space, or the infrastructure serving a tenant.
+    ///
+    /// Each cluster is a Control Plane and the spaces that follow it, as their memberships say;
+    /// an identifier whose spaces follow two Control Planes is flagged `cluster_split`. With
+    /// `--tenant`, the Control and Data Planes that hold or serve its zones, their Hosts, and its
+    /// usage by space and in all.
+    #[command(
+        after_help = "Examples:\n  permguard inventory show\n  permguard inventory show --region eu-west-1\n  permguard inventory show --tenant application -o json"
+    )]
+    Show {
+        /// One region of the partition only.
+        #[arg(long, conflicts_with = "tenant")]
+        region: Option<String>,
+        /// The infrastructure serving this tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// One Host's last report, its endpoints, its last contact and its state: `live`, `stale` or
+    /// `dead`.
+    #[command(
+        after_help = "Examples:\n  permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
+    )]
+    Host {
+        /// The Host's `host_id`, a UUID.
+        host_id: String,
     },
 }
 

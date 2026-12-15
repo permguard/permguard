@@ -281,11 +281,11 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
     // Every plane says it was not selected — and none of their work runs: no listener binds,
     // no GC follows, no audit worker queues. The host's own lifecycle records for the gated
     // services remain, and rightly: a registered service that no-ops is still taken through its
-    // lifecycle.
+    // lifecycle. Six Planes: the Platform, Authority, Audit, Control, Data and Inventory Planes.
     assert_eq!(
         seen.matches("plane is not selected by runtime configuration")
             .count(),
-        5,
+        6,
         "{seen}"
     );
     for plane_work in [

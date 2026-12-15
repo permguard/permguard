@@ -365,6 +365,10 @@ impl PlaneSettingKeys {
 
     /// The Audit Plane's (target): its public listener, HTTP and gRPC, and its attestation.
     pub const AUDIT: Self = crate::plane_setting_keys!("audit", "PERMGUARD_AUDIT_PLANE");
+    /// The Inventory Plane's (target): its public listeners and its attestation, under
+    /// `inventoryPlane`.
+    pub const INVENTORY: Self =
+        crate::plane_setting_keys!("inventory", "PERMGUARD_INVENTORY_PLANE");
 
     pub const fn addresses(self) -> PlaneAddresses {
         PlaneAddresses::settings(self.http, self.grpc)
@@ -467,6 +471,7 @@ pub const fn addresses_for_plane(id: &str) -> Option<PlaneAddresses> {
         b"authority" => Some(PlaneSettingKeys::AUTHORITY.addresses()),
         b"platform" => Some(PlaneSettingKeys::PLATFORM.addresses()),
         b"audit" => Some(PlaneSettingKeys::AUDIT.addresses()),
+        b"inventory" => Some(PlaneSettingKeys::INVENTORY.addresses()),
         _ => None,
     }
 }

@@ -751,6 +751,21 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                 database: database.clone(),
                 outage: outage.clone(),
             }),
+            // The Inventory Plane's Hosts, a row each of its space by its plane id.
+            Arc::new(permguard_inventory_plane::plane::InventoryStores {
+                space: {
+                    let database = database.clone();
+                    Box::new(move |plane| {
+                        Ok(Arc::new(
+                            permguard_inventory_plane::hosts::postgres::PostgresHosts::new(
+                                database.clone(),
+                                plane,
+                            ),
+                        )
+                            as Arc<dyn permguard_inventory_plane::hosts::HostStore>)
+                    })
+                },
+            }),
         ],
     })
 }

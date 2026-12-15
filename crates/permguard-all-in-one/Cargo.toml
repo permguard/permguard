@@ -33,6 +33,8 @@ permguard-s3 = { workspace = true, features = ["backend"] }
 permguard-data-plane-server = { workspace = true, features = ["bin"] }
 # The Platform Plane, first of the process's Planes.
 permguard-platform-plane-server = { workspace = true, features = ["bin"] }
+# The Inventory Plane, where every Host of the partition reports what it runs.
+permguard-inventory-plane-server = { workspace = true, features = ["bin"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 
 # The allocator that returns idle memory to the system after a burst (BUG-0056).

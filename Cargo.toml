@@ -23,6 +23,8 @@ members = [
     "crates/permguard-evaluation-worker",
     "crates/permguard-events",
     "crates/permguard-host",
+    "crates/permguard-inventory-plane",
+    "crates/permguard-inventory-plane-server",
     "crates/permguard-mirror",
     "crates/permguard-notp",
     "crates/permguard-client",
@@ -84,6 +86,8 @@ permguard-conformance = { path = "crates/permguard-conformance", version = "0.1.
 permguard-contracts = { path = "crates/permguard-contracts", version = "0.1.0" }
 permguard-authority-plane = { path = "crates/permguard-authority-plane", version = "0.1.0" }
 permguard-authority-plane-server = { path = "crates/permguard-authority-plane-server", version = "0.1.0", default-features = false }
+permguard-inventory-plane = { path = "crates/permguard-inventory-plane", version = "0.1.0" }
+permguard-inventory-plane-server = { path = "crates/permguard-inventory-plane-server", version = "0.1.0", default-features = false }
 permguard-platform-plane = { path = "crates/permguard-platform-plane", version = "0.1.0" }
 permguard-audit-plane = { path = "crates/permguard-audit-plane", version = "0.1.0" }
 permguard-audit-plane-server = { path = "crates/permguard-audit-plane-server", version = "0.1.0", default-features = false }

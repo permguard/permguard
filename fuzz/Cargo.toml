@@ -278,3 +278,10 @@ path = "fuzz_targets/platform_document.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "inventory_report"
+path = "fuzz_targets/inventory_report.rs"
+test = false
+doc = false
+bench = false

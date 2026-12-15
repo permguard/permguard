@@ -289,10 +289,11 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
 // in front of it: the administrator's bearer token is admitted there as on the others (BUG-0322).
 fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() {
     let dir = std::env::temp_dir().join(format!("permguard-every-route-{}", std::process::id()));
-    let ((authority, audit, control, data, host), mut child, seen) = booted(&dir, || {
+    let ((authority, audit, control, data, host, inventory), mut child, seen) = booted(&dir, || {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-        let (authority, audit, control, data, host) = (
+        let (authority, audit, control, data, host, inventory) = (
+            free_port(),
             free_port(),
             free_port(),
             free_port(),
@@ -306,7 +307,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                  log:\n  level: info\n  format: json\n\
                  experimental:\n  dogwood: {{ enabled: true }}\n\
                  host:\n  addr: 127.0.0.1:{host}\n\
-                 runtime:\n  planes: [platform, authority, audit, control, data]\n\
+                 runtime:\n  planes: [platform, authority, audit, control, data, inventory]\n\
                  {}\
                  authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
                  operations:\n\
@@ -320,13 +321,14 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                  dataPlane:\n  public:\n    http: {{ addr: 0.0.0.0:{data}, tls: {{ terminated_upstream: true }} }}\n\
                  \x20 mirrors: {{ enabled: \"true\", interval: 5s }}\n\
                  \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
-                 \x20 events:\n    enabled: \"true\"\n",
+                 \x20 events:\n    enabled: \"true\"\n\
+                 inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
                 support::platform(free_port(), &format!("https://localhost:{authority}")),
             ),
         )
         .expect("the config writes");
         let (child, seen) = start(&dir);
-        ((authority, audit, control, data, host), child, seen)
+        ((authority, audit, control, data, host, inventory), child, seen)
     });
     let outcome = (|| {
         if !seen.contains("server.started") {
@@ -405,6 +407,12 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 "data",
                 format!("http://127.0.0.1:{data}"),
                 issue(Some("permguard://localhost/global/local/data-plane/local"))?,
+                None,
+            ),
+            (
+                "inventory",
+                format!("http://127.0.0.1:{inventory}"),
+                issue(Some("permguard://localhost/global/local/inventory-plane"))?,
                 None,
             ),
             (

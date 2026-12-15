@@ -45,6 +45,8 @@ authority = ["permguard-contracts?/authority-client"]
 # The Audit Plane's reads, over REST.
 audit = ["http"]
 documents = ["permguard-contracts?/authority-client"]
+# The Inventory Plane's reads, over REST.
+inventory = ["http"]
 # The Platform Plane's document, read into the platform record, and the Authority Plane's key set
 # and status lists it names, fetched into the trust a Host verifies tokens with: tasks, never a
 # request, over https, each server proved by its attestation under `platform.anchor`.
@@ -85,6 +87,7 @@ full = [
     "authority",
     "documents",
     "authority-refresh",
+    "inventory",
 ]
 
 [dependencies]
