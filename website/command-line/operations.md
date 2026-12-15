@@ -303,7 +303,7 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--expires <EXPIRES>`              | `invite create`: the invitation's expiry, RFC 3339                              |
 | `--expect-fingerprint <FP>`        | `invite create`: the member's epoch-1 fingerprint expected out of band          |
 | `--min-assurance <PROFILE>`        | `invite create`: the minimum assurance profile the member must prove            |
-| `--space <IDENTIFIER>`             | `join`, `control replace`: the Data Plane, required with more than one          |
+| `--space <IDENTIFIER>`             | `join`, `control replace`: the Data Plane; `revoke`, `sessions`: the space      |
 | `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
 | `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
 | `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it      |
@@ -321,10 +321,14 @@ permguard host members pending
 permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
+permguard host members sessions --space permguard://acme.com/global/eu-west-1/control-plane/billing
 permguard host members control replace --invitation new-coordinator.json --reason "move to us-east"
 ```
 
 `join` and `control replace` take no address and no fingerprint: `host identity pin` and `--pin-fingerprint` are removed, and naming either is refused with what replaces it.
+
+`--space` names the space whose side answers, its token asked for it: required on a Host that keeps the memberships of more than one space.
+Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run --space <old Control Plane>`, and confirms with `sessions --space <old Control Plane>` that none of its replicas holds a session there.
 
 A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
 `invite create`, `join`, `control replace` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.

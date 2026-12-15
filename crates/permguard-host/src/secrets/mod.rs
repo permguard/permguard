@@ -531,6 +531,11 @@ pub trait SpaceSecrets: Send + Sync {
     /// tenant's: what deleting a tenant removes of the space's secrets (Tenants on the volume,
     /// steps 3 and 6). Answers whether anything was there.
     fn remove_tenant(&self, tenant: Tenant) -> Result<bool, SecretsError>;
+
+    /// Removes every secret of the space, every tenant's roots and delivered keys: what a Data
+    /// Plane's space drops of the cluster it leaves (Moving a Data Plane to another cluster, step
+    /// 5). Answers whether anything was there.
+    fn remove_every_tenant(&self) -> Result<bool, SecretsError>;
 }
 
 /// The zone roots of one Control Plane's space, one per tenant at each version, and the

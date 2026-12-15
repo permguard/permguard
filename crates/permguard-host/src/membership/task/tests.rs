@@ -911,6 +911,23 @@ async fn a_lease_carries_the_binding_digest_and_an_appraisal_at_the_session_revi
 /// A task session of `peer`'s Data Plane space for `id` and `task`, as the coordinator admitted it:
 /// its registration the space's, its token standing until `expires_at`.
 pub(crate) fn session_of(peer: &Host, id: &[u8; 16], task: &str, expires_at: u64) -> Session {
+    let token = crate::session::testing::grant_of(&crate::session::testing::space_token(
+        peer.data_space().identifier(),
+        &crate::session::testing::control_space()
+            .identifier()
+            .clone(),
+        expires_at,
+    ));
+    session_holding(peer, id, task, token)
+}
+
+/// [`session_of`], its token `token`.
+pub(crate) fn session_holding(
+    peer: &Host,
+    id: &[u8; 16],
+    task: &str,
+    token: permguard_core::authz::TokenGrant,
+) -> Session {
     let member = peer.member();
     Session {
         principal: permguard_core::authz::Principal::Identifier {
@@ -922,7 +939,7 @@ pub(crate) fn session_of(peer: &Host, id: &[u8; 16], task: &str, expires_at: u64
         operation: crate::session::record::Operation::Task,
         membership_id: Some(crate::identity::record::uuid_text(id)),
         task: Some(task.to_owned()),
-        expires_at,
+        token,
         stands: Arc::new(|| Ok(())),
     }
 }
@@ -2748,6 +2765,117 @@ async fn sec_005_a_lease_never_outlives_the_token_it_is_issued_under() {
         .expect_err("the token expired");
     assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
     assert!(c.tasks.live.of(&id).is_empty(), "no session either");
+}
+
+/// SEC-025 (member half), Roles (Tasks are operations), Memberships: a member runs no task its
+/// token does not hold. The membership grants `decisions` (`decisions.ship` on `plane/data/*`);
+/// a token without that operation, with it on a narrower selector or on the other Plane tree, or
+/// with the operation and the selector on two elements, opens no session and gets no lease,
+/// whatever the grant and the membership say; the token that holds it is leased.
+#[tokio::test]
+async fn sec_025_a_member_runs_no_task_its_token_does_not_hold() {
+    use crate::session::testing::{grant_of, member_operations, token_of};
+
+    let (c, m) = (Side::new("held-c", true), Side::new("held-m", false));
+    let id = active(&c, &m, None).await;
+    let service = &c.coordinating().service;
+    let request = lease_request(&m, &id, 1).encode().expect("encodes");
+    let now = permguard_core::time::unix_now();
+    let holding = |elements: &[(&[&str], &str)]| {
+        session_holding(
+            &m.host,
+            &id,
+            "decisions",
+            grant_of(&token_of(
+                m.host.data_space().identifier(),
+                crate::session::testing::control_space().identifier(),
+                elements,
+                now + 600,
+            )),
+        )
+    };
+    let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
+    let others: Vec<&str> = member_operations()
+        .iter()
+        .copied()
+        .filter(|operation| *operation != "decisions.ship")
+        .collect();
+    for (why, elements) in [
+        (
+            "every operation of the role but the task's",
+            vec![(others.as_slice(), "plane/data/*")],
+        ),
+        (
+            "the task's operation on one zone, the task selecting the whole Plane",
+            vec![(member_operations(), zone)],
+        ),
+        (
+            "the task's operation on the other Plane tree",
+            vec![(member_operations(), "plane/control/*")],
+        ),
+        (
+            "the operation and the selector on two elements",
+            vec![
+                (&["decisions.ship"][..], "plane/control/*"),
+                (others.as_slice(), "plane/data/*"),
+            ],
+        ),
+    ] {
+        let refused = service
+            .open_task(&holding(&elements), &m.host.verified(), &EXPORTER, &request)
+            .map(|_| ())
+            .expect_err(why);
+        assert_eq!(refused.code, codes::common::FORBIDDEN, "{why}");
+        assert!(
+            refused.reason.contains("decisions.ship"),
+            "{why}: {refused}"
+        );
+        assert!(c.tasks.live.of(&id).is_empty(), "{why}: no session opened");
+    }
+    let (answer, open) = service
+        .open_task(
+            &holding(&[(&["decisions.ship"], "plane/data/*")]),
+            &m.host.verified(),
+            &EXPORTER,
+            &request,
+        )
+        .expect("the task's operation on its selector");
+    assert_eq!(lease_of(&answer).task_id, "decisions");
+    drop(open);
+}
+
+/// SEC-008, Revocation (Long sessions): a lease is renewed by a new task session, and none is
+/// signed under a token that no longer stands, even one that stood when the session opened: the
+/// check runs again right before the lease is signed, and no session is left open.
+#[tokio::test]
+async fn sec_008_no_lease_is_signed_under_a_token_that_stopped_standing() {
+    let (c, m) = (
+        Side::new("standing-c", true),
+        Side::new("standing-m", false),
+    );
+    let id = active(&c, &m, None).await;
+    let service = &c.coordinating().service;
+    let request = lease_request(&m, &id, 1).encode().expect("encodes");
+    let session = Session {
+        stands: Arc::new(|| {
+            Err(Refusal {
+                code: codes::common::UNAUTHENTICATED,
+                reason: "the access token is not valid".to_owned(),
+            })
+        }),
+        ..session_of(
+            &m.host,
+            &id,
+            "decisions",
+            permguard_core::time::unix_now() + 600,
+        )
+    };
+    let refused = service
+        .open_task(&session, &m.host.verified(), &EXPORTER, &request)
+        .map(|_| ())
+        .expect_err("revoked");
+    assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
+    assert!(c.tasks.live.of(&id).is_empty(), "no session left open");
 }
 
 /// SEC-007, Restore and clone: a lease request naming another boot than the session's

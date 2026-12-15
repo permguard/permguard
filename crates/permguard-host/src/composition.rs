@@ -2007,17 +2007,17 @@ impl Registration {
     /// its secrets' rows on a shared backend, whose other stores are keyed by tenant (WP-17);
     /// `None` when the Host composes neither for its space.
     pub fn tenant_data(&self) -> Option<TenantData> {
-        let volume = match (&self.volume, &self.space) {
-            (Some((root, _)), Some(space)) => Some((root.clone(), space.clone())),
-            _ => None,
-        };
-        if volume.is_none() && self.secrets.is_none() {
-            return None;
+        match &self.space {
+            Some(space) => TenantData::of_space(
+                self.volume.as_ref().map(|(root, _)| root.clone()),
+                space.clone(),
+                self.secrets.clone(),
+            ),
+            None => self.secrets.clone().map(|secrets| TenantData {
+                volume: None,
+                secrets: Some(secrets),
+            }),
         }
-        Some(TenantData {
-            volume,
-            secrets: self.secrets.clone(),
-        })
     }
 
     /// The key set and status lists every token verifies under, for the Authority Plane to feed:
@@ -3148,6 +3148,40 @@ impl TenantData {
         }
     }
 
+    /// The data of `space` by tenant: its directories on the volume at `root`, when the Host
+    /// composes one, and `secrets`, its secrets on either backend; `None` when there is neither.
+    pub fn of_space(
+        root: Option<std::path::PathBuf>,
+        space: crate::spaces::Space,
+        secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
+    ) -> Option<Self> {
+        if root.is_none() && secrets.is_none() {
+            return None;
+        }
+        Some(Self {
+            volume: root.map(|root| (root, space)),
+            secrets,
+        })
+    }
+
+    /// Removes every tenant's data the Plane keeps in its space, its mirrors' fences with it, and
+    /// every row of its secrets: what a Data Plane's space drops of the cluster it leaves
+    /// (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5). Answers whether
+    /// anything was there.
+    pub fn remove_cluster(&self) -> Result<bool, String> {
+        let mut removed = false;
+        if let Some((root, space)) = &self.volume {
+            removed |=
+                crate::spaces::remove_cluster(root, space).map_err(|error| error.to_string())?;
+        }
+        if let Some(secrets) = &self.secrets {
+            removed |= secrets
+                .remove_every_tenant()
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(removed)
+    }
+
     /// Removes everything of `tenant` the Plane keeps in its space, each directory whole and every
     /// row of its secrets; answers whether anything was there.
     pub fn remove(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
@@ -3160,6 +3194,52 @@ impl TenantData {
             removed |= secrets
                 .remove_tenant(tenant)
                 .map_err(|error| error.to_string())?;
+        }
+        Ok(removed)
+    }
+}
+
+/// What a Data Plane's space keeps of the cluster it follows, dropped whole before it joins
+/// another Control Plane (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5):
+/// its data by tenant, mirrors, `ZONE_KEYS` and the mirrors' fences, its secrets, the zone keys
+/// among them, and the runs its consumers received, `streams/…/consumer/`. Its producer spool
+/// stays: a run left in it is refused by the new Control Plane, dropped and recorded.
+#[derive(Clone, Default)]
+pub struct ClusterData {
+    pub tenants: Option<TenantData>,
+    pub consumers: Vec<Arc<dyn StreamConsumerReads>>,
+}
+
+impl std::fmt::Debug for ClusterData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClusterData")
+            .field("tenants", &self.tenants)
+            .field("consumers", &self.consumers.len())
+            .finish()
+    }
+}
+
+impl ClusterData {
+    /// Drops all of it; answers whether anything was there.
+    pub fn remove(&self) -> Result<bool, String> {
+        let mut removed = false;
+        for consumer in &self.consumers {
+            // A resource that names no tenant is the platform's, filed under `administration`.
+            let tenants: std::collections::BTreeSet<_> = consumer
+                .resources()?
+                .iter()
+                .map(|resource| {
+                    resource
+                        .tenant()
+                        .unwrap_or(permguard_core::identifier::Tenant::Administration)
+                })
+                .collect();
+            for tenant in tenants {
+                removed |= consumer.remove_tenant(tenant)?;
+            }
+        }
+        if let Some(tenants) = &self.tenants {
+            removed |= tenants.remove_cluster()?;
         }
         Ok(removed)
     }

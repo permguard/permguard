@@ -4052,12 +4052,13 @@ fn egress_degraded(side: &Side) -> bool {
         .any(|degraded| degraded.capability == "audit_egress")
 }
 
-/// WP-5.9: a member's checkpoints leave its volume for its coordinator over `audit.checkpoints`,
-/// verified and kept there in the trail's order; while they wait past the lag, or the
-/// coordinator does not answer, the member is `degraded: audit_egress`, and once acknowledged it
-/// is not; below the profile that requires the egress nothing degrades.
+/// SEC-025, Roles (Tasks are operations): `audit.checkpoints` is no operation, removed in the
+/// target for `audit.ship` to the Audit Plane, so no token holds it and its session never opens.
+/// A member's checkpoints wait on its volume past the lag, the member `degraded: audit_egress`
+/// (nothing degrades below the profile that requires the egress), the coordinator keeps none, and
+/// retention deletes no day of the trail the required task would export.
 #[tokio::test]
-async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
+async fn a_members_checkpoints_stay_on_its_volume_no_token_holding_audit_checkpoints() {
     use permguard_host::audit::{Class, HOST};
     use permguard_host::membership::Capabilities;
     use permguard_host::membership::record::{Role, TaskType};
@@ -4126,46 +4127,31 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
     };
     assert_eq!(not_exported.acknowledged(None, Class::Security, HOST), None);
 
-    // Exported: kept by the coordinator in the trail's order, and acknowledged.
-    assert!(member.api.export_checkpoints_due().await >= sealed.len());
-    assert!(
-        floor
-            .acknowledged(None, Class::Security, HOST)
-            .is_some_and(|acked| acked.is_some()),
-        "retention may now go up to the acknowledged seal"
-    );
-    // D-505: a trail a space keeps apart beside another Plane of its kind, of the same resource,
-    // is never acknowledged by the export: none of its days goes.
-    assert_eq!(
-        floor.acknowledged(Some([7; 16]), Class::Security, HOST),
-        Some(None)
-    );
-    assert_eq!(
-        not_exported.acknowledged(Some([7; 16]), Class::Security, HOST),
-        None,
-        "no task exports it: retention as configured"
-    );
+    // Never exported: no session of the task opens, the coordinator keeps nothing, nothing is
+    // acknowledged and the member stays degraded.
+    assert_eq!(member.api.export_checkpoints_due().await, 0);
     let trail = format!("security:{HOST}");
-    assert_eq!(
+    assert!(
         coordinator
             .members
             .kept_checkpoints(&membership_id, &trail)
-            .expect("kept"),
-        sealed
+            .expect("kept")
+            .is_empty()
+    );
+    assert_eq!(
+        floor.acknowledged(None, Class::Security, HOST),
+        Some(None),
+        "retention keeps every day of the trail"
     );
     assert!(
-        member
+        !member
             .api
             .check_audit_egress(true, Duration::ZERO)
             .expect("checked")
-            .is_empty()
+            .is_empty(),
+        "still late"
     );
-    assert!(!egress_degraded(&member));
-    assert_eq!(
-        member.api.export_checkpoints_due().await,
-        0,
-        "nothing pending"
-    );
+    assert!(egress_degraded(&member));
     // The coordinator's own trails: no task exports them, which the profile does not allow.
     coordinator.audit.checkpoint_all().expect("checkpointed");
     assert!(
@@ -4175,55 +4161,6 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
             .expect("checked")
             .iter()
             .any(|late| late.contains("no required audit.checkpoints task exports it"))
-    );
-
-    // A checkpoint the coordinator cannot take now waits, and the member says so.
-    member
-        .api
-        .create_invite(
-            &admin(),
-            permguard_host::api::members::CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed(
-                    "invite-after".to_owned(),
-                ),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("an invitation, a security record more");
-    member.audit.checkpoint_all().expect("checkpointed");
-    coordinator.members.fence().expect("fenced");
-    assert_eq!(member.api.export_checkpoints_due().await, 0);
-    assert!(
-        !member
-            .api
-            .check_audit_egress(true, Duration::ZERO)
-            .expect("checked")
-            .is_empty()
-    );
-    assert!(egress_degraded(&member));
-    coordinator.members.unfence();
-    assert!(member.api.export_checkpoints_due().await >= 1);
-    assert_eq!(
-        coordinator
-            .members
-            .kept_checkpoints(&membership_id, &trail)
-            .expect("kept"),
-        sealed_checkpoints(&member, Class::Security, HOST)
-    );
-    assert!(
-        member
-            .api
-            .check_audit_egress(true, Duration::ZERO)
-            .expect("checked")
-            .is_empty()
     );
 
     for side in [coordinator, member] {
@@ -4471,8 +4408,9 @@ async fn a_member_keeps_no_acknowledgement_of_another_checkpoint() {
     }
 }
 
-/// WP-5.9: with two required tasks exporting a trail, retention waits for the one that
-/// acknowledged nothing.
+/// WP-5.9 and SEC-025: with two required tasks exporting a trail, retention waits for every one:
+/// `audit.checkpoints` being no operation, no token holds it, so neither coordinator acknowledges
+/// and no day goes.
 #[tokio::test]
 async fn retention_waits_for_every_required_task_exporting_a_trail() {
     use permguard_host::audit::{Class, EgressFloor as _, HOST};
@@ -4528,12 +4466,12 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
     let trail = format!("security:{HOST}");
     let membership = only_membership(&honest);
     assert!(
-        !honest
+        honest
             .members
             .kept_checkpoints(&membership, &trail)
             .expect("kept")
             .is_empty(),
-        "one coordinator acknowledged"
+        "no session of `audit.checkpoints` opens: nothing is exported"
     );
     let floor = permguard_host::membership::egress::ExportFloor {
         sides: permguard_host::membership::sides::testing::sides(Arc::clone(&member.members)),
@@ -4541,7 +4479,7 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
     assert_eq!(
         floor.acknowledged(None, Class::Security, HOST),
         Some(None),
-        "the other acknowledged nothing: nothing goes"
+        "nothing acknowledged: nothing goes"
     );
     for side in [honest, liar, member] {
         side.listener

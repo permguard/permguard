@@ -964,6 +964,9 @@ impl super::service::Coordinating {
                 format!("`{resource}` is outside the task's selector"),
             ));
         }
+        // A task is an operation: its session opens only under a token that holds it on the
+        // task's selector, whatever the grant and the membership say (SEC-025).
+        session.holds(granted.task_type.as_str(), &granted.selector)?;
         let target = uuid_text(&id);
         if let Some(other) = self.tasks.live.conflict(&id, &request.member_boot_id, now) {
             return Err(self.conflicted(peer, &id, &request, &other, now));
@@ -1015,7 +1018,7 @@ impl super::service::Coordinating {
             .saturating_add(manifest.lease_policy.max_session_seconds)
             .min(admitted.not_after.unwrap_or(u64::MAX))
             .min(manifest.not_after)
-            .min(session.expires_at);
+            .min(session.expires_at());
         if expires_at <= now {
             return Err(refusal(
                 codes::common::UNAUTHENTICATED,
@@ -1092,8 +1095,9 @@ impl super::service::Coordinating {
             channel_binding: channel_binding(exporter),
             binding_digest: admitted.binding,
         };
-        // Signed only under a token that still stands.
+        // Signed only under a token that still stands and holds the task leased.
         session.stands()?;
+        session.holds(task.task_type.as_str(), &task.selector)?;
         let envelope = sign_lease(&operations, &lease).map_err(of)?;
         // The coordinator's own clock of the task's sessions, what `last_session_at` shows and
         // dormancy reads: kept before the lease is recorded and answered (WP-4.4).

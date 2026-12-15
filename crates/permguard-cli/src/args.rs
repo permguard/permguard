@@ -2948,11 +2948,15 @@ pub enum MembersAction {
     },
     /// List live task sessions for one member, or for all members.
     #[command(
-        after_help = "Examples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002"
+        after_help = "Examples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002\n  permguard host members sessions --space permguard://acme.com/global/eu-west-1/control-plane/billing"
     )]
     Sessions {
         /// An optional membership UUID; absent means every membership.
         id: Option<String>,
+        /// The space whose side answers, by its identifier: required when the Host keeps the
+        /// memberships of more than one.
+        #[arg(long)]
+        space: Option<String>,
     },
     /// Prove a member now or schedule its next inbound proof.
     #[command(
@@ -3030,11 +3034,15 @@ pub enum InviteAction {
 pub enum MemberRevokeAction {
     /// Plan a membership revocation and write its private confirmation file.
     #[command(
-        after_help = "Examples:\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json -o json"
+        after_help = "Examples:\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/control-plane/billing --reason moved --out revoke.json -o json"
     )]
     Plan {
         /// The membership UUID.
         id: String,
+        /// The space whose side holds the membership, by its identifier: required when the Host
+        /// keeps the memberships of more than one.
+        #[arg(long)]
+        space: Option<String>,
         /// The accountable reason for revocation.
         #[arg(long)]
         reason: String,
@@ -3047,11 +3055,15 @@ pub enum MemberRevokeAction {
     },
     /// Run a planned membership revocation.
     #[command(
-        after_help = "Examples:\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json -o json"
+        after_help = "Examples:\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/control-plane/billing --confirm-file revoke.json -o json"
     )]
     Run {
         /// The membership UUID.
         id: String,
+        /// The space whose side holds the membership, by its identifier: required when the Host
+        /// keeps the memberships of more than one.
+        #[arg(long)]
+        space: Option<String>,
         /// The private plan file written by `revoke plan`.
         #[arg(long, value_name = "FILE")]
         confirm_file: PathBuf,

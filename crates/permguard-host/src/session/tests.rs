@@ -441,6 +441,79 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     reading(&mut fresh).expect("answered");
 }
 
+/// SEC-025 (member half) and SEC-047, Roles (Tasks are operations): a task session opens only
+/// under a token toward this Control Plane that holds the task's operation on the task's
+/// selector. A token toward another Control Plane is refused at `open`, before any proof, even
+/// holding every task's operation; one toward this Control Plane holding `members.join` but not
+/// the task's operation is admitted, and its lease request refused, the channel ended.
+#[tokio::test]
+async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_operation_here() {
+    let (c, m) = (
+        Side::new("session-task-c", true),
+        Side::new("session-task-m", false),
+    );
+    let id = active(&c, &m, None).await;
+    let (_, key) = m.host.attestation("data");
+    let space = m.host.data_space().identifier().clone();
+    let task = || (Some(uuid_text(&id)), Some("decisions".to_owned()));
+    let lease = || {
+        crate::membership::record::LeaseRequest {
+            membership_id: id,
+            task_id: "decisions".to_owned(),
+            epoch: 1,
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+            member_boot_id: m.host.identity.boot_id(),
+            evidence: Vec::new(),
+        }
+        .encode()
+        .expect("encodes")
+    };
+
+    let elsewhere = Identifier::parse("permguard://localhost/global/local/control-plane/payments")
+        .expect("an identifier");
+    let toward_another = testing::token_of(
+        &space,
+        &elsewhere,
+        &[(testing::member_operations(), "plane/data/*")],
+        now() + 600,
+    );
+    let (membership, named) = task();
+    let refused = open(
+        &mut responder(&c, toward_another, key.clone()),
+        Operation::Task,
+        membership,
+        named,
+    )
+    .expect_err("a token toward another Control Plane");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+
+    let without = testing::token_of(
+        &space,
+        &c.coordinating().identifier,
+        &[(
+            &[crate::membership::registration::control::JOIN],
+            "plane/control/*",
+        )],
+        now() + 600,
+    );
+    let mut admitted = responder(&c, without, key.clone());
+    let (membership, named) = task();
+    open(&mut admitted, Operation::Task, membership, named).expect("`members.join` admits");
+    let refused = admitted
+        .receive(Frame::Task(lease()))
+        .expect_err("no `decisions.ship`");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+    assert!(c.tasks.live.of(&id).is_empty(), "no session opened");
+
+    let mut holding = responder(&c, token_of(&c, &m, now() + 600), key);
+    let (membership, named) = task();
+    open(&mut holding, Operation::Task, membership, named).expect("admitted");
+    match holding.receive(Frame::Task(lease())).expect("leased").pop() {
+        Some(Frame::Task(_)) => {}
+        other => panic!("a lease, not {other:?}"),
+    }
+}
+
 /// SEC-018 and SEC-025 (member half): the spaces of one Host each open their own session, each
 /// resolved to its own registration by its token's `sub` and its connection's key, never the
 /// other's; and a session reaches only memberships whose member is its own space, another space's

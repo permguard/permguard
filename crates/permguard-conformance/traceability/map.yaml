@@ -909,7 +909,7 @@ sections:
       - crates/permguard-host/src/audit/tests.rs::a_witness_cosigns_each_checkpoint
       - crates/permguard-host/src/audit/tests.rs::an_unanswered_witness_degrades_and_never_skips_the_checkpoint
       - crates/permguard-server/tests/audit_verify.rs::verify_with_independent_keys_reports_every_trail
-      - crates/permguard-server/tests/peer_session.rs::a_members_checkpoints_leave_its_volume_for_its_coordinator
+      - crates/permguard-server/tests/peer_session.rs::a_members_checkpoints_stay_on_its_volume_no_token_holding_audit_checkpoints
   "1-architecture/5-architecture-server-host-audit.md#retention-and-query":
     paths:
       - crates/permguard-host/src/audit/query.rs
@@ -956,7 +956,7 @@ sections:
       - crates/permguard-host/src/audit/tests.rs::a_principal_is_pseudonymised_per_resource
       - crates/permguard-host/src/operations/mutation/tests.rs::recovery_commits_what_the_domain_shows_and_fails_what_it_does_not
       - crates/permguard-host/src/audit/tests.rs::a_rewritten_prefix_is_detected_from_an_older_checkpoint_alone
-      - crates/permguard-server/tests/peer_session.rs::a_members_checkpoints_leave_its_volume_for_its_coordinator
+      - crates/permguard-server/tests/peer_session.rs::a_members_checkpoints_stay_on_its_volume_no_token_holding_audit_checkpoints
   "1-architecture/6-architecture-server-host-streams.md#vocabulary":
     paths:
       - crates/permguard-stream/src/descriptor.rs

@@ -64,8 +64,8 @@ use permguard_objects::cose::Sign1;
 
 mod control;
 pub use control::{
-    ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT, DRAIN_TIMEOUT_MAX,
-    ReleaseControl, ReplaceControl, StreamAbandoned,
+    ClusterLeft, ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT,
+    DRAIN_TIMEOUT_MAX, ReleaseControl, ReplaceControl, StreamAbandoned,
 };
 
 /// The revocation a plan names.

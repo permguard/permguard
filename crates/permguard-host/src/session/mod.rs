@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::audit::{AuditEvent, AuditOutcome, Fact, Subject};
-use permguard_core::authz::{Actor, Principal};
+use permguard_core::authz::{Actor, Principal, Selector, TokenGrant};
 use permguard_core::codes;
 use permguard_core::identifier::Identifier;
 use permguard_core::metrics::{Metric, Metrics, labels};
@@ -178,8 +178,9 @@ pub struct Session {
     pub operation: Operation,
     pub membership_id: Option<String>,
     pub task: Option<String>,
-    /// The token's `exp`: no lease issued on this session outlives it.
-    pub expires_at: u64,
+    /// The token the session was opened with, as the transport verified it: its `exp` bounds
+    /// every lease issued on the session, its elements every task the session runs.
+    pub token: TokenGrant,
     /// The token's standing, asked again at every frame and in every commit.
     pub stands: Stands,
 }
@@ -188,6 +189,28 @@ impl Session {
     /// Refuses once the session's token no longer stands.
     pub fn stands(&self) -> Result<(), Refusal> {
         (self.stands)()
+    }
+
+    /// Refuses a task whose operation the session's token does not hold on the task's selector
+    /// (`req1-iam-community.md` Roles, Tasks are operations; Memberships: a task's session opens
+    /// only when the token holds that operation on the task's selector): `forbidden`, or
+    /// `unavailable` while the Plane runs degraded. A task type the registry holds no operation
+    /// of is held by no token.
+    pub fn holds(&self, operation: &str, selector: &Selector) -> Result<(), Refusal> {
+        self.token
+            .check_selector(operation, selector)
+            .map_err(|refused| {
+                let denial = refused.denial(&self.principal, operation);
+                Refusal {
+                    code: denial.code(),
+                    reason: format!("{} on `{selector}`", denial.message()),
+                }
+            })
+    }
+
+    /// The token's `exp`: no lease issued on this session outlives it.
+    pub fn expires_at(&self) -> u64 {
+        self.token.expires_at
     }
 }
 
@@ -199,7 +222,7 @@ impl std::fmt::Debug for Session {
             .field("operation", &self.operation)
             .field("membership_id", &self.membership_id)
             .field("task", &self.task)
-            .field("expires_at", &self.expires_at)
+            .field("expires_at", &self.token.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -627,9 +650,9 @@ impl Responder {
                 "a session is opened with an access token",
             ));
         };
-        let expires_at = context
+        let token = context
             .token()
-            .map(|grant| grant.expires_at)
+            .cloned()
             .ok_or_else(|| Refusal::forbidden("a session is opened with an access token"))?;
         let stands: Stands = {
             let registrations = Arc::clone(&registrations);
@@ -643,7 +666,7 @@ impl Responder {
             operation: open.operation,
             membership_id: open.membership_id,
             task: open.task,
-            expires_at,
+            token,
             stands,
         };
         let proved = self.prove(&open.challenge)?;

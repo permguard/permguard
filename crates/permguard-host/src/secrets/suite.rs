@@ -122,7 +122,36 @@ pub fn run_space_secrets<S: SpaceSecrets + ?Sized>(make: &dyn Fn() -> Arc<S>) {
     keys_together_keep_one(&*make());
     the_first_root_stays(&*make());
     roots_together_keep_one(&*make());
+    a_move_drops_every_tenant(&*make());
     tenants_are_apart(&*make());
+}
+
+/// Moving a Data Plane to another cluster, step 5: every tenant's roots and keys removed, the
+/// space's whole, and nothing left the second time.
+fn a_move_drops_every_tenant<S: SpaceSecrets + ?Sized>(store: &S) {
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    store
+        .keep_root(Tenant::Application, version(1), &[1; KEY_LEN])
+        .expect("kept");
+    let theirs = ZoneTuple {
+        tenant: other,
+        ..tuple(1, 1)
+    };
+    store.keep(&tuple(1, 1), &[3; KEY_LEN]).expect("kept");
+    store.keep(&theirs, &[4; KEY_LEN]).expect("kept");
+    assert!(store.remove_every_tenant().expect("removed"));
+    assert!(
+        store
+            .root(Tenant::Application, version(1))
+            .expect("reads")
+            .is_none()
+    );
+    assert!(store.key(&tuple(1, 1)).expect("reads").is_none());
+    assert!(store.key(&theirs).expect("reads").is_none());
+    assert!(
+        !store.remove_every_tenant().expect("nothing left"),
+        "nothing is left the second time"
+    );
 }
 
 fn no_key_was_delivered<S: SpaceSecrets + ?Sized>(store: &S) {
@@ -400,6 +429,10 @@ impl SpaceSecrets for OneRoot {
     }
 
     fn remove_tenant(&self, _: Tenant) -> Result<bool, SecretsError> {
+        Ok(false)
+    }
+
+    fn remove_every_tenant(&self) -> Result<bool, SecretsError> {
         Ok(false)
     }
 }

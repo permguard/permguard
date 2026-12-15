@@ -126,6 +126,18 @@ pub struct ControlReleased {
     pub ended: Vec<ControlEnded>,
 }
 
+/// What a Data Plane's space dropped of the cluster it left, at start (`req1-iam-community.md`
+/// Moving a Data Plane to another cluster, step 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterLeft {
+    /// The Control Plane the space follows now, `dataPlane.control.identifier`.
+    pub control: permguard_core::identifier::Identifier,
+    /// The memberships of the Control Planes it followed before, ended here `orphaned`.
+    pub orphaned: Vec<String>,
+    /// Whether any of their state was there to drop.
+    pub dropped: bool,
+}
+
 /// A reason as a revocation takes it.
 fn reason_of(reason: &str) -> Result<(), Refusal> {
     if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
@@ -315,6 +327,81 @@ impl HostApi {
                 .collect(),
             joined,
         })
+    }
+
+    /// Step 5 of moving a Data Plane to another cluster (`req1-iam-community.md`), for the side of
+    /// the space `plane_id`, at start, before the space serves or joins: when it still holds, as
+    /// a member, memberships not ended of a Control Plane other than the one its configuration
+    /// now names (`MembershipService.control`, `dataPlane.control.identifier`), it drops
+    /// `cluster`, everything it keeps of the old cluster, then ends those memberships here
+    /// `orphaned`, its old Control Plane having revoked them out of band (step 3). Dropped first,
+    /// so a start that stops between the two drops again what nothing new has replaced yet; ended
+    /// after, so a later start drops nothing the new Control Plane brought. Answers `None` when
+    /// the side follows no Control Plane, or none but the one named.
+    pub fn leave_other_cluster(
+        &self,
+        plane_id: crate::spaces::PlaneId,
+        cluster: &crate::composition::ClusterData,
+    ) -> Result<Option<ClusterLeft>, Refusal> {
+        let unavailable = |detail: String| {
+            Refusal::new(ErrorClass::Unavailable, codes::common::UNAVAILABLE, detail)
+        };
+        let side = self.side(plane_id).ok_or_else(|| {
+            unavailable(format!(
+                "no membership side is open for the space {plane_id}"
+            ))
+        })?;
+        let Some(control) = side.control.as_ref() else {
+            return Ok(None);
+        };
+        side.store.catch_up();
+        let old: Vec<[u8; 16]> = side
+            .store
+            .memberships()
+            .into_iter()
+            .filter(|(_, held)| {
+                held.role == crate::membership::record::Role::Member
+                    && !held.status.is_terminal()
+                    && held.request.coordinator.identifier != control.identifier
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if old.is_empty() {
+            return Ok(None);
+        }
+        let dropped = cluster.remove().map_err(|error| {
+            unavailable(format!(
+                "the state of the cluster `{}` left could not be dropped: {error}",
+                side.space.identifier()
+            ))
+        })?;
+        let orphaned = crate::membership::reset::orphan(
+            &side.store,
+            self.mutations()?,
+            &old,
+            &crate::operations::journal::Initiator::System("host".to_owned()),
+            self.time.now_secs(),
+        )
+        .map_err(refusal_of)?;
+        let left = ClusterLeft {
+            control: control.identifier.clone(),
+            orphaned: orphaned
+                .iter()
+                .map(|held| uuid_text(&held.request.membership_id))
+                .collect(),
+            dropped,
+        };
+        tracing::warn!(
+            event.name = "host.membership.cluster_left",
+            component = super::super::COMPONENT,
+            space = %side.space.identifier(),
+            control = %left.control,
+            orphaned = left.orphaned.len(),
+            dropped = left.dropped,
+            "the space follows another Control Plane: what it kept of the old cluster was dropped, \
+             and its memberships there ended here as orphaned"
+        );
+        Ok(Some(left))
     }
 
     /// `POST /host/v1/memberships/control/release`: ends every `control` membership this Host

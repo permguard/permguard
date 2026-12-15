@@ -455,6 +455,10 @@ impl SpaceSecrets for FileSpaceSecrets {
         };
         Ok(tenants.remove_tree(&tenant.to_string())?)
     }
+
+    fn remove_every_tenant(&self) -> Result<bool, SecretsError> {
+        Ok(self.dir.remove_tree(TENANTS)?)
+    }
 }
 
 impl ZoneKeys {

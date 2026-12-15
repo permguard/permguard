@@ -1538,6 +1538,25 @@ impl TokenGrant {
         self.inside_tenant(scope)
     }
 
+    /// Whether one element holds `operation` with a selector that covers the whole of `selector`,
+    /// elements never joined, `selector` inside the token's tenant, and the Plane not degraded:
+    /// what a membership task asks, a task type being an operation, on the task's selector
+    /// (`req1-iam-community.md` Roles, Tasks are operations).
+    pub fn check_selector(&self, operation: &str, selector: &Selector) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self.allows(operation, |held| held.covers(selector)) {
+            return Err(TokenRefusal::NotGranted);
+        }
+        match self.tenant {
+            Some(claim)
+                if claim.r#type != TenantType::Administration && !contained(claim.id, selector) =>
+            {
+                Err(TokenRefusal::OutsideTenant)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether `resource` lies inside the token's tenant: always for a token without
     /// `permguard_tenant` or of a tenant of type `administration`; for any other, only a resource
     /// of that tenant, never the Host or a Plane, which are the platform's.
@@ -2975,6 +2994,69 @@ mod tests {
             grant.actions().len(),
             5,
             "every operation of every scope, once"
+        );
+    }
+
+    /// Roles, Tasks are operations: a task's operation is held on its selector only when one
+    /// element holds it with a selector covering the task's whole, elements never joined, and
+    /// never by a degraded Plane.
+    #[test]
+    fn a_task_operation_is_held_only_by_one_element_covering_the_task_selector() {
+        let zone = "plane/control/tenant/application/profile/native/zone/z/*";
+        let element = |operations: &[&str], selector: &str| AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
+            selector: Selector::parse(selector).expect("a selector"),
+        };
+        let grant = |details: Vec<AuthorizationDetail>| TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
+            audience: "permguard".to_owned(),
+            confirmation: Confirmation::Bearer,
+            details,
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        };
+        let task = Selector::parse(zone).expect("a selector");
+        let member = grant(vec![element(
+            &[operations::MEMBERS_JOIN, operations::POLICY_MIRROR],
+            zone,
+        )]);
+        assert_eq!(
+            member.check_selector(operations::POLICY_MIRROR, &task),
+            Ok(())
+        );
+        assert_eq!(
+            member.check_selector(operations::ZONE_SECRETS, &task),
+            Err(TokenRefusal::NotGranted),
+            "an operation the token does not hold"
+        );
+        let wider = Selector::parse("plane/control/tenant/application/profile/native/*")
+            .expect("a selector");
+        assert_eq!(
+            member.check_selector(operations::POLICY_MIRROR, &wider),
+            Err(TokenRefusal::NotGranted),
+            "a task selecting more than the element covers"
+        );
+        let split = grant(vec![
+            element(&[operations::POLICY_MIRROR], "plane/data/*"),
+            element(&[operations::MEMBERS_JOIN], zone),
+        ]);
+        assert_eq!(
+            split.check_selector(operations::POLICY_MIRROR, &task),
+            Err(TokenRefusal::NotGranted),
+            "the operation on one element, the selector on another"
+        );
+        let degraded = TokenGrant {
+            degraded: true,
+            ..member.clone()
+        };
+        assert_eq!(
+            degraded.check_selector(operations::POLICY_MIRROR, &task),
+            Err(TokenRefusal::Degraded)
         );
     }
 

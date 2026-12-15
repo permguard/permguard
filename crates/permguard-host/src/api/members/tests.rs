@@ -3315,3 +3315,113 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     );
     drop(volume);
 }
+
+/// SEC-040, Moving a Data Plane to another cluster (step 5), CL Memberships ("a space whose
+/// `control.identifier` changes drops the mirrors and zone keys of its old Control Plane before it
+/// joins the new one"): a Data Plane's space that still holds memberships of a Control Plane other
+/// than the one its configuration now names drops everything of the old cluster, its data by
+/// tenant, its mirrors' fences and its secrets, and ends those memberships here `orphaned`; a
+/// membership of the Control Plane it follows, and what is not the cluster's, stay. A start after
+/// it drops nothing, so nothing the new Control Plane brings is lost; a side that follows no
+/// Control Plane drops nothing.
+#[tokio::test]
+async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_before_it_joins() {
+    let root = scratch("members-cluster-left");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (old, new, member) = (
+        Host::new("cluster-left-old"),
+        Host::new("cluster-left-new"),
+        Host::new("cluster-left-m"),
+    );
+    member.store.join_as_before_the_rule();
+    for (id, coordinator) in [(0x41, &old), (0x42, &new)] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(
+                    id,
+                    coordinator,
+                    &member,
+                    vec![decisions("plane/data/*")],
+                ),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    {
+        let side = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
+            .expect("the test owns the membership service");
+        side.store = Arc::clone(&member.store);
+        // The configuration now names the new Control Plane.
+        side.control = Some(permguard_core::planes::settings::FollowedControl {
+            url: "https://new-coordinator:7443".to_owned(),
+            identifier: new.control_space().identifier().clone(),
+        });
+    }
+    let space = api.memberships[0].space.clone();
+    let dir = root
+        .join(crate::spaces::DIRECTORY)
+        .join(space.plane_id().to_string());
+    let planted = [
+        "data/tenants/application/zones/z1/ledgers/l1/LEDGER",
+        "data/tenants/application/ZONE_KEYS",
+        "data/fences/0123/fences.json",
+        "secrets/tenants/application/zone-root/1",
+    ];
+    let kept = "data/temporal/journal";
+    for file in planted.iter().chain([&kept]) {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("created");
+        std::fs::write(&path, b"x").expect("written");
+    }
+    let secrets: Arc<dyn crate::secrets::SpaceSecrets> = Arc::new(
+        crate::secrets::files::FileSpaceSecrets::open(&volume, space.plane_id())
+            .expect("the space's secrets"),
+    );
+    let cluster = crate::composition::ClusterData {
+        tenants: crate::composition::TenantData::of_space(
+            Some(root.clone()),
+            space.clone(),
+            Some(secrets),
+        ),
+        consumers: Vec::new(),
+    };
+
+    let left = api
+        .leave_other_cluster(space.plane_id(), &cluster)
+        .expect("left")
+        .expect("the old cluster's state");
+    assert_eq!(left.control, *new.control_space().identifier());
+    assert_eq!(left.orphaned, vec![uuid_text(&[0x41; 16])]);
+    assert!(left.dropped);
+    for file in planted {
+        assert!(!dir.join(file).exists(), "{file} dropped");
+    }
+    assert!(dir.join(kept).exists(), "what is not the cluster's stays");
+    let status = |id: u8| member.store.membership(&[id; 16]).expect("held").status;
+    assert_eq!(status(0x41), Status::Orphaned);
+    assert_eq!(status(0x42), Status::Pending, "the followed one is kept");
+
+    // Started again: nothing left of another cluster, so what the new one brought stays.
+    let brought = dir.join(planted[0]);
+    std::fs::create_dir_all(brought.parent().expect("a parent")).expect("created");
+    std::fs::write(&brought, b"x").expect("written");
+    assert_eq!(
+        api.leave_other_cluster(space.plane_id(), &cluster)
+            .expect("read"),
+        None
+    );
+    assert!(brought.exists());
+
+    // A side that follows no Control Plane drops nothing.
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .control = None;
+    assert_eq!(
+        api.leave_other_cluster(space.plane_id(), &cluster)
+            .expect("read"),
+        None
+    );
+    drop(volume);
+}

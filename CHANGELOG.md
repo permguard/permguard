@@ -29,6 +29,12 @@ is cut.
 - **A backup's finalize receipt on PostgreSQL and S3 names its audit record.**
   Its `audit.seq` and `audit.digest` are set, as on a volume, where they were `null`.
 
+- **A member runs only the tasks its token holds, and a Data Plane that moves drops its old cluster.**
+  A task type is an operation: a task's session opens, and each lease is signed, only under a token whose `authorization_details` hold that operation on the task's selector, whatever the grant and the membership say; the token is asked again at every lease, so a Data Plane whose rights lose a zone loses its tasks there at its next token.
+  `audit.checkpoints` is no operation, so no token holds it and its session never opens: a member's checkpoints stay on its volume until `audit.ship` replaces the task.
+  A Data Plane's space whose `dataPlane.control.identifier` names another Control Plane than the one its memberships follow drops, at start and before it serves or joins, everything of the old cluster: its mirrors and their fences, its `ZONE_KEYS` and zone keys, its other data under `data/tenants/`, its secrets and the history its consumers received; its memberships there end on it as `orphaned`.
+  `host members revoke plan|run` and `host members sessions` take `--space`, the space whose side answers.
+
 - **Hosts call each other with a token: the pins between Hosts are gone.**
   A membership session on the PeerChannel carries the access token of the Data Plane it acts for, toward the Control Plane its `dataPlane.control` names, on a connection that shows the Data Plane's attestation; the Control Plane resolves the member from the token's `sub` and the key registration it holds for that space, and answers with its first-contact proof, which binds its identifier to its Host identity.
   The hello, challenge and proof handshake is removed, and so are `host identity pin add|list|remove`, `--pin-fingerprint`, `host.peers` (`PERMGUARD_HOST_PEERS`), `host.join.pin_fingerprint` (`PERMGUARD_HOST_JOIN_PIN_FINGERPRINT`) and `invite create --coordinator-address`: each is refused, naming what replaces it.

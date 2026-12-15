@@ -889,6 +889,19 @@ pub(super) fn online_host_toward(
     online_host_with_store(globals, trace, &url, &store, false, Some(resource))
 }
 
+/// The Host listener, its token asked for `space` when one is named, else for the Host: a
+/// membership call is answered by the side of the space its token is for.
+fn online_host_about(
+    globals: &Globals,
+    trace: &Trace,
+    space: Option<&permguard_core::identifier::Identifier>,
+) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
+    match space {
+        Some(space) => online_host_toward(globals, trace, space),
+        None => online_host(globals, trace, false),
+    }
+}
+
 fn online_host_with_store(
     globals: &Globals,
     trace: &Trace,
@@ -1333,12 +1346,14 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
         MembersAction::Revoke { action } => match action {
             MemberRevokeAction::Plan {
                 id,
+                space,
                 reason,
                 expected_revision,
                 out,
             } => {
+                let space = space.as_deref().map(space_identifier).transpose()?;
                 let reserved = Reserved::claim(&rooted_file(globals, &out))?;
-                let answer = online_host(globals, trace, false)?
+                let answer = online_host_about(globals, trace, space.as_ref())?
                     .plan_member_revoke(
                         &id,
                         &PlanMemberRevoke {
@@ -1351,12 +1366,17 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 reserved.fill(&serde_json::to_vec_pretty(&answer).map_err(Failure::internal)?)?;
                 render_json(&answer, globals, trace)?;
             }
-            MemberRevokeAction::Run { id, confirm_file } => {
+            MemberRevokeAction::Run {
+                id,
+                space,
+                confirm_file,
+            } => {
+                let space = space.as_deref().map(space_identifier).transpose()?;
                 let plan: permguard_host::api::Planned = read_json(
                     &rooted_file(globals, &confirm_file),
                     "membership revocation plan",
                 )?;
-                let answer = online_host(globals, trace, false)?
+                let answer = online_host_about(globals, trace, space.as_ref())?
                     .run_member_revoke(
                         &id,
                         &RunMemberRevoke {
@@ -1368,8 +1388,9 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 render_json(&answer, globals, trace)?;
             }
         },
-        MembersAction::Sessions { id } => {
-            let backend = online_host(globals, trace, false)?;
+        MembersAction::Sessions { id, space } => {
+            let space = space.as_deref().map(space_identifier).transpose()?;
+            let backend = online_host_about(globals, trace, space.as_ref())?;
             if let Some(id) = id {
                 let answer = backend
                     .member_sessions(&id)

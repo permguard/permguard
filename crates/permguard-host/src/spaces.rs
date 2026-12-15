@@ -45,6 +45,9 @@ pub const DIRECTORY: &str = "spaces";
 pub const DATA: &str = "data";
 /// The directory below a space its zone key roots live in, `secrets/tenants/<tenant>/`.
 pub const SECRETS: &str = "secrets";
+/// The directory below a Data Plane's data its mirrors' fences live in, one file per coordinator
+/// (`permguard_mirror::fences::FENCES_DIRECTORY`).
+pub const FENCES: &str = "fences";
 /// The version of the registry's form this build writes and reads.
 const VERSION: u64 = 1;
 
@@ -468,6 +471,32 @@ pub fn remove_tenant(
         removed |= area
             .subdir(tenants::TENANTS, false)?
             .remove_tree(&tenant.to_string())?;
+    }
+    Ok(removed)
+}
+
+/// Removes what the Plane of `space` keeps on the volume at `root` of the cluster it follows,
+/// `data/tenants/`, `data/fences/` and `secrets/tenants/`, each whole: what a Data Plane's space
+/// drops before it joins another Control Plane (`req1-iam-community.md` Moving a Data Plane to
+/// another cluster, step 5); the runs its stream consumers received are the stream engine's to
+/// remove. Answers whether anything was there.
+pub fn remove_cluster(
+    root: &std::path::Path,
+    space: &Space,
+) -> Result<bool, crate::storage::StorageError> {
+    let space_dir = crate::storage::Dir::open(root)?
+        .subdir(DIRECTORY, true)?
+        .subdir(&space.plane_id.to_string(), true)?;
+    let held = space_dir.subdirs()?;
+    let mut removed = false;
+    for (area, below) in [
+        (DATA, tenants::TENANTS),
+        (DATA, FENCES),
+        (SECRETS, tenants::TENANTS),
+    ] {
+        if held.iter().any(|name| name == area) {
+            removed |= space_dir.subdir(area, false)?.remove_tree(below)?;
+        }
     }
     Ok(removed)
 }

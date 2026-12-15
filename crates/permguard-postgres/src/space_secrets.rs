@@ -356,4 +356,20 @@ impl SpaceSecrets for PostgresSpaceSecrets {
             })
             .map_err(storage)?
     }
+
+    fn remove_every_tenant(&self) -> Result<bool, SecretsError> {
+        self.database
+            .transaction(|unit| {
+                let roots = unit.execute(
+                    "DELETE FROM permguard_zone_roots WHERE plane_id = $1",
+                    &[&self.plane()],
+                )?;
+                let keys = unit.execute(
+                    "DELETE FROM permguard_delivered_keys WHERE plane_id = $1",
+                    &[&self.plane()],
+                )?;
+                Ok(roots + keys > 0)
+            })
+            .map_err(storage)?
+    }
 }

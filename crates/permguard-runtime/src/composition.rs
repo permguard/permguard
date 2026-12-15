@@ -4048,6 +4048,46 @@ impl Composition {
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
         let _dormancy = (!coordinating_sides.is_empty())
             .then(|| crate::dormancy::drive(coordinating_sides, jobs.clone()));
+        // A Data Plane's space whose `dataPlane.control` now names another Control Plane drops
+        // everything it kept of the cluster it left, before it serves, receives a zone key or
+        // joins (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5): the join
+        // at start comes after this, toward the Control Plane named.
+        if let Some(api) = serving.as_ref() {
+            for side in sides.following() {
+                let plane_id = side.space.plane_id();
+                let cluster = permguard_host::composition::ClusterData {
+                    tenants: permguard_host::composition::TenantData::of_space(
+                        volume.as_ref().map(|volume| volume.root().to_path_buf()),
+                        side.space.clone(),
+                        space_secrets.get(&plane_id).cloned(),
+                    ),
+                    consumers: ingests
+                        .get(&plane_id)
+                        .map(|(decisions, events)| {
+                            vec![
+                                Arc::clone(decisions)
+                                    as Arc<dyn permguard_host::composition::StreamConsumerReads>,
+                                Arc::clone(events)
+                                    as Arc<dyn permguard_host::composition::StreamConsumerReads>,
+                            ]
+                        })
+                        .unwrap_or_default(),
+                };
+                api.leave_other_cluster(plane_id, &cluster)
+                    .map_err(|refusal| {
+                        anyhow::anyhow!(
+                            "{}",
+                            refusal.error().map(ToString::to_string).unwrap_or_default()
+                        )
+                    })
+                    .with_context(|| {
+                        format!(
+                            "dropping what `{}` kept of the cluster it left",
+                            side.space.identifier()
+                        )
+                    })?;
+            }
+        }
         // The zone keys each side that follows a Control Plane is granted as a member, received
         // and confirmed into its own space's secrets, under each key's tenant (WP-4.7).
         let zone_keys: std::collections::BTreeMap<_, _> = sides

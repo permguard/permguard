@@ -16,7 +16,7 @@ use permguard_core::tls::ServerTrust;
 
 use crate::first_contact::Attesting;
 use crate::identity::Identity;
-use crate::membership::registration::control::{ControlRegistrations, ENROLL, JOIN};
+use crate::membership::registration::control::{ControlRegistrations, ENROLL};
 use crate::membership::registration::host::RegisteringKey;
 use crate::membership::registration::keys::AttestationKey;
 use crate::membership::registration::record::{
@@ -32,7 +32,7 @@ pub const ISSUER: &str = "permguard://localhost/global/local/authority-plane";
 pub const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
 /// Its space's plane id: the space of the test rings' `control.attest`.
 pub const CONTROL_SPACE: PlaneId = crate::keys::ring::testing::CONTROL_SPACE;
-/// The selector a member's `members.join` is held on, as `data-plane-member` gives it on a zone.
+/// A zone of the tenant `application`, as `data-plane-member` is given on it.
 pub const ZONE: &str =
     "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
 
@@ -63,16 +63,30 @@ pub fn token(
     selector: &str,
     expires_at: u64,
 ) -> Actor {
+    token_of(subject, audience, &[(operations, selector)], expires_at)
+}
+
+/// A token of `subject` toward `audience`, one element for each pair of operations and selector,
+/// until `expires_at`, as the transport verified it.
+pub fn token_of(
+    subject: &Identifier,
+    audience: &Identifier,
+    elements: &[(&[&str], &str)],
+    expires_at: u64,
+) -> Actor {
     Actor::Authenticated(ActorContext::of_token(
         Principal::Identifier {
             issuer: ISSUER.to_owned(),
             identifier: subject.clone(),
         },
         TokenGrant {
-            details: vec![AuthorizationDetail {
-                selector: Selector::parse(selector).expect("a selector"),
-                actions: operations.iter().map(|op| (*op).to_owned()).collect(),
-            }],
+            details: elements
+                .iter()
+                .map(|(operations, selector)| AuthorizationDetail {
+                    selector: Selector::parse(selector).expect("a selector"),
+                    actions: operations.iter().map(|op| (*op).to_owned()).collect(),
+                })
+                .collect(),
             tenant: None,
             audience: audience.to_string(),
             confirmation: Confirmation::Bearer,
@@ -87,10 +101,33 @@ pub fn token(
     ))
 }
 
-/// A space's token toward the Control Plane `audience`: `members.join` on a zone, as
-/// `data-plane-member` gives it.
+/// The token `actor` carries, as the transport verified it.
+pub fn grant_of(actor: &Actor) -> TokenGrant {
+    match actor {
+        Actor::Authenticated(context) => context.token().cloned().expect("a token"),
+        _ => panic!("an actor with a token"),
+    }
+}
+
+/// The operations `data-plane-member` gives: `members.join` and every task's.
+pub fn member_operations() -> &'static [&'static str] {
+    permguard_core::authz::Role::find("data-plane-member")
+        .expect("a built-in role")
+        .operations
+}
+
+/// A space's token toward the Control Plane `audience`: `data-plane-member` under both Plane
+/// trees, every task of a test's memberships selecting under one of them.
 pub fn space_token(space: &Identifier, audience: &Identifier, expires_at: u64) -> Actor {
-    token(space, audience, &[JOIN], ZONE, expires_at)
+    token_of(
+        space,
+        audience,
+        &[
+            (member_operations(), "plane/control/*"),
+            (member_operations(), "plane/data/*"),
+        ],
+        expires_at,
+    )
 }
 
 /// A Host's own token toward the Control Plane `audience`: `hosts.enroll@plane/control/*`.
