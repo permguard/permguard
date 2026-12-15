@@ -21,7 +21,7 @@ REPO_DIR := $(patsubst %/,%,$(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 profile = $(if $(RELEASE),--release)
 scope = $(if $(PKG),-p $(PKG),--workspace)
 
-.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
+.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
 
 build: ## Build every Permguard crate.
 	cargo build $(scope) $(profile) $(ARGS)
@@ -96,7 +96,7 @@ run-inventory: ## Run the inventory plane locally, beside the platform plane tha
 	$(MAKE) plane-run PLANE=inventory CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-all: ## Run the all-in-one runtime locally.
-	PERMGUARD_RUNTIME_PLANES=$${PERMGUARD_RUNTIME_PLANES:-platform,authority,control,data,inventory} cargo run $(profile) -p permguard-all-in-one --bin permguard-all-in-one -- crates/permguard-all-in-one/$(CONFIG) $(ARGS)
+	PERMGUARD_RUNTIME_PLANES=$${PERMGUARD_RUNTIME_PLANES:-platform,authority,audit,control,data,inventory} cargo run $(profile) -p permguard-all-in-one --bin permguard-all-in-one -- crates/permguard-all-in-one/$(CONFIG) $(ARGS)
 
 run-experimental-control: ## Run the control plane with the event store on.
 	$(MAKE) plane-run PLANE=control CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)

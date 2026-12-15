@@ -38,7 +38,7 @@ use serde_json::Value as Json;
 
 /// Every registry file. A new file under `contracts/cbor/` is listed here and given samples below,
 /// or the wiring test fails: a registry nothing checks is a registry that drifts.
-const REGISTRIES: [&str; 23] = [
+const REGISTRIES: [&str; 24] = [
     "audit.json",
     "authority.json",
     "drain-receipt.json",

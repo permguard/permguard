@@ -343,7 +343,7 @@ tasks:
     desc: Run the all-in-one Permguard runtime locally.
     vars:
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
-      PLANES: '{{.PLANES | default "platform,authority,control,data,inventory"}}'
+      PLANES: '{{.PLANES | default "platform,authority,audit,control,data,inventory"}}'
       RELEASE: '{{.RELEASE | default ""}}'
       ARGS: '{{.ARGS | default ""}}'
     cmds:

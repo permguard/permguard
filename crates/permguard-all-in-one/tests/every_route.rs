@@ -289,18 +289,20 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
 // in front of it: the administrator's bearer token is admitted there as on the others (BUG-0322).
 fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() {
     let dir = std::env::temp_dir().join(format!("permguard-every-route-{}", std::process::id()));
-    let ((authority, audit, control, data, host, inventory), mut child, seen) = booted(&dir, || {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-        let (authority, audit, control, data, host, inventory) = (
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-        );
-        std::fs::write(
+    let ((authority, audit, control, data, host, inventory), mut child, seen) = booted(
+        &dir,
+        || {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+            let (authority, audit, control, data, host, inventory) = (
+                free_port(),
+                free_port(),
+                free_port(),
+                free_port(),
+                free_port(),
+                free_port(),
+            );
+            std::fs::write(
             dir.join("config.yml"),
             format!(
                 "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
@@ -327,9 +329,14 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             ),
         )
         .expect("the config writes");
-        let (child, seen) = start(&dir);
-        ((authority, audit, control, data, host, inventory), child, seen)
-    });
+            let (child, seen) = start(&dir);
+            (
+                (authority, audit, control, data, host, inventory),
+                child,
+                seen,
+            )
+        },
+    );
     let outcome = (|| {
         if !seen.contains("server.started") {
             return Err(format!("the runtime did not start: {seen}"));

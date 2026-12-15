@@ -82,6 +82,7 @@ runtime:
   planes:
     - platform
     - authority
+    - audit
     - control
     - data
     - inventory
@@ -103,8 +104,7 @@ platform:
 # The Platform Plane, first of this process's Planes: it names the partition's Authority, Audit and
 # Inventory Plane, publishes them read only at `/.well-known/permguard-platform` and `/platform/v1`,
 # needs no other Plane to start, and serves its listener with its own attestation (the development
-# one under `autogenerate`). The Inventory Plane runs below, where it names it; no Audit Plane runs
-# yet: what it names of it is where it will be.
+# one under `autogenerate`). The Audit and Inventory Planes run below, where it names them.
 platformPlane:
   public:
     http:
@@ -123,6 +123,27 @@ platformPlane:
     peer: "https://localhost:5445"
     url: "https://localhost:10443"
     history: []
+
+# The Audit Plane: where every Host of the partition ships its trails, its own and each space's, by
+# `audit.ship`, and registers its keys, and where a tenant's trails are read under `audit.read`. Not
+# ready unless the Platform Plane names it; one in the record's `history` serves reads only. Its
+# listener serves its attestation, `…/audit-plane`, the identifier every batch and registration
+# names.
+auditPlane:
+  public:
+    http:
+      enabled: true
+      addr: 127.0.0.1:9443
+      public_url: "https://localhost:9443"
+      tls:
+        cert: tls/audit-plane.pem
+        key: tls/audit-plane.key
+    grpc:
+      enabled: true
+      addr: 127.0.0.1:9443
+      tls:
+        cert: tls/audit-plane.pem
+        key: tls/audit-plane.key
 
 # The Inventory Plane: where every Host of the partition reports what it runs, by `inventory.report`
 # with its own token, and where administrators read the partition under `inventory.read`, a platform
