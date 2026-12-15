@@ -1027,7 +1027,7 @@ fn registration_samples() -> Vec<Sample> {
 
 fn restore_samples() -> Vec<Sample> {
     use permguard_core::security::SecuritySeq;
-    use permguard_host::restore::{Awaiting, Marker, Mode};
+    use permguard_host::restore::{Awaiting, Marker, Mode, Settled, Settlement};
     use permguard_host::spaces::PlaneId;
 
     // A `dr` marker names the spaces awaiting reconcile, one after a number and one after none.
@@ -1059,6 +1059,7 @@ fn restore_samples() -> Vec<Sample> {
                     previous_boot_id: ZONE_ID,
                     plan_id: SCOPE_ID,
                     awaiting: awaiting(mode),
+                    settled: Vec::new(),
                 }
                 .encode()
                 .expect("encodes"),
@@ -1066,6 +1067,44 @@ fn restore_samples() -> Vec<Sample> {
                 Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
             )
         })
+        .chain(std::iter::once({
+            // `restore reconcile` settled both spaces: one reconciled, one risk accepted.
+            let settled = |plane_id: PlaneId, settlement: Settlement| Settled {
+                plane_id,
+                settlement,
+                watermark: SecuritySeq::new(0, 9),
+                at: 1_800_000_100,
+                by: "mario".to_owned(),
+            };
+            let marker = Marker {
+                mode: Mode::Dr,
+                at: 1_800_000_000,
+                generation: 3,
+                previous_boot_id: ZONE_ID,
+                plan_id: SCOPE_ID,
+                awaiting: awaiting(Mode::Dr),
+                settled: Vec::new(),
+            }
+            .settle(settled(
+                PlaneId::from_bytes(ZONE_ID),
+                Settlement::Reconciled,
+            ))
+            .and_then(|marker| {
+                marker.settle(settled(
+                    PlaneId::from_bytes(SCOPE_ID),
+                    Settlement::RiskAccepted {
+                        reason: "the Audit Plane was lost".to_owned(),
+                    },
+                ))
+            })
+            .expect("settled");
+            sample(
+                "restore_marker",
+                marker.encode().expect("encodes"),
+                &[],
+                Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
+            )
+        }))
         .collect()
 }
 

@@ -605,6 +605,31 @@ impl Engine for PostgresMutations {
     /// number. The row stays locked to the commit: the security mutations of one space take their
     /// numbers one at a time, in the order they commit. An operation asks once per space and is
     /// answered the same number again.
+    fn continue_security_seq(
+        &self,
+        applying: &Applying<'_>,
+        space: &permguard_host::spaces::PlaneId,
+        watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        let unit = applying
+            .unit::<Unit>()
+            .ok_or("the operation is not applied by this backend's engine")?;
+        let (epoch, number) = i64::try_from(watermark.epoch())
+            .ok()
+            .zip(i64::try_from(watermark.number()).ok())
+            .ok_or("the watermark is out of range")?;
+        // Never lowered: the row keeps a place above the watermark.
+        unit.execute(
+            "INSERT INTO permguard_security_seq AS held (plane_id, epoch, number)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (plane_id) DO UPDATE SET epoch = $2, number = $3
+             WHERE (held.epoch, held.number) < ($2, $3)",
+            &[&space.as_bytes().as_slice(), &epoch, &number],
+        )
+        .map_err(|error| format!("raising the space's security_seq: {error}"))?;
+        Ok(())
+    }
+
     fn security_seq(
         &self,
         applying: &Applying<'_>,

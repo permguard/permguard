@@ -96,6 +96,9 @@ permguard-contracts = { workspace = true, features = ["control-server", "data-se
 permguard-host = { workspace = true, features = ["test-support"] }
 # The Authority Plane's module, composed by the Authority Plane test as a binary composes it.
 permguard-authority-plane-server = { workspace = true, features = ["bin"] }
+# The test server and bucket of the restore tests on `postgresql-s3`, and the stores they read.
+permguard-postgres = { workspace = true, features = ["test-support"] }
+permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # The Audit and Inventory Planes' stores, which the restore tests write in their spaces.
 permguard-audit-plane.workspace = true
 permguard-inventory-plane.workspace = true

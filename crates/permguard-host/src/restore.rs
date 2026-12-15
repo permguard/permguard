@@ -5,7 +5,9 @@
 //!
 //! A restore runs offline: the server stopped, `LOCK` held, the storage fence proven by a claim
 //! generation above the one the snapshot's `BOOT` recorded, the volume scanned, then the mode's
-//! identity transition, applied to every space of the Host.
+//! identity transition, applied to every space of the Host. On `postgresql-s3` the fence is the
+//! Host's lease and its generation, and the marker a row of the Host's shared state: the same
+//! transition, through the same [`record`] and [`RestoreStore`].
 //!
 //! | Mode       | Identity       | Transition                                                                 |
 //! | ---------- | -------------- | -------------------------------------------------------------------------- |
@@ -15,7 +17,8 @@
 //!
 //! ```text
 //! host/RESTORE   view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id,
-//!                      7? awaiting: [{1 plane_id, 2 epoch, 3 number}]}
+//!                      7? awaiting: [{1 plane_id, 2 epoch, 3 number}],
+//!                      8? settled: [{1 plane_id, 2 state, 3 epoch, 4 number, 5 at, 6 by, 7? reason}]}
 //! ```
 //!
 //! The marker is written last, once the transition is done, as an operation of the mutation
@@ -23,9 +26,13 @@
 //! restore. The plan the run consumes is an operation of the same domain, [`PLAN`]. A `dr`
 //! marker names the spaces of the Authority and Control Planes with the last `security_seq` the
 //! snapshot holds of each, where `restore reconcile` starts: those Planes start not ready, waiting
-//! on [`RESTORE_NOT_RECONCILED`], until it has run.
+//! on [`RESTORE_NOT_RECONCILED`], until it has run: `restore reconcile` ([`reconcile`]) settles each
+//! space, `reconciled` up to the watermark the Audit Plane proved, or `risk_accepted` on the
+//! operator's confirmation, recorded with its name, never shown as reconciled.
 
 use std::collections::BTreeMap;
+
+pub mod reconcile;
 
 use permguard_objects::cbor::{self, Value};
 
@@ -36,7 +43,7 @@ use permguard_core::security::SecuritySeq;
 use crate::identity::record::Boot;
 use crate::operations::journal::{Initiator, OperationId};
 use crate::operations::mutation::{
-    Applied, Applying, Begin, Domain, Failure, MutationError, Mutations, Observed,
+    Applied, Applying, Begin, Domain, Engine, Failure, MutationError, Observed,
 };
 use crate::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
 use crate::storage::verify::Finding;
@@ -58,6 +65,14 @@ pub const RUN: &str = "restore.run";
 /// The registered `security` actions of the two.
 pub const AUDIT_PLANNED: &str = "host.restore.planned";
 pub const AUDIT_RESTORED: &str = "host.restore.completed";
+/// The operation of `restore reconcile` that settles one space.
+pub const RECONCILE: &str = "restore.reconcile";
+/// Its registered `security` action.
+pub const AUDIT_RECONCILED: &str = "host.restore.reconciled";
+/// The record a space settled as `risk_accepted` writes in its own trail: the first of the epoch it
+/// opens, naming the last number of the epoch before that the space holds
+/// (`req1-iam-community.md` Restore and clone).
+pub const AUDIT_RISK_ACCEPTED: &str = "host.restore.risk_accepted";
 /// The record version this build writes and reads.
 const VERSION: i64 = 1;
 
@@ -99,15 +114,52 @@ pub struct Marker {
     pub mode: Mode,
     /// When the restore ran, seconds.
     pub at: u64,
-    /// The claim generation it ran under: the storage fence.
+    /// The generation of the storage fence it ran under: the volume's claim generation, or the
+    /// Host's lease generation on `postgresql-s3`.
     pub generation: u64,
-    /// The boot id the snapshot's `BOOT` recorded.
+    /// The boot id the snapshot's last start recorded.
     pub previous_boot_id: [u8; 16],
     /// The plan the restore consumed.
     pub plan_id: [u8; 16],
     /// The spaces awaiting `restore reconcile`, in plane id order: a `dr` restore's Authority and
     /// Control Planes; none in another mode.
     pub awaiting: Vec<Awaiting>,
+    /// The awaiting spaces `restore reconcile` settled, in plane id order: each serves again.
+    pub settled: Vec<Settled>,
+}
+
+/// How `restore reconcile` settled a space (`req1-iam-community.md` Restore and clone, the states).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settlement {
+    /// Rebuilt up to a watermark the Audit Plane proved.
+    Reconciled,
+    /// Serving on the operator's confirmation that completeness could not be proved: recorded
+    /// with who confirmed and why, and never shown as reconciled.
+    RiskAccepted { reason: String },
+}
+
+impl Settlement {
+    /// How the marker and the reports spell it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Reconciled => "reconciled",
+            Self::RiskAccepted { .. } => "risk_accepted",
+        }
+    }
+}
+
+/// A space `restore reconcile` settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub plane_id: PlaneId,
+    pub settlement: Settlement,
+    /// The last `security_seq` the space holds once settled: the watermark reconcile proved, or
+    /// what the space held when the risk was accepted; `None` when it holds none.
+    pub watermark: Option<SecuritySeq>,
+    /// When, seconds.
+    pub at: u64,
+    /// Who ran it: the operator, by name.
+    pub by: String,
 }
 
 /// A space a `dr` restore leaves awaiting `restore reconcile` (`req1-iam-community.md` Restore and
@@ -160,6 +212,40 @@ impl Marker {
             }
             pairs.push((Value::Int(7), Value::Array(awaiting)));
         }
+        if !self.settled.is_empty() {
+            let mut settled = Vec::with_capacity(self.settled.len());
+            for space in &self.settled {
+                if !self
+                    .awaiting
+                    .iter()
+                    .any(|held| held.plane_id == space.plane_id)
+                {
+                    return Err("only a space awaiting reconcile is settled".to_owned());
+                }
+                let (epoch, number) = space
+                    .watermark
+                    .map_or((0, 0), |last| (last.epoch(), last.number()));
+                let mut item = vec![
+                    (
+                        Value::Int(1),
+                        Value::Bytes(space.plane_id.as_bytes().to_vec()),
+                    ),
+                    (
+                        Value::Int(2),
+                        Value::Text(space.settlement.as_str().to_owned()),
+                    ),
+                    (Value::Int(3), uint(epoch, "an epoch")?),
+                    (Value::Int(4), uint(number, "a number")?),
+                    (Value::Int(5), uint(space.at, "the time it was settled")?),
+                    (Value::Int(6), Value::Text(space.by.clone())),
+                ];
+                if let Settlement::RiskAccepted { reason } = &space.settlement {
+                    item.push((Value::Int(7), Value::Text(reason.clone())));
+                }
+                settled.push(Value::Map(item));
+            }
+            pairs.push((Value::Int(8), Value::Array(settled)));
+        }
         cbor::encode(&Value::Map(pairs)).map_err(|error| error.to_string())
     }
 
@@ -175,7 +261,7 @@ impl Marker {
         let mut held = BTreeMap::new();
         for (key, value) in pairs {
             match key {
-                Value::Int(label) if (1..=7).contains(&label) => {
+                Value::Int(label) if (1..=8).contains(&label) => {
                     held.insert(label, value);
                 }
                 _ => return Err(format!("{WHAT} holds an unknown label")),
@@ -221,7 +307,29 @@ impl Marker {
                     .collect::<Result<_, _>>()?,
                 Some(_) => return Err(format!("{WHAT}'s awaiting spaces are a non-empty array")),
             },
+            settled: match held.remove(&8) {
+                None => Vec::new(),
+                Some(Value::Array(items)) if !items.is_empty() => items
+                    .into_iter()
+                    .map(settled_of)
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err(format!("{WHAT}'s settled spaces are a non-empty array")),
+            },
         };
+        if !marker.settled.iter().all(|space| {
+            marker
+                .awaiting
+                .iter()
+                .any(|held| held.plane_id == space.plane_id)
+        }) || !marker
+            .settled
+            .windows(2)
+            .all(|pair| pair[0].plane_id < pair[1].plane_id)
+        {
+            return Err(format!(
+                "{WHAT}'s settled spaces are not each once, in plane id order, among those awaiting"
+            ));
+        }
         if marker.mode != Mode::Dr && !marker.awaiting.is_empty() {
             return Err(format!(
                 "{WHAT} of a `{}` restore names spaces awaiting reconcile",
@@ -245,10 +353,72 @@ impl Marker {
 }
 
 impl Marker {
-    /// Whether the Plane of the space `plane_id` awaits `restore reconcile` before it serves.
+    /// Whether the Plane of the space `plane_id` awaits `restore reconcile` before it serves: a
+    /// space the restore left awaiting and reconcile has not settled.
     pub fn awaits(&self, plane_id: PlaneId) -> bool {
         self.awaiting.iter().any(|space| space.plane_id == plane_id)
+            && !self.settled.iter().any(|space| space.plane_id == plane_id)
     }
+
+    /// How reconcile settled the space `plane_id`, if it did.
+    pub fn settled(&self, plane_id: PlaneId) -> Option<&Settled> {
+        self.settled.iter().find(|space| space.plane_id == plane_id)
+    }
+
+    /// The marker with `space` settled, in plane id order, replacing how it was settled before.
+    pub fn settle(&self, space: Settled) -> Result<Self, String> {
+        if !self
+            .awaiting
+            .iter()
+            .any(|held| held.plane_id == space.plane_id)
+        {
+            return Err(format!(
+                "the space {} does not await reconcile",
+                space.plane_id
+            ));
+        }
+        let mut marker = self.clone();
+        marker
+            .settled
+            .retain(|held| held.plane_id != space.plane_id);
+        marker.settled.push(space);
+        marker.settled.sort_by_key(|held| held.plane_id);
+        Ok(marker)
+    }
+}
+
+/// One space of a marker's settled array.
+fn settled_of(value: Value) -> Result<Settled, String> {
+    const WHAT: &str = "a space reconcile settled";
+    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
+    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let plane_id = PlaneId::from_bytes(map.id(1).map_err(corrupt)?);
+    let state = map.text(2).map_err(corrupt)?;
+    let epoch = map.uint(3).map_err(corrupt)?;
+    let number = map.uint(4).map_err(corrupt)?;
+    let at = map.uint(5).map_err(corrupt)?;
+    let by = map.text(6).map_err(corrupt)?;
+    let reason = map.optional_text(7).map_err(corrupt)?;
+    map.finish().map_err(corrupt)?;
+    let settlement = match (state.as_str(), reason) {
+        ("reconciled", None) => Settlement::Reconciled,
+        ("risk_accepted", Some(reason)) => Settlement::RiskAccepted { reason },
+        _ => {
+            return Err(format!(
+                "{WHAT}: `{state}` is no settlement, or its reason is not as it asks"
+            ));
+        }
+    };
+    if number == 0 && epoch != 0 {
+        return Err(format!("{WHAT} names epoch {epoch} and no number"));
+    }
+    Ok(Settled {
+        plane_id,
+        settlement,
+        watermark: SecuritySeq::new(epoch, number),
+        at,
+        by,
+    })
 }
 
 /// One space of a marker's awaiting array: `{1 plane_id, 2 epoch, 3 number}`, number 0 for a
@@ -312,10 +482,15 @@ fn run_target(plan_id: &[u8; 16]) -> String {
     format!("restore:{}", crate::identity::record::uuid_text(plan_id))
 }
 
+/// The target `restore reconcile` names for the space it settles.
+pub fn reconcile_target(plane_id: PlaneId) -> String {
+    format!("reconcile:{plane_id}")
+}
+
 /// Records the restore `marker` describes in `store`, once its transition is done: the marker
 /// written as an operation of the mutation transaction, audited `host.restore.completed`.
 pub fn record(
-    mutations: &Mutations,
+    mutations: &dyn Engine,
     store: &dyn RestoreStore,
     marker: &Marker,
     initiator: Initiator,
@@ -366,6 +541,17 @@ impl Domain for Restores<'_> {
         let Some(marker) = self.0.load()? else {
             return Ok(None);
         };
+        // A reconcile shows applied once the marker records the space settled.
+        if let Some(settled) = marker
+            .settled
+            .iter()
+            .find(|space| target == Some(reconcile_target(space.plane_id).as_str()))
+        {
+            return Ok(Some(Observed {
+                revision: settled.watermark.map_or(0, SecuritySeq::number),
+                target: Some(reconcile_target(settled.plane_id)),
+            }));
+        }
         Ok(
             (target == Some(run_target(&marker.plan_id).as_str())).then(|| Observed {
                 revision: marker.generation,
@@ -376,15 +562,16 @@ impl Domain for Restores<'_> {
 }
 
 /// The spaces a `dr` restore of `spaces` leaves awaiting `restore reconcile`, the Authority and
-/// Control Planes', each with the last number of its `security_seq` `mutations` holds: what the
-/// snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and clone).
-pub fn awaiting(spaces: &Spaces, mutations: &Mutations) -> Vec<Awaiting> {
+/// Control Planes', each with the last number of its `security_seq` the snapshot holds, as `last`
+/// answers it: what the snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and
+/// clone). The volume's mutation journal answers it, and on `postgresql-s3` the space's row.
+pub fn awaiting(spaces: &Spaces, last: impl Fn(&PlaneId) -> Option<SecuritySeq>) -> Vec<Awaiting> {
     spaces
         .iter()
         .filter(|space| matches!(space.kind(), Kind::AuthorityPlane | Kind::ControlPlane))
         .map(|space| Awaiting {
             plane_id: space.plane_id(),
-            last: mutations.last_security_seq(&space.plane_id()),
+            last: last(&space.plane_id()),
         })
         .collect()
 }
@@ -590,6 +777,7 @@ mod tests {
     use permguard_core::identifier::Identifier;
 
     use super::*;
+    use crate::operations::mutation::Mutations;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -610,6 +798,7 @@ mod tests {
             previous_boot_id: [7; 16],
             plan_id: [8; 16],
             awaiting: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -763,6 +952,69 @@ mod tests {
     /// snapshot's last number of each, and reads back whole; another mode never names one, a
     /// space twice or out of order, or an epoch without a number, is refused.
     #[test]
+    /// SEC-010: reconcile settles a space awaiting it, `reconciled` to a watermark or
+    /// `risk_accepted` by name with its reason, never confused; a settled space serves, another
+    /// still waits; only an awaiting space is settled.
+    fn sec_010_a_settled_space_serves_and_risk_accepted_is_recorded_apart() {
+        let one = PlaneId::from_bytes([1; 16]);
+        let two = PlaneId::from_bytes([2; 16]);
+        let mut held = marker(Mode::Dr);
+        held.awaiting = vec![
+            Awaiting {
+                plane_id: one,
+                last: SecuritySeq::new(0, 9),
+            },
+            Awaiting {
+                plane_id: two,
+                last: None,
+            },
+        ];
+        let settled = held
+            .settle(Settled {
+                plane_id: two,
+                settlement: Settlement::RiskAccepted {
+                    reason: "the Audit Plane was lost".to_owned(),
+                },
+                watermark: None,
+                at: 1_800_000_100,
+                by: "mario".to_owned(),
+            })
+            .expect("settled")
+            .settle(Settled {
+                plane_id: one,
+                settlement: Settlement::Reconciled,
+                watermark: SecuritySeq::new(0, 12),
+                at: 1_800_000_200,
+                by: "mario".to_owned(),
+            })
+            .expect("settled");
+        let read = Marker::decode(&settled.encode().expect("encodes")).expect("reads");
+        assert_eq!(read, settled);
+        assert!(!read.awaits(one) && !read.awaits(two));
+        assert!(held.awaits(one), "the marker before it still waits");
+        assert_eq!(
+            read.settled(one).map(|space| space.settlement.as_str()),
+            Some("reconciled")
+        );
+        assert_eq!(
+            read.settled(two).map(|space| space.settlement.as_str()),
+            Some("risk_accepted"),
+            "never shown as reconciled"
+        );
+        assert!(
+            held.settle(Settled {
+                plane_id: PlaneId::from_bytes([3; 16]),
+                settlement: Settlement::Reconciled,
+                watermark: None,
+                at: 1,
+                by: "mario".to_owned(),
+            })
+            .is_err(),
+            "a space the restore did not leave awaiting"
+        );
+    }
+
+    #[test]
     fn a_dr_marker_names_the_spaces_awaiting_reconcile() {
         let one = PlaneId::from_bytes([1; 16]);
         let two = PlaneId::from_bytes([2; 16]);
@@ -850,7 +1102,7 @@ mod tests {
                 )
                 .expect("numbered");
         }
-        let mut awaiting = super::awaiting(&spaces, &mutations);
+        let mut awaiting = super::awaiting(&spaces, |space| mutations.last_security_seq(space));
         awaiting.sort_by_key(|space| space.plane_id);
         let mut expected = vec![
             Awaiting {

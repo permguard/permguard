@@ -375,9 +375,16 @@ impl Change {
     }
 }
 
-/// What a `host.registration.recorded` record replays: the change, whole.
+/// What a `host.registration.recorded` record replays: the change, whole, its `after` fact among
+/// the record's facts as `restore reconcile` hands them (`crate::restore::reconcile::replay_bytes`).
 pub fn decode_change(record: &[u8]) -> Result<Change, String> {
-    serde_json::from_slice(record).map_err(|error| format!("a registration change: {error}"))
+    #[derive(serde::Deserialize)]
+    struct Facts {
+        after: String,
+    }
+    let facts: Facts = serde_json::from_slice(record)
+        .map_err(|error| format!("a registration record's facts: {error}"))?;
+    serde_json::from_str(&facts.after).map_err(|error| format!("a registration change: {error}"))
 }
 
 /// Registers the registrations' security mutation type in `registry`.

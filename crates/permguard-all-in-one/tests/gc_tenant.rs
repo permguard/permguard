@@ -495,17 +495,22 @@ fn volume_entries(dir: &Path) -> Vec<String> {
 /// Runs the offline command line `line` on the volume `dir` in a process of its own, as an
 /// operator does with every instance stopped: its claim on the volume ends with its process.
 fn offline(dir: &Path, line: serde_json::Value) {
-    let ran = Command::new(std::env::current_exe().expect("this test binary"))
-        .args([OFFLINE_CLI, "--exact", "--nocapture"])
-        .env(OFFLINE_LINE, line.to_string())
-        .env("PERMGUARD_WORKING_DIR", dir)
-        .output()
-        .expect("the offline command runs");
+    let ran = offline_answer(dir, &line);
     assert!(
         ran.status.success(),
         "{line}: {}",
         String::from_utf8_lossy(&ran.stderr)
     );
+}
+
+/// Runs the offline command `line` on the volume in `dir`, whatever it answers.
+fn offline_answer(dir: &Path, line: &serde_json::Value) -> std::process::Output {
+    Command::new(std::env::current_exe().expect("this test binary"))
+        .args([OFFLINE_CLI, "--exact", "--nocapture"])
+        .env(OFFLINE_LINE, line.to_string())
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .output()
+        .expect("the offline command runs")
 }
 
 /// `req1-iam-community.md` Restore and clone, Tenants on the volume (SEC-039: a deleted tenant
@@ -723,9 +728,43 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
     );
     assert!(awaiting.last.is_none_or(|last| last < tombstone));
 
+    // `restore reconcile` with no Audit Plane to read the trails at proves nothing: the spaces
+    // stay awaiting, `recovery_uncertain`, and only the operator's confirmation would settle them.
+    let reconciled = offline_answer(
+        &dir,
+        &serde_json::json!([
+            "permguard",
+            "restore",
+            "reconcile",
+            "--volume",
+            volume,
+            "--server-config",
+            config,
+            "-o",
+            "json"
+        ]),
+    );
+    assert!(!reconciled.status.success(), "nothing is proved");
+    let said = String::from_utf8_lossy(&reconciled.stderr);
+    assert!(
+        said.contains("restore_not_reconciled") && said.contains("recovery_uncertain"),
+        "{said}"
+    );
+    let still = {
+        let held = permguard_host::storage::volume::hold(&dir).expect("the volume is held");
+        permguard_host::restore::VolumeRestore(&held)
+            .load()
+            .expect("reads")
+            .expect("restored")
+    };
+    assert!(
+        still.awaits(space.plane_id()),
+        "the Control Plane still awaits"
+    );
+
     // Restarted, the restored Planes serve nothing before `restore reconcile`: the tenant's zone
     // is not served, and no zone is created under it.
-    let _running = start(&dir);
+    let running = start(&dir);
     for args in [
         &["zones", "create", "again", "--tenant", tenant][..],
         &["zones", "get", &zone_id, "--tenant", tenant][..],
@@ -739,4 +778,44 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
             refused.said
         );
     }
+
+    // Only the operator's confirmation settles a space completeness cannot be proved for: by name,
+    // with its reason, as `risk_accepted`, never as reconciled, its next epoch opened.
+    drop(running);
+    offline(
+        &dir,
+        serde_json::json!([
+            "permguard",
+            "restore",
+            "reconcile",
+            "--volume",
+            volume,
+            "--server-config",
+            config,
+            "--accept-risk",
+            "no Audit Plane in this test",
+            "--operator",
+            "mario"
+        ]),
+    );
+    let accepted = {
+        let held = permguard_host::storage::volume::hold(&dir).expect("the volume is held");
+        permguard_host::restore::VolumeRestore(&held)
+            .load()
+            .expect("reads")
+            .expect("restored")
+    };
+    let settled = accepted
+        .settled(space.plane_id())
+        .expect("the Control Plane settled");
+    assert_eq!(settled.settlement.as_str(), "risk_accepted");
+    assert_eq!(settled.by, "mario");
+    assert_eq!(
+        settled.watermark,
+        before
+            .unwrap_or(permguard_core::security::SecuritySeq::FIRST)
+            .next_epoch(),
+        "the next epoch opened at 1"
+    );
+    assert!(!accepted.awaits(space.plane_id()));
 }

@@ -166,10 +166,20 @@ impl Shared {
             .map_or(self.home, |provisioned| provisioned.host_id);
         let stamp =
             crate::audit::Stamp::draw(host, build, revision).map_err(|error| error.to_string())?;
-        let audit =
-            crate::audit::Engine::over(Arc::clone(&self.trails), Vec::new(), stamp, time, None)
-                .map_err(|error| error.to_string())?;
-        Ok((self.mutations)(Arc::new(audit)))
+        Ok((self.mutations)(self.offline_audit(stamp, time)?))
+    }
+
+    /// The audit engine of an offline command on this backend, over the backend's trails, its
+    /// records stamped `stamp`: what [`Shared::offline_engine`] projects through, and what an
+    /// offline command that seals checkpoints, an emergency reset's, holds itself.
+    pub fn offline_audit(
+        &self,
+        stamp: crate::audit::Stamp,
+        time: Arc<crate::time::TimeGuard>,
+    ) -> Result<Arc<crate::audit::Engine>, String> {
+        crate::audit::Engine::over(Arc::clone(&self.trails), Vec::new(), stamp, time, None)
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
     }
 
     /// The handle of type `T`, when the backend made one.

@@ -21,6 +21,17 @@ use crate::trace::Trace;
 /// The Audit Plane the Platform Plane names, over a connection that presents the configured
 /// credential's token for its identifier.
 fn audit_plane(globals: &Globals, trace: &Trace) -> Result<AuditClient, Failure> {
+    let mut planes = audit_planes(globals, trace)?;
+    Ok(planes.remove(0).1)
+}
+
+/// The Audit Plane the Platform Plane names, then each in its `history`, newest first, each by
+/// its identifier and over a connection that presents the configured credential's token for it:
+/// what `restore reconcile` reads a space's trails at, through their handovers.
+pub(super) fn audit_planes(
+    globals: &Globals,
+    trace: &Trace,
+) -> Result<Vec<(String, AuditClient)>, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let (record, anchor) = crate::platform::read(globals, &store, trace)?.ok_or_else(|| {
         Failure::usage(
@@ -30,43 +41,55 @@ fn audit_plane(globals: &Globals, trace: &Trace) -> Result<AuditClient, Failure>
         )
     })?;
     let audit = record.audit();
-    let identifier = audit.identifier.to_string();
-    let mut tls = crate::target::base_tls(globals, &store, trace)?;
-    match &anchor {
-        Some(anchor) => {
-            trace.say(format!(
-                "the Audit Plane {identifier} at {}, proved under {}",
-                audit.url, anchor.file
-            ));
-            tls.server_trust = Some(ServerTrusted(Arc::new(UnderAnchor::new(
-                Arc::clone(&anchor.anchor),
-                audit.identifier.clone(),
-            ))));
-        }
-        None => trace.say(format!(
-            "the Audit Plane {identifier} at {}, trusted by its DNS name",
-            audit.url
-        )),
+    let mut planes = vec![(audit.identifier.clone(), audit.url.clone())];
+    for before in &audit.history {
+        planes.push((before.identifier.clone(), before.url.clone()));
     }
-    match crate::client_token::configured(globals, &store, trace)? {
-        Some(crate::client_token::Configured::TokenFile(path)) => {
-            tls.token = Some(crate::target::read_token(&path)?);
+    let configured = crate::client_token::configured(globals, &store, trace)?;
+    let client = match &configured {
+        Some(crate::client_token::Configured::TokenFile(_)) | None => None,
+        Some(_) => crate::client_token::client(globals, &store, trace)?.map(Arc::new),
+    };
+    let mut clients = Vec::with_capacity(planes.len());
+    for (identifier, url) in planes {
+        let mut tls = crate::target::base_tls(globals, &store, trace)?;
+        match &anchor {
+            Some(anchor) => {
+                trace.say(format!(
+                    "the Audit Plane {identifier} at {url}, proved under {}",
+                    anchor.file
+                ));
+                tls.server_trust = Some(ServerTrusted(Arc::new(UnderAnchor::new(
+                    Arc::clone(&anchor.anchor),
+                    identifier.clone(),
+                ))));
+            }
+            None => trace.say(format!(
+                "the Audit Plane {identifier} at {url}, trusted by its DNS name"
+            )),
         }
-        Some(_) => {
-            if let Some(client) = crate::client_token::client(globals, &store, trace)? {
-                tls.authorizer = Some(Arc::new(client).toward(Some(&identifier)));
+        let identifier = identifier.to_string();
+        match (&configured, &client) {
+            (Some(crate::client_token::Configured::TokenFile(path)), _) => {
+                tls.token = Some(crate::target::read_token(path)?);
+            }
+            (Some(_), Some(client)) => {
+                tls.authorizer = Some(client.toward(Some(&identifier)));
+            }
+            (Some(_), None) => {}
+            (None, _) => {
+                return Err(Failure::usage(
+                    "no credential is configured: a certificate (--tls-cert-file and \
+                     --tls-key-file), an SVID (--spiffe-socket) or an access key \
+                     (--secret-key-file); or --token-file",
+                ));
             }
         }
-        None => {
-            return Err(Failure::usage(
-                "no credential is configured: a certificate (--tls-cert-file and \
-                 --tls-key-file), an SVID (--spiffe-socket) or an access key \
-                 (--secret-key-file); or --token-file",
-            ));
-        }
+        let audit = AuditClient::new(&url, &tls, crate::narrator::for_run(globals.verbose))
+            .map_err(Failure::usage)?;
+        clients.push((identifier, audit));
     }
-    AuditClient::new(&audit.url, &tls, crate::narrator::for_run(globals.verbose))
-        .map_err(Failure::usage)
+    Ok(clients)
 }
 
 fn failed(failure: permguard_client::failure::Failure) -> Failure {

@@ -183,7 +183,11 @@
     },
     {
       "path": "crates/permguard-host/src/restore.rs",
-      "reason": "the restore of a volume: a capability of the file backend, refused `storage_backend_unsupported` elsewhere"
+      "reason": "the restore of a volume, its marker `host/RESTORE` and the layout scan of its spaces; the shared backend's are `permguard-s3`'s restore over the Host's shared state"
+    },
+    {
+      "path": "crates/permguard-host/src/restore/reconcile.rs",
+      "reason": "`restore reconcile` reads, offline, the trails a restored volume's space knew and their last checkpoints: a command of the file backend"
     },
     {
       "path": "crates/permguard-host/src/secrets/files.rs",

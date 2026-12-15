@@ -2114,7 +2114,7 @@ fn reset(
 /// `reset run` and a `clone` restore run (WP-7.9).
 pub(super) fn emergency(
     sides: &permguard_host::membership::Sides,
-    mutations: &Mutations,
+    mutations: &dyn permguard_host::operations::mutation::Engine,
     opened: &permguard_host::identity::Identity,
     rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
     audit: &std::sync::Arc<permguard_host::audit::Engine>,

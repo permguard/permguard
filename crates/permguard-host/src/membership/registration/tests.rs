@@ -1023,10 +1023,14 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
         .collect::<Vec<_>>();
     let mut replayed = super::registrar::Registry::default();
     for change in after {
-        super::registrar::decode_change(change.as_bytes())
-            .expect("decodes")
-            .apply(&mut replayed)
-            .expect("applies");
+        super::registrar::decode_change(
+            serde_json::json!({ "change": "replayed", "after": change })
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("decodes")
+        .apply(&mut replayed)
+        .expect("applies");
     }
     let held = coordinator.registrar.registry().expect("read");
     assert_eq!(replayed.hosts, held.hosts);

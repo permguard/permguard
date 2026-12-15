@@ -1401,7 +1401,7 @@ sections:
       - crates/permguard-server/tests/app.rs::test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands
       - crates/permguard-server/src/app/cli.rs::the_commands_that_act_on_a_volume_are_named
       - crates/permguard-host/src/api/backups/tests.rs::a_backend_with_no_volume_refuses_every_backup_operation
-      - crates/permguard-cli/tests/restore.rs::a_backend_with_no_volume_refuses_a_restore
+      - crates/permguard-cli/tests/restore.rs::a_restore_of_a_backend_with_no_volume_goes_to_its_database
     gaps:
       - "open (code): the PostgreSQL and S3 backend and everything of several instances are not built (iteration 03, phases 27 and 28); a configuration that names that backend is refused at start"
   "1-architecture/8-architecture-storage-operations.md#postgresql-foundations":
@@ -1695,7 +1695,11 @@ sections:
     paths:
       - crates/permguard-host/src/restore.rs
       - crates/permguard-cli/src/commands/restore.rs
+      - crates/permguard-s3/src/restore.rs
     tests:
+      - crates/permguard-cli/tests/restore_shared.rs::sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_awaiting_reconcile_on_postgresql_and_s3
+      - crates/permguard-cli/tests/restore_shared.rs::sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3
+      - crates/permguard-cli/tests/restore_shared.rs::sec_007_a_restore_runs_only_with_every_instance_stopped_on_postgresql_and_s3
       - crates/permguard-cli/tests/restore.rs::a_dr_restore_keeps_the_host_under_a_new_boot_id_once_per_fence
       - crates/permguard-cli/tests/restore.rs::a_forensic_restore_is_never_served
       - crates/permguard-cli/tests/restore.rs::a_clone_restore_is_a_new_host

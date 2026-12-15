@@ -257,15 +257,11 @@ fn sec_027_every_change_takes_the_next_security_seq_in_its_record() {
     // The record carries the whole mutation: the type the registry knows replays it.
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
-    let replayed = serde_json::json!({
-        "identifier": text(&tenant[0], "identifier"),
-        "after": serde_json::from_str::<serde_json::Value>(text(&tenant[0], "after")).expect("JSON"),
-    });
     let mutation = registry
         .decode(
             crate::security::RIGHTS,
             1,
-            &serde_json::to_vec(&replayed).expect("bytes"),
+            &permguard_host::restore::reconcile::replay_bytes(&tenant[0]),
         )
         .expect("replayed");
     assert_eq!(
@@ -346,7 +342,7 @@ fn an_authority_change_is_recorded_whole_before_and_after_in_its_owners_trail() 
         .decode(
             crate::security::AUTHORITIES,
             1,
-            text(&records[1], "after").as_bytes(),
+            &permguard_host::restore::reconcile::replay_bytes(&records[1]),
         )
         .expect("replayed");
     let held = bench
@@ -732,75 +728,126 @@ fn sec_028_and_sec_040_one_control_plane_moved_only_through_its_barrier() {
         .expect("toward payments now");
 }
 
-/// The bytes a rights record replays from: the members its decoder reads, from its facts.
-fn replayable(record: &AuditRecord) -> Vec<u8> {
-    let mut members = serde_json::Map::new();
-    for (name, value) in &record.facts {
-        let value = match (name.as_str(), value) {
-            ("after", FactValue::Text(text)) => serde_json::from_str(text).expect("JSON"),
-            ("identifier" | "moved_from", FactValue::Text(text)) => serde_json::json!(text),
-            ("moved_at", FactValue::Uint(at)) => serde_json::json!(at),
-            ("move_ended", FactValue::Bool(ended)) => serde_json::json!(ended),
-            _ => continue,
-        };
-        members.insert(name.clone(), value);
+/// SEC-011 and SEC-027 (Restore and clone): a right and an authority taken away after a snapshot
+/// stay taken away once `restore reconcile` replays the records past it, in their `security_seq`
+/// order across the owners' trails: the state rebuilt is the state the changes left.
+#[test]
+fn sec_011_reconcile_gives_back_no_right_or_authority_taken_away() {
+    let bench = bench("rights-reconcile-taken-away");
+    with_mario(&bench);
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(LUCIA, CP, &[&format!("ledger-reader@{NATIVE}")]),
+        )
+        .expect("lucia");
+    let body = |state: Option<&str>| crate::authority::AuthorityBody {
+        id: "spire-ca".to_owned(),
+        owner: None,
+        state: state.map(str::to_owned),
+        format: authorities::X509.to_owned(),
+        anchor: Some(AnchorBody {
+            pem: bench.ca.pem(),
+        }),
+        crl: None,
+        prefixes: vec![DP.to_owned()],
+        trust_domain: None,
+        bundle: None,
+        map: Vec::new(),
+    };
+    bench
+        .authority
+        .set_authority(
+            &admin(),
+            "spire-ca",
+            SetAuthority {
+                authority: body(None),
+                tenant: None,
+                expected_revision: None,
+                allow_widen: false,
+                plan: None,
+                idempotency: Idempotency::none(),
+            },
+        )
+        .expect("set");
+    // Taken away after the snapshot.
+    bench
+        .authority
+        .delete_grant(&admin(), delete(LUCIA, None))
+        .expect("lucia's right taken away");
+    bench
+        .authority
+        .set_authority_state(&admin(), "spire-ca", false, StateChange::default())
+        .expect("disabled");
+    let mut records = Vec::new();
+    for tenant in ["administration", "application"] {
+        let resource = format!("plane/authority/tenant/{tenant}");
+        records.extend(bench.recorded(&resource, crate::authority::rights_actions::RECORDED));
+        records.extend(bench.recorded(&resource, crate::authority::actions::AUTHORITY_RECORDED));
     }
-    serde_json::to_vec(&members).expect("bytes")
+    records.sort_by_key(|record| {
+        (
+            uint(record, "security_number"),
+            fact(record, "part")
+                .cloned()
+                .map(|part| format!("{part:?}")),
+        )
+    });
+    let fresh = super::bench("rights-reconcile-taken-away-fresh");
+    replay(&fresh, &records);
+    assert_eq!(
+        fresh.authority.rights().table().get(LUCIA).expect("read"),
+        None,
+        "the right taken away stays away"
+    );
+    assert_eq!(
+        fresh.authority.rights().table().get(MARIO).expect("read"),
+        bench.authority.rights().table().get(MARIO).expect("read"),
+    );
+    assert_eq!(
+        fresh
+            .authority
+            .authorities()
+            .get(&crate::state::Item::key(
+                &bench
+                    .authority
+                    .authorities()
+                    .all()
+                    .expect("all")
+                    .into_iter()
+                    .find(|held| held.id == "spire-ca")
+                    .expect("spire-ca"),
+            ))
+            .expect("read")
+            .map(|held| held.state),
+        Some(authorities::State::Disabled),
+        "the authority disabled stays disabled"
+    );
 }
 
-/// Replays `records`, as the registered decoder reads them, into `bench`'s state.
+/// Replays `records`, as `restore reconcile` does, into `bench`'s state.
 fn replay(bench: &Bench, records: &[AuditRecord]) {
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
+    let authority = &bench.authority;
+    let state = crate::replay::State {
+        rights: Arc::clone(authority.rights().table()),
+        moves: Arc::clone(authority.moves()),
+        authorities: Arc::clone(authority.authorities()),
+        revocations: Arc::clone(authority.revocations()),
+        accounts: Arc::clone(authority.accounts()),
+        successions: Arc::clone(authority.successions().expect("the bench keeps them")),
+    };
     for record in records {
         let mutation = registry
-            .decode(crate::security::RIGHTS, 1, &replayable(record))
-            .expect("every rights record replays");
-        let crate::security::Mutation::Rights {
-            identifier,
-            after,
-            moved,
-            move_ended,
-        } = mutation
-        else {
-            panic!("a rights record decodes as a rights mutation");
-        };
-        let removed = |key: String| state::Written {
-            key,
-            owner: state::PLATFORM.to_owned(),
-            item: None,
-        };
-        let written = match after {
-            Some(entry) => state::Written::put(entry),
-            None => removed(identifier.to_string()),
-        };
-        let table = bench.authority.rights().table();
-        table
-            .change(None, vec![written], "replay", now())
-            .expect("the entry replayed");
-        if let Some(moved) = moved {
-            bench
-                .authority
-                .moves()
-                .change(None, vec![state::Written::put(*moved)], "replay", now())
-                .expect("the move replayed");
-        }
-        if move_ended {
-            bench
-                .authority
-                .moves()
-                .change(
-                    None,
-                    vec![state::Written {
-                        key: identifier.to_string(),
-                        owner: state::PLATFORM.to_owned(),
-                        item: None,
-                    }],
-                    "replay",
-                    now(),
-                )
-                .expect("the move's end replayed");
-        }
+            .decode(
+                &record.action,
+                1,
+                &permguard_host::restore::reconcile::replay_bytes(record),
+            )
+            .expect("every record replays");
+        crate::replay::apply(&state, None, mutation, now()).expect("applied");
     }
 }
 

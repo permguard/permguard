@@ -354,16 +354,13 @@ fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens() {
     // The record carries the authority whole, the bundle read included: a replay rebuilds it.
     let after = records
         .last()
-        .and_then(|record| match record.facts.get("after") {
-            Some(permguard_host::audit::record::FactValue::Text(text)) => Some(text.clone()),
-            _ => None,
-        })
+        .map(permguard_host::restore::reconcile::replay_bytes)
         .expect("the authority after");
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
     assert_eq!(
         registry
-            .decode(crate::security::AUTHORITIES, 1, after.as_bytes())
+            .decode(crate::security::AUTHORITIES, 1, &after)
             .expect("replayed"),
         crate::security::Mutation::Authority(held(&bench, SPIRE)),
         "a replay rebuilds the authority and the bundle it read"

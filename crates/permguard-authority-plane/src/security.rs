@@ -67,15 +67,44 @@ pub enum Mutation {
     Succession(crate::successions::Held),
 }
 
-/// What a rights record replays: its `identifier` and its `after`, the entry whole or absent;
-/// `moved_from` and `moved_at` when the change recorded its Data Plane's move, `move_ended` when
-/// it ended the one held.
+/// What a decoder reads of a record: its facts, as `restore reconcile` hands them
+/// (`permguard_host::restore::reconcile::replay_bytes`), one JSON object.
+fn facts(record: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match serde_json::from_slice(record).map_err(|error| error.to_string())? {
+        serde_json::Value::Object(facts) => Ok(facts),
+        _ => Err("a record's facts are one object".to_owned()),
+    }
+}
+
+/// The mutation a record carries whole in its `after` fact, as its JSON text.
+fn after(record: &[u8]) -> Result<Vec<u8>, String> {
+    match facts(record)?.remove("after") {
+        Some(serde_json::Value::String(text)) => Ok(text.into_bytes()),
+        _ => Err("the record carries no `after`, the mutation whole".to_owned()),
+    }
+}
+
+/// What a rights record replays: its `identifier` and its `after`, the entry whole as JSON text,
+/// or absent when the change removed it; `moved_from` and `moved_at` when the change recorded its
+/// Data Plane's move, `move_ended` when it ended the one held. The facts that describe the change
+/// rather than carry it (its owner, the entry before, the barrier a move crossed) are read and
+/// left: the entry after is the mutation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RightsRecord {
     identifier: crate::key::Key,
     #[serde(default)]
-    after: Option<crate::rights::Entry>,
+    after: Option<String>,
+    #[serde(default, rename = "owner")]
+    _owner: Option<String>,
+    #[serde(default, rename = "before")]
+    _before: Option<String>,
+    #[serde(default, rename = "barrier")]
+    _barrier: Option<String>,
+    #[serde(default, rename = "expire_after")]
+    _expire_after: Option<u64>,
+    #[serde(default, rename = "max_session")]
+    _max_session: Option<u64>,
     #[serde(default)]
     moved_from: Option<String>,
     #[serde(default)]
@@ -86,8 +115,13 @@ struct RightsRecord {
 
 fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
     let read: RightsRecord = serde_json::from_slice(record).map_err(|error| error.to_string())?;
-    if read
+    let after: Option<crate::rights::Entry> = read
         .after
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| format!("the entry after: {error}"))?;
+    if after
         .as_ref()
         .is_some_and(|entry| entry.identifier != read.identifier)
     {
@@ -118,7 +152,7 @@ fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
     };
     Ok(Mutation::Rights {
         identifier: read.identifier,
-        after: read.after,
+        after,
         moved,
         move_ended: read.move_ended,
     })
@@ -127,7 +161,7 @@ fn decode_rights(record: &[u8]) -> Result<Mutation, String> {
 /// An authority's record: its certificates in DER, base64, the armour put back.
 fn decode_authority(record: &[u8]) -> Result<Mutation, String> {
     let mut value: serde_json::Value =
-        serde_json::from_slice(record).map_err(|error| error.to_string())?;
+        serde_json::from_slice(&after(record)?).map_err(|error| error.to_string())?;
     let armour = |label: &str, der: &str| {
         let lines: Vec<String> = der
             .as_bytes()
@@ -181,19 +215,19 @@ fn decode_authority(record: &[u8]) -> Result<Mutation, String> {
 
 /// A revocation's record: the revocation whole.
 fn decode_revocation(record: &[u8]) -> Result<Mutation, String> {
-    serde_json::from_slice(record)
+    serde_json::from_slice(&after(record)?)
         .map(Mutation::Revocation)
         .map_err(|error| error.to_string())
 }
 
 /// A change under `accounts.write`: the mutation whole.
 fn decode_account(record: &[u8]) -> Result<Mutation, String> {
-    crate::accounts::recorded::AccountMutation::decode(record).map(Mutation::Account)
+    crate::accounts::recorded::AccountMutation::decode(&after(record)?).map(Mutation::Account)
 }
 
 /// A succession's record: the row whole.
 fn decode_succession(record: &[u8]) -> Result<Mutation, String> {
-    serde_json::from_slice(record)
+    serde_json::from_slice(&after(record)?)
         .map(Mutation::Succession)
         .map_err(|error| error.to_string())
 }

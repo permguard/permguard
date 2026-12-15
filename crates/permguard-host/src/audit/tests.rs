@@ -2571,6 +2571,31 @@ mod shipping {
         },
         action("zone.created", Class::Security, CONTROL),
         action("server.start", Class::Operations, HOST),
+        ActionSchema {
+            action: crate::restore::reconcile::HANDOVER,
+            class: Class::Security,
+            root: CONTROL,
+            facts: &[
+                ("audit_plane", FactType::Text(2048)),
+                ("checkpoint", FactType::Text(80)),
+            ],
+            max_bytes: 8 * 1024,
+            phases: false,
+        },
+        ActionSchema {
+            action: "rights.crossed",
+            class: Class::Security,
+            root: CONTROL,
+            facts: &[
+                ("plane_id", FactType::Text(36)),
+                ("security_epoch", FactType::Uint),
+                ("security_number", FactType::Uint),
+                ("crossed_epoch", FactType::Uint),
+                ("crossed_number", FactType::Uint),
+            ],
+            max_bytes: 8 * 1024,
+            phases: false,
+        },
     ];
 
     /// A trail as an Audit Plane keeps it: by the space that wrote it, and its name.
@@ -3286,5 +3311,325 @@ mod shipping {
             .expect("the trail");
         let found = report(&dir, Class::Security, ZONE_ONE, &keys_of(&f.volume));
         assert!(found.problems.is_empty(), "{:?}", found.problems);
+    }
+
+    /// `restore reconcile` (`req1-iam-community.md` Restore and clone): what the Audit Plane holds
+    /// of a space's trails, read as their exports, judged against the snapshot.
+    mod reconcile {
+        use super::*;
+        use crate::restore::reconcile::{self, Exported, Outcome, Segment, reconcile as judge};
+        use permguard_core::security::SecuritySeq;
+
+        const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+        const OLD_AUDIT: &str = "permguard://localhost/global/local/audit-plane/2026";
+
+        /// A security mutation of the space numbered `(epoch, number)`, in the trail of `resource`.
+        fn mutation(f: &Fixture, resource: &str, epoch: u64, number: u64) {
+            let space = crate::spaces::PlaneId::from_bytes(f.space).to_string();
+            let facts = [
+                ("plane_id", Fact::Text(&space)),
+                ("security_epoch", Fact::Uint(epoch)),
+                ("security_number", Fact::Uint(number)),
+            ];
+            f.engine
+                .append(
+                    &AuditEvent::new("rights.changed", Subject::System("authority"))
+                        .in_resource(resource)
+                        .with_facts(&facts),
+                    None,
+                )
+                .expect("a numbered record");
+        }
+
+        /// Seals every trail and ships it whole to `audit`.
+        fn sealed_and_shipped(f: &Fixture, audit: &StandIn) {
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            let pass = block_on(f.shipping.pass(&record_naming("audit-plane", &[]), audit))
+                .expect("a pass");
+            assert_eq!(pass.behind, 0, "{pass:?}");
+        }
+
+        /// Every trail `audit` received, as one segment each, read as its export answers it.
+        fn exported(audit: &StandIn, from: &str) -> Vec<Exported> {
+            let mut trails: BTreeMap<String, Segment> = BTreeMap::new();
+            for (_, batch) in audit.received() {
+                let segment = trails.entry(batch.trail.clone()).or_insert(Segment {
+                    audit_plane: from.to_owned(),
+                    records: Vec::new(),
+                    seals: Vec::new(),
+                });
+                segment.records.extend(batch.records);
+                segment.seals.extend(batch.seals);
+            }
+            trails
+                .into_iter()
+                .map(|(name, segment)| Exported {
+                    name,
+                    segments: vec![segment],
+                })
+                .collect()
+        }
+
+        fn space(f: &Fixture) -> crate::spaces::PlaneId {
+            crate::spaces::PlaneId::from_bytes(f.space)
+        }
+
+        fn numbers(outcome: &Outcome) -> Vec<(u64, u64)> {
+            match outcome {
+                Outcome::Proved { mutations, .. } => mutations
+                    .iter()
+                    .map(|mutation| (mutation.seq.epoch(), mutation.seq.number()))
+                    .collect(),
+                other => panic!("not proved: {other:?}"),
+            }
+        }
+
+        /// SEC-027: every number past the snapshot's, in `security_seq` order across the space's
+        /// trails, each in a sealed record whose chain verifies; run twice, the same answer.
+        #[test]
+        fn sec_027_reconcile_takes_every_number_past_the_snapshot_in_order_across_trails() {
+            let f = fixture("reconcile-order");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_TWO, 0, 1);
+            mutation(&f, ZONE_ONE, 0, 2);
+            plain(&f.engine, ZONE_ONE);
+            mutation(&f, ZONE_TWO, 0, 3);
+            sealed_and_shipped(&f, &audit);
+            // Past the last seal: verified by no key, so it does not count.
+            mutation(&f, ZONE_ONE, 0, 4);
+            let block = block_on(f.shipping.pass(&record_naming("audit-plane", &[]), &audit));
+            assert!(block.is_ok());
+            let trails = exported(&audit, AUDIT);
+            let keys = keys_of(&f.volume);
+            let last = SecuritySeq::new(0, 1);
+            let host_id = stamp().host_id;
+            let outcome = judge(space(&f), host_id, last, &[], &trails, &keys);
+            assert_eq!(numbers(&outcome), vec![(0, 2), (0, 3)]);
+            let Outcome::Proved { watermark, .. } = &outcome else {
+                unreachable!()
+            };
+            assert_eq!(
+                *watermark,
+                SecuritySeq::new(0, 3),
+                "the sealed numbers only"
+            );
+            assert_eq!(
+                judge(space(&f), host_id, last, &[], &trails, &keys),
+                outcome,
+                "run twice, nothing changes"
+            );
+            // Past the watermark only: from 3, nothing more is proved.
+            let again = judge(
+                space(&f),
+                host_id,
+                SecuritySeq::new(0, 3),
+                &[],
+                &trails,
+                &keys,
+            );
+            assert_eq!(numbers(&again), Vec::<(u64, u64)>::new());
+            // The facts a decoder reads: the mutation's, never its place.
+            let Outcome::Proved { mutations, .. } = &outcome else {
+                unreachable!()
+            };
+            let bytes = reconcile::replay_bytes(&mutations[0].records[0]);
+            let facts: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+            assert!(facts.get("security_number").is_none() && facts.get("plane_id").is_none());
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// SEC-027: a missing number, a trail the snapshot knew that the Audit Plane lacks, and a
+        /// trail without the snapshot's checkpoint are each not ready.
+        #[test]
+        fn sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_not_ready() {
+            let f = fixture("reconcile-gap");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_TWO, 0, 1);
+            mutation(&f, ZONE_ONE, 0, 2);
+            mutation(&f, ZONE_TWO, 0, 3);
+            sealed_and_shipped(&f, &audit);
+            let keys = keys_of(&f.volume);
+            let host_id = stamp().host_id;
+            let mut trails = exported(&audit, AUDIT);
+            let zone_one = format!("security:{ZONE_ONE}");
+            trails.retain(|trail| trail.name != zone_one);
+            let gap = judge(space(&f), host_id, None, &[], &trails, &keys);
+            assert!(
+                matches!(&gap, Outcome::NotReady(why) if why.contains("0.2 is missing")),
+                "{gap:?}"
+            );
+            let known = reconcile::known_trails(f.volume.root(), space(&f)).expect("known");
+            assert!(known.iter().any(|trail| trail.name == zone_one));
+            let lacking = judge(space(&f), host_id, None, &known, &trails, &keys);
+            assert!(matches!(lacking, Outcome::NotReady(_)), "{lacking:?}");
+            // The snapshot sealed a checkpoint the Audit Plane does not hold.
+            let all = exported(&audit, AUDIT);
+            let mut forged = known.clone();
+            for trail in &mut forged {
+                trail.checkpoint = Some(crate::audit::record::digest_of(b"another checkpoint"));
+            }
+            let checkpoint = judge(space(&f), host_id, None, &forged, &all, &keys);
+            assert!(
+                matches!(&checkpoint, Outcome::NotReady(why) if why.contains("checkpoint")),
+                "{checkpoint:?}"
+            );
+            // With the snapshot's own checkpoints, every number is proved.
+            assert_eq!(
+                numbers(&judge(space(&f), host_id, None, &known, &all, &keys)),
+                vec![(0, 1), (0, 2), (0, 3)]
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// SEC-027: a record changed at the Audit Plane, or a seal no key of the Host signs, is a
+        /// fork: not ready.
+        #[test]
+        fn sec_027_a_forged_record_or_seal_is_not_ready() {
+            let f = fixture("reconcile-fork");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_ONE, 0, 2);
+            sealed_and_shipped(&f, &audit);
+            let keys = keys_of(&f.volume);
+            let host_id = stamp().host_id;
+            let mut trails = exported(&audit, AUDIT);
+            let trail = trails
+                .iter_mut()
+                .find(|trail| trail.name == format!("security:{ZONE_ONE}"))
+                .expect("zone one");
+            let mut record =
+                record::AuditRecord::decode(&trail.segments[0].records[0]).expect("a record");
+            record
+                .facts
+                .insert("security_number".to_owned(), FactValue::Uint(7));
+            trail.segments[0].records[0] = record.encode().expect("bytes");
+            let fork = judge(space(&f), host_id, None, &[], &trails, &keys);
+            assert!(matches!(fork, Outcome::NotReady(_)), "{fork:?}");
+            let mut unsigned = exported(&audit, AUDIT);
+            for trail in &mut unsigned {
+                for seal in &mut trail.segments[0].seals {
+                    let last = seal.len() - 1;
+                    seal[last] ^= 0x01;
+                }
+            }
+            let forged = judge(space(&f), host_id, None, &[], &unsigned, &keys);
+            assert!(matches!(forged, Outcome::NotReady(_)), "{forged:?}");
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// SEC-010: an Audit Plane that no longer holds what it acknowledged to the Host was
+        /// restored from before it, and an Audit Plane a handover names that does not answer
+        /// leaves what came before unproved: completeness is uncertain, never reconciled.
+        #[test]
+        fn sec_010_an_audit_plane_restored_or_gone_leaves_the_restore_uncertain() {
+            let f = fixture("reconcile-uncertain");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            sealed_and_shipped(&f, &audit);
+            let keys = keys_of(&f.volume);
+            let host_id = stamp().host_id;
+            let mut known = reconcile::known_trails(f.volume.root(), space(&f)).expect("known");
+            let zone_one = format!("security:{ZONE_ONE}");
+            let trail = known
+                .iter_mut()
+                .find(|trail| trail.name == zone_one)
+                .expect("zone one");
+            assert_eq!(trail.acknowledged, Some(0), "what the Host kept of its ack");
+            trail.acknowledged = Some(5);
+            let rollback = judge(
+                space(&f),
+                host_id,
+                None,
+                &known,
+                &exported(&audit, AUDIT),
+                &keys,
+            );
+            assert!(
+                matches!(&rollback, Outcome::Uncertain(why) if why.contains("audit_rollback")),
+                "{rollback:?}"
+            );
+            // A handover from an Audit Plane that did not answer.
+            f.engine
+                .append(
+                    &AuditEvent::new(reconcile::HANDOVER, Subject::System("audit"))
+                        .in_resource(ZONE_ONE)
+                        .with_facts(&[
+                            ("audit_plane", Fact::Text(OLD_AUDIT)),
+                            ("checkpoint", Fact::Text("sha256:00")),
+                        ]),
+                    None,
+                )
+                .expect("a handover");
+            sealed_and_shipped(&f, &audit);
+            let gone = judge(
+                space(&f),
+                host_id,
+                None,
+                &[],
+                &exported(&audit, AUDIT),
+                &keys,
+            );
+            assert!(matches!(gone, Outcome::Uncertain(_)), "{gone:?}");
+            // Read at the Audit Plane before it too, the chain is whole again.
+            let mut both = exported(&audit, AUDIT);
+            for trail in &mut both {
+                let mut old = trail.segments[0].clone();
+                old.audit_plane = OLD_AUDIT.to_owned();
+                trail.segments.push(old);
+            }
+            assert_eq!(
+                numbers(&judge(space(&f), host_id, None, &[], &both, &keys)),
+                vec![(0, 1)]
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// Restore and clone (`risk_accepted`): a new epoch's first record crosses where it names
+        /// the last number of the epoch before; one that names another is a gap.
+        #[test]
+        fn sec_027_reconcile_crosses_an_epoch_only_where_its_first_record_says() {
+            let f = fixture("reconcile-epoch");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_ONE, 0, 2);
+            let crossing = |crossed: u64| {
+                let space = space(&f).to_string();
+                f.engine
+                    .append(
+                        &AuditEvent::new("rights.crossed", Subject::System("authority"))
+                            .in_resource(ZONE_TWO)
+                            .with_facts(&[
+                                ("plane_id", Fact::Text(&space)),
+                                ("security_epoch", Fact::Uint(1)),
+                                ("security_number", Fact::Uint(1)),
+                                ("crossed_epoch", Fact::Uint(0)),
+                                ("crossed_number", Fact::Uint(crossed)),
+                            ]),
+                        None,
+                    )
+                    .expect("a crossing record");
+            };
+            crossing(2);
+            sealed_and_shipped(&f, &audit);
+            let keys = keys_of(&f.volume);
+            let host_id = stamp().host_id;
+            let trails = exported(&audit, AUDIT);
+            let outcome = judge(space(&f), host_id, None, &[], &trails, &keys);
+            assert_eq!(numbers(&outcome), vec![(0, 1), (0, 2), (1, 1)]);
+            // Without number 2, the crossing names a number the trails lack: a gap.
+            let mut without: Vec<Exported> = trails.clone();
+            without.retain(|trail| trail.name != format!("security:{ZONE_ONE}"));
+            let gap = judge(
+                space(&f),
+                host_id,
+                SecuritySeq::new(0, 0),
+                &[],
+                &without,
+                &keys,
+            );
+            assert!(matches!(gap, Outcome::NotReady(_)), "{gap:?}");
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
     }
 }

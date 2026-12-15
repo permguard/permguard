@@ -537,7 +537,7 @@ fn keys_from(path: &Path) -> Result<Keys, String> {
 /// The `host.operations` keys the volume whose `host/` directory is `host` holds: its own ring,
 /// and every ring an identity reset retired under `keys/retired/<host_id>/`, whose keys signed the
 /// checkpoints sealed before it (BUG-0107).
-fn volume_keys(host: &Path) -> Result<Keys, String> {
+pub fn volume_keys(host: &Path) -> Result<Keys, String> {
     let keys_dir = host.join(crate::keys::ring::DIRECTORY);
     let mut keys = Keys::default();
     let mut unread = Vec::new();

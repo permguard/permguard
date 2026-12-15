@@ -197,12 +197,8 @@ pub fn provisioner(
 /// The key rings of the Host `host_id` on `volume`, opened as `serve` opens them (WP-4.1): what an
 /// offline reset signs the manifests that end its coordinated memberships with, `host.operations`
 /// first, and retires with the identity, as a clone restore does. `binder` is the identity open,
-/// absent while a reset is completed.
-///
-/// Every ring the configuration enables and every ring the volume holds: a ring the Host signed
-/// under is retired with it whether or not `config` names it, `authority.tokens` included
-/// (BUG-0401), and a reset completed without `--server-config` retires the Planes' rings too
-/// (BUG-0360).
+/// absent while a reset is completed. Every ring the configuration enables and every ring the
+/// volume holds ([`crate::keys::rings`]).
 pub fn rings(
     config: &Config,
     volume: &Volume,
@@ -223,62 +219,16 @@ pub fn rings(
         binder,
         recorder: None,
     };
-    use permguard_core::identifier::Kind;
-    use permguard_host::keys::ring::{
-        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, in_space,
-    };
-    use permguard_host::spaces::SpaceStore as _;
-    let held = |ring: &str| permguard_host::keys::ring::files::held(volume, ring);
-    // A space's set the configuration does not enable, opened as its Plane opens it.
-    let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
-        if !held(ring) {
-            return Ok(None);
-        }
-        Ok(Some(opener.open(
-            ring,
-            permguard_host::identity::Suite::Ed25519Sha256V1,
-            crate::factories::ring_policy(config),
-            None,
-        )?))
-    };
-    let mut rings = vec![crate::factories::key_manager_for(config, &opener)?];
     // Every space the registry holds keeps its own sets (`req1-iam-community.md` Keys).
+    use permguard_host::spaces::SpaceStore as _;
     let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
         .load()
         .map_err(anyhow::Error::msg)?
         .map(|spaces| spaces.iter().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-    for space in spaces {
-        let plane_id = space.plane_id();
-        match space.kind() {
-            Kind::ControlPlane => rings.push(
-                match crate::factories::control_signing_keys_for(config, &opener, plane_id)? {
-                    Some(ring) => Some(ring),
-                    None => open_held(in_space(plane_id, CONTROL_ATTEST))?,
-                },
-            ),
-            Kind::DataPlane => rings.push(
-                match crate::factories::data_signing_keys_for(config, &opener, plane_id)? {
-                    Some(ring) => Some(ring),
-                    None => open_held(in_space(plane_id, DATA_ATTEST))?,
-                },
-            ),
-            Kind::AuthorityPlane => {
-                if held(in_space(plane_id, AUTHORITY_TOKENS)) {
-                    rings.push(Some(crate::factories::authority_tokens_keys_for(
-                        config, &opener, plane_id,
-                    )?));
-                }
-                if held(in_space(plane_id, AUTHORITY_TRUST)) {
-                    rings.push(Some(crate::factories::authority_trust_keys_for(
-                        config, &opener, plane_id,
-                    )?));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(rings.into_iter().flatten().collect())
+    crate::keys::rings(config, &opener, &spaces, &|ring| {
+        permguard_host::keys::ring::files::held(volume, ring)
+    })
 }
 
 #[cfg(test)]

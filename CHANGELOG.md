@@ -19,6 +19,16 @@ is cut.
 
 ### Changed
 
+- **`restore reconcile` brings a Server restored as `dr` back into service.**
+  It reads, at the Audit Plane the Platform Plane names and at each one of its history, every trail of each space the restore left awaiting, verifies them by their seals with the Host's keys, and replays the security mutations past the snapshot in `security_seq` order; the Authority and Control Planes serve once their space is `reconciled`.
+  A missing number, a fork or a trail without the snapshot's checkpoint leaves the space not ready; an Audit Plane restored or unreachable leaves it `recovery_uncertain`, which only `--accept-risk` with `--operator` settles, as `risk_accepted`, never as reconciled, and refused under `regulated`.
+  It runs on a volume; on PostgreSQL and S3 it is refused and the restored Planes keep waiting.
+
+- **`restore plan` and `restore run` work on a Server that keeps its state in PostgreSQL and S3.**
+  With `--server-config` naming that backend they restore its database and its bucket, as they restore a volume, where they answered `storage_backend_unsupported`.
+  The fence is the Host's lease: the plan takes it under a holder of its own, refused while an instance holds it, binds its generation and keeps it until the run; the run is refused when an instance held the lease or started since the plan.
+  `dr`, `forensic` and `clone` keep their meaning: a `clone` removes every row and object of the snapshot's spaces, and after a `forensic` restore the offline commands that write refuse the backend.
+
 - **`development_mode` is refused under the `production` and `regulated` assurance profiles.**
   It turns refusals into acceptances (an unencrypted or plain-HTTP bucket, PostgreSQL without TLS on loopback, keys retained less than the audit, a key published inside the cache horizon), and under a profile that promises them discovery published that profile with none drawn and no relaxation named.
   The process now refuses to start, naming both settings: set `assurance.profile: development` for a local run, as every shipped `config.local*.yml` already does.

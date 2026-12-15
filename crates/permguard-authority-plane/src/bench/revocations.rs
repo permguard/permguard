@@ -156,7 +156,7 @@ fn replayed(record: &AuditRecord) -> Revocation {
         .decode(
             crate::security::REVOCATIONS,
             1,
-            fact_text(record, "after").as_bytes(),
+            &permguard_host::restore::reconcile::replay_bytes(record),
         )
         .expect("replayed")
     {
@@ -671,7 +671,7 @@ fn account_replayed(record: &AuditRecord) -> AccountMutation {
         .decode(
             crate::security::ACCOUNTS,
             1,
-            fact_text(record, "after").as_bytes(),
+            &permguard_host::restore::reconcile::replay_bytes(record),
         )
         .expect("replayed")
     {

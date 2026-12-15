@@ -246,6 +246,8 @@ struct Options {
     /// Whether it runs on the Host's own volume, as a composition runs it: its store in its space
     /// and its coordinator's changes in the Host's mutation transaction.
     on_the_host: bool,
+    /// Whether it runs on the Host that registers at it, the same `host_id`, rather than another.
+    on_the_registrants_host: bool,
 }
 
 impl Default for Options {
@@ -255,6 +257,7 @@ impl Default for Options {
             authorization: Authorization::closed(),
             projection: Arc::new(permguard_host::membership::registration::testing::Discarding),
             on_the_host: false,
+            on_the_registrants_host: false,
         }
     }
 }
@@ -364,7 +367,11 @@ fn world_of(
     );
     let plane = Arc::new(AuditPlane::new(
         Identifier::parse(own).expect("parses"),
-        Some([7; 16]),
+        Some(if options.on_the_registrants_host {
+            host_id
+        } else {
+            [7; 16]
+        }),
         wrap(store),
         Arc::clone(&platform),
         Arc::new(options.authorization),
@@ -1092,7 +1099,8 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
 }
 
 /// Registrations: each bound to the token of its call, through the registrar's own path; a space
-/// only on a Host registered first, and only by itself.
+/// only on a Host registered first, and only by itself. Under `regulated`, never a space of the
+/// Audit Plane's own Host: see `under_regulated_a_space_of_the_audit_planes_own_host_is_refused`.
 #[test]
 fn a_registration_is_its_callers_own_and_a_space_follows_its_host() {
     let record = record_naming(AUDIT, &[]);
@@ -1156,6 +1164,65 @@ fn a_registration_is_its_callers_own_and_a_space_follows_its_host() {
     w.plane
         .register_keys(&as_space, &w.billing.key, space.bytes())
         .expect("the space registers on its Host");
+}
+
+/// Witnessed means another failure domain (`req1-iam-community.md` Restore and clone): under
+/// `regulated` the Audit Plane refuses the registration of a space on its own Host, whose Host
+/// itself registers; another Host's space registers, and outside `regulated` its own Host's too.
+#[test]
+fn under_regulated_a_space_of_the_audit_planes_own_host_is_refused() {
+    let as_space = actor(
+        &space_subject(),
+        &["members.join"],
+        "plane/audit/*",
+        u64::MAX,
+    );
+    for (tag, on_the_registrants_host, regulated, refused) in [
+        ("regulated-own-host", true, true, true),
+        ("regulated-other-host", false, true, false),
+        ("development-own-host", true, false, false),
+    ] {
+        let w = world_of(
+            tag,
+            AUDIT,
+            record_naming(AUDIT, &[]),
+            Options {
+                settings: Settings {
+                    regulated,
+                    ..settings()
+                },
+                on_the_registrants_host,
+                ..Options::default()
+            },
+            |store| store,
+        );
+        w.enroll();
+        let operations = RingKey(Arc::clone(&w.ring));
+        let own = w.registration(&w.own, &[&operations], None, 1);
+        let as_host = actor(
+            &w.host_subject(),
+            &["members.join"],
+            "plane/audit/*",
+            u64::MAX,
+        );
+        w.plane
+            .register_keys(&as_host, &w.own.key, own.bytes())
+            .expect("the Host registers itself, on its own Host or another");
+        let space = w.registration(&w.billing, &[], None, 1);
+        let answer = w
+            .plane
+            .register_keys(&as_space, &w.billing.key, space.bytes());
+        if refused {
+            let refusal = answer.expect_err("a space of the Audit Plane's own Host");
+            assert_eq!(refusal.code(), codes::common::FORBIDDEN, "{tag}");
+            assert!(
+                format!("{refusal:?}").contains("own Host"),
+                "{tag}: {refusal:?}"
+            );
+        } else {
+            answer.expect(tag);
+        }
+    }
 }
 
 #[test]

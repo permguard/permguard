@@ -286,6 +286,7 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 | `backup verify`        | offline           | present |     |
 | `restore plan`         | recovery operator | present |     |
 | `restore run`          | recovery operator | present |     |
+| `restore reconcile`    | recovery operator | present |     |
 | `migrate plan`         | recovery operator | present |     |
 | `migrate run`          | recovery operator | present |     |
 | `migrate status`       | recovery operator | present |     |

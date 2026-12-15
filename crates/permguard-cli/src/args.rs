@@ -444,14 +444,16 @@ pub enum Command {
         #[command(subcommand)]
         action: AuthorityAction,
     },
-    /// Restore a Server Host's volume from a snapshot, offline.
+    /// Restore a Server Host's volume from a snapshot, offline, or its database and bucket.
     ///
-    /// The server is stopped and the previous owner fenced with `volume claim`; the volume is
-    /// scanned, then the mode's identity transition runs.
+    /// The server is stopped and the previous owner fenced with `volume claim`, or on
+    /// `postgresql-s3` by the Host's lease the plan takes; what was restored is scanned, then the
+    /// mode's identity transition runs.
     #[cfg(feature = "volume-restore")]
     Restore {
         /// The server's configuration file, read with the environment as the server reads them:
-        /// where the volume's keys are kept and how they are opened.
+        /// where the volume's keys are kept and how they are opened, or the database and the
+        /// bucket restored on `postgresql-s3`.
         #[arg(long, global = true, value_name = "FILE")]
         server_config: Option<PathBuf>,
         #[command(subcommand)]
@@ -3209,6 +3211,31 @@ Examples:
         /// The plan `restore plan` wrote.
         #[arg(long, value_name = "FILE")]
         confirm_file: Option<PathBuf>,
+    },
+    /// Replay the security mutations past a `dr` snapshot from the Audit Plane, offline.
+    ///
+    /// Each space the restore left awaiting takes its trails' records past the snapshot's
+    /// `security_seq`, verified by their seals, and its Plane serves once reconciled.
+    #[command(
+        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork or a trail without the snapshot's checkpoint leaves the space not ready; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled.
+
+Examples:
+  permguard restore reconcile --volume /var/lib/permguard --server-config /etc/permguard/config.yml
+  permguard restore reconcile --volume ./volume --keys host-operations.json -o json
+  permguard restore reconcile --volume ./volume --accept-risk \"the Audit Plane was lost\" --operator mario"
+    )]
+    Reconcile {
+        /// A `host.operations` key document kept apart from the volume (`host keys export`),
+        /// beside the volume's own keys, for seals signed after the snapshot. Repeated.
+        #[arg(long, value_name = "FILE")]
+        keys: Vec<PathBuf>,
+        /// Settle a space whose completeness cannot be proved as `risk_accepted`, saying why:
+        /// recorded with the operator's name, never shown as reconciled.
+        #[arg(long, value_name = "REASON", requires = "operator")]
+        accept_risk: Option<String>,
+        /// Who accepts the risk, recorded with it.
+        #[arg(long, value_name = "NAME", requires = "accept_risk")]
+        operator: Option<String>,
     },
 }
 

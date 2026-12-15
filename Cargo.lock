@@ -2670,6 +2670,7 @@ dependencies = [
  "permguard-objects",
  "permguard-offline",
  "permguard-owner-only",
+ "permguard-postgres",
  "permguard-s3",
  "permguard-server",
  "permguard-std",

@@ -15,7 +15,7 @@ description: Discover and inspect the Planes, operate a Server Host through its 
 
 These are the operator's commands.
 `discover` and `inspect` find out what is running; the `host` family works on a Server Host through its listener at `--host-endpoint`, or offline on its volume at `--volume`.
-`restore`, `migrate` and `backup verify` work only on a stopped Server's volume, and `gc` and `reclaim` free storage through the Host listener.
+`migrate` and `backup verify` work only on a stopped Server's volume, `restore` on its volume or on its database and bucket, and `gc` and `reclaim` free storage through the Host listener.
 A Control Plane that keeps its state in PostgreSQL and S3 has no volume: its offline commands take its configuration instead, as [PostgreSQL and S3](#postgresql-and-s3) says.
 
 ## version
@@ -164,9 +164,12 @@ The commands that work on a stopped server take its configuration, `--server-con
 | move a volume into the backend           | `migrate import`, the server stopped                                                |
 | verify the audit trails apart            | `host audit copy --out <DIRECTORY>`, then the server's `audit verify` on the copy   |
 | rotate an evidence store's cursor root   | `evidence rotate-cursor-root --store decisions` or `events`, every instance stopped |
+| restore the database and the bucket      | `restore plan` and `restore run`, every instance stopped                            |
 
 Given with `--volume` too, they still act on the database: the server reads no volume.
-`host backup`, `restore`, `migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
+`host backup`, `migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
+The database and the bucket are backed up by their own mechanisms, so no backup manifest binds a recovery key there; from `production` a restore still resolves it.
+After a `forensic` restore, the commands that write refuse the backend.
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
 A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers proves the same pinned identity.
@@ -563,7 +566,7 @@ It reports `consistent` when every file is the one the manifest binds, and `cras
 
 ## restore
 
-Restores a Server Host's volume from a snapshot, offline.
+Restores a Server Host's volume from a snapshot, offline, or the database and the bucket of a Server that keeps its state in PostgreSQL and S3.
 
 ```sh
 permguard restore plan [OPTIONS] --mode <MODE> --reason <REASON> --out <FILE>
@@ -586,6 +589,12 @@ A server started on the volume after the plan, or an offline command that opened
 A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their access keys.
 It also retires the Authority Plane's status lists, so no list entry is drawn twice, and leaves the Authority and Control Planes not ready, answering `restore_not_reconciled`, until `restore reconcile` has applied the security mutations past the snapshot.
 A `clone` restore removes the snapshot's spaces from the Host's registry and its volume: the new Host's Planes start in new spaces.
+
+On PostgreSQL and S3, `--server-config` names the restored database and bucket, and no `--volume` is given.
+The fence is the Host's lease: `plan` takes it, refused while an instance holds it, and keeps it until the run, for at most the plan's ten minutes.
+`run` is refused when an instance held the lease or started since the plan: stop every instance and plan again.
+A `dr` restore rolls no producer run over there, since a Data Plane keeps its runs on its own volume.
+A `clone` restore removes every row of the snapshot's spaces and their objects in the bucket.
 
 ## migrate
 

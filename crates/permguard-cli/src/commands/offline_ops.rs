@@ -678,22 +678,30 @@ pub(super) fn server_config_of(
     )
 }
 
-/// The configuration a restore or a migration reads, refused when it requires dual control: an
-/// offline plan then needs an approval, which an offline volume cannot collect.
+/// The configuration a migration reads, refused when it requires dual control ([`offline_config`]):
+/// a migration acts on a volume, so a deployment whose backend keeps none has nothing for it to act
+/// on (iteration 03, decisions E5 and E19).
 pub(super) fn config_of(server_config: Option<&Path>) -> Result<permguard_core::Config, Failure> {
-    let config = server_config_of(server_config)?;
-    // A restore and a migration act on a volume: a deployment whose backend keeps none has
-    // nothing for them to act on (iteration 03, decisions E5 and E19).
+    let config = offline_config(server_config)?;
     if !config.storage_backend().has_volume() {
         return Err(Failure::usage(permguard_core::volume::unsupported(
             config.storage_backend(),
-            "an offline restore or migration",
+            "an offline migration",
         ))
         .named(
             "conflict",
             permguard_core::codes::storage::BACKEND_UNSUPPORTED,
         ));
     }
+    Ok(config)
+}
+
+/// The configuration a restore or a migration reads, refused when it requires dual control: an
+/// offline plan then needs an approval, which an offline command cannot collect.
+pub(super) fn offline_config(
+    server_config: Option<&Path>,
+) -> Result<permguard_core::Config, Failure> {
+    let config = server_config_of(server_config)?;
     if config
         .assurance()
         .requires(permguard_core::assurance::Control::OperationsDualControl)

@@ -548,6 +548,19 @@ pub trait Engine: Send + Sync {
     ) -> Result<Option<SecuritySeq>, String> {
         Ok(None)
     }
+
+    /// Raises `space`'s `security_seq` to `watermark` in the operation `applying` names, never
+    /// lowering it, so the space numbers its next mutation after `watermark` once the operation
+    /// commits: what `restore reconcile` records once it replayed the mutations up to it
+    /// (`req1-iam-community.md` Restore and clone, "the counter continues from it").
+    fn continue_security_seq(
+        &self,
+        _applying: &Applying<'_>,
+        _space: &crate::spaces::PlaneId,
+        _watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        Err("this engine keeps no security_seq".to_owned())
+    }
 }
 
 impl<'e> dyn Engine + 'e {
@@ -1187,6 +1200,15 @@ impl Engine for Mutations {
         space: &crate::spaces::PlaneId,
     ) -> Result<Option<SecuritySeq>, String> {
         Mutations::security_seq(self, applying.operation_id(), space).map(Some)
+    }
+
+    fn continue_security_seq(
+        &self,
+        applying: &Applying<'_>,
+        space: &crate::spaces::PlaneId,
+        watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        Mutations::continue_security_seq(self, applying.operation_id(), space, watermark)
     }
 }
 
@@ -2117,6 +2139,51 @@ impl Mutations {
         .map_err(|error| error.to_string())?;
         crash::point("mutation.numbered");
         Ok(number)
+    }
+
+    /// Raises `space`'s `security_seq` to `watermark` in `operation_id`, an operation this engine is
+    /// applying, never lowering it: journalled as the operation's number of the space, the
+    /// space's once it commits, so the next mutation takes the number after `watermark`. An
+    /// operation that numbered the space already, or a space numbered by another operation in
+    /// flight, is refused: reconcile runs offline, alone.
+    pub fn continue_security_seq(
+        &self,
+        operation_id: OperationId,
+        space: &crate::spaces::PlaneId,
+        watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        let space = *space.as_bytes();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(operation) = state.operations.get(&operation_id) else {
+            return Err("no operation of this engine is being applied".to_owned());
+        };
+        if operation.numbered.iter().any(|(held, _)| *held == space)
+            || state.operations.values().any(|other| {
+                other.end.is_none() && other.numbered.iter().any(|(held, _)| *held == space)
+            })
+        {
+            return Err("the space's security_seq is being raised by another operation".to_owned());
+        }
+        if state
+            .security
+            .get(&space)
+            .is_some_and(|held| *held >= watermark)
+        {
+            return Ok(());
+        }
+        let at = self.time.now_secs();
+        self.append_to(
+            &mut state,
+            Entry::Numbered {
+                operation_id,
+                at,
+                space,
+                number: watermark,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        crash::point("mutation.numbered");
+        Ok(())
     }
 
     /// Writes the live entries as the snapshot, then empties the journal. A crash between the

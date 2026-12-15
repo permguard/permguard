@@ -66,6 +66,13 @@ pub trait Home {
     fn stores(&self, ring: &'static str, legacy: Option<&Path>) -> Result<Stores, OpenError>;
 }
 
+/// A home shared by its owner, as a backend hands the rings it keeps to every opener of a process.
+impl<T: Home + ?Sized> Home for Arc<T> {
+    fn stores(&self, ring: &'static str, legacy: Option<&Path>) -> Result<Stores, OpenError> {
+        self.as_ref().stores(ring, legacy)
+    }
+}
+
 /// What opens a Host's rings: where they are kept, the Host they are of, each ring's custody, the
 /// clock, the identity that binds every set and what records every transition.
 pub struct Opener<'a> {

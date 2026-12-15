@@ -1,6 +1,6 @@
 {
   "artifact": "the restore marker host/RESTORE, a storage-library view written last by `permguard restore run`",
-  "authority": "1-architecture/8-architecture-storage-operations.md#restore-modes, WP-7.9 decisions of 2026-10-24 (labels, types, cardinalities); req1-iam-community.md Restore and clone (label 7, WP-18); crates/permguard-host/src/restore.rs",
+  "authority": "1-architecture/8-architecture-storage-operations.md#restore-modes, WP-7.9 decisions of 2026-10-24 (labels, types, cardinalities); req1-iam-community.md Restore and clone (label 7, WP-18; label 8, WP-25); crates/permguard-host/src/restore.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "restore_marker": {
@@ -12,7 +12,8 @@
         { "label": 4, "name": "generation", "type": "uint", "occurs": "required", "note": "the claim generation the restore ran under" },
         { "label": 5, "name": "previous_boot_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the boot id of the snapshot's last start" },
         { "label": 6, "name": "plan_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the plan the run consumed" },
-        { "label": 7, "name": "awaiting", "type": "array<map:awaiting_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the spaces of the Authority and Control Planes awaiting restore reconcile, each once, in plane id order" }
+        { "label": 7, "name": "awaiting", "type": "array<map:awaiting_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the spaces of the Authority and Control Planes awaiting restore reconcile, each once, in plane id order" },
+        { "label": 8, "name": "settled", "type": "array<map:settled_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the awaiting spaces restore reconcile settled, each once, in plane id order; a settled space serves again" }
       ]
     },
     "awaiting_space": {
@@ -21,6 +22,18 @@
         { "label": 1, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the space" },
         { "label": 2, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the last security_seq the snapshot holds of the space; 0 with number 0" },
         { "label": 3, "name": "number", "type": "uint", "occurs": "required", "note": "the last number the snapshot holds; 0 when the space took none" }
+      ]
+    },
+    "settled_space": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, a space of label 7" },
+        { "label": 2, "name": "state", "type": "text", "occurs": "required", "note": "reconciled, or risk_accepted: serving on the operator's confirmation, never shown as reconciled" },
+        { "label": 3, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the watermark, the last security_seq the space holds once settled; 0 with number 0" },
+        { "label": 4, "name": "number", "type": "uint", "occurs": "required", "note": "the number of the watermark; 0 when the space holds none" },
+        { "label": 5, "name": "at", "type": "uint", "occurs": "required", "note": "seconds since the epoch, UTC, when it was settled" },
+        { "label": 6, "name": "by", "type": "text", "occurs": "required", "note": "who settled it: the operator's name for risk_accepted" },
+        { "label": 7, "name": "reason", "type": "text", "occurs": "optional", "note": "risk_accepted only, and required there: why completeness could not be proved" }
       ]
     }
   },

@@ -1384,21 +1384,22 @@ fn under_dual_control_a_restore_is_refused() {
     assert!(!plan.exists());
 }
 
-/// Iteration 03, E5: a deployment whose backend keeps no volume has nothing a restore acts on:
-/// it is refused `storage_backend_unsupported` before the volume is held, and nothing changes.
+/// Restore and clone on `postgresql-s3`: with the configuration of a server that keeps its state in
+/// its database and its bucket, a restore restores them, never the volume it is also given; the
+/// database does not answer here, so nothing is planned and the volume is as it was.
 #[test]
-fn a_backend_with_no_volume_refuses_a_restore() {
+fn a_restore_of_a_backend_with_no_volume_goes_to_its_database() {
     let snapshot = Snapshot::new("no-volume", "");
     snapshot.claim(snapshot.boot().generation + 1);
     let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
-    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: db.internal\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://s3.internal:9000\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
+    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: 127.0.0.1\n    port: 1\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
     std::fs::write(&snapshot.config, config).expect("the configuration writes");
     let before = tree(&snapshot.volume);
     let plan = snapshot.dir.join("restore.plan");
     let refused = snapshot.plan("dr", &plan);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains(permguard_core::codes::storage::BACKEND_UNSUPPORTED),
+        stderr(&refused).contains("opening the `postgresql-s3` storage backend"),
         "{}",
         stderr(&refused)
     );

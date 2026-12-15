@@ -15,12 +15,20 @@
 //!
 //! A write made under the lease checks it in its own transaction, so an instance that lost the
 //! lease, and does not know yet, writes nothing (`lease::held`).
+//!
+//! An offline restore of the shared backend (`req1-iam-community.md` Restore and clone) holds the
+//! same lease as its fence, as a volume's restore holds `LOCK` and proves its claim: taken at the
+//! plan by a holder of the restore's own ([`take_fence`]), its generation bound in the plan and
+//! held to the end of the run, every write of the run checked against it.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use permguard_core::identifier::Identifier;
+use std::collections::BTreeMap;
+
+use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::platform::PlatformRecord;
+use permguard_core::security::SecuritySeq;
 use permguard_host::restore::{Marker, RestoreStore};
 use permguard_host::spaces::{Lease as Held, PlaneId, Space, SpaceStore, Spaces};
 
@@ -240,11 +248,19 @@ impl permguard_host::platform::PlatformStore for SharedPlatform {
 
 /// The restore marker of a shared Host: `permguard_restore`, the marker a restore of the shared
 /// backend leaves, as a volume's `host/RESTORE` (`req1-iam-community.md` Restore and clone). Every
-/// instance reads it at start; a restore writes it under the Host's lease, which it takes for the
-/// write and releases.
+/// instance reads it at start; a restore writes it under the Host's lease: the restore's own
+/// holding, its fence, or one taken for the write and released.
 pub struct SharedRestore {
     database: Database,
-    holder: String,
+    writer: Writer,
+}
+
+/// How a marker is written under the Host's lease.
+enum Writer {
+    /// By the instance named, which takes the lease for the write.
+    Takes(String),
+    /// Under the holding a restore already has, kept after the write.
+    Holds(Lease),
 }
 
 impl SharedRestore {
@@ -252,7 +268,16 @@ impl SharedRestore {
     pub fn new(database: Database, holder: impl Into<String>) -> Self {
         Self {
             database,
-            holder: holder.into(),
+            writer: Writer::Takes(holder.into()),
+        }
+    }
+
+    /// The marker of `database`, written under `held`, the Host's lease a restore holds as its
+    /// fence: a restore that lost it writes no marker.
+    pub fn under(database: Database, held: Lease) -> Self {
+        Self {
+            database,
+            writer: Writer::Holds(held),
         }
     }
 }
@@ -276,15 +301,197 @@ impl RestoreStore for SharedRestore {
 
     fn store(&self, marker: &Marker) -> Result<(), String> {
         let body = marker.encode()?;
-        under_lease(&self.database, &self.holder, |unit| {
+        let write = |unit: &crate::Unit| {
             unit.execute(
                 "INSERT INTO permguard_restore (marker) VALUES ($1)
                  ON CONFLICT (only_one) DO UPDATE SET marker = EXCLUDED.marker",
                 &[&body],
             )
             .map(|_| ())
-        })
+        };
+        match &self.writer {
+            Writer::Takes(holder) => under_lease(&self.database, holder, write),
+            Writer::Holds(held) => under(&self.database, held, write),
+        }
     }
+}
+
+/// Takes the Host's lease for an offline restore, as `holder`, for `ttl`: a new holding at the
+/// next generation, or the one `holder` already has, extended. `None` while another holds it: an
+/// instance of the Host is working under it, or a restore planned under another holder has not
+/// expired.
+pub fn take_fence(
+    database: &Database,
+    holder: &str,
+    ttl: Duration,
+) -> Result<Option<Lease>, String> {
+    lease::acquire(database, HOST_LEASE, holder, ttl).map_err(said)
+}
+
+/// Ends the restore's holding `held` now, so the next start takes the Host's lease at once.
+pub fn release_fence(database: &Database, held: &Lease) -> Result<(), String> {
+    lease::release(database, held).map_err(said)
+}
+
+/// The last number each space took of its `security_seq`, as `permguard_security_seq` holds it:
+/// what a `dr` restore leaves its Authority and Control Planes awaiting reconcile after.
+pub fn security_seqs(database: &Database) -> Result<BTreeMap<PlaneId, SecuritySeq>, String> {
+    let rows = database
+        .write(|unit| {
+            unit.query(
+                "SELECT plane_id, epoch, number FROM permguard_security_seq",
+                &[],
+            )
+        })
+        .map_err(said)?;
+    let mut taken = BTreeMap::new();
+    for row in rows {
+        let plane_id: Vec<u8> = row.get(0);
+        let (epoch, number): (i64, i64) = (row.get(1), row.get(2));
+        let plane_id = <[u8; 16]>::try_from(plane_id)
+            .map(PlaneId::from_bytes)
+            .map_err(|_| "a `security_seq` row holds a plane id of another length".to_owned())?;
+        let seq = u64::try_from(epoch)
+            .ok()
+            .zip(u64::try_from(number).ok())
+            .and_then(|(epoch, number)| SecuritySeq::new(epoch, number));
+        if let Some(seq) = seq {
+            taken.insert(plane_id, seq);
+        }
+    }
+    Ok(taken)
+}
+
+/// The tables of the database's schema keyed by a space, those with a `plane_id` column of bytes,
+/// each with whether it keeps a tenant's data, a `tenant` column beside it.
+fn keyed_by_space(unit: &crate::Unit) -> Result<Vec<(String, bool)>, crate::SqlError> {
+    Ok(unit
+        .query(
+            "SELECT c.table_name,
+                    EXISTS (SELECT 1 FROM information_schema.columns t
+                            WHERE t.table_schema = c.table_schema
+                              AND t.table_name = c.table_name AND t.column_name = 'tenant')
+             FROM information_schema.columns c
+             JOIN information_schema.tables k
+               ON k.table_schema = c.table_schema AND k.table_name = c.table_name
+             WHERE c.table_schema = current_schema() AND c.column_name = 'plane_id'
+               AND c.data_type = 'bytea' AND k.table_type = 'BASE TABLE'
+             ORDER BY c.table_name",
+            &[],
+        )?
+        .iter()
+        .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1)))
+        .collect())
+}
+
+/// A table's name as a statement names it.
+fn quoted(table: &str) -> String {
+    format!("\"{}\"", table.replace('"', "\"\""))
+}
+
+/// What the scan of a restore finds in the layout of the shared state (`req1-iam-community.md`
+/// Restore and clone: the scan covers every space and its tenants), as a volume's layout scan
+/// finds it in `spaces/`: a registry that does not read, a space the registry names under the
+/// Host's own plane id, and a row of a tenant's data keyed by a text that names no tenant, which
+/// would make a read for one tenant open another's or none. Reads only.
+pub fn layout_findings(database: &Database) -> Result<Vec<String>, String> {
+    let mut findings = Vec::new();
+    match SharedSpaces::read(database) {
+        Err(error) => findings.push(format!("the space registry does not read: {error}")),
+        Ok(spaces) => {
+            if spaces.get(PlaneId::HOST).is_some() {
+                findings.push(format!(
+                    "the space registry names a space under the Host's own plane id {}",
+                    PlaneId::HOST
+                ));
+            }
+        }
+    }
+    let tenants = database
+        .write(|unit| {
+            let mut held = Vec::new();
+            for (table, _) in keyed_by_space(unit)?
+                .into_iter()
+                .filter(|(_, by_tenant)| *by_tenant)
+            {
+                for row in unit.query(
+                    &format!("SELECT DISTINCT tenant::text FROM {}", quoted(&table)),
+                    &[],
+                )? {
+                    held.push((table.clone(), row.get::<_, String>(0)));
+                }
+            }
+            Ok(held)
+        })
+        .map_err(said)?;
+    for (table, tenant) in tenants {
+        if Tenant::parse(&tenant).is_none_or(|parsed| parsed.to_string() != tenant) {
+            findings.push(format!(
+                "{table}: a row keyed by the tenant `{tenant}`, which names no tenant"
+            ));
+        }
+    }
+    Ok(findings)
+}
+
+/// What a `clone` restore does to the snapshot's spaces in the shared state (`req1-iam-community.md`
+/// Restore and clone: `clone` starts no copied space), as a volume's removes every directory of
+/// `spaces/`: in one transaction under the restore's holding `held`, every row of every table keyed
+/// by a space but the Host's own, the registry's with them, and every task session of the copied
+/// Host. The rows that reference others go first. The bucket's objects of those spaces, which no
+/// row names any longer, are the caller's to remove.
+pub fn retire_spaces(database: &Database, held: &Lease) -> Result<(), String> {
+    under(database, held, |unit| {
+        let mut tables: Vec<String> = keyed_by_space(unit)?
+            .into_iter()
+            .map(|(table, _)| table)
+            .collect();
+        // Which keyed table references which: a referencing table's rows go before the ones they
+        // reference.
+        let references: Vec<(String, String)> = unit
+            .query(
+                "SELECT child.relname::text, parent.relname::text FROM pg_constraint k
+                 JOIN pg_class child ON child.oid = k.conrelid
+                 JOIN pg_class parent ON parent.oid = k.confrelid
+                 JOIN pg_namespace n ON n.oid = child.relnamespace
+                 WHERE k.contype = 'f' AND n.nspname = current_schema()
+                   AND child.oid <> parent.oid",
+                &[],
+            )?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        let host = PlaneId::HOST.as_bytes().as_slice();
+        while !tables.is_empty() {
+            let referenced = |table: &String| {
+                references
+                    .iter()
+                    .any(|(child, parent)| parent == table && tables.contains(child))
+            };
+            let (now, later): (Vec<String>, Vec<String>) =
+                tables.iter().cloned().partition(|table| !referenced(table));
+            if now.is_empty() {
+                // References in a cycle: each table's rows go in the order of their names, the
+                // database refusing any that another still references.
+                for table in &later {
+                    unit.execute(
+                        &format!("DELETE FROM {} WHERE plane_id <> $1", quoted(table)),
+                        &[&host],
+                    )?;
+                }
+                break;
+            }
+            for table in &now {
+                unit.execute(
+                    &format!("DELETE FROM {} WHERE plane_id <> $1", quoted(table)),
+                    &[&host],
+                )?;
+            }
+            tables = later;
+        }
+        unit.execute("DELETE FROM permguard_task_sessions", &[])?;
+        Ok(())
+    })
 }
 
 /// Writes what a volume's Host keeps under `host/` into the shared state of `database`, which

@@ -568,6 +568,22 @@ pub const REGISTRY: &[ActionSchema] = &[
     // A restore (WP-7.9): planned, then run.
     mutation("host.restore.planned", HOST),
     mutation("host.restore.completed", HOST),
+    mutation(crate::restore::AUDIT_RECONCILED, HOST),
+    ActionSchema {
+        action: crate::restore::AUDIT_RISK_ACCEPTED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            (crate::restore::reconcile::CROSSED_EPOCH, FactType::Uint),
+            (crate::restore::reconcile::CROSSED_NUMBER, FactType::Uint),
+            ("reason", FactType::Text(256)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
     // An operator's garbage collection (WP-7.11b): planned, then run, even when it removes
     // nothing.
     mutation("host.gc.planned", HOST),

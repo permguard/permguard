@@ -411,6 +411,68 @@ fn keks_for(
     Ok(Keks { current, previous })
 }
 
+/// Every ring of a Host `rings` opens, as `serve` opens them: what an offline command signs with,
+/// revokes in or retires with the identity. The Host's own ring, then the sets of every space of
+/// `spaces`, the Host's registry (`req1-iam-community.md` Keys): each set the configuration enables
+/// and each set `held` says the Host keeps, so a ring the Host signed under is opened whether or not
+/// `config` names it, `tokens` included (BUG-0401), and a reset retires the Planes' sets too
+/// (BUG-0360).
+pub fn rings(
+    config: &Config,
+    rings: &permguard_host::keys::registry::Opener<'_>,
+    spaces: &[permguard_host::spaces::Space],
+    held: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Arc<permguard_host::keys::ring::Ring>>> {
+    use permguard_core::identifier::Kind;
+    use permguard_host::keys::ring::{
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, in_space,
+    };
+    // A space's set the configuration does not enable, opened as its Plane opens it.
+    let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
+        if !held(ring) {
+            return Ok(None);
+        }
+        Ok(Some(rings.open(
+            ring,
+            permguard_host::identity::Suite::Ed25519Sha256V1,
+            crate::factories::ring_policy(config),
+            None,
+        )?))
+    };
+    let mut opened = vec![crate::factories::key_manager_for(config, rings)?];
+    for space in spaces {
+        let plane_id = space.plane_id();
+        match space.kind() {
+            Kind::ControlPlane => opened.push(
+                match crate::factories::control_signing_keys_for(config, rings, plane_id)? {
+                    Some(ring) => Some(ring),
+                    None => open_held(in_space(plane_id, CONTROL_ATTEST))?,
+                },
+            ),
+            Kind::DataPlane => opened.push(
+                match crate::factories::data_signing_keys_for(config, rings, plane_id)? {
+                    Some(ring) => Some(ring),
+                    None => open_held(in_space(plane_id, DATA_ATTEST))?,
+                },
+            ),
+            Kind::AuthorityPlane => {
+                if held(in_space(plane_id, AUTHORITY_TOKENS)) {
+                    opened.push(Some(crate::factories::authority_tokens_keys_for(
+                        config, rings, plane_id,
+                    )?));
+                }
+                if held(in_space(plane_id, AUTHORITY_TRUST)) {
+                    opened.push(Some(crate::factories::authority_trust_keys_for(
+                        config, rings, plane_id,
+                    )?));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(opened.into_iter().flatten().collect())
+}
+
 /// A build without the `kms` feature carries no client to a KMS: a configuration that names that
 /// custody is refused by name, before any ring is opened, and never falls back to another custody.
 #[cfg(all(test, not(feature = "kms")))]

@@ -2610,7 +2610,7 @@ impl Composition {
                     profile: config.assurance().profile(),
                     time: Arc::clone(&time),
                 }),
-                (None, Some(shared)) => Box::new(SharedRings(Arc::clone(&shared.rings))),
+                (None, Some(shared)) => Box::new(Arc::clone(&shared.rings)),
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
             host_id: host_identity.host_id(),
@@ -2832,6 +2832,22 @@ impl Composition {
         // (`req1-iam-community.md` Host Space Capabilities, Membership sides): its store in the
         // space on the volume, rows keyed by its plane id on the shared backend, so a membership
         // mutation a crash left open is resolved before anything reads it.
+        // A coordinator restored for disaster recovery on the shared backend re-anchors each
+        // membership's chain at its first revision since, as a volume's does (BUG-0199).
+        let restored = match &shared {
+            Some(shared) if volume.is_none() => shared
+                .restore
+                .load()
+                .map_err(anyhow::Error::msg)
+                .context("reading the restore of the shared backend")?
+                .filter(|marker| marker.mode == permguard_host::restore::Mode::Dr)
+                .map(|marker| permguard_host::membership::record::RestoreAnchor {
+                    plan_id: marker.plan_id,
+                    previous_boot_id: marker.previous_boot_id,
+                    at: marker.at,
+                }),
+            _ => None,
+        };
         let sides = permguard_host::membership::Sides::new(
             placed
                 .iter()
@@ -2851,7 +2867,7 @@ impl Composition {
                         })?,
                         (None, Some(shared)) => permguard_host::membership::Store::open_in(
                             (shared.members)(plane_id),
-                            None,
+                            restored.clone(),
                         )
                         .with_context(|| {
                             format!("opening the memberships of {}", placed.space.identifier())
@@ -4956,22 +4972,6 @@ struct AuthzStores {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
     held: Arc<dyn permguard_host::authz::held::HeldStore>,
     trail: Arc<permguard_host::audit::Engine>,
-}
-
-/// The rings of a shared backend, as the registry's opener takes them.
-struct SharedRings(Arc<dyn permguard_host::keys::registry::Home + Send + Sync>);
-
-impl permguard_host::keys::registry::Home for SharedRings {
-    fn stores(
-        &self,
-        ring: &'static str,
-        legacy: Option<&std::path::Path>,
-    ) -> std::result::Result<
-        permguard_host::keys::registry::Stores,
-        permguard_host::keys::registry::OpenError,
-    > {
-        self.0.stores(ring, legacy)
-    }
 }
 
 /// The Host's one time service over `mark`, the high-water mark its backend keeps.

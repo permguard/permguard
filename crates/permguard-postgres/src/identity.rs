@@ -93,6 +93,12 @@ impl PostgresIdentity {
         Self { database }
     }
 
+    /// The record of the last start, its boot id and generation, as a volume's `BOOT` holds it:
+    /// what an offline restore proves no instance started since its plan with.
+    pub fn last_start(&self) -> Result<Option<Vec<u8>>, IdentityError> {
+        self.unit(|unit| record(unit, START))
+    }
+
     fn unit<T>(&self, work: impl Fn(&Unit) -> Step<T>) -> Result<T, IdentityError> {
         self.database.transaction(work)?
     }

@@ -31,6 +31,8 @@ pub mod control_plane;
 #[cfg(feature = "backend")]
 pub mod import;
 mod listing;
+#[cfg(feature = "backend")]
+pub mod restore;
 mod sign;
 #[cfg(feature = "streams")]
 pub mod streams;

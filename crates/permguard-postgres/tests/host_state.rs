@@ -245,6 +245,7 @@ fn the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease
         } else {
             Vec::new()
         },
+        settled: Vec::new(),
     };
     let dr = marker(Mode::Dr, 3);
     one.store(&dr).expect("written");
@@ -309,6 +310,51 @@ fn numbered(
             })
         })
         .map(|_| taken.expect("taken"))
+}
+
+/// SEC-027 and SEC-042 (Restore and clone, "the counter continues from it"): `restore reconcile`
+/// raises a space's row to the watermark it proved, in its operation, never lowering it, and a
+/// refused operation raises nothing; the next mutation takes the number after the watermark.
+#[test]
+fn sec_027_reconcile_continues_the_counter_from_its_watermark_on_postgresql() {
+    let Some(server) =
+        server("sec_027_reconcile_continues_the_counter_from_its_watermark_on_postgresql")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let held = engine(Database::clone(&scratch.database));
+    let engine: &dyn Engine = &held;
+    let space = PlaneId::from_bytes([3; 16]);
+    let watermark = SecuritySeq::new(0, 7).expect("a place");
+    let raise = |to: SecuritySeq, refuse: bool| {
+        engine.run(begin(), |applying: &Applying<'_>| {
+            engine
+                .continue_security_seq(applying, &space, to)
+                .map_err(Failure::Refused)?;
+            if refuse {
+                return Err(Failure::Refused("refused after raising".to_owned()));
+            }
+            Ok::<_, Failure<String>>(Applied {
+                revision: 1,
+                target: None,
+                value: (),
+            })
+        })
+    };
+    raise(watermark, true).expect_err("refused");
+    assert_eq!(
+        numbered(engine, space, false).expect("applied"),
+        SecuritySeq::FIRST,
+        "a refused reconcile raised nothing"
+    );
+    raise(watermark, false).expect("raised");
+    raise(SecuritySeq::new(0, 3).expect("a place"), false).expect("never lowered");
+    assert_eq!(
+        numbered(engine, space, false).expect("applied"),
+        SecuritySeq::new(0, 8).expect("a place"),
+        "the next mutation follows the watermark"
+    );
 }
 
 /// SEC-042, the counter: each space's `security_seq` is a row raised in the mutation's own

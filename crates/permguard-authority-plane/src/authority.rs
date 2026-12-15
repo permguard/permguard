@@ -1069,6 +1069,12 @@ impl Authority {
         &self.revocations
     }
 
+    /// The partition's Audit and Inventory Planes as this Authority Plane recorded them, when it
+    /// keeps them.
+    pub fn successions(&self) -> Option<&Arc<dyn Table<crate::successions::Held>>> {
+        self.successions.as_ref()
+    }
+
     /// The `DPoP-Nonce` the token endpoint's proofs carry now (RFC 9449, section 8): what every
     /// answer to a request with a proof gives, a `use_dpop_nonce` refusal among them.
     pub fn dpop_nonce(&self) -> Option<String> {
