@@ -107,6 +107,8 @@ fn record(at: u64) -> AuditRecord {
         at,
         monotonic_offset: 0,
         previous: genesis(),
+        audit_plane: None,
+        key: None,
     }
 }
 

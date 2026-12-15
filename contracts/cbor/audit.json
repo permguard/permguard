@@ -144,6 +144,27 @@
           "type": "bytes",
           "occurs": "optional",
           "note": "exactly 16 bytes: the space that acted, the plane id whose trails under `spaces/<plane_id>/audit/` keep the record; absent for the Host's own space (req1-iam-community.md, Host Space Capabilities)"
+        },
+        {
+          "label": 21,
+          "name": "audit_plane",
+          "type": "text",
+          "occurs": "optional",
+          "note": "the identifier of the Audit Plane the platform record the Host held named when the record was written: the only one that keeps it, but past a handover; absent while the Host held no record (req1-iam-community.md, Audit Plane, Bound)"
+        },
+        {
+          "label": 22,
+          "name": "key_purpose",
+          "type": "text",
+          "occurs": "optional",
+          "note": "the purpose of the key set that seals the record's trail, `host.operations`; with label 23, or neither on a trail no key seals (req1-iam-community.md, Audit Plane, Bound)"
+        },
+        {
+          "label": 23,
+          "name": "key_epoch",
+          "type": "uint",
+          "occurs": "optional",
+          "note": "the epoch of that key set when the record was written: no later than the epoch of the checkpoint that seals it"
         }
       ]
     },

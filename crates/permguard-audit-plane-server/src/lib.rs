@@ -1,0 +1,15 @@
+#![forbid(unsafe_code)]
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Audit Plane served (`req1-iam-community.md` Audit reads): its reads over REST,
+//! `/audit/v1/…`, and gRPC, `permguard.audit.v1.AuditService`, on its public listener (`9443`),
+//! its module for the composition and the `permguard-audit-plane` binary. What it serves, and the
+//! receiving side of `audit.ship` and of the registrations, is `permguard-audit-plane`'s.
+
+mod grpc;
+mod http;
+mod module;
+mod wire;
+
+pub use module::{AuditPlaneModule, module};

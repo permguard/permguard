@@ -44,6 +44,12 @@ async fn serve() -> ExitCode {
             permguard_authority_plane_server::module(),
             addresses_for_plane("authority").expect("authority plane addresses are known"),
         )
+        // The Audit Plane, dormant without a listener of its own: it serves only when the
+        // platform record names it (`req1-iam-community.md` Audit Plane).
+        .with_plane(
+            permguard_audit_plane_server::module(),
+            addresses_for_plane("audit").expect("audit plane addresses are known"),
+        )
         .with_plane(
             permguard_control_plane_server::module(),
             addresses_for_plane("control").expect("control plane addresses are known"),

@@ -281,6 +281,10 @@ pub trait CheckpointSigner: Send + Sync {
     /// Sets `checkpoint`'s `key_set_epoch` to the epoch of the key set whose key signs, and
     /// answers the COSE_Sign1 `permguard.audit.checkpoint.v1` over it under that key's kid.
     fn seal(&self, checkpoint: &mut Checkpoint) -> std::result::Result<Vec<u8>, String>;
+
+    /// The epoch of the key set whose key signs now: what each record names beside the key's
+    /// purpose when it is written (`req1-iam-community.md` Audit Plane, Bound).
+    fn key_set_epoch(&self) -> u64;
 }
 
 impl CheckpointSigner for Ring {
@@ -311,6 +315,10 @@ impl CheckpointSigner for Ring {
         )
         .map_err(|error| error.to_string())?;
         envelope.encode().map_err(|error| error.to_string())
+    }
+
+    fn key_set_epoch(&self) -> u64 {
+        self.epoch()
     }
 }
 

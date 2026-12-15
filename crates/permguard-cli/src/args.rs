@@ -686,6 +686,16 @@ pub enum Command {
         #[command(subcommand)]
         action: EventsAction,
     },
+    /// The partition's Audit Plane: a tenant's trails, the query across them, each Host's liveness.
+    ///
+    /// The Audit Plane is the one the Platform Plane names.
+    ///
+    /// Every read asks `audit.read` toward that Audit Plane, on `plane/audit/tenant/<tenant>/*`,
+    /// or on `plane/audit/*` for the Hosts.
+    Audit {
+        #[command(subcommand)]
+        action: AuditPlaneAction,
+    },
     /// The partition's Platform Plane: which Authority, Audit and Inventory Plane it names.
     ///
     /// Read without a token at `auth.client.platform_endpoint`, or resolved from
@@ -4049,6 +4059,114 @@ Examples:\n  permguard host grants bootstrap --volume /var/lib/permguard --finge
         /// The certificate fingerprint, 64 hex characters, optionally prefixed `sha256:`.
         #[arg(long)]
         fingerprint: String,
+    },
+}
+
+/// `permguard audit …` (`req1-iam-community.md` Audit reads).
+#[derive(Debug, Subcommand)]
+pub enum AuditPlaneAction {
+    /// The tenant's trails: Host, space, class, resource, digest, last sequence and checkpoint.
+    #[command(
+        after_help = "Examples:\n  permguard audit trails --tenant application\n  permguard audit trails --tenant administration -o json"
+    )]
+    Trails {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// The page after the one that answered this token.
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// One page of a trail, in order.
+    ///
+    /// `--zone` keeps the records that name it, a view that does not verify alone.
+    #[command(
+        after_help = "Examples:\n  permguard audit records --tenant application --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard audit records --tenant application --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --from 1797096425 --limit 100"
+    )]
+    Records {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// The trail's digest, as `audit trails` gives it.
+        #[arg(long)]
+        trail: String,
+        /// Only the records that name this zone, by its id: a view that does not verify alone.
+        #[arg(long, alias = "zone-id")]
+        zone: Option<String>,
+        /// The earliest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        from: Option<u64>,
+        /// The latest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Where the page starts, as the page before answered it.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Records a page carries: 1 to 1000, 100 when left out.
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// The whole trail with its checkpoints, which verifies on its own, written to a file.
+    #[command(
+        after_help = "Examples:\n  permguard audit export --tenant application --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --out trail.json\n  permguard audit export --tenant administration --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --out host-trail.json"
+    )]
+    Export {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// The trail's digest, as `audit trails` gives it.
+        #[arg(long)]
+        trail: String,
+        /// The file the export is written to; it must not exist.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// The records of every trail of the tenant that match, by time, then trail and sequence.
+    #[command(
+        after_help = "Examples:\n  permguard audit query --tenant application --zone 0198f2aa-0000-7000-8000-000000000010 --from 1797096425\n  permguard audit query --tenant application --class security --limit 1000"
+    )]
+    Query {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// Only the trails of this Host.
+        #[arg(long)]
+        host: Option<String>,
+        /// Only the trails this space wrote, by its plane id.
+        #[arg(long)]
+        space: Option<String>,
+        /// Only the records that name this zone, by its id: a view that does not verify alone.
+        #[arg(long, alias = "zone-id")]
+        zone: Option<String>,
+        /// `security`, `operations` or `access`.
+        #[arg(long)]
+        class: Option<String>,
+        /// The earliest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        from: Option<u64>,
+        /// The latest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Where the page starts, as the page before answered it.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Records a page carries: 1 to 1000, 100 when left out.
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Each Host that ships here, or one: its trails, last contact, state, gaps and forks.
+    ///
+    /// Its state is `live`, `stale` after three `audit.ship_interval` without a contact, or
+    /// `dead` after `audit.host_dead_after`.
+    #[command(
+        after_help = "Examples:\n  permguard audit hosts\n  permguard audit hosts 01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+    )]
+    Hosts {
+        /// One Host, by its id.
+        host_id: Option<String>,
+        /// The page after the one that answered this token.
+        #[arg(long)]
+        page_token: Option<String>,
     },
 }
 

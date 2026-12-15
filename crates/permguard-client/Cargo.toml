@@ -42,6 +42,8 @@ pdp = []
 temporal = []
 host = ["permguard-contracts?/host-client"]
 authority = ["permguard-contracts?/authority-client"]
+# The Audit Plane's reads, over REST.
+audit = ["http"]
 documents = ["permguard-contracts?/authority-client"]
 # The Platform Plane's document, read into the platform record, and the Authority Plane's key set
 # and status lists it names, fetched into the trust a Host verifies tokens with: tasks, never a
@@ -71,6 +73,7 @@ peer = [
 # Every surface over both transports: what the command line and Permguard Admin link.
 full = [
     "http",
+    "audit",
     "grpc",
     "catalog",
     "notp",

@@ -228,7 +228,7 @@ fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
             .is_none_or(|planes| planes.split(',').map(str::trim).any(|named| named == plane))
     };
     let mut wanted = Vec::new();
-    for plane in ["platform", "authority", "control", "data"] {
+    for plane in ["platform", "authority", "audit", "control", "data"] {
         let Some(space) = attestation::Space::of_plane(plane) else {
             continue;
         };

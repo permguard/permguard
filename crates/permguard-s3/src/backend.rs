@@ -727,6 +727,21 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             Arc::new(consumer_runs(connected)),
             Arc::new(zone_stores(connected)),
             Arc::new(evidence(&database)),
+            // The Audit Plane's store, opened for its space by its plane id.
+            Arc::new(permguard_audit_plane::AuditStores {
+                space: {
+                    let database = database.clone();
+                    Box::new(move |plane| {
+                        Ok(
+                            Arc::new(permguard_audit_plane::store::postgres::PostgresStore::new(
+                                database.clone(),
+                                plane,
+                            ))
+                                as Arc<dyn permguard_audit_plane::store::Store>,
+                        )
+                    })
+                },
+            }),
             // The Authority Plane's state, each store opened for its space by its plane id.
             Arc::new(permguard_authority_plane::plane::AuthorityStores {
                 space: {

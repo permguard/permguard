@@ -51,6 +51,8 @@ impl PlaneId {
     pub const AUTHORITY: Self = Self::new("authority", "authority-plane");
     /// The Platform Plane, which publishes the partition's Planes at its own document alone.
     pub const PLATFORM: Self = Self::new("platform", "platform-plane");
+    /// The Audit Plane, which keeps the trails every Host of the partition ships.
+    pub const AUDIT: Self = Self::new("audit", "audit-plane");
 
     /// A plane named `id` in configuration and `public_name` in documents and logs.
     pub const fn new(id: &'static str, public_name: &'static str) -> Self {

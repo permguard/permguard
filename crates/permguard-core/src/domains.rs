@@ -55,6 +55,9 @@ pub mod digest {
     pub const AUDIT_CHECKPOINT: &str = "permguard.audit.checkpoint.v1\n";
     /// The MAC of an audit read's cursor, under a key of the process (WP-3.7).
     pub const AUDIT_CURSOR: &str = "permguard.audit.cursor.v1\n";
+    /// The name of a trail at the Audit Plane: its Host, its space and its class and resource
+    /// (`req1-iam-community.md` Audit reads, `{trail}`).
+    pub const AUDIT_PLANE_TRAIL: &str = "permguard.audit-plane.trail.v1\n";
     /// What a plan changes: its operation, target, revision and parameters, as its receipt and
     /// each approval name them (WP-3.9).
     pub const OPERATION_PLAN_BODY: &str = "permguard.operation.plan-body.v1\n";
@@ -431,6 +434,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("digest.AUDIT_PSEUDONYM", digest::AUDIT_PSEUDONYM),
         ("digest.AUDIT_CHECKPOINT", digest::AUDIT_CHECKPOINT),
         ("digest.AUDIT_CURSOR", digest::AUDIT_CURSOR),
+        ("digest.AUDIT_PLANE_TRAIL", digest::AUDIT_PLANE_TRAIL),
         ("digest.OPERATION_PLAN_BODY", digest::OPERATION_PLAN_BODY),
         (
             "digest.HOST_IDENTITY_WITNESS",

@@ -671,6 +671,47 @@ pub fn verify_trail_on(
     report
 }
 
+/// What a record names of where it is shipped and what seals it (`req1-iam-community.md` Audit
+/// Plane, Bound): the `host.operations` key set, at an epoch no later than the one of the first
+/// checkpoint that covers it; and, once a record of the trail named its Audit Plane, every later
+/// one names one too.
+fn bound(
+    record: &super::record::AuditRecord,
+    verified: &[Verified],
+    named_audit_plane: &mut bool,
+    report: &mut TrailReport,
+) {
+    match (&record.audit_plane, *named_audit_plane) {
+        (Some(_), _) => *named_audit_plane = true,
+        (None, true) => report.problem(format!(
+            "record {} names no Audit Plane, after a record of the trail named one",
+            record.seq
+        )),
+        (None, false) => {}
+    }
+    let Some(key) = &record.key else {
+        return;
+    };
+    if key.purpose != crate::keys::ring::HOST_OPERATIONS {
+        report.problem(format!(
+            "record {} names the key purpose `{}`, and its trail is sealed under `{}`",
+            record.seq,
+            key.purpose,
+            crate::keys::ring::HOST_OPERATIONS
+        ));
+    }
+    if let Some(sealing) = verified
+        .iter()
+        .find(|entry| entry.checkpoint.last_seq >= record.seq)
+        && sealing.checkpoint.key_set_epoch < key.epoch
+    {
+        report.problem(format!(
+            "record {} names the key epoch {}, after the epoch {} of {}, which seals it",
+            record.seq, key.epoch, sealing.checkpoint.key_set_epoch, sealing.file
+        ));
+    }
+}
+
 /// One checkpoint whose signature verified.
 struct Verified {
     file: String,
@@ -868,9 +909,11 @@ fn check(
     let mut ranges: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut expected: Option<(u64, Digest)> = None;
     let mut foreign = false;
+    let mut named_audit_plane = false;
     for day in trail::days(dir).map_err(storage)? {
         let records = trail::read_day(dir, &day).map_err(storage)?;
         for record in records {
+            bound(&record, &verified, &mut named_audit_plane, report);
             if record.trail != name && !foreign {
                 foreign = true;
                 report.problem(format!(

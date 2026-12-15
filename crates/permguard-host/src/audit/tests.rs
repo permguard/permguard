@@ -535,6 +535,8 @@ fn bare(at: u64) -> record::AuditRecord {
         at,
         monotonic_offset: 0,
         previous: Digest::compute(b""),
+        audit_plane: None,
+        key: None,
     }
 }
 
@@ -1691,6 +1693,10 @@ impl checkpoint::CheckpointSigner for Refusing {
             return Err("the custody did not answer".to_owned());
         }
         self.ring.seal(checkpoint)
+    }
+
+    fn key_set_epoch(&self) -> u64 {
+        self.ring.key_set_epoch()
     }
 }
 
@@ -3239,5 +3245,44 @@ mod shipping {
         let bytes = shipped.encode().expect("encodes");
         assert_eq!(Shipped::decode(&bytes).expect("decodes"), shipped);
         assert!(Shipped::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    /// Audit Plane (Bound): every record names the Audit Plane the record held named when it was
+    /// written, and the purpose and epoch of the key set that seals its trail; `audit verify`
+    /// finds the trail sound, and a record naming none after one that named it is a problem.
+    #[test]
+    fn every_record_names_its_audit_plane_key_purpose_and_epoch() {
+        let f = fixture("ship-bound");
+        let audit = StandIn::new(
+            "permguard://localhost/global/local/audit-plane",
+            keys_of(&f.volume),
+        );
+        let record = record_naming("audit-plane", &[]);
+        f.engine
+            .name_audit_plane("permguard://localhost/global/local/audit-plane".to_owned());
+        plain(&f.engine, ZONE_ONE);
+        f.engine.sweep().expect("sealed");
+        block_on(f.shipping.pass(&record, &audit)).expect("a pass");
+        let batch = audit
+            .received()
+            .into_iter()
+            .find(|(_, batch)| batch.trail == format!("security:{ZONE_ONE}"))
+            .expect("the zone's trail")
+            .1;
+        let shipped = record::AuditRecord::decode(&batch.records[0]).expect("a record");
+        assert_eq!(
+            shipped.audit_plane.as_deref(),
+            Some("permguard://localhost/global/local/audit-plane")
+        );
+        let key = shipped.key.expect("the sealing key");
+        assert_eq!(key.purpose, crate::keys::ring::HOST_OPERATIONS);
+        let sealed = checkpoint::read_unverified(&batch.seals[0]).expect("a seal");
+        assert!(key.epoch <= sealed.key_set_epoch, "{key:?} {sealed:?}");
+        let dir = f
+            .engine
+            .trail_dir(Class::Security, ZONE_ONE)
+            .expect("the trail");
+        let found = report(&dir, Class::Security, ZONE_ONE, &keys_of(&f.volume));
+        assert!(found.problems.is_empty(), "{:?}", found.problems);
     }
 }

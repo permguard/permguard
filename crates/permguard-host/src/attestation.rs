@@ -114,6 +114,17 @@ pub const PLATFORM_PLANE: Space = Space {
     development_identifier: Some("permguard://localhost/global/local/platform-plane"),
 };
 
+/// The Audit Plane's space: its attestation is the certificate its public listener serves, and
+/// the identifier every Host's batches and registrations name.
+pub const AUDIT_PLANE: Space = Space {
+    what: "the Audit Plane",
+    section: "auditPlane.attestation",
+    keys: permguard_core::planes::settings::PlaneSettingKeys::AUDIT.attestation(),
+    kind: Kind::AuditPlane,
+    development: ("tls/audit-plane.pem", "tls/audit-plane.key"),
+    development_identifier: Some("permguard://localhost/global/local/audit-plane"),
+};
+
 /// A person the local authority attests beside the development Authority Plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Person {
@@ -139,12 +150,13 @@ pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
 ];
 
 impl Space {
-    /// The space of the Plane `plane` (`platform`, `authority`, `control`, `data`); `None` for
-    /// another, which this release gives no identifier.
+    /// The space of the Plane `plane` (`platform`, `authority`, `audit`, `control`, `data`);
+    /// `None` for another, which this release gives no identifier.
     pub fn of_plane(plane: &str) -> Option<Self> {
         match plane {
             "platform" => Some(PLATFORM_PLANE),
             "authority" => Some(AUTHORITY_PLANE),
+            "audit" => Some(AUDIT_PLANE),
             "control" => Some(CONTROL_PLANE),
             "data" => Some(DATA_PLANE),
             _ => None,

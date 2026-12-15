@@ -460,6 +460,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Discover { url, timeout } => {
             commands::discover::discover_command(&globals, &url, timeout, &trace)
         }
+        Command::Audit { action } => commands::audit::audit_command(&globals, action, &trace),
         Command::Platform { action } => {
             commands::platform::platform_command(&globals, action, &trace)
         }
@@ -591,6 +592,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Evidence { .. } => ("evidence", Class::Host),
         Command::Migrate { .. } => ("migrate", Class::Volume),
         Command::Discover { .. } => ("discover", Class::Local),
+        Command::Audit { .. } => ("audit", Class::Planes),
         Command::Platform { .. } => ("platform", Class::Planes),
         Command::Authority {
             action:

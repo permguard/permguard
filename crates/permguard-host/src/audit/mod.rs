@@ -1026,6 +1026,9 @@ struct Inner {
     /// How long `security` day files are kept; for ever unless set.
     retention_security: OnceLock<std::time::Duration>,
     signer: OnceLock<Arc<dyn CheckpointSigner>>,
+    /// The Audit Plane the platform record the Host holds names: what every record names when it
+    /// is written (`req1-iam-community.md` Audit Plane, Bound).
+    audit_plane: std::sync::RwLock<Option<String>>,
     witness: OnceLock<Arc<dyn CheckpointWitness>>,
     /// The key the cursors of the queries are issued under, drawn for the process...
     cursors: CursorKey,
@@ -1148,6 +1151,16 @@ impl Engine {
         let _ = self.inner.signer.set(signer);
     }
 
+    /// Names `audit_plane` in every record written from now on: the Audit Plane the platform
+    /// record the Host holds names, given again each time the Host follows another record.
+    pub fn name_audit_plane(&self, audit_plane: String) {
+        *self
+            .inner
+            .audit_plane
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(audit_plane);
+    }
+
     /// Asks `witness` to co-sign every checkpoint from now on.
     pub fn witness_with(&self, witness: Arc<dyn CheckpointWitness>) {
         let _ = self.inner.witness.set(witness);
@@ -1226,6 +1239,7 @@ impl Engine {
             egress: OnceLock::new(),
             retention_security: OnceLock::new(),
             signer: OnceLock::new(),
+            audit_plane: std::sync::RwLock::new(None),
             witness: OnceLock::new(),
             cursors: CursorKey::draw().ok_or_else(|| {
                 Refused::Storage("the system has no source of randomness".to_owned())
@@ -1902,6 +1916,15 @@ impl Inner {
             at: self.time.now_secs(),
             monotonic_offset: u64::try_from(self.time.elapsed().as_nanos()).unwrap_or(u64::MAX),
             previous: Digest::compute(b""),
+            audit_plane: self
+                .audit_plane
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            key: self.signer.get().map(|signer| record::RecordKey {
+                purpose: crate::keys::ring::HOST_OPERATIONS.to_owned(),
+                epoch: signer.key_set_epoch(),
+            }),
         };
         let size = match record.encode() {
             Ok(bytes) => bytes.len(),

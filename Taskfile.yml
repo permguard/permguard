@@ -290,7 +290,7 @@ tasks:
         --all-targets --all-features {{.ARGS}} -- -D warnings
 
   plane:run:
-    desc: Run one plane locally. PLANE is platform, authority, control or data.
+    desc: Run one plane locally. PLANE is platform, authority, audit, control or data.
     vars:
       PLANE: '{{.PLANE | default .DEFAULT_PLANE}}'
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
@@ -314,6 +314,12 @@ tasks:
     cmds:
       - task: plane:run
         vars: { PLANE: authority, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+
+  run:audit:
+    desc: Run the audit plane locally, which serves while the platform plane names it.
+    cmds:
+      - task: plane:run
+        vars: { PLANE: audit, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:control:
     desc: Run the control plane locally.

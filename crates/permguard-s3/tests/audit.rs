@@ -53,6 +53,8 @@ fn record(at: u64, target: &str) -> AuditRecord {
         at,
         monotonic_offset: 0,
         previous: genesis(),
+        audit_plane: None,
+        key: None,
     }
 }
 

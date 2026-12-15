@@ -3601,6 +3601,11 @@ fn audit_samples() -> Vec<Sample> {
         at: 1_800_000_000,
         monotonic_offset: 1_500,
         previous: genesis(),
+        audit_plane: Some("permguard://acme.com/global/eu-west-1/audit-plane".to_owned()),
+        key: Some(permguard_host::audit::record::RecordKey {
+            purpose: "host.operations".to_owned(),
+            epoch: 3,
+        }),
     };
     let simple = AuditRecord {
         operation_id: None,
@@ -3608,6 +3613,8 @@ fn audit_samples() -> Vec<Sample> {
         issuer: None,
         target: None,
         plane_id: None,
+        audit_plane: None,
+        key: None,
         facts: std::collections::BTreeMap::new(),
         ..full.clone()
     };
@@ -3624,6 +3631,9 @@ fn audit_samples() -> Vec<Sample> {
                 "audit_record.issuer",
                 "audit_record.target",
                 "audit_record.plane_id",
+                "audit_record.audit_plane",
+                "audit_record.key_purpose",
+                "audit_record.key_epoch",
             ],
             records(),
         ),

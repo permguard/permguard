@@ -74,7 +74,7 @@ cp-dogwood: ## Copy the dogwood-session-access example into the current director
 lint: ## Run clippy over every crate and target.
 	cargo clippy $(scope) --all-targets --all-features $(ARGS) -- -D warnings
 
-plane-run: ## Run a plane. PLANE is platform, authority, control or data.
+plane-run: ## Run a plane. PLANE is platform, authority, audit, control or data.
 	cargo run $(profile) -p permguard-$(PLANE)-plane-server --bin permguard-$(PLANE)-plane -- crates/permguard-$(PLANE)-plane/$(CONFIG) $(ARGS)
 
 run-platform: ## Run the platform plane locally.
@@ -82,6 +82,9 @@ run-platform: ## Run the platform plane locally.
 
 run-authority: ## Run the authority plane locally.
 	$(MAKE) plane-run PLANE=authority CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
+
+run-audit: ## Run the audit plane locally.
+	$(MAKE) plane-run PLANE=audit CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-control: ## Run the control plane locally.
 	$(MAKE) plane-run PLANE=control CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)

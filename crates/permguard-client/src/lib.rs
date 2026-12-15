@@ -94,6 +94,8 @@ pub mod v1;
 // The surfaces.
 #[cfg(feature = "pdp")]
 pub mod attestation;
+#[cfg(feature = "audit")]
+pub mod audit;
 #[cfg(feature = "authority")]
 pub mod authority;
 #[cfg(feature = "authority-refresh")]

@@ -2505,6 +2505,7 @@ name = "permguard-all-in-one"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "permguard-audit-plane-server",
  "permguard-authority-plane",
  "permguard-authority-plane-server",
  "permguard-cli",
@@ -2525,6 +2526,42 @@ dependencies = [
  "tokio",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "permguard-audit-plane"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "permguard-core",
+ "permguard-host",
+ "permguard-objects",
+ "permguard-postgres",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "permguard-audit-plane-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "permguard-audit-plane",
+ "permguard-contracts",
+ "permguard-core",
+ "permguard-host",
+ "permguard-s3",
+ "permguard-server",
+ "permguard-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tracing",
 ]
 
 [[package]]
@@ -3226,6 +3263,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "permguard-audit-plane",
  "permguard-authority-plane",
  "permguard-control-plane",
  "permguard-core",

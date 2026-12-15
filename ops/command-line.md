@@ -226,6 +226,16 @@ A secret key is written once to a new file only its owner reads, and never print
 | `host imports gaps accept`   | `membership.admin` | present |                                                               |
 | `streams verify`             | offline            | blocked | no package of this plan schedules the offline stream verifier |
 
+## Audit Plane
+
+| Command          | Grant        | State   | Why |
+| ---------------- | ------------ | ------- | --- |
+| `audit trails`   | `audit.read` | present |     |
+| `audit records`  | `audit.read` | present |     |
+| `audit export`   | `audit.read` | present |     |
+| `audit query`    | `audit.read` | present |     |
+| `audit hosts`    | `audit.read` | present |     |
+
 ## Configuration and discovery
 
 | Command                 | Grant         | State   | Why |

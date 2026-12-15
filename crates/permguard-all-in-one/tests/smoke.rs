@@ -285,7 +285,7 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
     assert_eq!(
         seen.matches("plane is not selected by runtime configuration")
             .count(),
-        4,
+        5,
         "{seen}"
     );
     for plane_work in [

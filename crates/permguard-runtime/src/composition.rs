@@ -1681,7 +1681,7 @@ impl Composition {
         use permguard_host::attestation::Space;
 
         let mut planes = Vec::new();
-        for plane in ["platform", "authority", "control", "data"] {
+        for plane in ["platform", "authority", "audit", "control", "data"] {
             let Some(space) = Space::of_plane(plane) else {
                 continue;
             };
@@ -2914,6 +2914,15 @@ impl Composition {
             shared.as_ref(),
             &audit_engine,
         )?);
+        // Every record names the Audit Plane the record held names when it is written
+        // (`req1-iam-community.md` Audit Plane, Bound): told once a record is held, and again at
+        // each one the Host follows.
+        {
+            let engine = Arc::clone(&audit_engine);
+            platform.follow(Box::new(move |record| {
+                engine.name_audit_plane(record.audit().identifier.to_string());
+            }));
+        }
         {
             let trust = Arc::clone(&trust);
             platform.follow(Box::new(move |record| {

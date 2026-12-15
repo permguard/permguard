@@ -1,0 +1,588 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Audit Plane's reads (`req1-iam-community.md` Audit reads), each under `audit.read` toward
+//! this Audit Plane, answered while it is active or in the record's `history`.
+//!
+//! | Read                         | Under `audit.read` on          | Answers                                              |
+//! | ---------------------------- | ------------------------------ | ---------------------------------------------------- |
+//! | [`AuditPlane::trails`]       | `plane/audit/tenant/<tenant>`  | the tenant's trails, a page                           |
+//! | [`AuditPlane::trail_records`]| `plane/audit/tenant/<tenant>`  | one page of a trail, in order; `zone` a view          |
+//! | [`AuditPlane::export`]       | `plane/audit/tenant/<tenant>`  | the whole trail with its seals, which verifies alone |
+//! | [`AuditPlane::query`]        | `plane/audit/tenant/<tenant>`  | the tenant's records that match, by time, then trail and sequence |
+//! | [`AuditPlane::hosts`], [`AuditPlane::host`] | `plane/audit`   | each Host's trails, last contact, state, gaps and forks |
+//!
+//! A tenant's trails are answered whole, with their seals, never a trail filtered for it; a view
+//! across trails, or by zone, names for each record its trail and sequence, which that trail's
+//! export verifies.
+
+use serde::Serialize;
+
+use permguard_core::ErrorClass;
+use permguard_core::authz::{Actor, Resource};
+use permguard_core::codes;
+use permguard_core::identifier::Tenant;
+use permguard_core::time::to_rfc3339;
+use permguard_host::identity::record::uuid_text;
+use permguard_host::secrets::parse_uuid;
+
+use crate::Refusal;
+use crate::plane::{AuditPlane, READ, liveness};
+use crate::store::{Position, Query, Reason};
+use crate::trail::{KeptRecord, Trail};
+
+/// Items a page carries when the caller names no size.
+pub const PAGE_DEFAULT: usize = 100;
+/// The most items a page carries.
+pub const PAGE_MOST: usize = 1000;
+
+/// One trail, as every read names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrailView {
+    pub digest: String,
+    pub host_id: String,
+    pub plane_id: Option<String>,
+    pub class: String,
+    pub resource: String,
+    pub last_seq: u64,
+    pub last_checkpoint: Option<String>,
+}
+
+impl TrailView {
+    fn of(trail: &Trail) -> Self {
+        Self {
+            digest: trail.digest(),
+            host_id: uuid_text(&trail.key.host_id),
+            plane_id: trail.key.plane_id.as_ref().map(uuid_text),
+            class: trail.key.class().to_owned(),
+            resource: trail.key.resource().to_owned(),
+            last_seq: trail.last_seq,
+            last_checkpoint: trail.last_seal.clone(),
+        }
+    }
+}
+
+/// A security mutation's place in its space's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SecuritySeqView {
+    pub epoch: u64,
+    pub number: u64,
+}
+
+/// The handover that starts a trail here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandoverView {
+    pub audit_plane: String,
+    pub checkpoint: String,
+}
+
+/// One record, as the Host wrote, signed and shipped it, with what the Audit Plane reads from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordView {
+    pub trail: String,
+    pub seq: u64,
+    pub host_id: String,
+    pub plane_id: Option<String>,
+    pub tenant: String,
+    pub zone: Option<String>,
+    pub at: String,
+    pub record: String,
+    pub digest: String,
+    pub security_seq: Option<SecuritySeqView>,
+    pub handover: Option<HandoverView>,
+}
+
+impl RecordView {
+    fn of(trail: &Trail, record: &KeptRecord) -> Self {
+        Self {
+            trail: trail.digest(),
+            seq: record.seq,
+            host_id: uuid_text(&trail.key.host_id),
+            plane_id: trail.key.plane_id.as_ref().map(uuid_text),
+            tenant: trail.tenant.to_string(),
+            zone: trail.zone.clone(),
+            at: to_rfc3339(i64::try_from(record.at).unwrap_or(i64::MAX)),
+            record: record.encoded(),
+            digest: record.digest.clone(),
+            security_seq: record
+                .security_seq
+                .map(|(epoch, number)| SecuritySeqView { epoch, number }),
+            handover: record
+                .handover
+                .as_ref()
+                .map(|(audit_plane, checkpoint)| HandoverView {
+                    audit_plane: audit_plane.clone(),
+                    checkpoint: checkpoint.clone(),
+                }),
+        }
+    }
+}
+
+/// One page of a tenant's trails.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrailsPage {
+    pub trails: Vec<TrailView>,
+    pub next_page_token: String,
+}
+
+/// One page of records, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordPage {
+    pub records: Vec<RecordView>,
+    pub next_cursor: String,
+}
+
+/// One seal of a trail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckpointView {
+    pub envelope: String,
+}
+
+/// A whole trail, which verifies on its own with the keys its Host registered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrailExport {
+    pub trail: TrailView,
+    pub records: Vec<RecordView>,
+    pub checkpoints: Vec<CheckpointView>,
+}
+
+/// A gap a Host's trail showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GapView {
+    pub trail: String,
+    pub from_seq: u64,
+    pub to_seq: u64,
+}
+
+/// A fork a Host's trail showed: the batch kept in the quarantine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ForkView {
+    pub trail: String,
+    pub at_seq: u64,
+    pub batch: String,
+}
+
+/// A Host that ships here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostView {
+    pub host_id: String,
+    pub state: String,
+    pub last_contact: String,
+    pub trails: Vec<TrailView>,
+    pub gaps: Vec<GapView>,
+    pub forks: Vec<ForkView>,
+}
+
+/// One page of the Hosts that ship here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostsPage {
+    pub hosts: Vec<HostView>,
+    pub next_page_token: String,
+}
+
+/// What the query across a tenant's trails asks, as a caller wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueryArgs {
+    pub host_id: Option<String>,
+    pub space: Option<String>,
+    pub zone: Option<String>,
+    pub class: Option<String>,
+    pub from: Option<u64>,
+    pub to: Option<u64>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// What one page of a trail asks, as a caller wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordsArgs {
+    pub zone: Option<String>,
+    pub from: Option<u64>,
+    pub to: Option<u64>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
+}
+
+fn invalid(why: impl Into<String>) -> Refusal {
+    Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+}
+
+fn not_found(why: impl Into<String>) -> Refusal {
+    Refusal::api(ErrorClass::NotFound, codes::common::NOT_FOUND, why)
+}
+
+fn tenant_of(text: &str) -> Result<Tenant, Refusal> {
+    Tenant::parse(text).ok_or_else(|| {
+        invalid(format!(
+            "`{text}` is not a tenant: `administration`, `application` or a UUID in lower case"
+        ))
+    })
+}
+
+fn page_size(asked: Option<usize>) -> Result<usize, Refusal> {
+    match asked {
+        None | Some(0) => Ok(PAGE_DEFAULT),
+        Some(size) if size <= PAGE_MOST => Ok(size),
+        Some(size) => Err(invalid(format!(
+            "a page carries 1 to {PAGE_MOST} items, not {size}"
+        ))),
+    }
+}
+
+fn trail_digest(text: &str) -> Result<&str, Refusal> {
+    let hex = text
+        .strip_prefix("sha256:")
+        .ok_or_else(|| invalid(format!("`{text}` is not a trail's digest")))?;
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(invalid(format!("`{text}` is not a trail's digest")));
+    }
+    Ok(text)
+}
+
+fn host_id_of(text: &str) -> Result<[u8; 16], Refusal> {
+    parse_uuid(text).ok_or_else(|| invalid(format!("`{text}` is not a Host's id")))
+}
+
+fn time_range(from: Option<u64>, to: Option<u64>) -> Result<(), Refusal> {
+    match (from, to) {
+        (Some(from), Some(to)) if from > to => Err(invalid("`from` comes after `to`")),
+        _ => Ok(()),
+    }
+}
+
+impl AuditPlane {
+    /// Authorizes a read of `tenant`'s records, then whether this Plane answers reads.
+    fn read_tenant(&self, actor: &Actor, tenant: &str) -> Result<Tenant, Refusal> {
+        // Who calls is known before anything the call names is read.
+        self.may_read(actor)?;
+        let tenant = tenant_of(tenant)?;
+        self.authorize(actor, READ, &Resource::plane_tenant(crate::PLANE, tenant))?;
+        self.readable()?;
+        Ok(tenant)
+    }
+
+    /// The trail `digest` of `tenant`: not found when it is another tenant's or none.
+    fn trail_of(&self, tenant: &Tenant, digest: &str) -> Result<Trail, Refusal> {
+        let digest = trail_digest(digest)?;
+        match self.store().trail(digest).map_err(Refusal::unavailable)? {
+            Some(trail) if &trail.tenant == tenant => Ok(trail),
+            _ => Err(not_found(format!("no trail `{digest}` of the tenant"))),
+        }
+    }
+
+    /// The tenant's trails, each with its Host, space, class, resource, digest, last sequence and
+    /// checkpoint.
+    pub fn trails(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        page_size_asked: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<TrailsPage, Refusal> {
+        let tenant = self.read_tenant(actor, tenant)?;
+        let size = page_size(page_size_asked)?;
+        let after = page_token
+            .filter(|token| !token.is_empty())
+            .map(trail_digest)
+            .transpose()?;
+        let mut trails = self
+            .store()
+            .trails(&tenant, after, size + 1)
+            .map_err(Refusal::unavailable)?;
+        let next = if trails.len() > size {
+            trails.truncate(size);
+            trails.last().map(Trail::digest).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(TrailsPage {
+            trails: trails.iter().map(TrailView::of).collect(),
+            next_page_token: next,
+        })
+    }
+
+    /// One page of the trail `trail` of `tenant`, in order: `zone` keeps the records that name
+    /// it, a view that does not verify alone.
+    pub fn trail_records(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        trail: &str,
+        args: &RecordsArgs,
+    ) -> Result<RecordPage, Refusal> {
+        let tenant = self.read_tenant(actor, tenant)?;
+        let trail = self.trail_of(&tenant, trail)?;
+        let limit = page_size(args.limit)?;
+        time_range(args.from, args.to)?;
+        let mut from_seq = match args.cursor.as_deref().filter(|cursor| !cursor.is_empty()) {
+            Some(cursor) => cursor
+                .parse::<u64>()
+                .map_err(|_| invalid(format!("`{cursor}` is not a cursor of this trail")))?,
+            None => trail.first_seq,
+        };
+        // A record names the zone of its trail's resource: a zone other than the trail's keeps none.
+        if args
+            .zone
+            .as_ref()
+            .is_some_and(|zone| trail.zone.as_ref() != Some(zone))
+        {
+            return Ok(RecordPage {
+                records: Vec::new(),
+                next_cursor: String::new(),
+            });
+        }
+        let query = Query {
+            from: args.from,
+            to: args.to,
+            ..Query::default()
+        };
+        let mut records = Vec::new();
+        let mut next_cursor = String::new();
+        // Records out of the time range are skipped, a batch read at a time, until the page fills.
+        while records.len() < limit && from_seq <= trail.last_seq {
+            let read = self
+                .store()
+                .records(&trail.digest(), from_seq, PAGE_MOST)
+                .map_err(Refusal::unavailable)?;
+            let Some(last) = read.last().map(|record| record.seq) else {
+                break;
+            };
+            for record in read {
+                if records.len() == limit {
+                    next_cursor = record.seq.to_string();
+                    break;
+                }
+                if query.admits_time(record.at) {
+                    records.push(RecordView::of(&trail, &record));
+                }
+            }
+            if !next_cursor.is_empty() {
+                break;
+            }
+            from_seq = last + 1;
+        }
+        if next_cursor.is_empty() && records.len() == limit && from_seq <= trail.last_seq {
+            next_cursor = from_seq.to_string();
+        }
+        Ok(RecordPage {
+            records,
+            next_cursor,
+        })
+    }
+
+    /// The whole trail `trail` of `tenant` with its checkpoints, which verifies on its own.
+    pub fn export(&self, actor: &Actor, tenant: &str, trail: &str) -> Result<TrailExport, Refusal> {
+        let tenant = self.read_tenant(actor, tenant)?;
+        let trail = self.trail_of(&tenant, trail)?;
+        let digest = trail.digest();
+        let records = self
+            .store()
+            .records(&digest, trail.first_seq, usize::MAX)
+            .map_err(Refusal::unavailable)?;
+        let seals = self.store().seals(&digest).map_err(Refusal::unavailable)?;
+        Ok(TrailExport {
+            trail: TrailView::of(&trail),
+            records: records
+                .iter()
+                .map(|record| RecordView::of(&trail, record))
+                .collect(),
+            checkpoints: seals
+                .iter()
+                .map(|seal| CheckpointView {
+                    envelope: seal.encoded(),
+                })
+                .collect(),
+        })
+    }
+
+    /// The records of every trail of `tenant` that match, by time, then trail and sequence.
+    pub fn query(
+        &self,
+        actor: &Actor,
+        tenant: &str,
+        args: &QueryArgs,
+    ) -> Result<RecordPage, Refusal> {
+        let tenant = self.read_tenant(actor, tenant)?;
+        let limit = page_size(args.limit)?;
+        time_range(args.from, args.to)?;
+        let class = match args.class.as_deref() {
+            Some(class) if crate::trail::CLASSES.contains(&class) => Some(class.to_owned()),
+            Some(class) => return Err(invalid(format!("`{class}` is not a class of trail"))),
+            None => None,
+        };
+        let query = Query {
+            host_id: args.host_id.as_deref().map(host_id_of).transpose()?,
+            plane_id: args.space.as_deref().map(host_id_of).transpose()?,
+            zone: args.zone.clone(),
+            class,
+            from: args.from,
+            to: args.to,
+        };
+        let after = args
+            .cursor
+            .as_deref()
+            .filter(|cursor| !cursor.is_empty())
+            .map(|cursor| {
+                let mut parts = cursor.splitn(3, '/');
+                let (Some(at), Some(trail), Some(seq)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(invalid(format!("`{cursor}` is not a cursor of this query")));
+                };
+                Ok(Position {
+                    at: at.parse().map_err(|_| {
+                        invalid(format!("`{cursor}` is not a cursor of this query"))
+                    })?,
+                    trail: trail_digest(trail)?.to_owned(),
+                    seq: seq.parse().map_err(|_| {
+                        invalid(format!("`{cursor}` is not a cursor of this query"))
+                    })?,
+                })
+            })
+            .transpose()?;
+        let mut found = self
+            .store()
+            .query(&tenant, &query, after.as_ref(), limit + 1)
+            .map_err(Refusal::unavailable)?;
+        let next_cursor = if found.len() > limit {
+            found.truncate(limit);
+            found
+                .last()
+                .map(|(trail, record)| format!("{}/{}/{}", record.at, trail.digest(), record.seq))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(RecordPage {
+            records: found
+                .iter()
+                .map(|(trail, record)| RecordView::of(trail, record))
+                .collect(),
+            next_cursor,
+        })
+    }
+
+    /// The Host `host_id` as the reads of Hosts show it.
+    fn host_view(
+        &self,
+        host_id: &[u8; 16],
+        last_contact: u64,
+        now: u64,
+    ) -> Result<HostView, Refusal> {
+        let trails = self
+            .store()
+            .host_trails(host_id)
+            .map_err(Refusal::unavailable)?;
+        let mut gaps = Vec::new();
+        let mut forks = Vec::new();
+        for entry in self
+            .store()
+            .quarantined(host_id)
+            .map_err(Refusal::unavailable)?
+        {
+            let digest_of = |name: &str, plane: Option<[u8; 16]>| {
+                crate::trail::TrailKey {
+                    host_id: *host_id,
+                    plane_id: plane,
+                    name: name.to_owned(),
+                }
+                .digest()
+            };
+            let plane = trails
+                .iter()
+                .find(|trail| match &entry.reason {
+                    Reason::Fork { trail: name, .. } | Reason::Gap { trail: name, .. } => {
+                        &trail.key.name == name
+                    }
+                    Reason::Unverified { .. } => false,
+                })
+                .and_then(|trail| trail.key.plane_id);
+            match entry.reason {
+                Reason::Fork { trail, at_seq } => forks.push(ForkView {
+                    trail: digest_of(&trail, plane),
+                    at_seq,
+                    batch: entry.digest.clone(),
+                }),
+                Reason::Gap {
+                    trail,
+                    from_seq,
+                    to_seq,
+                } => gaps.push(GapView {
+                    trail: digest_of(&trail, plane),
+                    from_seq,
+                    to_seq,
+                }),
+                Reason::Unverified { .. } => {}
+            }
+        }
+        Ok(HostView {
+            host_id: uuid_text(host_id),
+            state: liveness(self.settings(), last_contact, now).to_owned(),
+            last_contact: to_rfc3339(i64::try_from(last_contact).unwrap_or(i64::MAX)),
+            trails: trails.iter().map(TrailView::of).collect(),
+            gaps,
+            forks,
+        })
+    }
+
+    /// Each Host that ships here: its trails, last contact, state, gaps and forks; a platform read.
+    pub fn hosts(
+        &self,
+        actor: &Actor,
+        page_size_asked: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<HostsPage, Refusal> {
+        self.may_read(actor)?;
+        let size = page_size(page_size_asked)?;
+        let after = page_token
+            .filter(|token| !token.is_empty())
+            .map(host_id_of)
+            .transpose()?;
+        self.authorize(actor, READ, &Resource::plane(crate::PLANE))?;
+        self.readable()?;
+        let mut contacts = self
+            .store()
+            .contacts(after.as_ref(), size + 1)
+            .map_err(Refusal::unavailable)?;
+        let next = if contacts.len() > size {
+            contacts.truncate(size);
+            contacts
+                .last()
+                .map(|(host_id, _)| uuid_text(host_id))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let now = self.now();
+        let hosts = contacts
+            .iter()
+            .map(|(host_id, at)| self.host_view(host_id, *at, now))
+            .collect::<Result<_, _>>()?;
+        Ok(HostsPage {
+            hosts,
+            next_page_token: next,
+        })
+    }
+
+    /// One Host that ships here.
+    pub fn host(&self, actor: &Actor, host_id: &str) -> Result<HostView, Refusal> {
+        self.may_read(actor)?;
+        let host_id = host_id_of(host_id)?;
+        self.authorize(actor, READ, &Resource::plane(crate::PLANE))?;
+        self.readable()?;
+        let found = self
+            .store()
+            .contact_of(&host_id)
+            .map_err(Refusal::unavailable)?;
+        match found {
+            Some(at) => self.host_view(&host_id, at, self.now()),
+            None => Err(not_found(format!(
+                "no Host {} ships here",
+                uuid_text(&host_id)
+            ))),
+        }
+    }
+}

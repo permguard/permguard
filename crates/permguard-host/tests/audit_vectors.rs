@@ -67,6 +67,8 @@ fn the_checkpoint_is_the_bytes_the_independent_generator_computed() {
         at: AT,
         monotonic_offset: 1500,
         previous: genesis(),
+        audit_plane: None,
+        key: None,
     };
     assert_eq!(
         record.encode().expect("encodes"),

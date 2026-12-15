@@ -20,6 +20,8 @@ name = "permguard-all-in-one"
 path = "src/main.rs"
 
 [dependencies]
+# The Audit Plane, served when its section gives it a listener.
+permguard-audit-plane-server = { workspace = true, features = ["bin"] }
 permguard-authority-plane-server = { workspace = true, features = ["bin"] }
 permguard-control-plane-server = { workspace = true, features = ["bin"] }
 permguard-core.workspace = true

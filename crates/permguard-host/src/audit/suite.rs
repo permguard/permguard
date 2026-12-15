@@ -61,6 +61,10 @@ impl CheckpointSigner for SuiteSigner {
         .encode()
         .map_err(|error| error.to_string())
     }
+
+    fn key_set_epoch(&self) -> u64 {
+        1
+    }
 }
 
 fn record(class: Class, resource: &str, at: u64, target: &str) -> AuditRecord {
@@ -85,6 +89,8 @@ fn record(class: Class, resource: &str, at: u64, target: &str) -> AuditRecord {
         at,
         monotonic_offset: 0,
         previous: genesis(),
+        audit_plane: None,
+        key: None,
     }
 }
 

@@ -4,6 +4,7 @@
 //! One module per command family: what each command *does*, with the shape
 //! it is typed in living in [`crate::args`].
 
+pub mod audit;
 pub mod authority;
 pub mod catalog;
 pub mod check;

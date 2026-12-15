@@ -1,0 +1,286 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The conformance suite of the store contract: what every backend keeps the same
+//! (`req1-iam-community.md` One semantics on both backends).
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+
+use permguard_core::identifier::Tenant;
+use permguard_host::audit::record::{AuditRecord, digest_of, genesis};
+use permguard_objects::digest::Digest;
+
+use super::{Keep, Position, Quarantined, Query, Quota, Reason, Registered, Store, StoreError};
+use crate::trail::{KeptRecord, Start, Trail, TrailKey};
+
+const HOST: [u8; 16] = [1; 16];
+const OTHER_HOST: [u8; 16] = [3; 16];
+const SPACE: [u8; 16] = [2; 16];
+const ZONE: &str = "plane/control/tenant/application/profile/native/zone/z1";
+
+/// A record of `name` at `seq` and `at`, chained to `previous`.
+fn record(name: &str, resource: &str, seq: u64, at: u64, previous: Digest) -> KeptRecord {
+    let record = AuditRecord {
+        trail: name.to_owned(),
+        seq,
+        operation_id: None,
+        phase: None,
+        host_id: HOST,
+        boot_id: [9; 16],
+        plane_id: Some(SPACE),
+        component: "catalog".to_owned(),
+        action: "zone.created".to_owned(),
+        principal: "system:catalog".to_owned(),
+        issuer: None,
+        resource: resource.to_owned(),
+        target: None,
+        outcome: "ok".to_owned(),
+        facts: BTreeMap::new(),
+        build: "9.9.9".to_owned(),
+        config_revision: Digest::compute(b"settings"),
+        at,
+        monotonic_offset: 0,
+        previous,
+        audit_plane: None,
+        key: None,
+    };
+    let bytes = record.encode().unwrap();
+    KeptRecord {
+        seq,
+        at,
+        digest: digest_of(&bytes).to_string(),
+        bytes,
+        security_seq: None,
+        handover: None,
+    }
+}
+
+/// A trail of `resource` holding `count` records from `at`, and its keep.
+fn trail(resource: &str, count: u64, at: u64) -> Keep {
+    let name = format!("security:{resource}");
+    let (key, tenant, zone) = TrailKey::parse(HOST, Some(SPACE), &name).unwrap();
+    let mut previous = genesis();
+    let mut records = Vec::new();
+    for seq in 0..count {
+        let kept = record(&name, resource, seq, at + seq, previous.clone());
+        previous = Digest::parse(&kept.digest).unwrap();
+        records.push(kept);
+    }
+    Keep {
+        trail: Trail {
+            key,
+            tenant,
+            zone,
+            start: Start::First,
+            first_seq: 0,
+            last_seq: count - 1,
+            last_record: previous.to_string(),
+            last_seal: None,
+            seals: 0,
+            bound: false,
+        },
+        expected: None,
+        records,
+        seals: Vec::new(),
+    }
+}
+
+fn kept(store: &dyn Store, keep: &Keep) {
+    store
+        .keep(keep, &|| Ok(()))
+        .expect("the store answers")
+        .expect("kept");
+}
+
+/// Every rule of the contract, on `store`, empty.
+pub fn the_store_keeps_the_contract(store: &dyn Store) {
+    // A batch is kept whole, its records read back in order, by its trail's digest.
+    let zone = trail(ZONE, 3, 1_000);
+    let digest = zone.trail.digest();
+    kept(store, &zone);
+    assert_eq!(store.trail(&digest).unwrap(), Some(zone.trail.clone()));
+    let read = store.records(&digest, 0, 10).unwrap();
+    assert_eq!(
+        read.iter().map(|record| record.seq).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(read[1], zone.records[1]);
+    assert_eq!(
+        store.records(&digest, 1, 1).unwrap(),
+        [zone.records[1].clone()]
+    );
+    assert_eq!(
+        store.record(&digest, 2).unwrap(),
+        Some(zone.records[2].clone())
+    );
+
+    // A trail read as other than what the batch was judged on is not written over.
+    let mut stale = trail(ZONE, 4, 1_000);
+    stale.records.drain(..3);
+    stale.expected = None;
+    assert!(matches!(
+        store.keep(&stale, &|| Ok(())),
+        Err(StoreError::Moved)
+    ));
+    stale.expected = Some((2, 0));
+    // A refusal of the commit keeps nothing.
+    let refusal = crate::Refusal::Denied(permguard_core::AccessDenial::unauthenticated("expired"));
+    let refused = store.keep(&stale, &|| Err(refusal.clone())).unwrap();
+    assert!(refused.is_err());
+    assert_eq!(store.trail(&digest).unwrap().unwrap().last_seq, 2);
+    kept(store, &stale);
+    assert_eq!(store.trail(&digest).unwrap().unwrap().last_seq, 3);
+
+    // The trails of a tenant, and no other's.
+    let host = trail("host", 2, 500);
+    kept(store, &host);
+    let application = store.trails(&Tenant::Application, None, 10).unwrap();
+    assert_eq!(application.len(), 1);
+    assert_eq!(application[0].digest(), digest);
+    let administration = store.trails(&Tenant::Administration, None, 10).unwrap();
+    assert_eq!(administration.len(), 1);
+    assert_eq!(store.host_trails(&HOST).unwrap().len(), 2);
+    assert!(store.host_trails(&OTHER_HOST).unwrap().is_empty());
+
+    // The query across a tenant's trails: by time, then trail and sequence, after a position.
+    let all = store
+        .query(&Tenant::Application, &Query::default(), None, 100)
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    let ats: Vec<u64> = all.iter().map(|(_, record)| record.at).collect();
+    assert!(ats.windows(2).all(|pair| pair[0] <= pair[1]), "{ats:?}");
+    let after = Position {
+        at: all[1].1.at,
+        trail: digest.clone(),
+        seq: all[1].1.seq,
+    };
+    let rest = store
+        .query(&Tenant::Application, &Query::default(), Some(&after), 100)
+        .unwrap();
+    assert_eq!(rest.len(), 2);
+    let timed = store
+        .query(
+            &Tenant::Application,
+            &Query {
+                from: Some(1_001),
+                to: Some(1_002),
+                ..Query::default()
+            },
+            None,
+            100,
+        )
+        .unwrap();
+    assert_eq!(timed.len(), 2);
+    assert!(
+        store
+            .query(
+                &Tenant::Application,
+                &Query {
+                    zone: Some("z2".to_owned()),
+                    ..Query::default()
+                },
+                None,
+                100
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    // The quarantine: kept within each Host's quota and the whole's, its bytes dropped past
+    // retention, its digest, size and arrival kept.
+    let entry = |host_id: [u8; 16], arrived_at: u64, size: u64| Quarantined {
+        host_id,
+        digest: format!("sha256:{arrived_at:064}"),
+        size,
+        arrived_at,
+        reason: Reason::Fork {
+            trail: zone.trail.key.name.clone(),
+            at_seq: 1,
+        },
+        bytes: Some(vec![7; usize::try_from(size).unwrap()]),
+    };
+    let quota = Quota {
+        host: 100,
+        total: 150,
+    };
+    assert!(store.quarantine(&entry(HOST, 10, 60), quota).unwrap());
+    assert!(
+        !store.quarantine(&entry(HOST, 11, 60), quota).unwrap(),
+        "past the Host's"
+    );
+    assert!(store.quarantine(&entry(OTHER_HOST, 12, 80), quota).unwrap());
+    assert!(
+        !store.quarantine(&entry(OTHER_HOST, 13, 20), quota).unwrap(),
+        "past the whole"
+    );
+    assert_eq!(store.quarantine_usage(&HOST).unwrap(), (60, 140));
+    let held = store.quarantined(&HOST).unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!((held[0].size, held[0].arrived_at), (60, 10));
+    assert_eq!(held[0].bytes, None);
+    assert_eq!(store.expire_quarantine(11).unwrap(), 1);
+    assert_eq!(store.quarantine_usage(&HOST).unwrap(), (0, 80));
+    assert_eq!(
+        store.quarantined(&HOST).unwrap().len(),
+        1,
+        "its digest stays"
+    );
+
+    // Contacts: the latest kept, by Host, a page after another.
+    store.contact(&HOST, 20).unwrap();
+    store.contact(&HOST, 15).unwrap();
+    store.contact(&OTHER_HOST, 30).unwrap();
+    assert_eq!(store.contact_of(&HOST).unwrap(), Some(20));
+    assert_eq!(
+        store.contacts(None, 10).unwrap(),
+        [(HOST, 20), (OTHER_HOST, 30)]
+    );
+    assert_eq!(store.contacts(Some(&HOST), 10).unwrap(), [(OTHER_HOST, 30)]);
+
+    // Registrations: the Host's and each space's, replaced by the next, found by space.
+    let registered = |plane_id: Option<[u8; 16]>, generation: u64| Registered {
+        identifier:
+            "permguard://acme.com/global/eu-west-1/host/01010101-0101-0101-0101-010101010101"
+                .to_owned(),
+        host_id: HOST,
+        host_key: "thumbprint".to_owned(),
+        plane_id,
+        boot_id: [4; 16],
+        generation,
+        operations: None,
+        epoch: 0,
+        at: 40,
+    };
+    store
+        .register(&registered(None, 1), &|| Ok(()))
+        .unwrap()
+        .unwrap();
+    store
+        .register(&registered(Some(SPACE), 1), &|| Ok(()))
+        .unwrap()
+        .unwrap();
+    store
+        .register(&registered(None, 2), &|| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.registered(&HOST, None).unwrap().unwrap().generation,
+        2
+    );
+    assert_eq!(
+        store.registered_plane(&SPACE).unwrap(),
+        Some(registered(Some(SPACE), 1))
+    );
+    assert!(
+        store
+            .register(&registered(None, 3), &|| Err(refusal.clone()))
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        store.registered(&HOST, None).unwrap().unwrap().generation,
+        2
+    );
+}

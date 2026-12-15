@@ -1,0 +1,220 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The gRPC binding of the Audit Plane's reads, `permguard.audit.v1.AuditService`: the same calls
+//! into the facade as REST, the same answers and refusals.
+
+use std::sync::Arc;
+
+use tonic::{Request, Response, Status};
+
+use permguard_audit_plane::reads::{
+    HostView, QueryArgs, RecordPage as Page, RecordView, RecordsArgs, TrailView,
+};
+use permguard_audit_plane::{AuditPlane, Refusal};
+use permguard_contracts::audit::v1 as pb;
+use permguard_core::Disclosure;
+
+use crate::wire;
+
+#[derive(Clone)]
+pub(crate) struct Served {
+    pub(crate) plane: Arc<AuditPlane>,
+    pub(crate) disclosure: Disclosure,
+}
+
+fn trail(view: TrailView) -> pb::Trail {
+    pb::Trail {
+        digest: view.digest,
+        host_id: view.host_id,
+        plane_id: view.plane_id,
+        class: view.class,
+        resource: view.resource,
+        last_seq: view.last_seq,
+        last_checkpoint: view.last_checkpoint,
+    }
+}
+
+fn record(view: RecordView) -> pb::AuditRecord {
+    pb::AuditRecord {
+        trail: view.trail,
+        seq: view.seq,
+        host_id: view.host_id,
+        plane_id: view.plane_id,
+        tenant: view.tenant,
+        zone: view.zone,
+        at: view.at,
+        record: view.record,
+        digest: view.digest,
+        security_seq: view.security_seq.map(|seq| pb::SecuritySeq {
+            epoch: seq.epoch,
+            number: seq.number,
+        }),
+        handover: view.handover.map(|handover| pb::Handover {
+            audit_plane: handover.audit_plane,
+            checkpoint: handover.checkpoint,
+        }),
+    }
+}
+
+fn page(view: Page) -> pb::RecordPage {
+    pb::RecordPage {
+        records: view.records.into_iter().map(record).collect(),
+        next_cursor: view.next_cursor,
+    }
+}
+
+fn host(view: HostView) -> pb::AuditHost {
+    pb::AuditHost {
+        host_id: view.host_id,
+        state: view.state,
+        last_contact: view.last_contact,
+        trails: view.trails.into_iter().map(trail).collect(),
+        gaps: view
+            .gaps
+            .into_iter()
+            .map(|gap| pb::TrailGap {
+                trail: gap.trail,
+                from_seq: gap.from_seq,
+                to_seq: gap.to_seq,
+            })
+            .collect(),
+        forks: view
+            .forks
+            .into_iter()
+            .map(|fork| pb::TrailFork {
+                trail: fork.trail,
+                at_seq: fork.at_seq,
+                batch: fork.batch,
+            })
+            .collect(),
+    }
+}
+
+/// An absent or zero size: the default page.
+fn size(asked: u32) -> Option<usize> {
+    (asked > 0).then_some(asked as usize)
+}
+
+fn text(asked: String) -> Option<String> {
+    (!asked.is_empty()).then_some(asked)
+}
+
+impl Served {
+    fn answer<T, U>(
+        &self,
+        answered: Result<T, Refusal>,
+        map: impl FnOnce(T) -> U,
+    ) -> Result<Response<U>, Status> {
+        answered
+            .map(|body| Response::new(map(body)))
+            .map_err(|refusal| wire::grpc_refusal(&refusal, self.disclosure))
+    }
+}
+
+#[tonic::async_trait]
+impl pb::audit_service_server::AuditService for Served {
+    async fn list_trails(
+        &self,
+        request: Request<pb::ListTrailsRequest>,
+    ) -> Result<Response<pb::ListTrailsResponse>, Status> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let token = text(asked.page_token);
+        let answered = self.plane.trails(
+            &actor,
+            &asked.tenant,
+            size(asked.page_size),
+            token.as_deref(),
+        );
+        self.answer(answered, |page| pb::ListTrailsResponse {
+            trails: page.trails.into_iter().map(trail).collect(),
+            next_page_token: page.next_page_token,
+        })
+    }
+
+    async fn list_trail_records(
+        &self,
+        request: Request<pb::ListTrailRecordsRequest>,
+    ) -> Result<Response<pb::RecordPage>, Status> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let args = RecordsArgs {
+            zone: asked.zone,
+            from: asked.from,
+            to: asked.to,
+            cursor: text(asked.cursor),
+            limit: size(asked.limit),
+        };
+        let answered = self
+            .plane
+            .trail_records(&actor, &asked.tenant, &asked.trail, &args);
+        self.answer(answered, page)
+    }
+
+    async fn export_trail(
+        &self,
+        request: Request<pb::ExportTrailRequest>,
+    ) -> Result<Response<pb::TrailExport>, Status> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let answered = self.plane.export(&actor, &asked.tenant, &asked.trail);
+        self.answer(answered, |export| pb::TrailExport {
+            trail: Some(trail(export.trail)),
+            records: export.records.into_iter().map(record).collect(),
+            checkpoints: export
+                .checkpoints
+                .into_iter()
+                .map(|checkpoint| pb::AuditCheckpoint {
+                    envelope: checkpoint.envelope,
+                })
+                .collect(),
+        })
+    }
+
+    async fn query_records(
+        &self,
+        request: Request<pb::QueryRecordsRequest>,
+    ) -> Result<Response<pb::RecordPage>, Status> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let args = QueryArgs {
+            host_id: asked.host_id,
+            space: asked.space,
+            zone: asked.zone,
+            class: asked.class,
+            from: asked.from,
+            to: asked.to,
+            cursor: text(asked.cursor),
+            limit: size(asked.limit),
+        };
+        let answered = self.plane.query(&actor, &asked.tenant, &args);
+        self.answer(answered, page)
+    }
+
+    async fn list_hosts(
+        &self,
+        request: Request<pb::ListHostsRequest>,
+    ) -> Result<Response<pb::ListHostsResponse>, Status> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let token = text(asked.page_token);
+        let answered = self
+            .plane
+            .hosts(&actor, size(asked.page_size), token.as_deref());
+        self.answer(answered, |page| pb::ListHostsResponse {
+            hosts: page.hosts.into_iter().map(host).collect(),
+            next_page_token: page.next_page_token,
+        })
+    }
+
+    async fn get_host(
+        &self,
+        request: Request<pb::GetHostRequest>,
+    ) -> Result<Response<pb::AuditHost>, Status> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let answered = self.plane.host(&actor, &asked.host_id);
+        self.answer(answered, host)
+    }
+}

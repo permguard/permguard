@@ -289,10 +289,16 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
 // in front of it: the administrator's bearer token is admitted there as on the others (BUG-0322).
 fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() {
     let dir = std::env::temp_dir().join(format!("permguard-every-route-{}", std::process::id()));
-    let ((authority, control, data, host), mut child, seen) = booted(&dir, || {
+    let ((authority, audit, control, data, host), mut child, seen) = booted(&dir, || {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-        let (authority, control, data, host) = (free_port(), free_port(), free_port(), free_port());
+        let (authority, audit, control, data, host) = (
+            free_port(),
+            free_port(),
+            free_port(),
+            free_port(),
+            free_port(),
+        );
         std::fs::write(
             dir.join("config.yml"),
             format!(
@@ -300,13 +306,14 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                  log:\n  level: info\n  format: json\n\
                  experimental:\n  dogwood: {{ enabled: true }}\n\
                  host:\n  addr: 127.0.0.1:{host}\n\
-                 runtime:\n  planes: [platform, authority, control, data]\n\
+                 runtime:\n  planes: [platform, authority, audit, control, data]\n\
                  {}\
                  authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
                  operations:\n\
                  \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
                  \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
                  \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
+                 auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
                  controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
                  \x20 decisions: {{ enabled: \"true\" }}\n\
                  \x20 events: {{ enabled: \"true\" }}\n\
@@ -319,7 +326,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
         )
         .expect("the config writes");
         let (child, seen) = start(&dir);
-        ((authority, control, data, host), child, seen)
+        ((authority, audit, control, data, host), child, seen)
     });
     let outcome = (|| {
         if !seen.contains("server.started") {
@@ -379,6 +386,12 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 format!("https://localhost:{authority}"),
                 own.clone(),
                 Some(AUTHORITY_READABLE),
+            ),
+            (
+                "audit",
+                format!("https://localhost:{audit}"),
+                issue(Some("permguard://localhost/global/local/audit-plane"))?,
+                None,
             ),
             (
                 "control",

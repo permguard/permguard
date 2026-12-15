@@ -363,6 +363,9 @@ impl PlaneSettingKeys {
     /// gRPC; its section is read whole by [`platform_plane_settings`].
     pub const PLATFORM: Self = crate::plane_setting_keys!("platform", "PERMGUARD_PLATFORM_PLANE");
 
+    /// The Audit Plane's (target): its public listener, HTTP and gRPC, and its attestation.
+    pub const AUDIT: Self = crate::plane_setting_keys!("audit", "PERMGUARD_AUDIT_PLANE");
+
     pub const fn addresses(self) -> PlaneAddresses {
         PlaneAddresses::settings(self.http, self.grpc)
     }
@@ -463,6 +466,7 @@ pub const fn addresses_for_plane(id: &str) -> Option<PlaneAddresses> {
         b"data" => Some(PlaneSettingKeys::DATA.addresses()),
         b"authority" => Some(PlaneSettingKeys::AUTHORITY.addresses()),
         b"platform" => Some(PlaneSettingKeys::PLATFORM.addresses()),
+        b"audit" => Some(PlaneSettingKeys::AUDIT.addresses()),
         _ => None,
     }
 }

@@ -1,0 +1,37 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-audit-plane"
+description = "The Permguard audit plane: the trails every Host of a partition ships, kept, verified, read by tenant, and each Host's liveness."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+[features]
+# The conformance suite of the store contract, for a backend kept in another crate.
+test-support = []
+
+[dependencies]
+base64.workspace = true
+permguard-core.workspace = true
+# The Audit Plane's space, the batch and acknowledgement of `audit.ship`, the records and seals it
+# verifies, and the volume it keeps them on.
+permguard-host.workspace = true
+permguard-objects.workspace = true
+# The second backend of the store: its PostgreSQL implementation is beside the file one.
+permguard-postgres.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+permguard-host = { workspace = true, features = ["test-support"] }
+permguard-postgres = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["rt"] }
