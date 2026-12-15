@@ -10,6 +10,7 @@
 //! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space                |
 //! | `host/platform.cbor`  | [`SharedPlatform`]: `permguard_platform`, the document, one row   |
 //! | `host/RESTORE`        | [`SharedRestore`]: `permguard_restore`, the marker, one row       |
+//! | `host/registered`     | [`crate::registrations::SharedRegistered`]: `permguard_registered`, one row |
 //! | the volume's `LOCK`   | the lease [`HOST_LEASE`], checked in the transaction of each write |
 //!
 //! A write made under the lease checks it in its own transaction, so an instance that lost the
@@ -35,7 +36,7 @@ const TTL: Duration = Duration::from_secs(30);
 /// The lease written under could not be taken or was lost before the write committed.
 const NOT_HELD: &str = "another instance holds the Host's lease";
 
-fn said(error: DbError) -> String {
+pub(crate) fn said(error: DbError) -> String {
     error.to_string()
 }
 
@@ -195,7 +196,7 @@ fn take(database: &Database, holder: &str) -> Result<Option<Lease>, String> {
 }
 
 /// Runs `work` under the Host's lease of `database`, taken by `holder` for it and released after.
-fn under_lease(
+pub(crate) fn under_lease(
     database: &Database,
     holder: &str,
     work: impl Fn(&crate::Unit) -> Result<(), crate::SqlError>,

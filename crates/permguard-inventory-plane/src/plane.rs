@@ -11,6 +11,8 @@
 //! | the shared backend, when one is named | its Hosts' rows, by its plane id ([`InventoryStores`])   |
 //! | the Host's platform record           | whether it is the one named, one in `history`, or neither: not ready |
 
+use permguard_host::membership::registration::registrar;
+use permguard_host::membership::registration::store::SharedRegistrations;
 use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;
@@ -77,10 +79,11 @@ pub fn dormant(config: &permguard_core::Config) -> bool {
 }
 
 /// What the Inventory Plane declares to the Host: nothing it signs, no ring, no stream; its space
-/// is its own, and every call decides with the operations the core registers, `inventory.read`
-/// and `inventory.report`.
+/// is its own, every call decides with the operations the core registers, `inventory.read`,
+/// `inventory.report` and `hosts.enroll`, and its Hosts' enrollments are Key registration's
+/// mutation domain, a security mutation of its space.
 pub fn declaration(_config: &permguard_core::Config) -> Declaration {
-    Declaration::new(crate::PLANE)
+    Declaration::new(crate::PLANE).mutates(registrar::INVENTORY_DOMAIN)
 }
 
 /// What the Inventory Plane requires before the process starts: its own attestation, unless
@@ -92,16 +95,10 @@ pub fn startup_check(config: &permguard_core::Config) -> Result<(), String> {
     own_identifier(config).map(|_| ())
 }
 
+/// Composed only for a Plane its Host registered: whether it is dormant is the composition root's
+/// to say, a server's by its listeners ([`dormant`]), an embedding application's by its section.
 fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
     let config = context.config();
-    if dormant(config) {
-        tracing::info!(
-            event.name = "inventory.dormant",
-            component = crate::COMPONENT,
-            "the Inventory Plane has no listener: it keeps nothing in this process"
-        );
-        return None;
-    }
     let fail = |what: &str, error: &dyn std::fmt::Display| {
         tracing::error!(
             event.name = "inventory.unserved",
@@ -161,6 +158,18 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
             }
         },
     };
+    let shared = context.extension::<SharedRegistrations>();
+    let registrar = match registrar::of_plane(
+        &registration,
+        shared.as_deref(),
+        registrar::INVENTORY_DOMAIN,
+    ) {
+        Ok(registrar) => registrar,
+        Err(error) => {
+            fail("its enrollments do not open", &error);
+            return None;
+        }
+    };
     let inventory = Arc::new(Inventory::new(
         own.clone(),
         hosts,
@@ -170,6 +179,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
             config.time_max_clock_skew(),
         )),
         Liveness::of(config),
+        registrar,
     ));
     // Not ready while the record does not name it, active or in its history: read at once from
     // the record held, then at every document the Host follows.

@@ -4040,7 +4040,7 @@
       "get": {
         "operationId": "listRevocations",
         "summary": "The Hosts revoked and the keys denied",
-        "description": "Under `tokens.read` on `plane/authority`: one page of what bars a token beside the authorities, by key: each Host revoked, and each key denied by its authority's CRL, with the table's revision (`req1-iam-community.md` Revocation).",
+        "description": "Under `tokens.read` on `plane/authority`: one page of what bars a token beside the authorities, by key: each Host revoked, each key denied by its authority's CRL and each key a coordinator reported, with the table's revision (`req1-iam-community.md` Revocation). Under `keys.report` alone, a coordinator's (`key-reporter`): the Hosts revoked only, which it refuses and whose keys it reports (D-WP21-6).",
         "parameters": [
           {
             "name": "page_size",
@@ -4103,7 +4103,7 @@
             }
           },
           "403": {
-            "description": "A token without `tokens.read` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "description": "A token with neither `tokens.read` nor `keys.report` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4128,7 +4128,7 @@
           "plane": "authority",
           "category": "tokens",
           "credential": "access token",
-          "operation": "tokens.read",
+          "operation": "tokens.read | keys.report",
           "target": "plane/authority"
         }
       }

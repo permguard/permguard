@@ -516,7 +516,7 @@ One that does makes `finalize` refuse the backup and abort it, since its snapsho
 
 ## host holds
 
-Legal and incident holds that keep a ledger, or every ledger of a zone, from garbage collection; offline, on a stopped server's volume.
+Legal and incident holds that keep a ledger, or every ledger of a zone, from garbage collection, or a batch the Audit Plane quarantined past its retention; offline, on a stopped server's volume.
 
 ```sh
 permguard host holds add [OPTIONS] --resource <RESOURCE> --owner <OWNER> --reason <REASON> <--expires-at <INSTANT>|--review-at <INSTANT>>
@@ -527,7 +527,7 @@ permguard host holds verify [OPTIONS]
 
 | Flag                     | Meaning                                                                              |
 | ------------------------ | ------------------------------------------------------------------------------------ |
-| `--resource <RESOURCE>`  | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>` for a whole zone |
+| `--resource <RESOURCE>`  | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>` for a whole zone, or `plane/audit/quarantine/<host_id>/sha256:<hex>` for a quarantined batch, as `permguard audit hosts` prints them |
 | `--owner <OWNER>`        | who answers for the hold                                                             |
 | `--reason <REASON>`      | why the hold is taken                                                                |
 | `--expires-at <INSTANT>` | when the hold stops keeping, RFC 3339                                                |

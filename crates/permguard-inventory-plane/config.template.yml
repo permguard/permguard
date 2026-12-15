@@ -39,6 +39,9 @@ attestation:
 # storage:
 #   backend: postgresql-s3
 
+# The Host of this process enrolls here in process, at start and every `audit.ship_interval`,
+# with its own token: give its rights at the Authority Plane, `…/host/` toward
+# `…/inventory-plane` as `host-member@plane/inventory/*`.
 inventoryPlane:
   # Its own attestation: its identifier, the one the Platform Plane names.
   attestation:

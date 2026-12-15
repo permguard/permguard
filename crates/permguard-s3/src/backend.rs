@@ -700,7 +700,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
         )),
         restore: Arc::new(pg::host_state::SharedRestore::new(
             database.clone(),
-            instance,
+            instance.clone(),
         )),
         handles: vec![
             Arc::new(connected.clone()),
@@ -766,6 +766,28 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     })
                 },
             }),
+            // The registrations: a coordinating space's registry, a row of its plane id, and the
+            // Host's own enrollments and registrations, written under the Host's lease.
+            Arc::new(
+                permguard_host::membership::registration::store::SharedRegistrations {
+                    space: {
+                        let database = database.clone();
+                        Box::new(move |plane| {
+                            Ok(Arc::new(pg::registrations::PostgresRegistrations::new(
+                                database.clone(),
+                                plane,
+                            ))
+                                as Arc<
+                                    dyn permguard_host::membership::registration::registrar::RegistrationStore,
+                                >)
+                        })
+                    },
+                    host: Arc::new(pg::registrations::SharedRegistered::new(
+                        database.clone(),
+                        instance,
+                    )),
+                },
+            ),
         ],
     })
 }

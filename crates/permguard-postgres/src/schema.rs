@@ -1428,6 +1428,26 @@ pub const MIGRATIONS: &[Migration] = &[
     ",
     },
     Migration {
+        version: 37,
+        name: "the registrations: each coordinating space's registry, and the host's own side",
+        // What a volume keeps of key registrations (`req1-iam-community.md` Key registration,
+        // Instances, One semantics on both backends): a coordinating space's registry, a row by
+        // its plane id whose revision fences every write, as `spaces/<plane_id>/members/
+        // registrations` is; and the Host's enrollments and registrations by coordinator, one row
+        // of the Host's shared state written under its lease, as `host/registered` is.
+        statements: "
+        CREATE TABLE permguard_registrations (
+            plane_id bytea PRIMARY KEY CHECK (octet_length(plane_id) = 16),
+            revision bigint NOT NULL CHECK (revision >= 1),
+            registry text NOT NULL
+        );
+        CREATE TABLE permguard_registered (
+            only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+            registered text NOT NULL
+        );
+    ",
+    },
+    Migration {
         version: 38,
         name: "the operations of the accounts by tenant",
         // The operation that changed an account is kept with the account's tenant in its key, as a

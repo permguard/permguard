@@ -220,12 +220,33 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     assert_eq!(held.len(), 1);
     assert_eq!((held[0].size, held[0].arrived_at), (60, 10));
     assert_eq!(held[0].bytes, None);
-    assert_eq!(store.expire_quarantine(11).unwrap(), 1);
+    // A batch a hold keeps keeps its bytes past its retention; once released, it loses them at
+    // the next pass, as every other batch past it.
+    let held_batch = |host_id: [u8; 16], digest: String| {
+        move |host: &[u8; 16], held: &str| *host == host_id && held == digest
+    };
+    let host_batch = held_batch(HOST, entry(HOST, 10, 60).digest);
+    assert_eq!(store.expire_quarantine(11, &host_batch).unwrap(), 0);
+    assert_eq!(store.quarantine_usage(&HOST).unwrap(), (60, 140), "held");
+    let other_batch = held_batch(OTHER_HOST, entry(OTHER_HOST, 12, 80).digest);
+    assert_eq!(store.expire_quarantine(13, &other_batch).unwrap(), 1);
     assert_eq!(store.quarantine_usage(&HOST).unwrap(), (0, 80));
     assert_eq!(
         store.quarantined(&HOST).unwrap().len(),
         1,
         "its digest stays"
+    );
+    assert_eq!(
+        store.quarantine_usage(&OTHER_HOST).unwrap(),
+        (80, 80),
+        "the batch held keeps its bytes"
+    );
+    assert_eq!(store.expire_quarantine(13, &|_, _| false).unwrap(), 1);
+    assert_eq!(store.quarantine_usage(&OTHER_HOST).unwrap(), (0, 0));
+    assert_eq!(
+        store.quarantined(&OTHER_HOST).unwrap()[0].digest,
+        entry(OTHER_HOST, 12, 80).digest,
+        "released, its digest stays"
     );
 
     // Contacts: the latest kept, by Host, a page after another.

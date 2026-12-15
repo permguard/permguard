@@ -2646,16 +2646,18 @@ Examples:\n  permguard host plans approve 0123456789abcdef0123456789abcdef\n  pe
 /// `permguard host holds …` (WP-7.3c): offline, on the `--volume` of a stopped server.
 #[derive(Debug, Subcommand)]
 pub enum HoldsAction {
-    /// Hold a ledger, or every ledger of a zone, from the garbage collection.
+    /// Hold a ledger or a zone from the garbage collection, or a quarantined batch past retention.
     #[command(
         group(clap::ArgGroup::new("deadline").required(true).args(["expires_at", "review_at"])),
         after_help = "The hold lasts until it expires or is released; a review date keeps it and only marks it due.
 
-Examples:\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason \"litigation 2026-17\" --review-at 2027-01-01T00:00:00Z\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0… --owner security@acme --reason \"incident 42\" --expires-at 2026-12-31T00:00:00Z -o json"
+Examples:\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason \"litigation 2026-17\" --review-at 2027-01-01T00:00:00Z\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0… --owner security@acme --reason \"incident 42\" --expires-at 2026-12-31T00:00:00Z -o json\n  permguard host holds add --volume ./volume --resource plane/audit/quarantine/01a26437-…/sha256:9f2c… --owner security@acme --reason \"incident 42\" --review-at 2027-01-01T00:00:00Z"
     )]
     Add {
         /// The ledger or the zone, by ids: `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>` or
-        /// `plane/control/tenant/<tenant>/profile/native/zone/<id>`.
+        /// `plane/control/tenant/<tenant>/profile/native/zone/<id>`; or a quarantined batch, by
+        /// the Host's id and the batch's digest `permguard audit hosts` prints:
+        /// `plane/audit/quarantine/<host_id>/sha256:<hex>`.
         #[arg(long)]
         resource: String,
         /// Who answers for the hold.

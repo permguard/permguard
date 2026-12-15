@@ -13,11 +13,17 @@ use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::Registration as HostRegistration;
+use permguard_host::holds::HoldStore;
+use permguard_host::identity::record::uuid_text;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
+use permguard_host::membership::registration::registrar::{self, Registrar};
+use permguard_host::membership::registration::store::SharedRegistrations;
+
 use crate::Refusal;
 use crate::ingest::{self, Call, Judged, Registration, Stream};
+use crate::registrations::Streams;
 use crate::standing::Standing;
 use crate::store::{Quarantined, Quota, Registered, Store, StoreError};
 
@@ -83,6 +89,11 @@ pub struct AuditPlane {
     authorization: Arc<Authorization>,
     time: Arc<TimeGuard>,
     settings: Settings,
+    /// Key registration's coordinator for this Plane's space: the Hosts enrolled, the
+    /// registrations held, the Hosts revoked and their keys to report.
+    registrar: Registrar,
+    /// The `audit.ship` streams open in this process: a registration's live session.
+    streams: Streams,
     /// One batch judged and kept at a time in this process: what a trail holds is read and
     /// written under it, and the store refuses a trail another instance moved meanwhile.
     writing: Mutex<()>,
@@ -98,7 +109,8 @@ impl std::fmt::Debug for AuditPlane {
 
 impl AuditPlane {
     /// The Audit Plane `own`, on the Host `own_host`, keeping in `store`, reading the platform
-    /// record from `platform`.
+    /// record from `platform`, coordinating Key registration with `registrar`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         own: Identifier,
         own_host: Option<[u8; 16]>,
@@ -107,6 +119,7 @@ impl AuditPlane {
         authorization: Arc<Authorization>,
         time: Arc<TimeGuard>,
         settings: Settings,
+        registrar: Registrar,
     ) -> Self {
         Self {
             own,
@@ -116,8 +129,19 @@ impl AuditPlane {
             authorization,
             time,
             settings,
+            registrar,
+            streams: Streams::default(),
             writing: Mutex::new(()),
         }
+    }
+
+    /// Key registration's coordinator for this Plane's space.
+    pub fn registrar(&self) -> &Registrar {
+        &self.registrar
+    }
+
+    pub(crate) fn streams(&self) -> &Streams {
+        &self.streams
     }
 
     /// Its identifier.
@@ -160,7 +184,7 @@ impl AuditPlane {
 
     /// Refuses a write unless this Audit Plane is the active one: one in the record's `history`,
     /// or one the record does not name, accepts no batch and no registration.
-    fn writable(&self) -> Result<(), Refusal> {
+    pub(crate) fn writable(&self) -> Result<(), Refusal> {
         match self.standing() {
             Standing::Active => Ok(()),
             standing => {
@@ -235,21 +259,28 @@ impl AuditPlane {
     }
 
     /// Whether `call` is who ships the trails of `batch`: the Host itself for its own trail, the
-    /// space registered here for a space's.
-    fn bound(&self, call: &Call, batch: &Batch) -> Result<(), Refusal> {
+    /// space registered here for a space's, of a Host not revoked. Answers the boot of the
+    /// registration it ships under.
+    fn bound(&self, call: &Call, batch: &Batch) -> Result<[u8; 16], Refusal> {
         let denied = |why: String| Refusal::Denied(AccessDenial::forbidden(why));
         let host = self
             .store
             .registered(&batch.host_id, None)
             .map_err(Refusal::unavailable)?;
-        if host.is_none() {
+        let Some(host) = host else {
             return Err(denied(format!(
                 "the Host {} has not registered at this Audit Plane: it registers before it ships",
                 permguard_host::identity::record::uuid_text(&batch.host_id)
             )));
+        };
+        if self.revoked(&batch.host_id)? {
+            return Err(denied(format!(
+                "the Host {} is revoked: nothing it registered ships here",
+                permguard_host::identity::record::uuid_text(&batch.host_id)
+            )));
         }
         match &batch.plane_id {
-            None if call.is_host(&batch.host_id) => Ok(()),
+            None if call.is_host(&batch.host_id) => Ok(host.boot_id),
             None => Err(denied(format!(
                 "the Host's own trail is shipped with the Host's token, not `{}`'s",
                 call.subject
@@ -260,7 +291,9 @@ impl AuditPlane {
                     .registered(&batch.host_id, Some(plane_id))
                     .map_err(Refusal::unavailable)?;
                 match space {
-                    Some(space) if space.identifier == call.subject.to_string() => Ok(()),
+                    Some(space) if space.identifier == call.subject.to_string() => {
+                        Ok(space.boot_id)
+                    }
                     _ => Err(denied(format!(
                         "a space's trail is shipped with the token of the space registered here, \
                          not `{}`'s",
@@ -286,7 +319,14 @@ impl AuditPlane {
             ));
         }
         call.stands(self.now())?;
-        self.bound(call, batch)?;
+        let boot = self.bound(call, batch)?;
+        self.streams.opened(
+            batch
+                .plane_id
+                .unwrap_or(*permguard_host::spaces::PlaneId::HOST.as_bytes()),
+            boot,
+            call.expires_at,
+        );
         let now = self.now();
         self.store
             .contact(&batch.host_id, now)
@@ -387,13 +427,29 @@ impl AuditPlane {
         }
     }
 
-    /// Accepts `registration` from `actor`: a token holding `members.join` on `plane/audit/*`,
-    /// whose subject is what it registers, checked at acceptance and again inside the commit.
-    pub fn register(&self, actor: &Actor, registration: &Registration) -> Result<(), Refusal> {
+    /// Accepts `registration` from `actor` as the registrar would hand it once verified: what
+    /// the tests of the Audit Plane's own checks drive, the registrar aside.
+    #[cfg(test)]
+    pub(crate) fn register(
+        &self,
+        actor: &Actor,
+        registration: &Registration,
+    ) -> Result<(), Refusal> {
         self.authorize(actor, JOIN, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
         self.writable()?;
         call.stands(self.now())?;
+        let prepared = self.prepare(&call, registration)?;
+        self.keep(&call, &prepared)
+    }
+
+    /// The Audit Plane's own checks of `registration` under `call`, whose subject is what it
+    /// registers: what it keeps once the registrar has verified the registration.
+    pub(crate) fn prepare(
+        &self,
+        call: &Call,
+        registration: &Registration,
+    ) -> Result<Registered, Refusal> {
         let invalid = |why: String| {
             Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         };
@@ -478,7 +534,7 @@ impl AuditPlane {
             Some((document, epoch)) => (Some(document.clone()), *epoch),
             None => (None, 0),
         };
-        let registered = Registered {
+        Ok(Registered {
             identifier: registration.identifier.to_string(),
             host_id: registration.host_id,
             host_key: registration.host_key.clone(),
@@ -488,24 +544,37 @@ impl AuditPlane {
             operations,
             epoch,
             at: self.now(),
-        };
-        let commit = || {
-            self.writable()?;
-            call.stands(self.now())
-        };
-        match self.store.register(&registered, &commit) {
+        })
+    }
+
+    /// Keeps `registered`, checked again in the commit against the token of `call`.
+    pub(crate) fn keep(&self, call: &Call, registered: &Registered) -> Result<(), Refusal> {
+        let commit = || self.commits(call);
+        match self.store.register(registered, &commit) {
             Ok(answer) => answer,
             Err(error) => Err(Refusal::unavailable(error)),
         }
     }
 
     /// Drops the bytes of every quarantined batch past `audit.quarantine.retention`, keeping its
-    /// digest, size and arrival: answers how many lost them.
-    pub fn expire_quarantine(&self) -> Result<u64, StoreError> {
-        let before = self
-            .now()
-            .saturating_sub(self.settings.quarantine_retention);
-        self.store.expire_quarantine(before)
+    /// digest, size and arrival, but of a batch one of the Host's `holds` keeps
+    /// (`req1-iam-community.md` Audit Plane, Hold): answers how many lost them. Holds that cannot
+    /// be read drop nothing, as they sweep nothing from a Control Plane's ledgers.
+    pub fn expire_quarantine(&self, holds: &dyn HoldStore) -> Result<u64, StoreError> {
+        let now = self.now();
+        let holds = holds.list().map_err(|error| {
+            StoreError::Unavailable(format!(
+                "the holds could not be read: no batch loses its bytes this pass: {error}"
+            ))
+        })?;
+        let held = |host_id: &[u8; 16], digest: &str| {
+            let host_id = uuid_text(host_id);
+            holds
+                .iter()
+                .any(|hold| hold.keeps_batch(&host_id, digest, now))
+        };
+        let before = now.saturating_sub(self.settings.quarantine_retention);
+        self.store.expire_quarantine(before, &held)
     }
 }
 
@@ -531,6 +600,15 @@ impl Composition {
     pub fn plane(&self, context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
         self.plane.get_or_init(|| compose(context)).clone()
     }
+}
+
+/// What the Audit Plane declares to the Host, wherever it is composed: the Host's holds, which
+/// keep a quarantined batch past its retention (`req1-iam-community.md` Audit Plane, Hold), and
+/// Key registration's mutation domain, a security mutation of its space.
+pub fn declaration(_config: &Config) -> permguard_host::composition::Declaration {
+    permguard_host::composition::Declaration::new(crate::PLANE)
+        .reads_holds()
+        .mutates(registrar::AUDIT_DOMAIN)
 }
 
 /// The Audit Plane's own identifier: the one URI SAN of its attestation's certificate, of the
@@ -599,6 +677,15 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
             }
         },
     };
+    let shared = context.extension::<SharedRegistrations>();
+    let registrar =
+        match registrar::of_plane(&registration, shared.as_deref(), registrar::AUDIT_DOMAIN) {
+            Ok(registrar) => registrar,
+            Err(error) => {
+                fail("its registrations do not open", &error);
+                return None;
+            }
+        };
     let time = Arc::new(TimeGuard::system(config.time_max_clock_skew()));
     Some(Arc::new(AuditPlane::new(
         own,
@@ -608,5 +695,6 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
         registration.authorization(),
         time,
         Settings::of(config),
+        registrar,
     )))
 }

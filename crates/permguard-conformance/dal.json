@@ -98,6 +98,10 @@
       "reason": "the volume's implementations of `registration::registrar::RegistrationStore`, a coordinating space's `members/registrations`, and of `registration::host::RegisteredStore`, the Host's `host/registered`"
     },
     {
+      "path": "crates/permguard-host/src/membership/registration/testing.rs",
+      "reason": "test support, behind `test-support`: a Host on a volume of its own, with its identity, rings and attestations, registering with a coordinator on either backend"
+    },
+    {
       "path": "crates/permguard-host/src/audit/store.rs",
       "reason": "the trails of a volume: the file implementation of `audit::store::Trails`, and the audit engine's way in on the file backend"
     },

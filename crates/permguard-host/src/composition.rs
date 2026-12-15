@@ -1733,6 +1733,23 @@ impl Registration {
         Ok(Some((data, *options)))
     }
 
+    /// The registry this Plane's space keeps as a coordinator of Key registration
+    /// (`req1-iam-community.md`), `spaces/<plane_id>/members/registrations`: `None` when the
+    /// Host composes no volume, or gives the Plane no space.
+    pub fn registrations(
+        &self,
+    ) -> Option<Arc<dyn crate::membership::registration::registrar::RegistrationStore>> {
+        let (Some((root, _)), Some(space)) = (&self.volume, &self.space) else {
+            return None;
+        };
+        Some(Arc::new(
+            crate::membership::registration::store::VolumeRegistrations::new(
+                root,
+                space.plane_id(),
+            ),
+        ))
+    }
+
     /// This Plane's data by tenant in its space, what deleting a tenant removes whole
     /// (`req1-iam-community.md` Tenants on the volume, steps 3 and 6): `None` when the Host
     /// composes no volume, the shared backend's being keyed by tenant (WP-17).

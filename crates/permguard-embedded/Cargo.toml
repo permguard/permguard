@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-embedded"
-description = "The Data Plane embedded in an application over a Host composed for it: the headless runtime, the default implementations a configuration names and the Data Plane with no listener, started from the configuration file a server reads."
+description = "The Data Plane embedded in an application over a Host composed for it: the headless runtime, the default implementations a configuration names, the Data Plane with no listener and, when selected, the partition's Audit and Inventory Planes beside it, started from the configuration file a server reads."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -38,6 +38,11 @@ membership = ["dep:permguard-client", "permguard-client/peer"]
 # The remote custodies of the Host's keys.
 kms = ["permguard-offline/kms"]
 pkcs11 = ["permguard-offline/pkcs11"]
+# The partition's shared Planes beside the Data Plane, as the all-in-one composes them: each in a
+# space of its own when its section names its attestation, dormant otherwise, with no listener,
+# the application reaching it through its facade.
+audit-plane = ["dep:permguard-audit-plane"]
+inventory-plane = ["dep:permguard-inventory-plane"]
 
 [dependencies]
 anyhow.workspace = true
@@ -55,11 +60,14 @@ permguard-runtime.workspace = true
 # And the upkeep of the Host's rings: their first key, their rotation.
 permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }
 permguard-client = { workspace = true, optional = true }
+permguard-audit-plane = { workspace = true, optional = true }
+permguard-inventory-plane = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-# The client every Host reads its Platform Plane with, as an application composes it.
-permguard-embedded = { path = ".", features = ["authority-refresh"] }
+# The client every Host reads its Platform Plane with, as an application composes it, and the
+# shared Planes an application may compose beside its Data Plane.
+permguard-embedded = { path = ".", features = ["authority-refresh", "audit-plane", "inventory-plane"] }
 # A test's own attestations, the Host's and the Data Plane's, which every start needs.
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-data-plane = { workspace = true, features = ["cedar", "dogwood", "rego", "sync", "decision-evidence", "event-evidence"] }

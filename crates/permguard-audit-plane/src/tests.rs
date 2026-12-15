@@ -278,6 +278,10 @@ fn world_with(
             },
             regulated: false,
         },
+        permguard_host::membership::registration::testing::registrar_on(
+            &root.join("coordinator"),
+            permguard_host::spaces::PlaneId::from_bytes([0xa0; 16]),
+        ),
     ));
     World {
         volume,
@@ -757,8 +761,12 @@ impl Store for Slow {
     ) -> Result<Vec<crate::store::Quarantined>, crate::store::StoreError> {
         self.inner.quarantined(host_id)
     }
-    fn expire_quarantine(&self, before: u64) -> Result<u64, crate::store::StoreError> {
-        self.inner.expire_quarantine(before)
+    fn expire_quarantine(
+        &self,
+        before: u64,
+        held: &dyn Fn(&[u8; 16], &str) -> bool,
+    ) -> Result<u64, crate::store::StoreError> {
+        self.inner.expire_quarantine(before, held)
     }
     fn contact(&self, host_id: &[u8; 16], at: u64) -> Result<(), crate::store::StoreError> {
         self.inner.contact(host_id, at)
@@ -1154,4 +1162,477 @@ fn sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover() {
         true,
     ));
     assert_eq!(code_of(refused), codes::iam::INFRASTRUCTURE_MISMATCH);
+}
+
+/// A batch held past its retention, with the Host's holds `holds` changed through `mutations`:
+/// it keeps its bytes while a hold names it, and loses them at the first pass once released;
+/// another batch past its retention loses them at once (`req1-iam-community.md` Audit Plane,
+/// Hold).
+fn a_hold_keeps_a_quarantined_batch_past_its_retention(
+    w: &World,
+    holds: &dyn permguard_host::holds::HoldStore,
+    mutations: &dyn permguard_host::operations::mutation::Engine,
+) {
+    use permguard_host::holds::{self, Deadline, NewHold};
+    use permguard_host::operations::journal::Initiator;
+
+    let quarantined = |byte: u8| crate::store::Quarantined {
+        host_id: HOST_ID,
+        digest: Digest::compute(&[byte; 32]).to_string(),
+        size: 32,
+        arrived_at: w.now(),
+        reason: crate::store::Reason::Unverified {
+            trail: format!("operations:{}", permguard_host::audit::HOST),
+            detail: "a seal no registered key verifies".to_owned(),
+        },
+        bytes: Some(vec![byte; 32]),
+    };
+    let (held, other) = (quarantined(1), quarantined(2));
+    let quota = w.plane.settings().quota;
+    assert!(w.plane.store().quarantine(&held, quota).unwrap());
+    assert!(w.plane.store().quarantine(&other, quota).unwrap());
+    let hold = holds::add(
+        mutations,
+        holds,
+        Initiator::System("test".to_owned()),
+        NewHold {
+            resource: holds::quarantined_batch(&uuid_text(&HOST_ID), &held.digest),
+            owner: "security@acme".to_owned(),
+            reason: "incident 42".to_owned(),
+            deadline: Deadline::Review(w.now() + 3_600),
+        },
+        w.now(),
+    )
+    .expect("held");
+
+    w.wall.jump(31 * 86_400);
+    assert_eq!(w.plane.expire_quarantine(holds).unwrap(), 1, "the other");
+    assert_eq!(
+        w.plane.store().quarantine_usage(&HOST_ID).unwrap(),
+        (32, 32),
+        "the batch held keeps its bytes past its retention, its review due or not"
+    );
+    assert_eq!(w.plane.expire_quarantine(holds).unwrap(), 0);
+
+    holds::release(
+        mutations,
+        holds,
+        Initiator::System("test".to_owned()),
+        &hold.id,
+    )
+    .expect("released");
+    assert_eq!(w.plane.expire_quarantine(holds).unwrap(), 1, "released");
+    assert_eq!(w.plane.store().quarantine_usage(&HOST_ID).unwrap(), (0, 0));
+    let kept = w.plane.store().quarantined(&HOST_ID).unwrap();
+    assert_eq!(kept.len(), 2, "each batch's digest, size and arrival stay");
+}
+
+#[test]
+fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_a_volume() {
+    use permguard_host::holds::files::{FileHolds, VolumeTrail};
+
+    let w = world("hold", AUDIT, record_naming(AUDIT, &[]));
+    // The holds as a running Host hands them: read against the security trail that recorded them.
+    let holds = permguard_host::holds::trail::TrailChecked::new(
+        Arc::new(FileHolds::open(&w.volume).expect("the holds")),
+        Arc::new(VolumeTrail::open(&w.volume).expect("the trail")),
+    );
+    let mutations =
+        permguard_host::operations::mutation::Mutations::open_offline(&w.volume, "test")
+            .expect("the transaction");
+    a_hold_keeps_a_quarantined_batch_past_its_retention(&w, &holds, &mutations);
+}
+
+#[test]
+fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_postgresql() {
+    let Some(server) = permguard_postgres::testing::server("a_hold_keeps_a_quarantined_batch")
+    else {
+        return;
+    };
+    let scratch = permguard_postgres::testing::scratch(&server);
+    let database = (*scratch.database).clone();
+    let store = Arc::new(crate::store::postgres::PostgresStore::new(
+        database.clone(),
+        permguard_host::spaces::PlaneId::from_bytes([0xa9; 16]),
+    ));
+    let w = world_with("hold-postgresql", AUDIT, record_naming(AUDIT, &[]), |_| {
+        store as Arc<dyn Store>
+    });
+    let holds = permguard_postgres::holds::PostgresHolds::new(database.clone());
+    let mutations = permguard_postgres::testing::engine(database);
+    a_hold_keeps_a_quarantined_batch_past_its_retention(&w, &holds, &mutations);
+}
+
+/// A hold names a quarantined batch by its Host's id and its digest, as `permguard audit hosts`
+/// prints them, and keeps no other batch.
+#[test]
+fn a_hold_names_a_quarantined_batch_by_its_hosts_id_and_its_digest() {
+    use permguard_host::holds::{Deadline, Hold, NewHold, quarantined_batch, validate};
+
+    let host_id = uuid_text(&[0xab; 16]);
+    let digest = Digest::compute(b"a batch").to_string();
+    let resource = quarantined_batch(&host_id, &digest);
+    assert_eq!(
+        resource,
+        format!("plane/audit/quarantine/{host_id}/{digest}")
+    );
+    let new = |resource: &str| NewHold {
+        resource: resource.to_owned(),
+        owner: "security@acme".to_owned(),
+        reason: "incident 42".to_owned(),
+        deadline: Deadline::Expires(2_000),
+    };
+    validate(&new(&resource), 1_000).expect("a batch by its Host's id and its digest");
+    for refused in [
+        format!("plane/audit/quarantine/{host_id}/{}", digest.to_uppercase()),
+        format!("plane/audit/quarantine/{}/{digest}", host_id.to_uppercase()),
+        format!("plane/audit/quarantine/{host_id}"),
+        format!("plane/audit/quarantine/{host_id}/{digest}/more"),
+        format!("plane/audit/quarantine/billing/{digest}"),
+        "plane/audit".to_owned(),
+    ] {
+        validate(&new(&refused), 1_000).expect_err(&refused);
+    }
+    let hold = Hold {
+        id: "01a2b3c4-0000-7000-8000-000000000001".to_owned(),
+        resource,
+        owner: "security@acme".to_owned(),
+        reason: "incident 42".to_owned(),
+        created_at: 1_000,
+        expires_at: Some(2_000),
+        review_at: None,
+        operation: None,
+    };
+    assert!(hold.keeps_batch(&host_id, &digest, 1_999));
+    assert!(!hold.keeps_batch(&host_id, &digest, 2_000), "expired");
+    assert!(!hold.keeps_batch(&host_id, &Digest::compute(b"another").to_string(), 1_999));
+    assert!(!hold.keeps_batch(&uuid_text(&[3; 16]), &digest, 1_999));
+    assert!(!hold.keeps("z1", "l1", 1_999), "never a ledger");
+}
+
+/// SEC-019, SEC-002 and SEC-007 at the Audit Plane (Key registration; Audit Plane, 2. keys): a
+/// space registers only on a Host enrolled there with its own credential; the Host registers its
+/// `host.operations` key with its own space, which every seal is verified with; what the Audit
+/// Plane keeps is fed only from a registration WP-21's registrar verified (D-WP22-2): one signed
+/// for another key than the call proves is refused, the same one again is answered as held, and
+/// another boot beside a live `audit.ship` stream of the space is a clone.
+#[test]
+fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential() {
+    use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
+    use permguard_host::membership::registration::record::{Enrollment, Generation};
+    use permguard_host::membership::registration::testing::{TestHost, TestSpace, body, signed};
+    use permguard_host::spaces::PlaneId;
+
+    let world = world("sec-019-register", AUDIT, record_naming(AUDIT, &[]));
+    let host = TestHost::of(
+        scratch("sec-019-host"),
+        "permguard://localhost/global/local",
+    );
+    let now = world.now();
+    let expires = now + 600;
+    let host_identifier = host.host_identifier();
+    let host_actor = actor(
+        &host_identifier.to_string(),
+        &["hosts.enroll", "members.join", "audit.ship"],
+        "plane/audit/*",
+        expires,
+    );
+    let (attesting, key) = host.attest("host", &host_identifier.to_string());
+    let host_space = TestSpace {
+        identifier: host_identifier.clone(),
+        plane_id: PlaneId::HOST,
+        attesting,
+        key,
+    };
+    let data_uri = "permguard://localhost/global/local/data-plane/billing-dp-01";
+    let (attesting, key) = host.attest("data-plane", data_uri);
+    let data = TestSpace {
+        identifier: Identifier::parse(data_uri).unwrap(),
+        plane_id: PlaneId::from_bytes([2; 16]),
+        attesting,
+        key,
+    };
+    let data_actor = actor(
+        data_uri,
+        &["members.join", "audit.ship"],
+        "plane/audit/*",
+        expires,
+    );
+    let operations = RingKey(Arc::clone(&host.operations));
+    let attest = RingKey(Arc::clone(&host.data));
+    let make = |space: &TestSpace,
+                caller: &Actor,
+                keys: &[&dyn RegisteringKey],
+                previous,
+                boot: Option<[u8; 16]>,
+                generation: u64| {
+        let challenge = world.plane.challenge(caller).expect("a challenge");
+        let (mut made, signers) = body(
+            &host,
+            space,
+            keys,
+            Generation::Claim(generation),
+            previous,
+            challenge,
+        );
+        made.issued_at = now;
+        made.expires_at = now + 3600;
+        if let Some(boot) = boot {
+            made.boot_id = boot;
+        }
+        signed(&host, space, made, &signers)
+    };
+
+    let early = make(&data, &data_actor, &[&attest], None, None, 1);
+    let refused = world
+        .plane
+        .register_keys(&data_actor, &data.key, early.bytes())
+        .expect_err("a space of a Host not enrolled is refused");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+
+    let challenge = world.plane.challenge(&host_actor).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, now).expect("signed");
+    let refused = world
+        .plane
+        .enroll(&data_actor, enrollment.bytes())
+        .expect_err("a Plane's token enrolls no Host");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+    world
+        .plane
+        .enroll(&host_actor, enrollment.bytes())
+        .expect("the Host enrolls itself");
+
+    let own = make(&host_space, &host_actor, &[&operations], None, None, 1);
+    let digest = world
+        .plane
+        .register_keys(&host_actor, &host_space.key, own.bytes())
+        .expect("the Host registers its own space");
+    assert_eq!(digest, own.digest().to_string());
+    let held = world
+        .plane
+        .store()
+        .registered(&host.identity.host_id(), None)
+        .unwrap()
+        .expect("kept");
+    let document = held.operations.expect("its `host.operations` keys");
+    let kid = {
+        use permguard_core::keys::Sign as _;
+        host.operations.active_key_id().expect("its key")
+    };
+    assert!(
+        document.contains(kid.as_str()),
+        "the key it registered verifies its seals"
+    );
+    permguard_host::audit::checkpoint::Keys::from_document(&document).expect("reads");
+    assert_eq!(
+        world
+            .plane
+            .register_keys(&host_actor, &host_space.key, own.bytes())
+            .expect("the same registration again"),
+        digest,
+        "answered as held"
+    );
+
+    let wrong = make(&data, &data_actor, &[&attest], None, None, 1);
+    let refused = world
+        .plane
+        .register_keys(&data_actor, &host_space.key, wrong.bytes())
+        .expect_err("a registration of another key than the call proves");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+    let registration = make(&data, &data_actor, &[&attest], None, None, 1);
+    let held = world
+        .plane
+        .register_keys(&data_actor, &data.key, registration.bytes())
+        .expect("the space registers on its enrolled Host");
+    let bound = world
+        .plane
+        .store()
+        .registered_plane(&[2; 16])
+        .unwrap()
+        .expect("bound");
+    assert_eq!(bound.host_id, host.identity.host_id());
+    assert_eq!(bound.identifier, data_uri);
+
+    // A live `audit.ship` stream of the space under the boot it registered with: another boot
+    // beside it is a clone.
+    world
+        .plane
+        .streams()
+        .opened([2; 16], host.identity.boot_id(), expires);
+    let clone = make(
+        &data,
+        &data_actor,
+        &[&attest],
+        Some(permguard_objects::digest::Digest::parse(&held).expect("a digest")),
+        Some([9; 16]),
+        2,
+    );
+    let refused = world
+        .plane
+        .register_keys(&data_actor, &data.key, clone.bytes())
+        .expect_err("a clone");
+    assert_eq!(refused.code(), codes::iam::REGISTRATION_CLONE);
+}
+
+/// SEC-003 at the Audit Plane (Revocation, Host compromised; D-WP21-6): a Host the Authority
+/// Plane's revocations list, enrolled here, is revoked here once: it registers nothing more, and
+/// every attestation key a registration of it proved, the Inventory Plane's keyless one included,
+/// is pending a report until the Authority Plane acknowledges it. A Host of another partition, or
+/// never enrolled here, changes nothing.
+#[test]
+fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported() {
+    use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
+    use permguard_host::membership::registration::record::{Enrollment, Generation};
+    use permguard_host::membership::registration::report::{self, KeyReport, KeyReports};
+    use permguard_host::membership::registration::testing::{TestHost, TestSpace, body, signed};
+    use permguard_host::spaces::PlaneId;
+
+    let world = world("sec-003-revoked", AUDIT, record_naming(AUDIT, &[]));
+    let host = TestHost::of(
+        scratch("sec-003-host"),
+        "permguard://localhost/global/local",
+    );
+    let now = world.now();
+    let expires = now + 600;
+    let host_identifier = host.host_identifier();
+    let host_actor = actor(
+        &host_identifier.to_string(),
+        &["hosts.enroll", "members.join", "audit.ship"],
+        "plane/audit/*",
+        expires,
+    );
+    let (attesting, key) = host.attest("host", &host_identifier.to_string());
+    let host_space = TestSpace {
+        identifier: host_identifier.clone(),
+        plane_id: PlaneId::HOST,
+        attesting,
+        key,
+    };
+    let inventory_uri = "permguard://localhost/global/local/inventory-plane";
+    let (attesting, key) = host.attest("inventory-plane", inventory_uri);
+    let inventory = TestSpace {
+        identifier: Identifier::parse(inventory_uri).unwrap(),
+        plane_id: PlaneId::from_bytes([4; 16]),
+        attesting,
+        key,
+    };
+    let inventory_actor = actor(
+        inventory_uri,
+        &["members.join", "audit.ship"],
+        "plane/audit/*",
+        expires,
+    );
+    let operations = RingKey(Arc::clone(&host.operations));
+    let make = |space: &TestSpace, caller: &Actor, keys: &[&dyn RegisteringKey]| {
+        let challenge = world.plane.challenge(caller).expect("a challenge");
+        let (mut made, signers) = body(&host, space, keys, Generation::Claim(1), None, challenge);
+        made.issued_at = now;
+        made.expires_at = now + 3600;
+        signed(&host, space, made, &signers)
+    };
+    let challenge = world.plane.challenge(&host_actor).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, now).expect("signed");
+    world
+        .plane
+        .enroll(&host_actor, enrollment.bytes())
+        .expect("the Host enrolls itself");
+    let own = make(&host_space, &host_actor, &[&operations]);
+    world
+        .plane
+        .register_keys(&host_actor, &host_space.key, own.bytes())
+        .expect("the Host's own space");
+    // A space that holds no key set of its own registers with none: its space is bound to the
+    // Host, so its trail ships.
+    let keyless = make(&inventory, &inventory_actor, &[]);
+    world
+        .plane
+        .register_keys(&inventory_actor, &inventory.key, keyless.bytes())
+        .expect("the Inventory Plane's space, keyless");
+    assert!(
+        world
+            .plane
+            .store()
+            .registered_plane(&[4; 16])
+            .unwrap()
+            .is_some()
+    );
+
+    let initiator = Principal::of_subject(ISSUER, AUDIT).expect("the Audit Plane");
+    let elsewhere = Identifier::parse(&format!(
+        "permguard://acme.com/global/eu-west-1/host/{}",
+        host.identity.host_id_text()
+    ))
+    .unwrap();
+    let stranger = Identifier::parse(
+        "permguard://localhost/global/local/host/0198f2aa-0000-7000-8000-0000000000ff",
+    )
+    .unwrap();
+    assert_eq!(
+        world
+            .plane
+            .hosts_revoked(
+                &[elsewhere.clone(), stranger.clone(), host_identifier.clone()],
+                &initiator
+            )
+            .expect("learnt"),
+        1,
+        "the Host enrolled here, alone"
+    );
+    assert_eq!(
+        world
+            .plane
+            .hosts_revoked(&[elsewhere, stranger, host_identifier.clone()], &initiator)
+            .expect("learnt again"),
+        0,
+        "revoked once"
+    );
+    let refused = world
+        .plane
+        .register_keys(
+            &host_actor,
+            &host_space.key,
+            make(&host_space, &host_actor, &[&operations]).bytes(),
+        )
+        .expect_err("a revoked Host registers nothing");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+
+    let pending = world.plane.registrar().pending_reports().expect("read");
+    assert_eq!(pending.len(), 1);
+    let (_, held) = &pending[0];
+    assert_eq!(held.host, host_identifier.to_string());
+    assert_eq!(
+        held.registrations.len(),
+        2,
+        "every attestation key a registration proved"
+    );
+    report::verify(held).expect("a report the Authority Plane verifies");
+
+    /// The Authority Plane as a test stands it: refused once, then acknowledged.
+    struct Acknowledging(Mutex<Vec<String>>);
+    impl KeyReports for Acknowledging {
+        fn report<'a>(&'a self, report: &'a KeyReport) -> BoxFuture<'a, Result<(), LinkRefusal>> {
+            Box::pin(async move {
+                let mut seen = self.0.lock().unwrap();
+                seen.push(report.host.clone());
+                if seen.len() == 1 {
+                    return Err(LinkRefusal {
+                        code: codes::common::UNAVAILABLE,
+                        reason: "unanswered".to_owned(),
+                    });
+                }
+                Ok(())
+            })
+        }
+    }
+    let link = Acknowledging(Mutex::new(Vec::new()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let send = || runtime.block_on(report::send(world.plane.registrar(), &link, &initiator));
+    assert_eq!(send().expect("sent"), 0, "unanswered: still pending");
+    assert_eq!(send().expect("sent"), 1, "acknowledged");
+    assert_eq!(send().expect("sent"), 0, "nothing pending");
+    let registry = world.plane.registrar().registry().expect("read");
+    let enrolled = &registry.hosts[&host.identity.host_id_text()];
+    assert!(enrolled.revoked_at.is_some() && enrolled.reported);
 }

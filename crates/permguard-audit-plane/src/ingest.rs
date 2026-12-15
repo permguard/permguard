@@ -68,7 +68,12 @@ impl Call {
     /// Whether the token has expired at `now`, with the tolerance every Plane gives a token's
     /// expiry: nothing is accepted nor committed under it from then.
     pub fn expired(&self, now: u64) -> bool {
-        self.expires_at.saturating_add(CLOCK_SKEW) <= now
+        Self::expired_at(self.expires_at, now)
+    }
+
+    /// Whether a token whose `exp` is `expires_at` has expired at `now`.
+    pub fn expired_at(expires_at: u64, now: u64) -> bool {
+        expires_at.saturating_add(CLOCK_SKEW) <= now
     }
 
     /// Refuses once the token has expired at `now`: the write is sent again with a new token.

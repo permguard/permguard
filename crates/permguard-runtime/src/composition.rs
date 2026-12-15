@@ -2601,6 +2601,33 @@ impl Composition {
         } else {
             None
         };
+        // The rings whose keys the Host's spaces register at the Audit Plane, by the key set
+        // each holds (`registering`).
+        let registered_rings: Vec<(
+            permguard_host::composition::RingId,
+            Arc<permguard_host::keys::ring::Ring>,
+        )> = [
+            (permguard_host::composition::HOST_OPERATIONS, keys.clone()),
+            (
+                permguard_host::composition::CONTROL_ATTEST,
+                control_signing_keys.clone(),
+            ),
+            (
+                permguard_host::composition::DATA_ATTEST,
+                data_signing_keys.clone(),
+            ),
+            (
+                permguard_host::composition::AUTHORITY_TOKENS,
+                authority_tokens_keys.clone(),
+            ),
+            (
+                permguard_host::composition::AUTHORITY_TRUST,
+                authority_trust_keys.clone(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(id, ring)| ring.map(|ring| (id, ring)))
+        .collect();
         // The rings the selected Planes sign under of their own (HX-3), each named under its Plane:
         // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
         // them.
@@ -3002,6 +3029,17 @@ impl Composition {
         context = context.with_extension(Arc::new(permguard_host::attestation::SpaceAttestations(
             space_attestations.clone(),
         )));
+        // The coordinators of this process, each published by its Plane once composed: the Host
+        // enrolls and registers at them in process (`registering`).
+        let in_process = Arc::new(
+            permguard_host::membership::registration::host::InProcess::new(
+                context
+                    .authenticator()
+                    .context("the process composes no authenticator")?,
+            ),
+        );
+        context =
+            context.with_extension(Arc::clone(&in_process) as Arc<dyn std::any::Any + Send + Sync>);
         let bootstrap_principal = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?
@@ -3480,6 +3518,62 @@ impl Composition {
             recorder.clone(),
             Arc::clone(&time),
         );
+        // The Host enrolled at the Inventory Plane, and its spaces' keys registered at the Audit
+        // Plane, when either runs in this process: at once each is published, then every
+        // `audit.ship_interval`.
+        let _registering = (self.runs_plane(config, "audit")
+            || self.runs_plane(config, "inventory"))
+        .then(|| -> Result<crate::registering::Driven> {
+            use crate::registering::{Driving, Registers};
+            use permguard_host::membership::registration::host::Registrant;
+            let store: Arc<dyn permguard_host::membership::registration::host::RegisteredStore> =
+                match (&volume, &shared) {
+                    (Some(volume), _) => Arc::new(
+                        permguard_host::membership::registration::store::VolumeRegistered::new(
+                            volume.root(),
+                        ),
+                    ),
+                    (None, Some(shared)) => {
+                        shared
+                            .handle::<permguard_host::membership::registration::store::SharedRegistrations>()
+                            .context("the shared backend keeps no registrations of the Host")?
+                            .host
+                            .clone()
+                    }
+                    (None, None) => {
+                        unreachable!("a process is on a volume or on a shared backend")
+                    }
+                };
+            let ring = |id: permguard_host::composition::RingId| {
+                registered_rings
+                    .iter()
+                    .find(|(held, _)| *held == id)
+                    .map(|(_, ring)| Arc::clone(ring))
+            };
+            let spaces = space_attestations
+                .iter()
+                .filter_map(|attestation| {
+                    Registers::of(
+                        attestation
+                            .space
+                            .map_or(Registrant::Host, Registrant::Space),
+                        attestation.identifier.clone(),
+                        permguard_host::first_contact::Attesting::of(attestation),
+                        &ring,
+                    )
+                })
+                .collect();
+            Ok(crate::registering::drive(Driving {
+                identity: Arc::clone(&host_identity),
+                store,
+                jobs: jobs.clone(),
+                coordinators: Arc::clone(&in_process),
+                spaces,
+                every: config.audit_ship_interval(),
+                time: Arc::clone(&time),
+            }))
+        })
+        .transpose()?;
         // Every trail checkpointed now and every `audit.checkpoint_interval` after, a trail with
         // nothing new with a silent checkpoint, and the ended days a stopped process left unsealed
         // sealed with it.

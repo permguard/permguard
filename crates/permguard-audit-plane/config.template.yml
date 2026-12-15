@@ -32,9 +32,18 @@ attestation:
   key: /etc/permguard/attestation/host.key
   chain: /etc/permguard/attestation/chain.pem
 
+# Every `refresh` the Audit Plane reads the Authority Plane's revocations with its own token, and
+# reports the keys of each revoked Host enrolled here until acknowledged: give it
+# `key-reporter@plane/authority` toward `…/authority-plane` (`req1-iam-community.md` Revocation).
+# revocation:
+#   refresh: "30s"                     # the default
+
 # What the Audit Plane keeps of each Host: its liveness, `live`, `stale` after three
 # `ship_interval` without a batch or a heartbeat, `dead` after `host_dead_after`; and the
-# quarantine of the batches it refused, kept as evidence within its quotas.
+# quarantine of the batches it refused, kept as evidence within its quotas. The Host of this
+# process registers here in process, at start and every `ship_interval`, each space with its own
+# token: give its rights at the Authority Plane, `…/host/` toward `…/audit-plane` as
+# `host-member@plane/audit/*`.
 audit:
   ship_interval: 60s
   host_dead_after: 15m

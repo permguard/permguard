@@ -26,7 +26,9 @@ use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass};
 use permguard_host::authz::Authorization;
 use permguard_host::inventory::{Ack, Heartbeat, Report, digest};
+use permguard_host::membership::registration::registrar::{Caller, Registrar};
 use permguard_host::platform::HeldPlatform;
+use permguard_host::session;
 use permguard_host::time::TimeGuard;
 
 use crate::hosts::{Arrival, Counted, HISTORY, HostStore, Kept, Step, VERSION};
@@ -65,6 +67,32 @@ impl Refusal {
             codes::common::INVALID_ARGUMENT,
             message,
         ))
+    }
+
+    /// The registrar's refusal, answered as the Inventory Plane answers its own.
+    fn of_registration(refusal: session::Refusal) -> Self {
+        let session::Refusal { code, reason } = refusal;
+        let class = match code {
+            codes::common::FORBIDDEN => return AccessDenial::forbidden(reason).into(),
+            codes::common::UNAUTHENTICATED => return AccessDenial::unauthenticated(reason).into(),
+            codes::common::INVALID_ARGUMENT => ErrorClass::Validation,
+            codes::common::NOT_FOUND => ErrorClass::NotFound,
+            codes::common::UNAVAILABLE => ErrorClass::Unavailable,
+            _ => ErrorClass::Conflict,
+        };
+        Self::Api(ApiError::new(class, code, reason))
+    }
+
+    /// The Inventory Plane's refusal as a coordinator of Key registration answers it: what the
+    /// registrar is handed inside its commit, and what a Host enrolling here is answered.
+    pub fn to_registration(&self) -> session::Refusal {
+        session::Refusal {
+            code: self.code(),
+            reason: match self {
+                Self::Api(error) => error.message().to_owned(),
+                Self::Denied(denial) => denial.message().to_owned(),
+            },
+        }
     }
 
     fn not_found(message: impl Into<String>) -> Self {
@@ -155,6 +183,9 @@ pub struct Inventory {
     platform: Arc<HeldPlatform>,
     time: Arc<TimeGuard>,
     liveness: Liveness,
+    /// Key registration's coordinator for this Plane's space: the Hosts enrolled here, a report
+    /// bound to one of them (`req1-iam-community.md` Inventory Plane, Bound; Revocation).
+    registrar: Registrar,
 }
 
 /// Who reports: a Host of this partition, by its token's `sub`.
@@ -165,7 +196,8 @@ struct Reporter {
 
 impl Inventory {
     /// The Inventory Plane `own`, keeping its Hosts in `hosts`, deciding with `authorization`,
-    /// standing as the platform record `platform` holds says, its clock `time`.
+    /// standing as the platform record `platform` holds says, its clock `time`, its Hosts enrolled
+    /// with `registrar`.
     pub fn new(
         own: Identifier,
         hosts: Arc<dyn HostStore>,
@@ -173,6 +205,7 @@ impl Inventory {
         platform: Arc<HeldPlatform>,
         time: Arc<TimeGuard>,
         liveness: Liveness,
+        registrar: Registrar,
     ) -> Self {
         Self {
             own,
@@ -181,7 +214,64 @@ impl Inventory {
             platform,
             time,
             liveness,
+            registrar,
         }
+    }
+
+    /// Key registration's coordinator for this Plane's space.
+    pub fn registrar(&self) -> &Registrar {
+        &self.registrar
+    }
+
+    /// A single-use challenge for a Host's enrollment, under `hosts.enroll` on `plane/inventory`.
+    pub fn challenge(&self, actor: &Actor) -> Result<String, Refusal> {
+        self.writable()?;
+        self.authorization.authorize(
+            actor,
+            operations::HOSTS_ENROLL,
+            &Resource::plane(SELECTOR_PLANE),
+        )?;
+        self.authorization.token_stands(actor)?;
+        self.registrar
+            .challenge(self.time.now_secs())
+            .map_err(Refusal::of_registration)
+    }
+
+    /// A Host's enrollment, its identity key bound to its `host_id`, by the Host itself with its
+    /// own token (`hosts.enroll`): what a report is bound to from then on. Checked against the
+    /// token of this call at acceptance and in the commit.
+    pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<(), Refusal> {
+        self.writable()?;
+        self.authorization.authorize(
+            actor,
+            operations::HOSTS_ENROLL,
+            &Resource::plane(SELECTOR_PLANE),
+        )?;
+        let Actor::Authenticated(context) = actor else {
+            return Err(AccessDenial::unauthenticated("an access token is required").into());
+        };
+        let stands = || {
+            self.writable()
+                .and_then(|()| {
+                    self.authorization
+                        .token_stands(actor)
+                        .map_err(Refusal::from)
+                })
+                .map_err(|refusal| refusal.to_registration())
+        };
+        stands().map_err(Refusal::of_registration)?;
+        self.registrar
+            .enroll(
+                Caller {
+                    principal: context.authorization_principal(),
+                    attestation: None,
+                    stands: Some(&stands),
+                },
+                enrollment,
+                self.time.now_secs(),
+            )
+            .map(|_| ())
+            .map_err(Refusal::of_registration)
     }
 
     /// Its identifier, its attestation's.
@@ -403,6 +493,27 @@ impl Inventory {
             .name()
             .and_then(|name| uuid_bytes(name.as_str()))
             .ok_or_else(|| AccessDenial::forbidden("a Host's name is its `host_id`"))?;
+        // Bound to its registered Host: the enrollment the Host made here itself, never revoked.
+        let registry = self
+            .registrar
+            .registry()
+            .map_err(Refusal::of_registration)?;
+        match registry.hosts.get(&views::uuid(&host_id)) {
+            None => {
+                return Err(AccessDenial::forbidden(format!(
+                    "{identifier} is not enrolled at this Inventory Plane: it enrolls first, \
+                     with its own token"
+                ))
+                .into());
+            }
+            Some(enrolled) if enrolled.revoked_at.is_some() => {
+                return Err(AccessDenial::forbidden(format!("{identifier} is revoked")).into());
+            }
+            Some(enrolled) if enrolled.identifier != identifier.to_string() => {
+                return Err(bound(identifier, "the enrolled Host"));
+            }
+            Some(_) => {}
+        }
         Ok(Reporter {
             host: identifier.clone(),
             host_id,

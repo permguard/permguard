@@ -31,18 +31,22 @@
 //! The Audit Plane never reaches into a Host: every batch comes on a connection the Host opened.
 //! A deleted tenant's trails stay: Community's Audit Plane removes no trail. How a batch, a
 //! registration and a heartbeat travel, the `audit.ship` membership task on the Peer API, is the
-//! composition's; its routes and module are `permguard-audit-plane-server`'s.
+//! composition's; its routes and module are `permguard-audit-plane-server`'s, and [`Upkeep`] the
+//! pass beside whatever serves it, a server's listeners or an embedding application.
 
 pub mod ingest;
 pub mod plane;
 pub mod reads;
+pub mod registrations;
 pub mod standing;
 pub mod store;
 pub mod trail;
+mod upkeep;
 
 pub use ingest::{Call, Registration, Stream};
 pub use plane::{AuditPlane, AuditStores, Composition, Settings};
 pub use standing::Standing;
+pub use upkeep::Upkeep;
 
 use permguard_core::planes::discovery::PlaneId;
 

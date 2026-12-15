@@ -1,8 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Inventory Plane's module: its section, its listeners, its routes on both transports and
-//! the documents every Plane serves.
+//! The Inventory Plane's module: its section, its listeners, its routes on both transports, the
+//! documents every Plane serves, and the coordinator it publishes to the Host of its own process
+//! ([`crate::in_process`]).
 
 use std::sync::{Arc, OnceLock};
 
@@ -31,7 +32,7 @@ struct PlaneInfo {
 /// The Inventory Plane module.
 #[derive(Default)]
 pub struct InventoryPlaneModule {
-    composition: Composition,
+    composition: Arc<Composition>,
     served: OnceLock<Option<(Arc<Inventory>, Arc<PlaneInfo>)>>,
 }
 
@@ -115,6 +116,13 @@ impl PlaneModule for InventoryPlaneModule {
 
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
         domain::startup_check(config).map_err(anyhow::Error::msg)
+    }
+
+    fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
+        // The Host of this process enrolls here in process.
+        vec![Box::new(crate::in_process::Publish::new(Arc::clone(
+            &self.composition,
+        )))]
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {

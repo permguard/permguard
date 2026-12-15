@@ -17,7 +17,7 @@
 //! | [`registrar`]   | the coordinator's side: every check, the registry, the reports pending   |
 //! | [`host`]        | the Host's side: enroll, register at every rotation, toward the Planes the platform record names |
 //! | [`report`]      | a revoked Host's keys, reported to the Authority Plane and checked there |
-//! | [`store`]       | both sides' state on a volume                                            |
+//! | [`store`]       | both sides' state on a volume, and on a backend that is not one          |
 //!
 //! A boot id tells starts apart and is never ordered; the generation decides who may replace whom:
 //! on a volume the claim generation, raised only after the old writer is fenced, on a shared Host
@@ -30,6 +30,10 @@ pub mod record;
 pub mod registrar;
 pub mod report;
 pub mod store;
+#[cfg(any(test, feature = "test-support"))]
+pub mod suite;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 #[cfg(test)]
 mod tests;

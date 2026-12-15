@@ -22,7 +22,14 @@ use permguard_host::authz::{Authorization, PrincipalMapper};
 use permguard_host::inventory::{
     Generation, Heartbeat, Membership, Report, SpaceReport, TenantServed, Usage, digest,
 };
+use permguard_host::membership::registration::record::Enrollment;
+use permguard_host::membership::registration::registrar::{
+    EnrolledHost, RegistrationStore as _, Registry,
+};
+use permguard_host::membership::registration::store::VolumeRegistrations;
+use permguard_host::membership::registration::testing::{TestHost, registrar_on};
 use permguard_host::platform::HeldPlatform;
+use permguard_host::spaces::PlaneId;
 use permguard_host::storage::Dir;
 use permguard_host::time::TimeGuard;
 
@@ -102,6 +109,34 @@ fn scratch(tag: &str) -> Dir {
     Dir::create_root(&path).expect("a scratch directory")
 }
 
+/// A coordinator's volume where the two Hosts these tests report from are enrolled, as their
+/// enrollments leave them: what binds a report to its Host beyond its token's `sub`.
+fn enrolled() -> std::path::PathBuf {
+    let coordinator = scratch("coordinator").path().to_path_buf();
+    drop(registrar_on(&coordinator, SPACE));
+    let mut registry = Registry::default();
+    for host in [HOST, OTHER] {
+        registry.hosts.insert(
+            host.to_owned(),
+            EnrolledHost {
+                identifier: format!("{PARTITION}/host/{host}"),
+                host_key: "sha256:seeded".to_owned(),
+                suite: "ed25519-sha256-v1".to_owned(),
+                epoch: 1,
+                public_key: String::new(),
+                enrollment: String::new(),
+                revoked_at: None,
+                reported: false,
+            },
+        );
+    }
+    registry.revision = 1;
+    VolumeRegistrations::new(&coordinator, SPACE)
+        .store(0, &registry)
+        .expect("the enrollments are kept");
+    coordinator
+}
+
 /// An Inventory Plane, its Hosts on a volume, its Host's platform record and the Authority Plane
 /// whose tokens it verifies.
 struct Bench {
@@ -109,18 +144,25 @@ struct Bench {
     platform: Arc<HeldPlatform>,
     hosts: Arc<dyn HostStore>,
     own: Identifier,
+    /// The volume its Hosts' enrollments are kept on.
+    coordinator: std::path::PathBuf,
 }
+
+/// The Inventory Plane's space, the coordinator of its Hosts' enrollments.
+const SPACE: PlaneId = PlaneId::from_bytes([0x10; 16]);
 
 impl Bench {
     /// The Inventory Plane `own`, its Host holding the record that names `named`.
     fn new(own: &str, named: &str) -> Self {
         let platform = Arc::new(HeldPlatform::in_memory(id("platform-plane")));
         platform.offer(record(named, &[]));
+        let coordinator = enrolled();
         Self {
             authority: TestAuthority::new(),
             platform,
             hosts: Arc::new(FileHosts::new(&scratch("hosts")).expect("the Hosts")),
             own: id(own),
+            coordinator,
         }
     }
 
@@ -137,6 +179,7 @@ impl Bench {
             Arc::clone(&self.platform),
             Arc::new(TimeGuard::fixed(now)),
             LIVENESS,
+            registrar_on(&self.coordinator, SPACE),
         )
     }
 
@@ -321,6 +364,7 @@ fn sec_047_an_inventory_plane_in_history_serves_reads_only() {
         platform: Arc::clone(&bench.platform),
         authority: TestAuthority::new(),
         hosts: Arc::new(FileHosts::new(&scratch("successor")).expect("the Hosts")),
+        coordinator: enrolled(),
     };
     assert_eq!(successor.inventory().standing(), Standing::Active);
     successor
@@ -671,7 +715,8 @@ fn arch_007_no_usage_allows_or_refuses_a_report() {
 }
 
 /// ARCH-007: no crate reads the Inventory to allow or refuse: the Inventory Plane is depended on
-/// only by what serves it, the composition roots that run it and the backend that stores it.
+/// only by what serves it, the composition roots that run it and the backend that stores it. A
+/// test's own dependency, a store a test writes, is on no path that decides.
 #[test]
 fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -681,6 +726,7 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
         "permguard-inventory-plane",
         "permguard-inventory-plane-server",
         "permguard-all-in-one",
+        "permguard-embedded",
         "permguard-s3",
     ];
     let mut readers = Vec::new();
@@ -694,12 +740,17 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_owned();
+        let mut in_tests = false;
         let depends = manifest.lines().any(|line| {
             let line = line.trim_start();
-            line.starts_with("permguard-inventory-plane ")
-                || line.starts_with("permguard-inventory-plane=")
-                || line.starts_with("permguard-inventory-plane.")
-                || line.starts_with("permguard-inventory-plane-server")
+            if line.starts_with('[') {
+                in_tests = line.contains("dev-dependencies");
+            }
+            !in_tests
+                && (line.starts_with("permguard-inventory-plane ")
+                    || line.starts_with("permguard-inventory-plane=")
+                    || line.starts_with("permguard-inventory-plane.")
+                    || line.starts_with("permguard-inventory-plane-server"))
         });
         if depends && !allowed.contains(&name.as_str()) {
             readers.push(name);
@@ -709,4 +760,70 @@ fn arch_007_no_crate_but_its_server_and_composition_reads_the_inventory() {
         readers.is_empty(),
         "these crates depend on the Inventory Plane, which no decision may read: {readers:?}"
     );
+}
+
+/// SEC-047 and SEC-019 (Inventory Plane, Bound; Key registration): a report is bound to the Host
+/// enrolled at this Inventory Plane by the Host itself, with its own token, not only to the
+/// token's `sub`: before its enrollment it is refused, once enrolled it is taken, and once the Host
+/// is revoked here it is refused again (Revocation, Host compromised).
+#[test]
+fn sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let host = TestHost::new(scratch("enrolling").path().to_path_buf());
+    let host_id = host.identity.host_id_text();
+    let actor = bench.host_of(&host_id);
+    let sent = Report {
+        host: host.host_identifier().to_string(),
+        host_id: host.identity.host_id(),
+        ..report(
+            4,
+            BOOT,
+            1,
+            vec![space("data-plane/billing-dp-01", 2, None, 1)],
+        )
+    }
+    .encode()
+    .expect("encoded");
+    let inventory = bench.inventory();
+
+    let refused = inventory
+        .report(&actor, &sent)
+        .expect_err("a Host not enrolled here is refused");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+
+    let challenge = inventory.challenge(&actor).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, permguard_core::time::unix_now())
+        .expect("signed");
+    inventory
+        .enroll(&bench.host(), enrollment.bytes())
+        .expect_err("a Host enrolls itself, with its own token, not another's");
+    inventory
+        .enroll(&actor, enrollment.bytes())
+        .expect("the Host enrolls itself");
+    inventory
+        .enroll(&actor, enrollment.bytes())
+        .expect_err("its challenge is single use");
+    inventory
+        .report(&actor, &sent)
+        .expect("taken once enrolled");
+
+    inventory
+        .registrar()
+        .revoke_host(
+            &permguard_core::authz::Principal::Offline,
+            &host.identity.host_id(),
+            permguard_core::time::unix_now(),
+        )
+        .expect("revoked here");
+    let refused = inventory
+        .report(&actor, &sent)
+        .expect_err("a revoked Host's report is refused");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
+    let challenge = inventory.challenge(&actor).expect("a challenge");
+    let again = Enrollment::sign(&host.identity, &challenge, permguard_core::time::unix_now())
+        .expect("signed");
+    let refused = inventory
+        .enroll(&actor, again.bytes())
+        .expect_err("a revoked Host enrolls no more");
+    assert_eq!(refused.code(), codes::common::FORBIDDEN);
 }

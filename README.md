@@ -531,6 +531,8 @@ A workspace remote is a Control Plane's identifier, proved at first contact by i
 `permguard platform show` prints the document the Platform Plane publishes.
 `permguard audit trails`, `records`, `export`, `query` and `hosts` read the Audit Plane the Platform Plane names: a tenant's trails, whole and with their seals, and each Host's liveness, under `audit.read`.
 `permguard inventory show` prints the partition the Inventory Plane it names holds, by region, cluster, Host and space, and `permguard inventory host <host_id>` one Host, its endpoints and whether it is `live`, `stale` or `dead`.
+When the Audit and the Inventory Plane run in the Host's own process, as under `task run:all`, the Host enrolls at both and registers its spaces' keys at the Audit Plane in process, at start and every `audit.ship_interval`, each with its own token.
+They need the rights of the specification's table: `…/host/` toward `…/audit-plane` as `host-member@plane/audit/*` and toward `…/inventory-plane` as `host-member@plane/inventory/*`, every Plane's space but the Audit and the Platform Plane's toward `…/audit-plane` as `audit-member@plane/audit/*`, and `…/audit-plane` toward `…/authority-plane` as `key-reporter@plane/authority`, with which the Audit Plane reports the keys of a Host the Authority Plane revoked.
 
 The Data Plane mirrors it, verifies the signed head, compiles each partition once, and serves:
 

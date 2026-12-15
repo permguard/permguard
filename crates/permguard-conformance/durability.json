@@ -8,6 +8,12 @@
       "reason": "a test's own self-signed attestation, `test-support` only, written where the test's configuration names it before the Host reads it; never a file of a volume"
     },
     {
+      "source": "crates/permguard-host/src/membership/registration/testing.rs",
+      "item": "TestHost::attest",
+      "primitive": "write",
+      "reason": "a test's attestation signed by its CA, `test-support` only, written where the test reads it before the Host does; never a file of a volume"
+    },
+    {
       "source": "crates/permguard-host/src/api/replay/files.rs",
       "item": "COMPACTING",
       "primitive": "temporary",

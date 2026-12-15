@@ -8,7 +8,7 @@
 //! | A Host revoked       | `POST /authority/v1/revocations/hosts`, under `tokens.revoke` on `plane/authority`: its tokens marked revoked, and no token for it again |
 //! | A key denied         | by its authority's CRL, in the change that brings the CRL: no token for it in any certificate or proof |
 //! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's attestation keys, each proved the Host's by a registration its identity key and the key itself signed |
-//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority` |
+//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked alone under `keys.report`, a coordinator's |
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
@@ -210,20 +210,32 @@ impl Authority {
             .map_err(|error| error.to_string())
     }
 
-    /// `GET /authority/v1/revocations[?page_size=…&page_token=…]`.
+    /// `GET /authority/v1/revocations[?page_size=…&page_token=…]`: every revocation under
+    /// `tokens.read`; the Hosts revoked alone under `keys.report`, what a coordinator that holds
+    /// registrations reads to refuse a revoked Host and report its keys (D-WP21-6).
     pub fn list_revocations(
         &self,
         actor: &Actor,
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<RevocationList, Refusal> {
-        self.admit_on(actor, operations::TOKENS_READ, &resource())?;
+        let hosts_only = match self.admit_on(actor, operations::TOKENS_READ, &resource()) {
+            Ok(_) => false,
+            Err(refused) => {
+                self.admit_on(actor, operations::KEYS_REPORT, &resource())
+                    .map_err(|_| refused)?;
+                true
+            }
+        };
         let size = page_size.unwrap_or(DEFAULT_PAGE);
         if size == 0 || size > MAX_PAGE {
             return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
         }
         let revision = self.revocations.revision().map_err(unavailable)?;
         let mut held = self.revocations.all().map_err(unavailable)?;
+        if hosts_only {
+            held.retain(|item| matches!(item, Revoked::Host { .. }));
+        }
         held.sort_by_key(Item::key);
         if let Some(after) = page_token.filter(|token| !token.is_empty()) {
             held.retain(|item| item.key().as_str() > after);

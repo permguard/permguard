@@ -401,14 +401,35 @@ impl Store for PostgresStore {
             .collect()
     }
 
-    fn expire_quarantine(&self, before: u64) -> Result<u64, StoreError> {
+    fn expire_quarantine(
+        &self,
+        before: u64,
+        held: &dyn Fn(&[u8; 16], &str) -> bool,
+    ) -> Result<u64, StoreError> {
         let before = signed(before)?;
         Ok(self.database.write(|unit| {
-            unit.execute(
-                "UPDATE permguard_audit_plane_quarantine SET bytes = NULL WHERE plane_id = $1 AND \
-                 arrived_at < $2 AND bytes IS NOT NULL",
+            let due = unit.query(
+                "SELECT host_id, arrived_at, digest FROM permguard_audit_plane_quarantine WHERE \
+                 plane_id = $1 AND arrived_at < $2 AND bytes IS NOT NULL",
                 &[&self.plane(), &before],
-            )
+            )?;
+            let mut expired = 0;
+            for row in &due {
+                let (host_id, arrived_at, digest): (Vec<u8>, i64, String) =
+                    (row.get(0), row.get(1), row.get(2));
+                // A row's Host id is 16 bytes by the table's check; one that were not is kept.
+                if <[u8; 16]>::try_from(host_id.as_slice())
+                    .map_or(true, |host| held(&host, &digest))
+                {
+                    continue;
+                }
+                expired += unit.execute(
+                    "UPDATE permguard_audit_plane_quarantine SET bytes = NULL WHERE plane_id = $1 \
+                     AND host_id = $2 AND arrived_at = $3 AND digest = $4",
+                    &[&self.plane(), &host_id, &arrived_at, &digest],
+                )?;
+            }
+            Ok(expired)
         })?)
     }
 

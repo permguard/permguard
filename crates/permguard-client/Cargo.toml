@@ -57,6 +57,8 @@ authority-refresh = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
+    # Its tasks run on the caller's runtime.
+    "dep:tokio",
     "dep:tokio-rustls",
     "dep:tracing",
     "dep:bytes",

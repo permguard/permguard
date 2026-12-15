@@ -40,6 +40,15 @@ impl SingleJobs for PostgresJobs {
         every: Duration,
         work: &mut dyn FnMut() -> bool,
     ) -> Result<bool, String> {
+        self.run_fenced(name, every, &mut |_| work())
+    }
+
+    fn run_fenced(
+        &self,
+        name: &str,
+        every: Duration,
+        work: &mut dyn FnMut(Option<u64>) -> bool,
+    ) -> Result<bool, String> {
         let Some(lease) = crate::lease::acquire(
             &self.database,
             &format!("job/{name}"),
@@ -51,7 +60,7 @@ impl SingleJobs for PostgresJobs {
             return Ok(false);
         };
         let fenced = self.database.fenced(lease.clone());
-        let done = work();
+        let done = work(u64::try_from(lease.generation).ok());
         drop(fenced);
         if !done {
             // A holder whose work failed gives the job up: another instance takes it at its next
@@ -167,6 +176,41 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 1);
         // A holder whose work succeeded keeps it.
         assert!(!failing.run("sweep", every, &mut || true).expect("asked"));
+    }
+
+    /// A job's work is told the generation of the holding it runs under: the same while its
+    /// holder keeps it, a higher one once another instance takes it, what a shared Host registers
+    /// its spaces' keys under (`req1-iam-community.md` Instances, Key registration).
+    #[test]
+    fn a_job_is_told_the_generation_of_its_holding_on_postgresql() {
+        let Some(server) = server("a_job_is_told_the_generation_of_its_holding_on_postgresql")
+        else {
+            return;
+        };
+        let cases = Cases::new(server);
+        let database = cases.next();
+        let (first, second) = (
+            PostgresJobs::new(database.clone(), "first"),
+            PostgresJobs::new(database.clone(), "second"),
+        );
+        let every = Duration::from_secs(3_600);
+        let told = |jobs: &PostgresJobs, done: bool| {
+            let mut generation = None;
+            let ran = jobs
+                .run_fenced("registrations", every, &mut |held| {
+                    generation = held;
+                    done
+                })
+                .expect("asked");
+            ran.then(|| generation.expect("a generation on the shared backend"))
+        };
+        let held = told(&first, true).expect("the first holding");
+        assert_eq!(told(&first, true), Some(held), "kept by its holder");
+        assert_eq!(told(&second, true), None, "held by another");
+        // Given up, the job is the other instance's, at a higher generation.
+        assert_eq!(told(&first, false), Some(held));
+        let taken = told(&second, true).expect("taken");
+        assert!(taken > held, "{taken} after {held}");
     }
 
     /// What a job writes on its thread is written only while it holds the job's lease (E27): a

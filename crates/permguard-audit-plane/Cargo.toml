@@ -18,6 +18,7 @@ publish = false
 test-support = []
 
 [dependencies]
+anyhow.workspace = true
 base64.workspace = true
 permguard-core.workspace = true
 # The Audit Plane's space, the batch and acknowledgement of `audit.ship`, the records and seals it
@@ -29,6 +30,9 @@ permguard-postgres.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The pass beside whatever serves it: its readiness on the platform record, its quarantine's
+# retention.
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

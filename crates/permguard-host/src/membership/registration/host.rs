@@ -24,13 +24,13 @@
 //! How a message reaches the coordinator, its Peer API with the right token, is [`Coordinator`]'s.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
 use permguard_core::codes;
-use permguard_core::identifier::Identifier;
+use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::keys::{PublicSet as _, Sign as _};
 use permguard_core::platform::PlatformRecord;
 use permguard_objects::cose::Sign;
@@ -39,6 +39,10 @@ use permguard_objects::digest::Digest;
 use serde::{Deserialize, Serialize};
 
 use super::keys::Alg;
+use crate::composition::{
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, RingId,
+};
+
 use super::record::{
     Body, Countersigner, Enrollment, Generation, LIFETIME, RegisteredKey, Registration,
 };
@@ -491,24 +495,119 @@ impl<'a> Registering<'a> {
 
     /// Enrolls the Host at its Inventory Plane, and at its Audit Plane registers the keys of the
     /// Host's own space and of every space it runs, each with its own token: what the Host does
-    /// at start and at every rotation (`req1-iam-community.md` Audit Plane, Inventory Plane). Every
-    /// refusal is answered, by coordinator and space, and the others go on.
+    /// at start and at every rotation (`req1-iam-community.md` Audit Plane, Inventory Plane). A
+    /// coordinator the Host cannot reach yet, `None`, is left for the next pass. Every refusal is
+    /// answered, by coordinator and space, and the others go on.
     pub async fn at_shared_planes(
         &self,
-        audit: &dyn Coordinator,
-        inventory: &dyn Coordinator,
+        audit: Option<&dyn Coordinator>,
+        inventory: Option<&dyn Coordinator>,
         spaces: &[Space<'_>],
         now: u64,
     ) -> Vec<(String, Refusal)> {
         let mut refused = Vec::new();
-        if let Err(refusal) = self.enroll(inventory, now).await {
+        if let Some(inventory) = inventory
+            && let Err(refusal) = self.enroll(inventory, now).await
+        {
             refused.push((inventory.identifier().to_string(), refusal));
         }
-        for space in spaces {
-            if let Err(refusal) = self.register(audit, space, now).await {
-                refused.push((space.identifier.to_string(), refusal));
+        if let Some(audit) = audit {
+            // The Host enrolled first: refused, no space registers there, so none asks a token
+            // in vain.
+            match self.enroll(audit, now).await {
+                Err(refusal) => refused.push((audit.identifier().to_string(), refusal)),
+                Ok(_) => {
+                    for space in spaces {
+                        if let Err(refusal) = self.register(audit, space, now).await {
+                            refused.push((space.identifier.to_string(), refusal));
+                        }
+                    }
+                }
             }
         }
         refused
+    }
+}
+
+/// The key sets a space of `kind` registers at the Audit Plane, by the rings that hold them
+/// (`req1-iam-community.md` Keys, Audit Plane): `None` for a space that registers there not at
+/// all.
+///
+/// | Space                | Registers                                   |
+/// | -------------------- | ------------------------------------------- |
+/// | the Host's own       | `host.operations`, what seals every trail   |
+/// | a Control Plane      | `control.attest`                            |
+/// | a Data Plane         | `data.attest`                               |
+/// | the Authority Plane  | `authority.tokens`, `authority.trust`       |
+/// | the Inventory Plane  | no key: its registration binds its space to the Host, so its trail ships |
+/// | the Audit Plane      | nothing: it keeps its own trail in its own store |
+/// | the Platform Plane   | nothing: no membership, no trail of its own |
+pub fn key_sets(kind: Kind) -> Option<&'static [RingId]> {
+    match kind {
+        Kind::Host => Some(&[HOST_OPERATIONS]),
+        Kind::ControlPlane => Some(&[CONTROL_ATTEST]),
+        Kind::DataPlane => Some(&[DATA_ATTEST]),
+        Kind::AuthorityPlane => Some(&[AUTHORITY_TOKENS, AUTHORITY_TRUST]),
+        Kind::InventoryPlane => Some(&[]),
+        Kind::AuditPlane | Kind::PlatformPlane | Kind::Application | Kind::TenantPlane => None,
+    }
+}
+
+/// The coordinators that run in the Host's own process: each Plane that coordinates publishes its
+/// own once it is composed, and the Host enrolls and registers there through it, as through the
+/// Peer API of one that runs elsewhere; with the authenticator every listener of the process
+/// verifies a token with, which verifies the token of each such call. A context's extension, each
+/// coordinator set once.
+pub struct InProcess {
+    authenticator: Arc<dyn permguard_core::authz::Authenticator>,
+    audit: OnceLock<Arc<dyn Coordinator>>,
+    inventory: OnceLock<Arc<dyn Coordinator>>,
+}
+
+impl std::fmt::Debug for InProcess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InProcess")
+            .field("audit", &self.audit.get().map(|held| held.identifier()))
+            .field(
+                "inventory",
+                &self.inventory.get().map(|held| held.identifier()),
+            )
+            .finish()
+    }
+}
+
+impl InProcess {
+    /// The coordinators of a process whose listeners verify tokens with `authenticator`.
+    pub fn new(authenticator: Arc<dyn permguard_core::authz::Authenticator>) -> Self {
+        Self {
+            authenticator,
+            audit: OnceLock::new(),
+            inventory: OnceLock::new(),
+        }
+    }
+
+    /// The authenticator every listener of the process verifies a token with.
+    pub fn authenticator(&self) -> &Arc<dyn permguard_core::authz::Authenticator> {
+        &self.authenticator
+    }
+
+    /// The Audit Plane of this process, published by its module.
+    pub fn publish_audit(&self, coordinator: Arc<dyn Coordinator>) {
+        let _ = self.audit.set(coordinator);
+    }
+
+    /// The Inventory Plane of this process, published by its module.
+    pub fn publish_inventory(&self, coordinator: Arc<dyn Coordinator>) {
+        let _ = self.inventory.set(coordinator);
+    }
+
+    /// The Audit Plane published, when it is.
+    pub fn audit(&self) -> Option<Arc<dyn Coordinator>> {
+        self.audit.get().cloned()
+    }
+
+    /// The Inventory Plane published, when it is.
+    pub fn inventory(&self) -> Option<Arc<dyn Coordinator>> {
+        self.inventory.get().cloned()
     }
 }

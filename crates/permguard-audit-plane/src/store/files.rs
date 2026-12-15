@@ -15,7 +15,9 @@
 //! ```
 //!
 //! A batch is written first, then the trail's `TRAIL` that names it: a batch a crash left past
-//! what `TRAIL` names was never acknowledged, and is removed at open.
+//! what `TRAIL` names was never acknowledged, and is removed at open. Every file is a whole file of
+//! the storage library, its length and checksum with it, so a restore's scan finds one damaged
+//! (`req1-iam-community.md` Restore and clone: the scan covers every space).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -107,13 +109,28 @@ fn batch_name(number: u64) -> String {
     format!("{number:020}{BATCH_SUFFIX}")
 }
 
+/// Publishes `bytes`, a batch, as the immutable file `name` below `dir`: a whole file of the
+/// storage library, its checksum with it.
+fn publish_batch(dir: &Dir, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let file = format::encode_file(format::VIEW, 0, bytes);
+    write::publish_immutable(
+        dir,
+        name,
+        &file,
+        &|written| written == file.as_slice(),
+        &|there| there == file.as_slice(),
+    )?;
+    Ok(())
+}
+
 /// The records and seals one kept batch holds, read back.
 fn read_batch(dir: &Dir, number: u64) -> Result<(Vec<KeptRecord>, Vec<Vec<u8>>), StoreError> {
     let batches = dir.subdir(BATCHES, false)?;
-    let bytes = batches
+    let file = batches
         .read(&batch_name(number))?
         .ok_or_else(|| StoreError::Unavailable(format!("the batch {number} is missing")))?;
-    let batch = Batch::decode(&bytes).map_err(|error| unreadable("a batch kept", error.0))?;
+    let (_, bytes) = format::decode_file(&file, format::VIEW)?;
+    let batch = Batch::decode(bytes).map_err(|error| unreadable("a batch kept", error.0))?;
     let mut records = Vec::with_capacity(batch.records.len());
     for bytes in batch.records {
         records.push(kept_record(bytes)?);
@@ -460,13 +477,7 @@ impl Store for FileStore {
             .encode()
             .map_err(|error| unreadable("the batch to keep", error.0))?;
         let number = held.batches;
-        write::publish_immutable(
-            &dir.subdir(BATCHES, true)?,
-            &batch_name(number),
-            &bytes,
-            &|written| written == bytes.as_slice(),
-            &|there| there == bytes.as_slice(),
-        )?;
+        publish_batch(&dir.subdir(BATCHES, true)?, &batch_name(number), &bytes)?;
         if let Some(first) = keep.records.first() {
             held.index.push((first.seq, number));
         }
@@ -497,13 +508,7 @@ impl Store for FileStore {
             entry.digest.trim_start_matches("sha256:")
         );
         if let Some(bytes) = &entry.bytes {
-            write::publish_immutable(
-                &dir,
-                &file,
-                bytes,
-                &|written| written == bytes.as_slice(),
-                &|there| there == bytes.as_slice(),
-            )?;
+            publish_batch(&dir, &file, bytes)?;
         }
         let mut entries = state
             .quarantine
@@ -540,7 +545,11 @@ impl Store for FileStore {
             .unwrap_or_default())
     }
 
-    fn expire_quarantine(&self, before: u64) -> Result<u64, StoreError> {
+    fn expire_quarantine(
+        &self,
+        before: u64,
+        held: &dyn Fn(&[u8; 16], &str) -> bool,
+    ) -> Result<u64, StoreError> {
         let mut state = self.state();
         let mut expired = 0;
         let hosts: Vec<[u8; 16]> = state.quarantine.keys().copied().collect();
@@ -553,6 +562,7 @@ impl Store for FileStore {
                 .subdir(&uuid_text(&host_id), true)?;
             for entry in &mut entries {
                 if entry.quarantined.arrived_at < before
+                    && !held(&host_id, &entry.quarantined.digest)
                     && let Some(file) = entry.file.take()
                 {
                     dir.unlink(&file)?;

@@ -799,7 +799,8 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
 /// The Data Plane embedded over a Host composed for it (`permguard-embedded`) links the headless
 /// runtime and no server: built by itself, no listener, no transport, no telemetry exporter, no
 /// network client, no generated contract, no TLS stack and no argument parser. A client arrives
-/// only with the adapter an application selects, the Authority refresh, and never a server's.
+/// only with the adapter an application selects, the Authority refresh, and never a server's; a
+/// shared Plane only with the feature that composes it, its domain and never its server.
 #[test]
 fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     let alone = carried_with("permguard-embedded", "");
@@ -808,11 +809,41 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     for name in SERVER_STACK.iter().copied().chain([
         "permguard-client",
         "permguard-contracts",
+        "permguard-audit-plane",
+        "permguard-inventory-plane",
         "rustls",
         "clap",
     ]) {
         if alone.contains(name) {
             problems.push(format!("permguard-embedded, built by itself, links {name}"));
+        }
+    }
+    // The partition's shared Planes, beside the Data Plane: each its domain, never its server.
+    for (feature, domain, server) in [
+        (
+            "audit-plane",
+            "permguard-audit-plane",
+            "permguard-audit-plane-server",
+        ),
+        (
+            "inventory-plane",
+            "permguard-inventory-plane",
+            "permguard-inventory-plane-server",
+        ),
+    ] {
+        let linked = carried_with("permguard-embedded", feature);
+        if !linked.contains(domain) {
+            problems.push(format!("with `{feature}`, it does not link {domain}"));
+        }
+        for name in [
+            server,
+            "permguard-server",
+            "permguard-transport",
+            "permguard-telemetry",
+        ] {
+            if linked.contains(name) {
+                problems.push(format!("with `{feature}`, it links {name}"));
+            }
         }
     }
     for name in [

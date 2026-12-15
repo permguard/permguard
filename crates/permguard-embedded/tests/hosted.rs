@@ -12,6 +12,7 @@
 //! | awaits the handle, decides        | the pipeline both transports use, with no transport      |
 //! | asks without the public grant     | the Host's authorization decides, default deny           |
 //! | resolves its shutdown future      | drained and stopped in order, the volume released        |
+//! | composes the shared Planes, its file names neither | both dormant: no space, no facade        |
 //!
 //! A binary of its own: the evaluation path is composed once per process.
 
@@ -98,6 +99,10 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
                 .map_err(anyhow::Error::msg)
         })
     });
+    // The partition's Audit and Inventory Planes, composed as the all-in-one composes them: the
+    // file names neither's attestation, so both stay dormant.
+    let (embedded, audit) = embedded.with_audit_plane();
+    let (embedded, inventory) = embedded.with_inventory_plane();
     let config = embedded.config(&file).expect("the server's configuration");
     // The mirrors live in the Data Plane's space: recorded before the Host's first start.
     let (_, mirrors) = permguard_host::spaces::testing::registered(&volume, DATA_PLANE)
@@ -117,6 +122,14 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
         // Nothing started when the Host ended first: its own result, below, says why.
         let handle = started.handle().await?;
         assert!(handle.health().is_ready(), "ready once its services run");
+        assert!(
+            audit.plane().await.is_none(),
+            "a dormant Audit Plane composes nothing"
+        );
+        assert!(
+            inventory.plane().await.is_none(),
+            "a dormant Inventory Plane composes nothing"
+        );
 
         let mut decided = 0;
         for (name, case) in examples::cases("basics") {
@@ -164,6 +177,18 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     served.expect("the Host started, drained and stopped");
     let handle = handle.expect("the Plane started on the Host composed for it");
     assert!(!handle.health().is_ready(), "a stopped Host takes no work");
+
+    // Dormant, neither shared Plane was given a space.
+    for kind in [
+        permguard_core::identifier::Kind::AuditPlane,
+        permguard_core::identifier::Kind::InventoryPlane,
+    ] {
+        assert_eq!(
+            permguard_host::spaces::space_at(&volume, kind).expect("the registry reads"),
+            None,
+            "a space for a dormant {kind:?}"
+        );
+    }
 
     // The volume is released, and holds the identity the start provisioned under `development`.
     let claimed = permguard_host::storage::volume::Volume::claim(

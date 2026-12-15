@@ -314,7 +314,10 @@ platformPlane:
 # `audit.ship`, and registers its keys, and where a tenant's trails are read under `audit.read`. Not
 # ready unless the Platform Plane names it; one in the record's `history` serves reads only. Its
 # listener serves its attestation, `…/audit-plane`, the identifier every batch and registration
-# names.
+# names. This process's Host enrolls and registers its spaces' keys here in process, at start and
+# every `audit.ship_interval`, each with its own token; every `revocation.refresh` the Audit Plane
+# reads the Authority Plane's revocations and reports the keys of a revoked Host enrolled here
+# (`key-reporter@plane/authority`).
 auditPlane:
   # Its own attestation (target), the credential its space proves who it is with, `…/audit-plane`
   # (`…/audit-plane/<name>` for a successor), and the certificate its listener serves; the
@@ -342,7 +345,8 @@ auditPlane:
 # with its own token, and where administrators read the partition under `inventory.read`, a platform
 # operation. Not ready unless the Platform Plane names it; one in the record's `history` serves reads
 # only. Advisory: nothing reads it to authorize. Its readers trust its listener by its DNS name, the
-# `url` the Platform Plane publishes.
+# `url` the Platform Plane publishes. This process's Host enrolls here in process, with its own
+# token.
 inventoryPlane:
   # Its own attestation (target), the credential its space proves who it is with, `…/inventory-plane`
   # (`…/inventory-plane/<name>` for a successor); the development one under `autogenerate`.

@@ -7,10 +7,12 @@
 //! public listener (`10443`), each under `inventory.read`, and the documents every Plane serves
 //! (`/`, `/version`, `/health`). What it keeps and how a report is taken is
 //! `permguard-inventory-plane`'s; a report reaches it by `inventory.report`, a membership task the
-//! Host sends with its own token.
+//! Host sends with its own token. A Host that runs it in its own process enrolls here through the
+//! coordinator its module publishes.
 
 mod grpc;
 mod http;
+mod in_process;
 mod module;
 mod wire;
 

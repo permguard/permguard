@@ -247,8 +247,10 @@ impl Body {
     /// What every body holds, whoever wrote it.
     fn check(&self) -> Result<(), RecordError> {
         let refused = |why: &str| Err(RecordError(format!("a key registration: {why}")));
-        if self.keys.is_empty() || self.keys.len() > MAX_KEYS {
-            return refused("it registers one to 16 keys");
+        // None for a space that holds no key set of its own, the Inventory Plane's: its
+        // registration still binds its identifier, plane id and boot to the Host.
+        if self.keys.len() > MAX_KEYS {
+            return refused("it registers at most 16 keys");
         }
         let mut kids = std::collections::BTreeSet::new();
         if !self.keys.iter().all(|key| kids.insert(key.kid())) {

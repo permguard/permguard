@@ -10,6 +10,7 @@
 //! | [`schema`]     | the versioned schema, forward only, checked at start                                |
 //! | [`lease`]      | a lease with a generation, checked inside the transaction that writes under it      |
 //! | [`host_state`] | the Host's shared state: its spaces and its platform record, under the Host's lease |
+//! | [`registrations`] | a coordinating space's registry of key registrations, and the Host's own side   |
 //! | [`time`]       | the clock's high-water mark, the first store contract kept here                     |
 //!
 //! The store contracts are synchronous, as the file backend's calls are, and are called from
@@ -40,6 +41,7 @@ pub mod lease;
 pub mod members;
 pub mod mutations;
 pub mod peers;
+pub mod registrations;
 pub mod replay;
 pub mod ring;
 pub mod schema;

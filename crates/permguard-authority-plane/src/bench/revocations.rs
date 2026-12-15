@@ -1073,3 +1073,71 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
         "reported"
     );
 }
+
+/// D-WP21-6: the revocations are read under `tokens.read`, whole, or under `keys.report`, a
+/// coordinator's, the Hosts revoked alone: what it refuses and whose keys it reports, and nothing
+/// of the keys denied; a caller with neither reads nothing.
+#[test]
+fn a_coordinator_reads_the_hosts_revoked_alone_under_keys_report() {
+    let bench = bench_with(
+        "list-under-keys-report",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = bench.ca.attest_key(DP, &key);
+    let registered = registered("list-under-keys-report", &certificate, &key);
+    let jwk = x509::key_jwk(&certificate).expect("its key");
+    bench
+        .authority
+        .revoke_host(&revoker(), revoke(&registered.host))
+        .expect("revoked");
+    bench
+        .authority
+        .report_keys(&reporter(), report(&registered, jwk))
+        .expect("reported");
+
+    let whole = bench
+        .authority
+        .list_revocations(&revoker(), None, None)
+        .expect("listed under tokens.read");
+    let kinds = |listed: &crate::authority::RevocationList| {
+        listed
+            .revocations
+            .iter()
+            .map(|held| held.revoked.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&whole), ["host", "key"]);
+    let hosts = bench
+        .authority
+        .list_revocations(&reporter(), None, None)
+        .expect("listed under keys.report");
+    assert_eq!(kinds(&hosts), ["host"]);
+    assert_eq!(
+        hosts.revocations[0].identifier.as_deref(),
+        Some(registered.host.as_str())
+    );
+    assert_eq!(hosts.revision, whole.revision);
+    // Paged as the whole list is, over the Hosts alone.
+    let first = bench
+        .authority
+        .list_revocations(&reporter(), Some(1), None)
+        .expect("one page");
+    assert_eq!(kinds(&first), ["host"]);
+    assert!(first.next_page_token.is_empty());
+
+    let neither = bench
+        .authority
+        .list_revocations(
+            &bearer(DP, &[(&["members.join"], "plane/authority")]),
+            None,
+            None,
+        )
+        .expect_err("neither tokens.read nor keys.report");
+    assert!(
+        format!("{neither:?}").contains(codes::common::FORBIDDEN),
+        "{neither:?}"
+    );
+}

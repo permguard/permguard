@@ -1666,7 +1666,7 @@
       "item": "Body::decode",
       "entry": "permguard_host::membership::registration::record::Body::decode",
       "max_input_bytes": 65536,
-      "limit": "the payload of an envelope `Registration::decode` bounded first (`MAX_REGISTRATION_BYTES`, 64 KiB); one to 16 keys (WP-21)",
+      "limit": "the payload of an envelope `Registration::decode` bounded first (`MAX_REGISTRATION_BYTES`, 64 KiB); at most 16 keys (WP-21)",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },

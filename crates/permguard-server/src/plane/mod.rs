@@ -42,6 +42,7 @@ pub mod discovery;
 /// The implementations a deployment's configuration names, built for it: `permguard-offline`'s.
 pub use permguard_offline::factories;
 pub mod health;
+pub mod in_process;
 pub mod listeners;
 pub mod settings;
 

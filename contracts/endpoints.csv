@@ -73,7 +73,7 @@ authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/
 authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend,access token,accounts.write,plane/authority/tenant/<tenant>
 authority,tokens,GET,/authority/v1/authorities,no,,
 authority,tokens,GET,/authority/v1/keys,no,,
-authority,tokens,GET,/authority/v1/revocations,access token,tokens.read,plane/authority
+authority,tokens,GET,/authority/v1/revocations,access token,tokens.read | keys.report,plane/authority
 authority,tokens,POST,/authority/v1/revocations/hosts,access token,tokens.revoke,plane/authority
 authority,tokens,POST,/authority/v1/revocations/keys,access token,keys.report,plane/authority
 authority,tokens,GET,/authority/v1/status-lists,no,,

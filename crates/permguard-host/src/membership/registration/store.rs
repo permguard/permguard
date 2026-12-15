@@ -9,15 +9,30 @@
 //! | the Host        | its [`Registered`] state: enrollments and registrations made, by coordinator | `host/registered`         |
 //!
 //! Each is one view, replaced whole by one rename: a reader sees the state before a change or
-//! after it, never between.
+//! after it, never between. On a backend that is not a volume both are handed to a Plane as
+//! [`SharedRegistrations`]; on `postgresql-s3` they are rows of the database
+//! (`permguard-postgres` `registrations`).
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::host::{Registered, RegisteredStore};
 use super::registrar::{RegistrationStore, Registry};
 use crate::spaces::PlaneId;
 use crate::storage::{Dir, format, write};
+
+/// The registrations on a backend that is not a volume: what the composition hands a Plane
+/// among the context's extensions.
+pub struct SharedRegistrations {
+    /// A coordinating space's registry, by its plane id.
+    pub space: OpenRegistry,
+    /// What the Host keeps of its own enrollments and registrations.
+    pub host: Arc<dyn RegisteredStore>,
+}
+
+/// What opens a coordinating space's registry on the shared backend, by its plane id.
+pub type OpenRegistry =
+    Box<dyn Fn(PlaneId) -> Result<Arc<dyn RegistrationStore>, String> + Send + Sync>;
 
 /// The directory of a space's membership side.
 pub const MEMBERS: &str = "members";

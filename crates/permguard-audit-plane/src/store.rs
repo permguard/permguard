@@ -18,6 +18,7 @@
 //! | a trail moved by another writer since it was read is not written over | [`Keep::expected`] |
 //! | a tenant's read opens only that tenant's trails               | [`Store::trails`], [`Store::query`] |
 //! | the quarantine keeps within its quotas, per Host and in all   | [`Store::quarantine`] |
+//! | a batch's bytes go past its retention, unless a hold keeps them | [`Store::expire_quarantine`] |
 //!
 //! [`files`] keeps them on the volume, [`postgres`] in the database; [`suite`] is the
 //! conformance both pass.
@@ -247,8 +248,13 @@ pub trait Store: Send + Sync {
     fn quarantined(&self, host_id: &[u8; 16]) -> Result<Vec<Quarantined>, StoreError>;
 
     /// Drops the bytes of every batch that arrived before `before`, keeping its digest, size and
-    /// arrival; answers how many lost them.
-    fn expire_quarantine(&self, before: u64) -> Result<u64, StoreError>;
+    /// arrival, but of a batch `held` keeps, by its Host's id and its digest: a hold keeps a
+    /// quarantined batch past its retention. Answers how many lost them.
+    fn expire_quarantine(
+        &self,
+        before: u64,
+        held: &dyn Fn(&[u8; 16], &str) -> bool,
+    ) -> Result<u64, StoreError>;
 
     /// Records a contact of `host_id` at `at`: a batch or a heartbeat.
     fn contact(&self, host_id: &[u8; 16], at: u64) -> Result<(), StoreError>;

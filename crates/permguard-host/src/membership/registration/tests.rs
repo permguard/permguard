@@ -12,73 +12,34 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::BoxFuture;
-use permguard_core::KeyManager as _;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::Principal;
 use permguard_core::codes;
 use permguard_core::identifier::Identifier;
-use permguard_objects::crypto::suite::Suite;
 
 use super::host::{Coordinator, Registering, RegisteringKey, Registrant, RingKey, Space};
 use super::keys::AttestationKey;
-use super::record::{Body, Countersigner, Enrollment, Generation, LIFETIME, Registration};
-use super::registrar::{Caller, Registrar, Sessions};
+use super::record::{Body, Countersigner, Enrollment, Generation, Registration};
+use super::registrar::{Caller, Registrar};
 use super::report::{self, KeyReport, KeyReports};
 use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
 use crate::first_contact::Attesting;
-use crate::identity::Identity;
 use crate::identity::record::uuid_text;
-use crate::keys::FileKeyProvider;
-use crate::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
+use crate::keys::ring::{DATA_ATTEST, HOST_OPERATIONS};
 use crate::operations::mutation::{Mutations, Projection};
 use crate::session::Refusal;
 use crate::spaces::{PlaneId, SecurityCounter};
 use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
-use crate::x509::testing::Ca;
 
-const NOW: u64 = 1_800_000_000;
-const ORG: &str = "permguard://acme.com/global/eu-west-1";
+use super::testing::{
+    self, Attests, DATA_PLANE, Live, NOW, ORG, TestHost, TestSpace, body, data_space, identifier,
+    principal, scratch, signed,
+};
+
 const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/audit-plane";
-const DATA_PLANE: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
-const ISSUER: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
-
-fn scratch(tag: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "permguard-host-registration-{tag}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
-fn identifier(text: &str) -> Identifier {
-    Identifier::parse(text).expect("an identifier")
-}
-
-fn principal(text: &str) -> Principal {
-    Principal::Identifier {
-        issuer: ISSUER.to_owned(),
-        identifier: identifier(text),
-    }
-}
-
-fn pem(der: &[u8]) -> String {
-    let body = STANDARD.encode(der);
-    let lines: Vec<&str> = body
-        .as_bytes()
-        .chunks(64)
-        .map(|chunk| std::str::from_utf8(chunk).expect("ascii"))
-        .collect();
-    format!(
-        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-        lines.join("\n")
-    )
-}
 
 /// Every record that carries facts: its action, its space and its facts.
 type Recorded = (String, Option<[u8; 16]>, Vec<(String, String)>);
@@ -108,73 +69,6 @@ impl Projection for Records {
             ));
         }
         Ok(())
-    }
-}
-
-/// A Host on a volume of its own: its identity, a ring, and an attestation for each workload.
-struct TestHost {
-    root: std::path::PathBuf,
-    _volume: Volume,
-    identity: Identity,
-    operations: Arc<Ring>,
-    data: Arc<Ring>,
-    ca: Ca,
-}
-
-impl TestHost {
-    fn new(root: std::path::PathBuf) -> Self {
-        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let (_, keys) = crate::identity::directories(&volume).expect("directories");
-        let identity = Identity::provision(
-            &volume,
-            Arc::new(FileKeyProvider::new(keys)),
-            Suite::Ed25519Sha256V1,
-            NOW,
-            NOW * 1000,
-        )
-        .expect("provisioned");
-        let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
-        let ring = |id| {
-            let ring = Ring::open(
-                &volume,
-                id,
-                Suite::Ed25519Sha256V1,
-                Policy {
-                    publish_ahead: Duration::from_secs(600),
-                    rotate_every: Duration::from_secs(86_400),
-                    retain: Duration::from_secs(86_400),
-                },
-                Arc::clone(&time),
-            )
-            .expect("the ring opens");
-            ring.maintain().expect("its first key");
-            Arc::new(ring)
-        };
-        Self {
-            operations: ring(HOST_OPERATIONS),
-            data: ring(DATA_ATTEST),
-            root,
-            _volume: volume,
-            identity,
-            ca: Ca::new("acme-ca", None),
-        }
-    }
-
-    fn host_identifier(&self) -> Identifier {
-        identifier(&format!("{ORG}/host/{}", self.identity.host_id_text()))
-    }
-
-    /// An attestation of `uri`, its files on the volume, and the key its certificate holds.
-    fn attest(&self, name: &str, uri: &str) -> (Attesting, AttestationKey) {
-        let (der, key) = self.ca.attest(uri);
-        let certificate = self.root.join(format!("{name}.pem"));
-        let private = self.root.join(format!("{name}.key"));
-        std::fs::write(&certificate, pem(&der)).expect("written");
-        std::fs::write(&private, key.serialize_pem()).expect("written");
-        (
-            Attesting::at(certificate, private),
-            AttestationKey::of_certificate(&der).expect("its key"),
-        )
     }
 }
 
@@ -243,101 +137,8 @@ impl TestCoordinator {
     }
 }
 
-/// Which sessions are live: none unless a test says so.
-#[derive(Default)]
-struct Live(Mutex<BTreeSet<([u8; 16], [u8; 16])>>);
-
-impl Sessions for Live {
-    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(*plane_id, *boot_id))
-    }
-}
-
-/// A space of the Host as the tests register it.
-struct TestSpace {
-    identifier: Identifier,
-    plane_id: PlaneId,
-    attesting: Attesting,
-    key: AttestationKey,
-}
-
-/// A body for `space` of `host`, on `challenge`, naming `previous`.
-fn body<'k>(
-    host: &TestHost,
-    space: &TestSpace,
-    keys: &[&'k dyn RegisteringKey],
-    generation: Generation,
-    previous: Option<permguard_objects::digest::Digest>,
-    challenge: String,
-) -> (Body, Vec<Box<dyn Countersigner + 'k>>) {
-    let (keys, signers): (Vec<_>, Vec<_>) = keys
-        .iter()
-        .map(|key| key.prepare().expect("prepared"))
-        .unzip();
-    (
-        Body {
-            identifier: space.identifier.clone(),
-            host_id: host.identity.host_id(),
-            host_key: host.identity.first_fingerprint().to_owned(),
-            plane_id: *space.plane_id.as_bytes(),
-            boot_id: host.identity.boot_id(),
-            generation,
-            attestation: space.key.thumbprint().to_owned(),
-            keys,
-            previous,
-            challenge,
-            issued_at: NOW,
-            expires_at: NOW + LIFETIME,
-        },
-        signers,
-    )
-}
-
-struct Attests<'a>(&'a Attesting, String);
-
-impl Countersigner for Attests<'_> {
-    fn countersign(
-        &self,
-        envelope: &mut permguard_objects::cose::Sign,
-        kid: &[u8],
-    ) -> Result<(), String> {
-        self.0.countersign(envelope, kid, &self.1)
-    }
-}
-
-fn signed(
-    host: &TestHost,
-    space: &TestSpace,
-    body: Body,
-    signers: &[Box<dyn Countersigner + '_>],
-) -> Registration {
-    let signers: Vec<&dyn Countersigner> = signers.iter().map(AsRef::as_ref).collect();
-    Registration::sign(
-        body,
-        &host.identity,
-        &Attests(&space.attesting, space.key.thumbprint().to_owned()),
-        &signers,
-    )
-    .expect("signed")
-}
-
 fn enroll(coordinator: &TestCoordinator, host: &TestHost) {
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
-    let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
-    coordinator
-        .registrar
-        .enroll(
-            Caller {
-                principal: &principal(&host.host_identifier().to_string()),
-                attestation: None,
-            },
-            enrollment.bytes(),
-            NOW,
-        )
-        .expect("enrolled");
+    testing::enroll(&coordinator.registrar, host);
 }
 
 fn register(
@@ -347,25 +148,7 @@ fn register(
     live: &Live,
     now: u64,
 ) -> Result<super::registrar::Registered, Refusal> {
-    coordinator.registrar.register(
-        Caller {
-            principal: &principal(&space.identifier.to_string()),
-            attestation: Some(&space.key),
-        },
-        registration.bytes(),
-        live,
-        now,
-    )
-}
-
-fn data_space(host: &TestHost) -> TestSpace {
-    let (attesting, key) = host.attest("data-plane", DATA_PLANE);
-    TestSpace {
-        identifier: identifier(DATA_PLANE),
-        plane_id: PlaneId::from_bytes([2; 16]),
-        attesting,
-        key,
-    }
+    testing::register(&coordinator.registrar, space, registration, live, now)
 }
 
 /// SEC-019 (`req1-iam-community.md` Key registration): a space registers only on a Host enrolled
@@ -403,6 +186,7 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
             Caller {
                 principal: &principal(DATA_PLANE),
                 attestation: None,
+                stands: None,
             },
             enrollment.bytes(),
             NOW,
@@ -416,6 +200,7 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
             Caller {
                 principal: &principal(&format!("{ORG}/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf")),
                 attestation: None,
+                stands: None,
             },
             enrollment.bytes(),
             NOW,
@@ -508,6 +293,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
             Caller {
                 principal: &principal(DATA_PLANE),
                 attestation: Some(&other_key),
+                stands: None,
             },
             registration.bytes(),
             &live,
@@ -521,6 +307,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
             Caller {
                 principal: &principal(&format!("{ORG}/data-plane/billing-dp-02")),
                 attestation: Some(&space.key),
+                stands: None,
             },
             registration.bytes(),
             &live,
@@ -825,6 +612,7 @@ fn a_new_host_key_for_a_known_host_is_refused() {
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
                 attestation: None,
+                stands: None,
             },
             enrollment.bytes(),
             NOW,
@@ -915,6 +703,7 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
                 attestation: None,
+                stands: None,
             },
             enrollment.bytes(),
             NOW,
@@ -1180,6 +969,7 @@ impl Coordinator for Link<'_> {
                     Caller {
                         principal: &principal(&self.host.to_string()),
                         attestation: None,
+                        stands: None,
                     },
                     enrollment,
                     now,
@@ -1203,6 +993,7 @@ impl Coordinator for Link<'_> {
                 Caller {
                     principal: &principal(&self.space.identifier.to_string()),
                     attestation: Some(&self.space.key),
+                    stands: None,
                 },
                 registration,
                 &self.live,
@@ -1350,7 +1141,12 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         keys: vec![&operations],
     };
     let refused = registering
-        .at_shared_planes(&audit, &inventory, std::slice::from_ref(&own), NOW)
+        .at_shared_planes(
+            Some(&audit),
+            Some(&inventory),
+            std::slice::from_ref(&own),
+            NOW,
+        )
         .await;
     assert!(refused.is_empty(), "{refused:?}");
     let held = coordinator.registrar.registry().expect("read");
@@ -1485,6 +1281,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
                 attestation: None,
+                stands: None,
             },
             enrollment.bytes(),
             NOW,
@@ -1505,6 +1302,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
             Caller {
                 principal: &principal(DATA_PLANE),
                 attestation: Some(&space.key),
+                stands: None,
             },
             registration.bytes(),
             &Live::default(),
@@ -1543,13 +1341,70 @@ fn a_registration_is_its_own_bytes_and_refuses_another_signer_set() {
     let decoded = Registration::decode(registration.bytes()).expect("decodes");
     assert_eq!(decoded.body(), &body);
     assert_eq!(decoded.digest(), registration.digest());
-    // A body with no key, or a key twice, is refused.
+    // A body with no key reads, a space that holds no key set of its own (the Inventory
+    // Plane's); one with more than 16, or a key twice, is refused.
     let mut empty = body.clone();
     empty.keys.clear();
-    assert!(empty.encode().is_ok() && Body::decode(&empty.encode().expect("encodes")).is_err());
+    assert_eq!(
+        Body::decode(&empty.encode().expect("encodes")).expect("keyless"),
+        empty
+    );
+    let mut many = body.clone();
+    many.keys = (1..=17)
+        .map(|epoch| {
+            let mut key = body.keys[0].clone();
+            key.epoch = epoch;
+            key
+        })
+        .collect();
+    assert!(Body::decode(&many.encode().expect("encodes")).is_err());
     let mut twice = body;
     twice.keys.push(twice.keys[0].clone());
     assert!(Body::decode(&twice.encode().expect("encodes")).is_err());
     let _ = uuid_text(&[0; 16]);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// One semantics on both backends: the registrations' stores on a volume keep the contract
+/// `postgresql-s3` keeps (`permguard-postgres` `registrations`).
+#[test]
+fn the_registrations_on_a_volume_keep_their_contract() {
+    let root = scratch("suite");
+    super::suite::registrations(&|space| Arc::new(VolumeRegistrations::new(&root, space)));
+    std::fs::create_dir_all(root.join(crate::storage::volume::HOST)).expect("host/");
+    super::suite::registered(&|| Arc::new(VolumeRegistered::new(&root)));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Which spaces register at the Audit Plane, and with which key sets (`req1-iam-community.md`
+/// Keys, Audit Plane: every space's trail and the Host's own, not the Audit Plane's own space).
+#[test]
+fn each_space_registers_the_key_sets_of_its_kind_and_the_audit_and_platform_planes_none() {
+    use crate::composition::{
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS,
+    };
+    use permguard_core::identifier::Kind;
+
+    use super::host::key_sets;
+
+    assert_eq!(key_sets(Kind::Host), Some(&[HOST_OPERATIONS][..]));
+    assert_eq!(key_sets(Kind::ControlPlane), Some(&[CONTROL_ATTEST][..]));
+    assert_eq!(key_sets(Kind::DataPlane), Some(&[DATA_ATTEST][..]));
+    assert_eq!(
+        key_sets(Kind::AuthorityPlane),
+        Some(&[AUTHORITY_TOKENS, AUTHORITY_TRUST][..])
+    );
+    assert_eq!(
+        key_sets(Kind::InventoryPlane),
+        Some(&[][..]),
+        "registers, keyless"
+    );
+    for kind in [
+        Kind::AuditPlane,
+        Kind::PlatformPlane,
+        Kind::Application,
+        Kind::TenantPlane,
+    ] {
+        assert_eq!(key_sets(kind), None, "{kind:?}");
+    }
 }

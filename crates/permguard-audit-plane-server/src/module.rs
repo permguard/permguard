@@ -1,11 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Audit Plane's module: its section, its listeners, its routes, and the pass that keeps its
-//! readiness on the platform record and its quarantine within its retention.
+//! The Audit Plane's module: its section, its listeners, its routes, and its passes: the one that
+//! keeps its readiness on the platform record and its quarantine within its retention
+//! ([`Upkeep`]), the coordinator it publishes to the Host of its own process
+//! ([`crate::in_process`]), and the one that learns the Hosts the Authority Plane revoked and
+//! reports their keys ([`crate::revocations`]).
 
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::State;
@@ -13,22 +15,12 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use tonic::service::RoutesBuilder;
 
-use permguard_audit_plane::{AuditPlane, COMPONENT, Composition, PLANE};
+use permguard_audit_plane::{COMPONENT, Composition, PLANE, Upkeep};
 use permguard_core::planes::discovery::{PlaneId, plane_http_base};
 use permguard_core::planes::settings::PlaneSettingKeys;
-use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
+use permguard_core::{PlaneContext, PlaneTask};
 use permguard_server::PlaneModule;
 use permguard_server::plane::PlaneSection;
-
-/// How often the pass reads the platform record again for the Plane's readiness.
-const STANDING_EVERY: Duration = Duration::from_secs(5);
-/// How often the quarantine's retention is applied.
-const QUARANTINE_EVERY: Duration = Duration::from_secs(3600);
-/// The key and capability the Plane's readiness is held under while the record does not name it.
-const NOT_NAMED: (&str, &str) = (
-    "audit-plane.platform",
-    permguard_core::codes::iam::INFRASTRUCTURE_MISMATCH,
-);
 
 /// What every answer about this Plane is built from.
 struct Info {
@@ -95,15 +87,6 @@ async fn health(State(info): State<Arc<Info>>) -> Response {
     axum::Json(body).into_response()
 }
 
-/// Holds the Plane's readiness while the platform record names it neither active nor in its
-/// `history`, and releases it once it does.
-fn report(plane: &AuditPlane, health: &permguard_core::PlaneHealth) {
-    match plane.standing().not_ready(plane.identifier()) {
-        Some(reason) => health.hold(NOT_NAMED.0, NOT_NAMED.1, reason),
-        None => health.release(NOT_NAMED.0, NOT_NAMED.1),
-    }
-}
-
 impl PlaneModule for AuditPlaneModule {
     fn id(&self) -> &'static str {
         PLANE
@@ -124,6 +107,13 @@ impl PlaneModule for AuditPlaneModule {
         })
     }
 
+    fn declaration(
+        &self,
+        config: &permguard_core::Config,
+    ) -> permguard_host::composition::Declaration {
+        permguard_audit_plane::plane::declaration(config)
+    }
+
     fn dormant(&self, config: &permguard_core::Config) -> bool {
         !listening(config)
     }
@@ -142,10 +132,17 @@ impl PlaneModule for AuditPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {
-        vec![Box::new(Standing {
-            composition: Arc::clone(&self.composition),
-            task: Mutex::new(None),
-        })]
+        vec![
+            Box::new(Upkeep::new(Arc::clone(&self.composition))),
+            // The Host of this process registers here in process.
+            Box::new(crate::in_process::Publish::new(Arc::clone(
+                &self.composition,
+            ))),
+            // The revoked Hosts learnt, their keys reported.
+            Box::new(crate::revocations::Revocations::new(Arc::clone(
+                &self.composition,
+            ))),
+        ]
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
@@ -178,81 +175,5 @@ impl PlaneModule for AuditPlaneModule {
             ),
         );
         grpc.routes().into_axum_router()
-    }
-}
-
-/// The pass beside the listeners: the Plane's readiness on the platform record, and the
-/// quarantine's retention.
-struct Standing {
-    composition: Arc<Composition>,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-}
-
-impl PlaneTask for Standing {
-    fn name(&self) -> &'static str {
-        "audit-plane-standing"
-    }
-
-    fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
-        Box::pin(async move {
-            let Some(plane) = self.composition.plane(context) else {
-                return Ok(());
-            };
-            let health = context.health();
-            report(&plane, &health);
-            let task = tokio::spawn(async move {
-                let mut standing = tokio::time::interval(STANDING_EVERY);
-                let mut quarantine = tokio::time::interval(QUARANTINE_EVERY);
-                loop {
-                    tokio::select! {
-                        _ = standing.tick() => report(&plane, &health),
-                        _ = quarantine.tick() => {
-                            let plane = Arc::clone(&plane);
-                            let expired = tokio::task::spawn_blocking(move || {
-                                plane.expire_quarantine()
-                            })
-                            .await;
-                            match expired {
-                                Ok(Ok(0)) => {}
-                                Ok(Ok(expired)) => tracing::info!(
-                                    event.name = "audit.quarantine_expired",
-                                    component = COMPONENT,
-                                    expired,
-                                    "quarantined batches past their retention keep their digest only"
-                                ),
-                                Ok(Err(error)) => tracing::warn!(
-                                    event.name = "audit.quarantine_expiry_failed",
-                                    component = COMPONENT,
-                                    error = %error,
-                                    "the quarantine's retention could not be applied: the next pass tries again"
-                                ),
-                                Err(error) => tracing::warn!(
-                                    event.name = "audit.quarantine_expiry_failed",
-                                    component = COMPONENT,
-                                    error = %error,
-                                    "the quarantine's retention could not be applied: the next pass tries again"
-                                ),
-                            }
-                        }
-                    }
-                }
-            });
-            *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
-            Ok(())
-        })
-    }
-
-    fn stop<'a>(&'a self, _context: &'a PlaneContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
-        Box::pin(async move {
-            if let Some(task) = self
-                .task
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-            {
-                task.abort();
-            }
-            Ok(())
-        })
     }
 }

@@ -48,8 +48,14 @@ use crate::operations::mutation::{
 use crate::session::Refusal;
 use crate::spaces::PlaneId;
 
-/// The mutation domain.
+/// The mutation domain of a coordinator that is no shared Plane's: each Plane of one Host takes a
+/// domain of its own, since a domain is declared once on a Host (`AUDIT_DOMAIN`,
+/// `INVENTORY_DOMAIN`).
 pub const DOMAIN: &str = "registrations";
+/// The mutation domain of the Audit Plane's registrations.
+pub const AUDIT_DOMAIN: &str = "audit.registrations";
+/// The mutation domain of the Inventory Plane's enrollments.
+pub const INVENTORY_DOMAIN: &str = "inventory.registrations";
 /// The operations.
 pub const ENROLL: &str = "registrations.enroll";
 pub const REGISTER: &str = "registrations.register";
@@ -188,16 +194,38 @@ pub trait Sessions: Send + Sync {
     fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool;
 }
 
+/// Whether the token of a call still stands: what a coordinating Plane asks at acceptance and
+/// again in the transaction that commits the change, so a write begun under a valid token never
+/// commits past its expiry (`req1-iam-community.md` Changing the Audit Plane).
+pub type Stands<'a> = &'a (dyn Fn() -> Result<(), Refusal> + Sync);
+
 /// Who calls, as its token and its connection prove it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Caller<'a> {
     /// The token's principal: its `sub`.
     pub principal: &'a Principal,
     /// The attestation key the call proved; none for an enrollment, which needs none.
     pub attestation: Option<&'a AttestationKey>,
+    /// Whether the call's token still stands, asked with every check: none where the caller's
+    /// Plane bounds its writes otherwise.
+    pub stands: Option<Stands<'a>>,
+}
+
+impl std::fmt::Debug for Caller<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Caller")
+            .field("principal", self.principal)
+            .field("attestation", &self.attestation)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Caller<'_> {
+    /// Refuses once the call's token no longer stands.
+    fn still_stands(&self) -> Result<(), Refusal> {
+        self.stands.map_or(Ok(()), |stands| stands())
+    }
+
     fn subject(&self) -> Result<&Identifier, Refusal> {
         match self.principal {
             Principal::Identifier { identifier, .. } => Ok(identifier),
@@ -339,8 +367,35 @@ fn host_of(identifier: &Identifier) -> Option<String> {
         .flatten()
 }
 
+/// The registrar of the space `registration` gives a coordinating Plane, the Audit or the
+/// Inventory Plane: its registry on the shared backend when the composition handed `shared`, on
+/// the volume otherwise; its changes through the mutation domain `domain`, which the Plane
+/// declares, numbered by its space's `security_seq`.
+pub fn of_plane(
+    registration: &crate::composition::Registration,
+    shared: Option<&super::store::SharedRegistrations>,
+    domain: &'static str,
+) -> Result<Registrar, String> {
+    let space = registration
+        .space()
+        .ok_or("the Host gives the Plane no space")?
+        .plane_id();
+    let store = match shared {
+        Some(shared) => (shared.space)(space)?,
+        None => registration
+            .registrations()
+            .ok_or("the Host composes no volume and no shared registrations")?,
+    };
+    let mutations = registration
+        .mutations(domain)
+        .map_err(|error| error.to_string())?
+        .ok_or("the Host composes no mutation transaction")?;
+    Registrar::open_in(domain, space, store, mutations)
+}
+
 /// The registrations of one coordinating space.
 pub struct Registrar {
+    domain: &'static str,
     space: PlaneId,
     store: Arc<dyn RegistrationStore>,
     mutations: MutationHandle,
@@ -363,12 +418,24 @@ impl Registrar {
         store: Arc<dyn RegistrationStore>,
         mutations: MutationHandle,
     ) -> Result<Self, String> {
+        Self::open_in(DOMAIN, space, store, mutations)
+    }
+
+    /// The same in the mutation domain `domain`, which `mutations` is the handle of.
+    pub fn open_in(
+        domain: &'static str,
+        space: PlaneId,
+        store: Arc<dyn RegistrationStore>,
+        mutations: MutationHandle,
+    ) -> Result<Self, String> {
         mutations
             .recover(&RegistryDomain {
+                name: domain,
                 store: Arc::clone(&store),
             })
             .map_err(|error| format!("the registrations' open changes: {error}"))?;
         Ok(Self {
+            domain,
             space,
             store,
             mutations,
@@ -432,6 +499,7 @@ impl Registrar {
         let challenge = enrollment.body().challenge.clone();
         let (host_key, epoch) = (host.host_key.clone(), host.epoch);
         let check = |registry: &Registry| -> Result<(), Refusal> {
+            caller.still_stands()?;
             usable(registry, &challenge, now)?;
             if enrollment.body().issued_at > now.saturating_add(CLOCK_SKEW)
                 || enrollment.body().expires_at <= now
@@ -535,6 +603,7 @@ impl Registrar {
             at: now,
         };
         let check = |registry: &Registry| -> Result<(), Refusal> {
+            caller.still_stands()?;
             usable(registry, &body.challenge, now)?;
             if body.issued_at > now.saturating_add(CLOCK_SKEW) || body.expires_at <= now {
                 return Err(stale("the registration is not valid now"));
@@ -755,7 +824,7 @@ impl Registrar {
     ) -> Result<Registered, Refusal> {
         let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
         let begin = Begin {
-            domain: DOMAIN,
+            domain: self.domain,
             operation,
             action,
             initiator: Initiator::of(principal),
@@ -931,12 +1000,13 @@ impl HeldRegistration {
 /// The registry as the mutation transaction's domain: an operation shows when it made the registry
 /// held now.
 pub struct RegistryDomain {
+    pub name: &'static str,
     pub store: Arc<dyn RegistrationStore>,
 }
 
 impl Domain for RegistryDomain {
     fn name(&self) -> &'static str {
-        DOMAIN
+        self.name
     }
 
     fn observe(

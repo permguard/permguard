@@ -410,8 +410,14 @@ fn a_dr_restore_keeps_the_host_under_a_new_boot_id_once_per_fence() {
     assert_eq!(planned["host_id"], host_id.as_str());
     assert_eq!(planned["generation"], previous.generation + 1);
     assert_eq!(planned["previous_boot_id"], hex(&previous.boot_id));
-    // A fresh volume holds no journal segment and no object: the scan reads nothing, and says so.
-    assert_eq!(planned["files_checked"], 0);
+    // A fresh volume holds no journal segment and no object, only whole files of the storage
+    // library, its views: the scan reads each, and says so.
+    assert!(
+        planned["files_checked"]
+            .as_u64()
+            .is_some_and(|checked| checked > 0),
+        "{planned}"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -998,6 +1004,292 @@ fn a_damaged_space_layout_is_not_restored() {
         stderr(&refused)
     );
     assert!(!plan.exists());
+}
+
+const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+const INVENTORY: &str = "permguard://localhost/global/local/inventory-plane";
+
+/// The Audit Plane's and the Inventory Plane's state in their spaces on `volume`, written by
+/// their own stores on a volume: a Host's registration, its contact, a trail of it kept under its
+/// tenant and a batch of it in the quarantine at the space's root; a Host's report at the space's
+/// root (`req1-iam-community.md` Tenants on the volume, A space's own state).
+fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
+    use permguard_audit_plane::store::{Quarantined, Quota, Reason, Registered, Store as _};
+    use permguard_audit_plane::trail::{KeptRecord, Start, Trail, TrailKey};
+    use permguard_inventory_plane::hosts::HostStore as _;
+
+    const HOST: [u8; 16] = [1; 16];
+    const SPACE: [u8; 16] = [2; 16];
+    let space = |identifier: &str| {
+        spaces
+            .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+            .expect("its space")
+    };
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+
+    let audit = permguard_audit_plane::store::files::FileStore::open(
+        permguard_host::spaces::state_dir(volume, space(AUDIT)).expect("its data"),
+        held.journal_options(permguard_host::storage::journal::Options::default()),
+    )
+    .expect("the Audit Plane's store");
+    audit
+        .register(
+            &Registered {
+                identifier: format!(
+                    "permguard://localhost/global/local/host/{}",
+                    permguard_host::identity::record::uuid_text(&HOST)
+                ),
+                host_id: HOST,
+                host_key: "sha256:host".to_owned(),
+                plane_id: None,
+                boot_id: [9; 16],
+                generation: 1,
+                operations: Some("{}".to_owned()),
+                epoch: 0,
+                at: 1_800_000_000,
+            },
+            &|| Ok(()),
+        )
+        .expect("the store answers")
+        .expect("registered");
+    audit.contact(&HOST, 1_800_000_000).expect("a contact");
+    let name = "security:plane/control/tenant/application/profile/native/zone/z1";
+    let (key, tenant, zone) = TrailKey::parse(HOST, Some(SPACE), name).expect("a trail");
+    let mut previous = permguard_host::audit::record::genesis();
+    let mut records = Vec::new();
+    for seq in 0..2 {
+        let bytes = permguard_host::audit::record::AuditRecord {
+            trail: name.to_owned(),
+            seq,
+            operation_id: None,
+            phase: None,
+            host_id: HOST,
+            boot_id: [9; 16],
+            plane_id: Some(SPACE),
+            component: "catalog".to_owned(),
+            action: "zone.created".to_owned(),
+            principal: "system:catalog".to_owned(),
+            issuer: None,
+            resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
+            target: None,
+            outcome: "ok".to_owned(),
+            facts: std::collections::BTreeMap::new(),
+            build: "9.9.9".to_owned(),
+            config_revision: permguard_objects::digest::Digest::compute(b"settings"),
+            at: 1_800_000_000 + seq,
+            monotonic_offset: 0,
+            previous: previous.clone(),
+            audit_plane: None,
+            key: None,
+        }
+        .encode()
+        .expect("a record");
+        previous = permguard_host::audit::record::digest_of(&bytes);
+        records.push(KeptRecord {
+            seq,
+            at: 1_800_000_000 + seq,
+            digest: previous.to_string(),
+            bytes,
+            security_seq: None,
+            handover: None,
+        });
+    }
+    let keep = permguard_audit_plane::store::Keep {
+        trail: Trail {
+            key,
+            tenant,
+            zone,
+            start: Start::First,
+            first_seq: 0,
+            last_seq: 1,
+            last_record: previous.to_string(),
+            last_seal: None,
+            seals: 0,
+            bound: false,
+        },
+        expected: None,
+        records,
+        seals: Vec::new(),
+    };
+    audit
+        .keep(&keep, &|| Ok(()))
+        .expect("the store answers")
+        .expect("kept");
+    let refused = b"a batch that forked".to_vec();
+    assert!(
+        audit
+            .quarantine(
+                &Quarantined {
+                    host_id: HOST,
+                    digest: permguard_objects::digest::Digest::compute(&refused).to_string(),
+                    size: refused.len() as u64,
+                    arrived_at: 1_800_000_001,
+                    reason: Reason::Fork {
+                        trail: keep.trail.digest(),
+                        at_seq: 1,
+                    },
+                    bytes: Some(refused),
+                },
+                Quota {
+                    host: 1 << 20,
+                    total: 1 << 20,
+                },
+            )
+            .expect("the store answers"),
+        "quarantined"
+    );
+
+    let inventory = permguard_inventory_plane::hosts::files::FileHosts::new(
+        &permguard_host::spaces::state_dir(volume, space(INVENTORY)).expect("its data"),
+    )
+    .expect("the Inventory Plane's Hosts");
+    let host_id = permguard_host::identity::record::uuid_text(&HOST);
+    let report = permguard_host::inventory::Report {
+        host: format!("permguard://localhost/global/local/host/{host_id}"),
+        host_id: HOST,
+        boot_id: [9; 16],
+        generation: permguard_host::inventory::Generation::Claim(1),
+        sequence: 1,
+        issued_at: 1_800_000_000,
+        peer: None,
+        spaces: Vec::new(),
+    };
+    let step = permguard_inventory_plane::hosts::Step {
+        keep: Some(permguard_inventory_plane::hosts::Kept {
+            version: permguard_inventory_plane::hosts::VERSION,
+            report: permguard_inventory_plane::views::ReportView::of(&report),
+            digest: "00".repeat(32),
+            generation: 1,
+            boot_id: permguard_host::identity::record::uuid_text(&[9; 16]),
+            sequence: 1,
+            last_contact: 1_800_000_000,
+            usage: Vec::new(),
+            history: Vec::new(),
+        }),
+        ack: permguard_host::inventory::Ack {
+            inventory_plane: INVENTORY.to_owned(),
+            host_id: HOST,
+            sequence: 1,
+            digest: [0; 32],
+            received_at: 1_800_000_000,
+        },
+    };
+    inventory
+        .change(&host_id, &|_| Ok(step.clone()))
+        .expect("the store answers")
+        .expect("kept");
+}
+
+/// Restore and clone (the backup manifest and the scan cover every space under `spaces/`; `dr`
+/// keeps the spaces): the Audit Plane's and the Inventory Plane's spaces, their state written by
+/// their own stores, are in the manifest file by file; a damaged file of either refuses the
+/// restore before anything is written; and a `dr` keeps both spaces byte for byte.
+#[test]
+fn the_manifest_and_the_scan_cover_the_audit_and_inventory_planes_and_a_dr_keeps_them() {
+    let snapshot = Snapshot::new("shared-planes", "");
+    let spaces = spaces_of(&snapshot.volume, &[AUDIT, INVENTORY]);
+    shared_planes_state(&snapshot.volume, &spaces);
+    let directory = |identifier: &str| {
+        snapshot.volume.join(
+            spaces
+                .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+                .expect("its space")
+                .directory(),
+        )
+    };
+    let (audit, inventory) = (directory(AUDIT), directory(INVENTORY));
+    let files = |space: &Path| -> Vec<String> {
+        tree(space)
+            .into_iter()
+            .filter(|(path, _)| path.is_file())
+            .map(|(path, _)| {
+                path.strip_prefix(&snapshot.volume)
+                    .expect("below the volume")
+                    .to_str()
+                    .expect("UTF-8")
+                    .replace('\\', "/")
+            })
+            .collect()
+    };
+    let (audit_files, inventory_files) = (files(&audit), files(&inventory));
+    let named = |files: &[String], what: &str| {
+        files
+            .iter()
+            .find(|path| path.contains(what))
+            .unwrap_or_else(|| panic!("no {what} among {files:?}"))
+            .clone()
+    };
+    // The trail under its tenant; the quarantine, the contacts and the registrations, and the
+    // Hosts' reports, at the space's root.
+    let batch = named(&audit_files, "/batches/");
+    assert!(
+        batch.contains("/data/tenants/application/hosts/"),
+        "{batch}"
+    );
+    for at_the_root in ["/data/quarantine/", "/data/hosts", "/data/registrations"] {
+        named(&audit_files, at_the_root);
+    }
+    let report = named(&inventory_files, "/data/hosts/");
+
+    // The manifest lists every file of both spaces.
+    let listed: std::collections::BTreeSet<String> =
+        permguard_host::operations::backup::inventory(&snapshot.volume)
+            .expect("the inventory")
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+    for file in audit_files.iter().chain(&inventory_files) {
+        assert!(listed.contains(file), "{file} is not in the manifest");
+    }
+
+    // The scan finds a damaged file of either, and nothing is planned.
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    for damaged in [&batch, &report] {
+        let path = snapshot.volume.join(damaged);
+        let kept = std::fs::read(&path).expect("reads");
+        let mut bytes = kept.clone();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        std::fs::write(&path, &bytes).expect("damaged");
+        let refused = snapshot.plan("dr", &plan);
+        assert!(!refused.status.success());
+        assert!(
+            stderr(&refused).contains("damaged file")
+                && stderr(&refused).contains(
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .expect("a name")
+                ),
+            "{}",
+            stderr(&refused)
+        );
+        assert!(!plan.exists());
+        std::fs::write(&path, &kept).expect("repaired");
+    }
+
+    // A `dr` keeps both spaces and what their Planes hold in them byte for byte; the Host may only
+    // add its own audit of the space beside them.
+    let state = |space: &Path| tree(&space.join("data"));
+    let (audit_before, inventory_before) = (tree(&audit), tree(&inventory));
+    let (audit_state, inventory_state) = (state(&audit), state(&inventory));
+    json(&snapshot.plan("dr", &plan));
+    json(&snapshot.restore("dr", &plan));
+    assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
+    assert_eq!(state(&audit), audit_state, "the Audit Plane's state");
+    assert_eq!(
+        state(&inventory),
+        inventory_state,
+        "the Inventory Plane's state"
+    );
+    for (before, after) in [
+        (audit_before, tree(&audit)),
+        (inventory_before, tree(&inventory)),
+    ] {
+        for (path, bytes) in before {
+            assert_eq!(after.get(&path), Some(&bytes), "{} kept", path.display());
+        }
+    }
 }
 
 /// WP-7.9: a `clone` restore is a new Host: the emergency reset gives it a new identity and the

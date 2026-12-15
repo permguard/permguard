@@ -24,7 +24,9 @@ axum.workspace = true
 clap = { workspace = true, optional = true }
 # The Authority surface's refresh of the key set and status lists a Host verifies tokens with.
 # The PeerChannel's frames, which the Host listener and a member's sessions share.
-permguard-client = { workspace = true, features = ["peer"] }
+# `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
+# at the Authority Plane (`plane::in_process`).
+permguard-client = { workspace = true, features = ["peer", "authority", "http"] }
 permguard-core.workspace = true
 # The services a Host runs for itself, headless.
 permguard-runtime.workspace = true

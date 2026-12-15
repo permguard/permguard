@@ -41,6 +41,9 @@ bin = [
 anyhow.workspace = true
 axum.workspace = true
 permguard-audit-plane.workspace = true
+# The Authority Plane's revocations read, and a revoked Host's keys reported, with the Audit Plane's
+# own token.
+permguard-client = { workspace = true, features = ["authority", "http"] }
 # The contracts this package speaks, generated once for the workspace.
 permguard-contracts = { workspace = true, features = ["audit-server"] }
 permguard-core.workspace = true
@@ -51,6 +54,8 @@ permguard-s3 = { workspace = true, optional = true, features = ["backend"] }
 permguard-server.workspace = true
 # The actor a request carries, read where a route authorizes.
 permguard-transport.workspace = true
+# The digest a key report's idempotency key is.
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

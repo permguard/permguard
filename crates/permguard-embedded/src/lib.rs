@@ -31,10 +31,18 @@
 //! | the runtime     | the caller's: `serve` is a future the application drives, and none is created  |
 //! | signals         | none installed: the application's `shutdown` future ends the Host              |
 //! | listeners       | none: no Plane listener, no Host listener, no telemetry endpoint               |
-//! | configuration   | the server's file and contract; `runtime.planes` is `data`, whatever it says   |
+//! | configuration   | the server's file and contract; `runtime.planes` is `data` and the shared Planes composed, whatever it says |
 //! | authorization   | the Host's: access tokens, and the public grants the configuration declares    |
 //! | synchronization | a verified local mirror; with `membership`, the tasks of a coordinator it joins |
 //! | the network     | nothing by default; each adapter is a feature the application selects          |
+//! | shared Planes   | with `audit-plane`, `inventory-plane`: each in its own space when its section names its attestation, dormant otherwise |
+//!
+//! The partition's Audit and Inventory Planes are composed as the all-in-one composes them
+//! (`req1-iam-community.md` New Planes): each in a space of its own, under the identifier its
+//! attestation names, not ready while the platform record names it neither active nor in its
+//! `history`. With no listener, its section names no address to wake it: its attestation does, as
+//! every space starts with its own. The application reaches it through its facade, which
+//! authorizes every call as its routes do.
 //!
 //! `serve` borrows nothing from the application and is not `Send`: it runs where it is awaited,
 //! beside the application's own work, as a server's start runs in its `main`.
@@ -59,6 +67,11 @@ use permguard_runtime::planes::{DeclaredStreams, data_plane_section, register_st
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
+#[cfg(feature = "audit-plane")]
+pub use permguard_audit_plane::AuditPlane;
+#[cfg(feature = "inventory-plane")]
+pub use permguard_inventory_plane::Inventory;
+
 pub use permguard_data_plane::embedded::{
     Actor, CheckRequest, CheckResponse, Engine, Handle, Health, Refused, Started, SubmitRequest,
     SubmitResponse, TraceContext,
@@ -69,6 +82,11 @@ pub use permguard_languages::Unregistered;
 const PLANE: &str = "data";
 /// The section of the configuration file the Data Plane owns.
 const SECTION: &str = "dataPlane";
+/// The sections of the shared Planes, as the all-in-one reads them.
+#[cfg(feature = "audit-plane")]
+const AUDIT_SECTION: &str = "auditPlane";
+#[cfg(feature = "inventory-plane")]
+const INVENTORY_SECTION: &str = "inventoryPlane";
 
 /// What an application sets before the Host is composed.
 pub struct Builder {
@@ -168,13 +186,21 @@ impl Builder {
         .with_service(Box::new(permguard_std::keys::KeyService::new()))
         .with_service(Box::new(hosted));
 
-        Ok((Embedded { composition }, started))
+        Ok((
+            Embedded {
+                composition,
+                planes: vec![PLANE],
+            },
+            started,
+        ))
     }
 }
 
-/// A Host composed for the application, with the Data Plane as its one Plane.
+/// A Host composed for the application, with the Data Plane and the shared Planes it composes.
 pub struct Embedded {
     composition: Composition,
+    /// The Planes `runtime.planes` selects: the Data Plane, and each shared Plane composed.
+    planes: Vec<&'static str>,
 }
 
 impl Embedded {
@@ -187,6 +213,79 @@ impl Embedded {
             worker: None,
             engines: Vec::new(),
         }
+    }
+
+    /// Composes the partition's Audit Plane beside the Data Plane, as the all-in-one does: in a
+    /// space of its own when `auditPlane` names its attestation, its readiness held on the
+    /// platform record and its quarantine kept within its retention; dormant otherwise. The
+    /// promise answers its facade once it is up.
+    #[cfg(feature = "audit-plane")]
+    pub fn with_audit_plane(self) -> (Self, Composed<AuditPlane>) {
+        let composition = Arc::new(permguard_audit_plane::Composition::default());
+        let (shared, composed) = Shared::new(
+            "audit-plane-embedded",
+            PlaneSettingKeys::AUDIT,
+            {
+                let composition = Arc::clone(&composition);
+                move |context| composition.plane(context)
+            },
+            vec![Box::new(permguard_audit_plane::Upkeep::new(composition))],
+        );
+        let embedded = self.with_shared(
+            AUDIT_SECTION,
+            shared,
+            permguard_audit_plane::plane::declaration,
+        );
+        (embedded, composed)
+    }
+
+    /// Composes the partition's Inventory Plane beside the Data Plane, as the all-in-one does: in
+    /// a space of its own when `inventoryPlane` names its attestation, its readiness held on the
+    /// platform record; dormant otherwise. The promise answers its facade once it is up.
+    #[cfg(feature = "inventory-plane")]
+    pub fn with_inventory_plane(self) -> (Self, Composed<Inventory>) {
+        let composition = permguard_inventory_plane::plane::Composition::default();
+        let (shared, composed) = Shared::new(
+            "inventory-plane-embedded",
+            PlaneSettingKeys::INVENTORY,
+            move |context| composition.inventory(context),
+            Vec::new(),
+        );
+        let embedded = self.with_shared(
+            INVENTORY_SECTION,
+            shared,
+            permguard_inventory_plane::plane::declaration,
+        );
+        (embedded, composed)
+    }
+
+    /// Composes `shared`, read from the section `section`: its settings as a server reads them,
+    /// declared to the Host, so given its space, only when the section names its attestation.
+    #[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+    fn with_shared<T: Send + Sync + 'static>(
+        mut self,
+        section: &'static str,
+        shared: Shared<T>,
+        declaration: fn(&Config) -> permguard_host::composition::Declaration,
+    ) -> Self {
+        let keys = shared.keys;
+        self.planes.push(keys.id());
+        self.compose(|composition| {
+            composition
+                .with_declared_settings(keys.settings())
+                .with_section_settings(section, move |value| plane_settings(value, keys))
+                .with_startup_check(move |config| check_plane_settings(config, keys))
+                .with_plane_declaration(move |config| {
+                    configured(config, keys).then(|| {
+                        (
+                            keys.id(),
+                            permguard_core::planes::discovery::plane_required(config, keys.id()),
+                            declaration(config),
+                        )
+                    })
+                })
+                .with_service(Box::new(shared))
+        })
     }
 
     /// Adds what the composition does not carry by itself: a peer connector, a reload handler, a
@@ -256,12 +355,12 @@ impl Embedded {
     }
 
     /// The effective configuration of `config_file`, read as a server reads it: the file, the
-    /// environment, and `runtime.planes` set to the Data Plane, which is the one Plane here.
+    /// environment, and `runtime.planes` set to the Data Plane and the shared Planes composed.
     pub fn config(&self, config_file: &Path) -> Result<Config> {
         self.composition
             .config_from(
                 Some(config_file),
-                [(SETTING_RUNTIME_PLANES.to_owned(), PLANE.to_owned())],
+                [(SETTING_RUNTIME_PLANES.to_owned(), self.planes.join(","))],
             )
             // Reached by its application: no listener is bound, whatever address the file names.
             .map(Config::embedded)
@@ -297,5 +396,169 @@ impl Embedded {
         // The banner a terminal start announces itself with is a server's: nothing is printed.
         let mut out = std::io::sink();
         composition.serve(config, config_file, &mut out).await
+    }
+}
+
+/// Whether `config` configures the shared Plane of `keys`: its section names its attestation, its
+/// certificate or its SVID. One named wrongly is configured, so the start refuses it.
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+fn configured(config: &Config, keys: PlaneSettingKeys) -> bool {
+    !matches!(
+        permguard_core::attestation::Attestation::stated(keys.attestation(), |key| config
+            .setting(key)),
+        Ok(None)
+    )
+}
+
+/// The promise of a shared Plane's facade.
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+pub struct Composed<T>(tokio::sync::oneshot::Receiver<Arc<T>>);
+
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+impl<T> Composed<T> {
+    /// The facade, once the Plane is up in its space; `None` when its section names no
+    /// attestation, so it is dormant, or when the Host ended before it was up, which the Host's
+    /// own result says why.
+    pub async fn plane(self) -> Option<Arc<T>> {
+        self.0.await.ok()
+    }
+}
+
+/// A shared Plane as a service of the Host composed for the application, with no listener: its
+/// facade composed in the space the Host gave it, its background work started beside it, and the
+/// facade handed to the application.
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+struct Shared<T> {
+    name: &'static str,
+    keys: PlaneSettingKeys,
+    #[allow(clippy::type_complexity)]
+    compose: Box<dyn Fn(&permguard_core::PlaneContext<'_>) -> Option<Arc<T>> + Send + Sync>,
+    tasks: Vec<Box<dyn permguard_core::PlaneTask>>,
+    started: Mutex<Option<tokio::sync::oneshot::Sender<Arc<T>>>>,
+    running: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+impl<T> Shared<T> {
+    fn new(
+        name: &'static str,
+        keys: PlaneSettingKeys,
+        compose: impl Fn(&permguard_core::PlaneContext<'_>) -> Option<Arc<T>> + Send + Sync + 'static,
+        tasks: Vec<Box<dyn permguard_core::PlaneTask>>,
+    ) -> (Self, Composed<T>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                name,
+                keys,
+                compose: Box::new(compose),
+                tasks,
+                started: Mutex::new(Some(sender)),
+                running: std::sync::atomic::AtomicBool::new(false),
+            },
+            Composed(receiver),
+        )
+    }
+
+    /// Stops the background work started, the last first; each stopped whatever an earlier one
+    /// answered.
+    async fn stop_tasks(
+        &self,
+        context: &permguard_core::PlaneContext<'_>,
+        tasks: &[Box<dyn permguard_core::PlaneTask>],
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        for task in tasks.iter().rev() {
+            if let Err(error) = task.stop(context).await {
+                failures.push(format!("{}: {error:#}", task.name()));
+            }
+        }
+        failures
+    }
+}
+
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+impl<T: Send + Sync + 'static> permguard_core::Service for Shared<T> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn plane(&self) -> Option<&'static str> {
+        Some(self.keys.id())
+    }
+
+    fn start<'a>(
+        &'a self,
+        server: &'a permguard_core::ServerContext<'a>,
+    ) -> permguard_core::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let plane = self.keys.id();
+            let context = permguard_core::PlaneContext::new(server, plane);
+            // Its section names no attestation: the Host declared it nothing and gave it no space,
+            // and the promise answers at once that it is dormant.
+            if context
+                .handles::<permguard_host::composition::Registration>()
+                .is_none()
+            {
+                self.started.lock().ok().and_then(|mut held| held.take());
+                return Ok(());
+            }
+            let composed = (self.compose)(&context).with_context(|| {
+                format!(
+                    "the shared Plane `{plane}` composes nothing in its space: the log says why"
+                )
+            })?;
+            let lifecycle = server.health().lifecycle().clone();
+            lifecycle.initialize(plane);
+            for (at, task) in self.tasks.iter().enumerate() {
+                if let Err(error) = task.start(&context).await {
+                    // Those started before it are stopped: a Plane that did not start runs nothing.
+                    let unstopped = self.stop_tasks(&context, &self.tasks[..at]).await;
+                    let mut why = format!(
+                        "starting the `{}` service of the shared Plane `{plane}`",
+                        task.name()
+                    );
+                    if !unstopped.is_empty() {
+                        why.push_str(&format!(
+                            "; those started before it did not stop: {}",
+                            unstopped.join("; ")
+                        ));
+                    }
+                    return Err(error.context(why));
+                }
+            }
+            self.running
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            // Ready now, or once the platform record names it.
+            lifecycle.settle(plane);
+            if let Some(sender) = self.started.lock().ok().and_then(|mut held| held.take()) {
+                // An application that dropped the promise asks nothing: the Plane still runs.
+                let _ = sender.send(composed);
+            }
+            Ok(())
+        })
+    }
+
+    fn stop<'a>(
+        &'a self,
+        server: &'a permguard_core::ServerContext<'a>,
+    ) -> permguard_core::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if !self
+                .running
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(());
+            }
+            let plane = self.keys.id();
+            let context = permguard_core::PlaneContext::new(server, plane);
+            let failures = self.stop_tasks(&context, &self.tasks).await;
+            anyhow::ensure!(
+                failures.is_empty(),
+                "services of the shared Plane `{plane}` did not stop: {}",
+                failures.join("; ")
+            );
+            Ok(())
+        })
     }
 }
