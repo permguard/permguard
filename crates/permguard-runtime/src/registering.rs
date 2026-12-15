@@ -49,8 +49,9 @@ pub struct Registers {
 }
 
 impl Registers {
-    /// The space of `kind` attested as `identifier`, registering `rings`: `None` when it registers
-    /// nowhere ([`key_sets`]), or when a key set it registers is not held, said in the log.
+    /// The space of `kind` attested as `identifier`, registering `rings`, signing with `attesting`,
+    /// its files or its X.509-SVID: `None` when it registers nowhere ([`key_sets`]), or when a key
+    /// set it registers is not held or its attestation cannot be read, said in the log.
     pub fn of(
         registrant: Registrant,
         identifier: Identifier,
@@ -63,8 +64,8 @@ impl Registers {
                 event.name = "host.registration_unattested",
                 component = "host",
                 identifier = %identifier,
-                "the space's attestation is an SVID, which signs no registration in this release: \
-                 it registers nowhere"
+                "the space's attestation is an SVID and this binary reads no Workload API: it \
+                 registers nowhere"
             );
             return None;
         };

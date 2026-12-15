@@ -24,10 +24,13 @@ use permguard_host::inventory::{
 };
 use permguard_host::membership::registration::record::Enrollment;
 use permguard_host::membership::registration::registrar::{
-    EnrolledHost, RegistrationStore as _, Registry,
+    EnrolledHost, Registrar, RegistrationStore as _, Registry,
 };
+use permguard_host::membership::registration::revocations::Revoked;
 use permguard_host::membership::registration::store::VolumeRegistrations;
-use permguard_host::membership::registration::testing::{TestHost, registrar_on};
+use permguard_host::membership::registration::testing::{
+    TestHost, coordinator_on, coordinator_with, registrar_on,
+};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::spaces::PlaneId;
 use permguard_host::storage::Dir;
@@ -168,18 +171,37 @@ impl Bench {
 
     /// The Inventory Plane at `now` on its clock, a token's standing read at `standing`.
     fn at(&self, now: u64, standing: u64) -> Inventory {
-        let authorization = Authorization::closed().with_standing(
-            self.authority.trust() as Arc<dyn TokenStanding>,
+        let inventory = self.of(
+            Arc::new(TimeGuard::fixed(now)),
             Arc::new(TimeGuard::fixed(standing)),
+            registrar_on(&self.coordinator, SPACE),
         );
+        // The Authority Plane's revocations read: not degraded.
+        inventory
+            .learn(&Revoked::default(), &initiator())
+            .expect("learnt");
+        inventory
+    }
+
+    /// The Inventory Plane on the clock `time`, a token's standing read on `standing`, its Hosts
+    /// enrolled with `registrar`: the Authority Plane's revocations not read since it started.
+    fn of(
+        &self,
+        time: Arc<TimeGuard>,
+        standing: Arc<TimeGuard>,
+        registrar: Registrar,
+    ) -> Inventory {
+        let authorization = Authorization::closed()
+            .with_standing(self.authority.trust() as Arc<dyn TokenStanding>, standing);
         Inventory::new(
             self.own.clone(),
             Arc::clone(&self.hosts),
             Arc::new(authorization),
             Arc::clone(&self.platform),
-            Arc::new(TimeGuard::fixed(now)),
+            time,
             LIVENESS,
-            registrar_on(&self.coordinator, SPACE),
+            registrar,
+            Duration::from_secs(300),
         )
     }
 
@@ -233,6 +255,15 @@ impl Bench {
             &[(&["inventory.read"], "plane/inventory/*")],
         )
     }
+}
+
+/// What the Inventory Plane acts as when it learns the revocations.
+fn initiator() -> permguard_core::authz::Principal {
+    permguard_core::authz::Principal::of_subject(
+        format!("{PARTITION}/authority-plane"),
+        &format!("{PARTITION}/inventory-plane"),
+    )
+    .expect("the Inventory Plane")
 }
 
 fn space(path: &str, plane: u8, with: Option<&str>, decisions: u64) -> SpaceReport {
@@ -826,4 +857,296 @@ fn sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_su
         .enroll(&actor, again.bytes())
         .expect_err("a revoked Host enrolls no more");
     assert_eq!(refused.code(), codes::common::FORBIDDEN);
+}
+
+/// A Host enrolled at `inventory` with its own token, `host`'s, and the report it sends.
+fn enrolled_host(inventory: &Inventory, bench: &Bench, host: &TestHost) -> (Actor, Vec<u8>) {
+    let actor = bench.host_of(&host.identity.host_id_text());
+    let challenge = inventory.challenge(&actor).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, permguard_core::time::unix_now())
+        .expect("signed");
+    inventory
+        .enroll(&actor, enrollment.bytes())
+        .expect("the Host enrolls itself");
+    let sent = Report {
+        host: host.host_identifier().to_string(),
+        host_id: host.identity.host_id(),
+        ..report(
+            4,
+            BOOT,
+            1,
+            vec![space("data-plane/billing-dp-01", 2, None, 1)],
+        )
+    }
+    .encode()
+    .expect("encoded");
+    (actor, sent)
+}
+
+/// SEC-003 at the Inventory Plane (Revocation, Host compromised: "Control, Audit and Inventory
+/// Planes suspend every membership of that `host_id` and refuse every enrollment of it"): once the
+/// Authority Plane's revocations name a Host enrolled here, it is revoked here, once, and its
+/// reports, heartbeats and enrollments are refused; a Host of another partition, or never
+/// enrolled here, changes nothing.
+#[test]
+fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let host = TestHost::new(scratch("revoked").path().to_path_buf());
+    let inventory = bench.inventory();
+    let (actor, sent) = enrolled_host(&inventory, &bench, &host);
+    let ack = inventory.report(&actor, &sent).expect("taken");
+    let revoked = Revoked {
+        hosts: vec![
+            Identifier::parse(&format!(
+                "permguard://elsewhere.com/global/eu-west-1/host/{}",
+                host.identity.host_id_text()
+            ))
+            .expect("parses"),
+            id(&format!("host/{OTHER}")),
+            host.host_identifier(),
+        ],
+        keys: Vec::new(),
+    };
+    assert_eq!(
+        inventory
+            .learn(&revoked, &initiator())
+            .expect("learnt")
+            .hosts,
+        2,
+        "the Hosts enrolled here, of this partition"
+    );
+    assert_eq!(
+        inventory
+            .learn(&revoked, &initiator())
+            .expect("again")
+            .hosts,
+        0
+    );
+    assert_eq!(
+        inventory.report(&actor, &sent).expect_err("refused").code(),
+        codes::common::FORBIDDEN
+    );
+    let heartbeat = Heartbeat {
+        host_id: host.identity.host_id(),
+        boot_id: BOOT,
+        generation: Generation::Claim(4),
+        sequence: 2,
+        digest: ack.digest,
+    }
+    .encode()
+    .expect("encoded");
+    assert_eq!(
+        inventory
+            .heartbeat(&actor, &heartbeat)
+            .expect_err("refused")
+            .code(),
+        codes::common::FORBIDDEN
+    );
+    let challenge = inventory.challenge(&actor).expect("a challenge");
+    let again = Enrollment::sign(&host.identity, &challenge, permguard_core::time::unix_now())
+        .expect("signed");
+    assert_eq!(
+        inventory
+            .enroll(&actor, again.bytes())
+            .expect_err("refused")
+            .code(),
+        codes::common::FORBIDDEN
+    );
+}
+
+/// SEC-003 and SEC-008 at the Inventory Plane (`revocation.max_staleness`): one that has read no
+/// revocation of the Authority Plane for longer than `revocation.max_staleness`, since it started,
+/// is degraded and takes no report and no enrollment, `unavailable`, retryably; once they are
+/// read, it takes them.
+#[test]
+fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let host = TestHost::new(scratch("degraded").path().to_path_buf());
+    let now = permguard_core::time::unix_now();
+    let clock = Arc::new(permguard_host::time::ManualClock::at(
+        i64::try_from(now).expect("now"),
+    ));
+    let unread = bench.of(
+        Arc::new(TimeGuard::new(
+            clock.clone(),
+            Arc::new(permguard_host::time::ManualMonotonic::default()),
+            Duration::from_secs(30),
+        )),
+        Arc::new(TimeGuard::fixed(now)),
+        registrar_on(&bench.coordinator, SPACE),
+    );
+    assert!(
+        !unread.degraded(),
+        "within revocation.max_staleness of its start"
+    );
+    clock.jump(301);
+    assert!(unread.degraded());
+    assert_eq!(
+        unread
+            .report(&bench.host(), &billing(1, 10))
+            .expect_err("refused")
+            .code(),
+        codes::common::UNAVAILABLE
+    );
+    let actor = bench.host_of(&host.identity.host_id_text());
+    let challenge = unread.challenge(&actor).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, now).expect("signed");
+    assert_eq!(
+        unread
+            .enroll(&actor, enrollment.bytes())
+            .expect_err("refused")
+            .code(),
+        codes::common::UNAVAILABLE
+    );
+    assert!(bench.hosts.all().expect("read").is_empty(), "nothing kept");
+    unread
+        .learn(&Revoked::default(), &initiator())
+        .expect("read");
+    assert!(!unread.degraded());
+    unread
+        .report(&bench.host(), &billing(1, 10))
+        .expect("taken once read");
+}
+
+/// Security (the Inventory Plane answers whether it is named only to a caller it authorized): a
+/// caller without `inventory.read` is refused before the Plane says anything of its standing.
+#[test]
+fn the_inventory_plane_authorizes_before_it_answers_whether_it_is_named() {
+    let bench = Bench::new("inventory-plane/elsewhere", "inventory-plane");
+    let inventory = bench.inventory();
+    assert_eq!(inventory.standing(), Standing::Unnamed);
+    let host = bench.host();
+    assert_eq!(
+        inventory
+            .partition(&host, None)
+            .expect_err("refused")
+            .code(),
+        codes::common::FORBIDDEN
+    );
+    assert_eq!(
+        inventory.host(&host, HOST).expect_err("refused").code(),
+        codes::common::FORBIDDEN
+    );
+    assert_eq!(
+        inventory
+            .tenant(&host, "application")
+            .expect_err("refused")
+            .code(),
+        codes::common::FORBIDDEN
+    );
+    assert_eq!(
+        inventory
+            .partition(&bench.reader(), None)
+            .expect_err("not named")
+            .code(),
+        codes::iam::INFRASTRUCTURE_MISMATCH
+    );
+}
+
+/// Inventory Plane, Storage ("as the Audit Plane does": backup, restore and holds as for the other
+/// Planes): a report holds with the Host's backup barrier as a mutation does: refused retryably
+/// while it holds, nothing written, taken once it is lowered.
+#[test]
+fn the_inventory_planes_reports_hold_with_the_backup_barrier() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let now = permguard_core::time::unix_now();
+    let (registrar, barrier) = coordinator_on(&bench.coordinator, SPACE);
+    let inventory = bench.of(
+        Arc::new(TimeGuard::fixed(now)),
+        Arc::new(TimeGuard::fixed(now)),
+        registrar,
+    );
+    barrier
+        .quiesce(
+            std::time::Instant::now() + Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+        .expect("the barrier");
+    assert_eq!(
+        inventory
+            .report(&bench.host(), &billing(1, 10))
+            .expect_err("refused")
+            .code(),
+        codes::common::UNAVAILABLE
+    );
+    assert!(
+        bench.hosts.all().expect("read").is_empty(),
+        "nothing written"
+    );
+    barrier.release();
+    inventory
+        .report(&bench.host(), &billing(1, 10))
+        .expect("taken once lowered");
+}
+
+/// A projection that, once armed, moves a clock an hour on when the coordinator records a
+/// change's intent: between an enrollment's acceptance and its commit.
+#[derive(Default)]
+struct Late(std::sync::Mutex<Option<Arc<permguard_host::time::ManualClock>>>);
+
+impl permguard_host::operations::mutation::Projection for Late {
+    fn project(&self, _event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
+        if let Some(clock) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            clock.jump(3_600);
+        }
+        Ok(())
+    }
+}
+
+/// SEC-047 (Changing the Audit Plane: "an Audit or Inventory Plane checks each … registration
+/// against the token of its own call … and again in the transaction that commits the write"): an
+/// enrollment whose token runs out between its acceptance and its commit is refused in the commit,
+/// and the Host is not enrolled.
+#[test]
+fn sec_047_no_enrollment_commits_past_the_expiry_of_its_token() {
+    let bench = Bench::new("inventory-plane", "inventory-plane");
+    let host = TestHost::new(scratch("late").path().to_path_buf());
+    let now = permguard_core::time::unix_now();
+    let clock = Arc::new(permguard_host::time::ManualClock::at(
+        i64::try_from(now).expect("now"),
+    ));
+    let standing = Arc::new(TimeGuard::new(
+        clock.clone(),
+        Arc::new(permguard_host::time::ManualMonotonic::default()),
+        Duration::from_secs(30),
+    ));
+    let late = Arc::new(Late::default());
+    let coordinator = scratch("late-coordinator").path().to_path_buf();
+    let (registrar, _) = coordinator_with(
+        &coordinator,
+        SPACE,
+        Arc::clone(&late) as Arc<dyn permguard_host::operations::mutation::Projection>,
+    );
+    let inventory = bench.of(Arc::new(TimeGuard::fixed(now)), standing, registrar);
+    inventory
+        .learn(&Revoked::default(), &initiator())
+        .expect("read");
+    let actor = bench.host_of(&host.identity.host_id_text());
+    let challenge = inventory.challenge(&actor).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, now).expect("signed");
+    *late
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(clock);
+    assert_eq!(
+        inventory
+            .enroll(&actor, enrollment.bytes())
+            .expect_err("refused in the commit")
+            .code(),
+        codes::common::UNAUTHENTICATED
+    );
+    assert!(
+        inventory
+            .registrar()
+            .registry()
+            .expect("read")
+            .hosts
+            .is_empty(),
+        "not enrolled"
+    );
 }

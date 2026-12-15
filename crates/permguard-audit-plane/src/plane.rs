@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use permguard_core::authz::{Actor, Resource};
+use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::codes;
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext};
@@ -18,7 +18,9 @@ use permguard_host::identity::record::uuid_text;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
+use permguard_host::membership::registration::keys::AttestationKey;
 use permguard_host::membership::registration::registrar::{self, Registrar};
+use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::membership::registration::store::SharedRegistrations;
 
 use crate::Refusal;
@@ -47,6 +49,9 @@ pub struct Settings {
     /// Whether the assurance profile is `regulated`: a space on this Audit Plane's own Host is
     /// refused its registration.
     pub regulated: bool,
+    /// `revocation.max_staleness`, seconds: past it without a read of the Authority Plane's
+    /// revocations, the Audit Plane is degraded and accepts no write.
+    pub revocation_max_staleness: u64,
 }
 
 impl Settings {
@@ -62,8 +67,16 @@ impl Settings {
             },
             regulated: config.assurance().profile()
                 == permguard_core::assurance::AssuranceProfile::Regulated,
+            revocation_max_staleness: config.revocation_max_staleness().as_secs(),
         }
     }
+}
+
+/// Who ships a batch, once bound: the boot of the registration it ships under, or a registration
+/// whose attestation key is revoked.
+enum Shipping {
+    Bound([u8; 16]),
+    KeyRevoked,
 }
 
 /// A Host's liveness, from its last contact (`req1-iam-community.md` Audit Plane, Liveness): no
@@ -94,6 +107,9 @@ pub struct AuditPlane {
     registrar: Registrar,
     /// The `audit.ship` streams open in this process: a registration's live session.
     streams: Streams,
+    /// When the Authority Plane's revocations were last read here, or it started: past
+    /// `revocation.max_staleness`, degraded.
+    revocations: Freshness,
     /// One batch judged and kept at a time in this process: what a trail holds is read and
     /// written under it, and the store refuses a trail another instance moved meanwhile.
     writing: Mutex<()>,
@@ -121,6 +137,12 @@ impl AuditPlane {
         settings: Settings,
         registrar: Registrar,
     ) -> Self {
+        // Degraded past `revocation.max_staleness` from its start without a read of the
+        // revocations.
+        let revocations = Freshness::new(
+            std::time::Duration::from_secs(settings.revocation_max_staleness),
+            time.now_secs(),
+        );
         Self {
             own,
             own_host,
@@ -131,6 +153,7 @@ impl AuditPlane {
             settings,
             registrar,
             streams: Streams::default(),
+            revocations,
             writing: Mutex::new(()),
         }
     }
@@ -142,6 +165,22 @@ impl AuditPlane {
 
     pub(crate) fn streams(&self) -> &Streams {
         &self.streams
+    }
+
+    pub(crate) fn authorization(&self) -> &Authorization {
+        &self.authorization
+    }
+
+    /// When the Authority Plane's revocations were last read here, against
+    /// `revocation.max_staleness`.
+    pub(crate) fn revocations(&self) -> &Freshness {
+        &self.revocations
+    }
+
+    /// Whether it is degraded now: the Authority Plane's revocations not read within
+    /// `revocation.max_staleness`, so it accepts no write.
+    pub fn degraded(&self) -> bool {
+        self.revocations.degraded(self.now())
     }
 
     /// Its identifier.
@@ -249,64 +288,95 @@ impl AuditPlane {
     }
 
     /// Opens a stream of `audit.ship` batches for `actor`: a token holding `audit.ship` on
-    /// `plane/audit/*`, toward this Audit Plane, active.
+    /// `plane/audit/*`, toward this Audit Plane, active, checked as every batch's is.
     pub fn stream(self: &Arc<Self>, actor: &Actor) -> Result<Stream, Refusal> {
         self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
-        call.stands(self.now())?;
-        self.writable()?;
+        self.commits(actor, &call)?;
         Ok(Stream::new(Arc::clone(self), call))
     }
 
-    /// Whether `call` is who ships the trails of `batch`: the Host itself for its own trail, the
-    /// space registered here for a space's, of a Host not revoked. Answers the boot of the
-    /// registration it ships under.
-    fn bound(&self, call: &Call, batch: &Batch) -> Result<[u8; 16], Refusal> {
+    /// Who ships the trails of `batch`, `call` proving `attestation`: the Host itself for its own
+    /// trail, the space registered here for a space's, of a Host not revoked, each on a call
+    /// proving the attestation key its registration here proved. Answers the boot of the
+    /// registration it ships under, or that the key the registration names is revoked.
+    fn bound(
+        &self,
+        call: &Call,
+        attestation: &AttestationKey,
+        batch: &Batch,
+    ) -> Result<Shipping, Refusal> {
         let denied = |why: String| Refusal::Denied(AccessDenial::forbidden(why));
-        let host = self
+        let host_id = permguard_host::identity::record::uuid_text(&batch.host_id);
+        if self
             .store
             .registered(&batch.host_id, None)
-            .map_err(Refusal::unavailable)?;
-        let Some(host) = host else {
+            .map_err(Refusal::unavailable)?
+            .is_none()
+        {
             return Err(denied(format!(
-                "the Host {} has not registered at this Audit Plane: it registers before it ships",
-                permguard_host::identity::record::uuid_text(&batch.host_id)
-            )));
-        };
-        if self.revoked(&batch.host_id)? {
-            return Err(denied(format!(
-                "the Host {} is revoked: nothing it registered ships here",
-                permguard_host::identity::record::uuid_text(&batch.host_id)
+                "the Host {host_id} has not registered at this Audit Plane: it registers before \
+                 it ships"
             )));
         }
-        match &batch.plane_id {
-            None if call.is_host(&batch.host_id) => Ok(host.boot_id),
-            None => Err(denied(format!(
-                "the Host's own trail is shipped with the Host's token, not `{}`'s",
-                call.subject
-            ))),
-            Some(plane_id) => {
-                let space = self
-                    .store
-                    .registered(&batch.host_id, Some(plane_id))
-                    .map_err(Refusal::unavailable)?;
-                match space {
-                    Some(space) if space.identifier == call.subject.to_string() => {
-                        Ok(space.boot_id)
-                    }
-                    _ => Err(denied(format!(
-                        "a space's trail is shipped with the token of the space registered here, \
-                         not `{}`'s",
-                        call.subject
-                    ))),
-                }
+        let registry = self
+            .registrar()
+            .registry()
+            .map_err(Refusal::of_registration)?;
+        if registry
+            .hosts
+            .get(&host_id)
+            .is_some_and(|host| host.revoked_at.is_some())
+        {
+            return Err(denied(format!(
+                "the Host {host_id} is revoked: nothing it registered ships here"
+            )));
+        }
+        let shipper = match &batch.plane_id {
+            None if call.is_host(&batch.host_id) => self.store.registered(&batch.host_id, None),
+            None => {
+                return Err(denied(format!(
+                    "the Host's own trail is shipped with the Host's token, not `{}`'s",
+                    call.subject
+                )));
             }
+            Some(plane_id) => self.store.registered(&batch.host_id, Some(plane_id)),
         }
+        .map_err(Refusal::unavailable)?
+        .filter(|registered| registered.identifier == call.subject.to_string())
+        .ok_or_else(|| {
+            denied(format!(
+                "a space's trail is shipped with the token of the space registered here, not \
+                 `{}`'s",
+                call.subject
+            ))
+        })?;
+        // The key the call proves is the registration's: a replica on another Host, or any other
+        // holder of the identifier's token, ships nothing into this trail.
+        if shipper.attestation != attestation.thumbprint() {
+            return Err(denied(
+                "the call proves another attestation key than the registration held here: a \
+                 trail is shipped only on a call proving the key its registration proved"
+                    .to_owned(),
+            ));
+        }
+        if registry.revoked_keys.contains_key(&shipper.attestation) {
+            return Ok(Shipping::KeyRevoked);
+        }
+        Ok(Shipping::Bound(shipper.boot_id))
     }
 
-    /// Accepts `batch` under `call`: checked at acceptance and again inside the commit that keeps
-    /// it, verified, kept before it is acknowledged.
-    pub(crate) fn accept(&self, call: &Call, batch: &Batch) -> Result<Ack, Refusal> {
+    /// Accepts `batch` on a call of `actor` proving `attestation`: checked as a unary call is, at
+    /// acceptance and again inside the commit that keeps it, verified, kept before it is
+    /// acknowledged. Every write it makes holds with the Host's backup barrier.
+    pub(crate) fn accept(
+        &self,
+        actor: &Actor,
+        attestation: &AttestationKey,
+        batch: &Batch,
+    ) -> Result<Ack, Refusal> {
+        self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
+        let call = Call::of(actor)?;
         self.writable()?;
         if batch.audit_plane != self.own.to_string() {
             return Err(Refusal::api(
@@ -318,8 +388,53 @@ impl AuditPlane {
                 ),
             ));
         }
-        call.stands(self.now())?;
-        let boot = self.bound(call, batch)?;
+        self.commits(actor, &call)?;
+        let shipping = self.bound(&call, attestation, batch)?;
+        self.beside(|| self.kept(actor, &call, batch, shipping))?
+    }
+
+    /// Runs `write`, a write of this Plane outside the mutation transaction, held by the Host's
+    /// backup barrier as a mutation is: while a barrier holds, refused, retryably, and nothing
+    /// written; one under way finishes before a snapshot is taken.
+    fn beside<R>(&self, write: impl FnOnce() -> R) -> Result<R, Refusal> {
+        self.registrar.mutations().beside(write).map_err(|why| {
+            Refusal::api(
+                ErrorClass::Unavailable,
+                codes::common::UNAVAILABLE,
+                format!("{why}: send it again"),
+            )
+        })
+    }
+
+    /// Judges and keeps `batch`, bound already, under the backup barrier.
+    fn kept(
+        &self,
+        actor: &Actor,
+        call: &Call,
+        batch: &Batch,
+        shipping: Shipping,
+    ) -> Result<Ack, Refusal> {
+        let now = self.now();
+        let boot = match shipping {
+            Shipping::Bound(boot) => boot,
+            // A batch under a revoked key, not acknowledged yet, goes to the quarantine (Revocation,
+            // Key of a replica revoked).
+            Shipping::KeyRevoked => {
+                return self.quarantined(
+                    batch,
+                    crate::store::Reason::Unverified {
+                        trail: batch.trail.clone(),
+                        detail: "the attestation key its registration proved is revoked".to_owned(),
+                    },
+                    Refusal::Denied(AccessDenial::forbidden(
+                        "the attestation key the trail's registration proved is revoked: the \
+                         batch is kept in the quarantine, and the trail ships again under a new \
+                         registration",
+                    )),
+                    now,
+                );
+            }
+        };
         self.streams.opened(
             batch
                 .plane_id
@@ -327,7 +442,6 @@ impl AuditPlane {
             boot,
             call.expires_at,
         );
-        let now = self.now();
         self.store
             .contact(&batch.host_id, now)
             .map_err(Refusal::unavailable)?;
@@ -369,10 +483,7 @@ impl AuditPlane {
             Judged::Keep(keep, ack) => {
                 // Again in the commit: a write begun under a valid token that would commit past
                 // its expiry, or once this Plane is no longer the active one, is not kept.
-                let commit = || {
-                    self.writable()?;
-                    call.stands(self.now())
-                };
+                let commit = || self.commits(actor, call);
                 match self.store.keep(&keep, &commit) {
                     Ok(Ok(())) => Ok(ack),
                     Ok(Err(refusal)) => Err(refusal),
@@ -384,63 +495,68 @@ impl AuditPlane {
                     Err(error) => Err(Refusal::unavailable(error)),
                 }
             }
-            Judged::Quarantine(reason, refusal) => {
-                let bytes = batch.encode().map_err(|error| {
-                    Refusal::api(
-                        ErrorClass::Validation,
-                        codes::common::INVALID_ARGUMENT,
-                        error.0,
-                    )
-                })?;
-                let entry = Quarantined {
-                    host_id: batch.host_id,
-                    digest: ingest::batch_digest(&bytes),
-                    size: bytes.len() as u64,
-                    arrived_at: now,
-                    reason,
-                    bytes: Some(bytes),
-                };
-                let kept = self
-                    .store
-                    .quarantine(&entry, self.settings.quota)
-                    .map_err(Refusal::unavailable)?;
-                tracing::warn!(
-                    event.name = "audit.batch_quarantined",
-                    component = crate::COMPONENT,
-                    host_id = %permguard_host::identity::record::uuid_text(&batch.host_id),
-                    trail = %batch.trail,
-                    batch = %entry.digest,
-                    kept,
-                    error.code = refusal.code(),
-                    "a batch was refused and kept in the quarantine as evidence"
-                );
-                if kept {
-                    Err(refusal)
-                } else {
-                    Err(Refusal::api(
-                        ErrorClass::Unavailable,
-                        codes::stream::QUOTA_EXHAUSTED,
-                        "the quarantine is full: the refused batch is not kept, and it is refused",
-                    ))
-                }
-            }
+            Judged::Quarantine(reason, refusal) => self.quarantined(batch, reason, refusal, now),
         }
     }
 
-    /// Accepts `registration` from `actor` as the registrar would hand it once verified: what
-    /// the tests of the Audit Plane's own checks drive, the registrar aside.
-    #[cfg(test)]
-    pub(crate) fn register(
+    /// Keeps `batch` in the quarantine for `reason`, as evidence, within its quotas, and answers
+    /// `refusal`; a full quarantine keeps it not, and answers so.
+    fn quarantined(
         &self,
-        actor: &Actor,
-        registration: &Registration,
-    ) -> Result<(), Refusal> {
-        self.authorize(actor, JOIN, &Resource::plane(crate::PLANE))?;
-        let call = Call::of(actor)?;
-        self.writable()?;
-        call.stands(self.now())?;
-        let prepared = self.prepare(&call, registration)?;
-        self.keep(&call, &prepared)
+        batch: &Batch,
+        reason: crate::store::Reason,
+        refusal: Refusal,
+        now: u64,
+    ) -> Result<Ack, Refusal> {
+        let bytes = batch.encode().map_err(|error| {
+            Refusal::api(
+                ErrorClass::Validation,
+                codes::common::INVALID_ARGUMENT,
+                error.0,
+            )
+        })?;
+        let entry = Quarantined {
+            host_id: batch.host_id,
+            digest: ingest::batch_digest(&bytes),
+            size: bytes.len() as u64,
+            arrived_at: now,
+            reason,
+            bytes: Some(bytes),
+        };
+        let kept = self
+            .store
+            .quarantine(&entry, self.settings.quota)
+            .map_err(Refusal::unavailable)?;
+        tracing::warn!(
+            event.name = "audit.batch_quarantined",
+            component = crate::COMPONENT,
+            host_id = %permguard_host::identity::record::uuid_text(&batch.host_id),
+            trail = %batch.trail,
+            batch = %entry.digest,
+            kept,
+            error.code = refusal.code(),
+            "a batch was refused and kept in the quarantine as evidence"
+        );
+        if kept {
+            Err(refusal)
+        } else {
+            Err(Refusal::api(
+                ErrorClass::Unavailable,
+                codes::stream::QUOTA_EXHAUSTED,
+                "the quarantine is full: the refused batch is not kept, and it is refused",
+            ))
+        }
+    }
+
+    /// Applies the Authority Plane's revocations, read whole now: each Host enrolled here that
+    /// they name revoked here, each key a registration here proved revoked with its registration
+    /// (`req1-iam-community.md` Revocation), then the read recorded, so the Audit Plane is not
+    /// degraded until `revocation.max_staleness` from now.
+    pub fn learn(&self, revoked: &Revoked, initiator: &Principal) -> Result<Learnt, Refusal> {
+        let learnt = revocations::learn(&self.registrar, &self.own, revoked, initiator, self.now())
+            .map_err(Refusal::of_registration)?;
+        self.revocations.read(self.now());
+        Ok(learnt)
     }
 
     /// The Audit Plane's own checks of `registration` under `call`, whose subject is what it
@@ -538,6 +654,7 @@ impl AuditPlane {
             identifier: registration.identifier.to_string(),
             host_id: registration.host_id,
             host_key: registration.host_key.clone(),
+            attestation: registration.attestation.clone(),
             plane_id: registration.plane_id,
             boot_id: registration.boot_id,
             generation: registration.generation,
@@ -547,10 +664,15 @@ impl AuditPlane {
         })
     }
 
-    /// Keeps `registered`, checked again in the commit against the token of `call`.
-    pub(crate) fn keep(&self, call: &Call, registered: &Registered) -> Result<(), Refusal> {
-        let commit = || self.commits(call);
-        match self.store.register(registered, &commit) {
+    /// Keeps `registered`, checked again in the commit against the token of `actor`'s call.
+    pub(crate) fn keep(
+        &self,
+        actor: &Actor,
+        call: &Call,
+        registered: &Registered,
+    ) -> Result<(), Refusal> {
+        let commit = || self.commits(actor, call);
+        match self.beside(|| self.store.register(registered, &commit))? {
             Ok(answer) => answer,
             Err(error) => Err(Refusal::unavailable(error)),
         }
@@ -574,7 +696,10 @@ impl AuditPlane {
                 .any(|hold| hold.keeps_batch(&host_id, digest, now))
         };
         let before = now.saturating_sub(self.settings.quarantine_retention);
-        self.store.expire_quarantine(before, &held)
+        self.registrar
+            .mutations()
+            .beside(|| self.store.expire_quarantine(before, &held))
+            .map_err(StoreError::Unavailable)?
     }
 }
 

@@ -180,6 +180,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
         )),
         Liveness::of(config),
         registrar,
+        config.revocation_max_staleness(),
     ));
     // Not ready while the record does not name it, active or in its history: read at once from
     // the record held, then at every document the Host follows.

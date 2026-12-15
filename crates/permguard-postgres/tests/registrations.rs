@@ -110,7 +110,12 @@ fn sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator(
     enroll(&first_instance, &host);
 
     // A challenge one instance issued is used at the other: one registry.
-    let challenge = second_instance.challenge(NOW).expect("a challenge");
+    let challenge = second_instance
+        .challenge(
+            &permguard_host::membership::registration::testing::asker(),
+            NOW,
+        )
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -127,7 +132,12 @@ fn sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator(
         .insert((*space.plane_id.as_bytes(), host.identity.boot_id()));
 
     // A copy of the volume: another boot, a higher claim generation, the chain continued.
-    let challenge = first_instance.challenge(NOW).expect("a challenge");
+    let challenge = first_instance
+        .challenge(
+            &permguard_host::membership::registration::testing::asker(),
+            NOW,
+        )
+        .expect("a challenge");
     let (mut copy, signers) = body(
         &host,
         &space,
@@ -187,7 +197,12 @@ fn sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator(
     let live = Live::default();
     enroll(&second_instance, &host);
 
-    let challenge = first_instance.challenge(NOW).expect("a challenge");
+    let challenge = first_instance
+        .challenge(
+            &permguard_host::membership::registration::testing::asker(),
+            NOW,
+        )
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -215,7 +230,12 @@ fn sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator(
 
     // A new boot, no session live, under the generation held: it does not rise.
     let next = |instance: &Registrar, generation, previous| {
-        let challenge = instance.challenge(NOW).expect("a challenge");
+        let challenge = instance
+            .challenge(
+                &permguard_host::membership::registration::testing::asker(),
+                NOW,
+            )
+            .expect("a challenge");
         let (mut next, signers) = body(&host, &space, &[&data], generation, previous, challenge);
         next.boot_id = [0xb3; 16];
         signed(&host, &space, next, &signers)

@@ -982,6 +982,12 @@ impl Authority {
             .and_then(|platform| platform.current())
     }
 
+    /// Reads the platform record from `platform`: what a test composes the Host's record with.
+    #[cfg(test)]
+    pub(crate) fn read_platform(&mut self, platform: Arc<permguard_host::platform::HeldPlatform>) {
+        self.platform = Some(platform);
+    }
+
     /// Issues no token while `outage` is held (BUG-0383).
     #[must_use]
     pub fn with_outage(mut self, outage: permguard_host::backend::Outage) -> Self {

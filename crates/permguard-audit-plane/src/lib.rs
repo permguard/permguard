@@ -7,11 +7,16 @@
 //! ships, its own and each space's, whatever cluster they serve.
 //!
 //! ```text
-//! a Host's registration  ─▶ [`AuditPlane::register`]: the Host's `host.operations` keys, each
-//!                           space bound to its Host, checked against the token of its call
-//! audit.ship batch       ─▶ [`Stream::accept`]: checked against the token of its call, at
-//!                           acceptance and in the commit; verified, kept first, acknowledged
-//!                           a record or seal no registered key verifies ─▶ the quarantine
+//! a Host's registration  ─▶ [`AuditPlane::register_keys`]: the Host's `host.operations` keys,
+//!                           each space bound to its Host and to the attestation key its call
+//!                           proves, checked against the token of its call
+//! audit.ship batch       ─▶ [`Stream::accept`]: on a call of its own, checked against that
+//!                           call's token and the key it proves, at acceptance and in the commit;
+//!                           verified, kept first, acknowledged
+//!                           a record or seal no registered key verifies, or a batch under a
+//!                           revoked key ─▶ the quarantine
+//! revocations            ─▶ [`AuditPlane::learn`]: the Hosts and keys the Authority Plane
+//!                           revoked, every `revocation.refresh`
 //! audit.read             ─▶ the tenant's trails, a trail's records, its export, the query
 //!                           across its trails; `audit.read` on `plane/audit/*`: each Host's
 //!                           liveness, its gaps and its forks
@@ -20,11 +25,14 @@
 //! | Rule                 | Here                                                                         |
 //! | -------------------- | ---------------------------------------------------------------------------- |
 //! | named, or not ready  | [`Standing`]: active, read only in the record's `history`, or not ready (`infrastructure_mismatch`) |
-//! | bound to its call    | a batch and a registration against their token: at acceptance and at commit; a stream closed once its token expired |
+//! | bound to its call    | a batch and a registration against the token of their own call, as a unary call's (expiry, status list, degraded lists): at acceptance and at commit; a stream closed once its own token expired |
+//! | bound to its key     | a trail ships only on a call proving the attestation key its registration here proved, not revoked |
+//! | degraded             | no write once the Authority Plane's revocations are unread for `revocation.max_staleness` |
+//! | backup barrier       | every write held by the Host's backup barrier as a mutation is: refused retryably while it holds |
 //! | kept first           | a batch is stored before its acknowledgement; a batch kept is acknowledged again |
 //! | complete             | a trail starts with its first record, its anchor or a handover; anything else is a gap |
 //! | fork                 | a batch that does not continue the trail is refused and kept in the quarantine with its digest |
-//! | verified             | every seal under the Host's registered `host.operations` keys, every record chained |
+//! | verified             | every seal under the Host's registered `host.operations` keys, every record chained; a record past the last seal names a registered key |
 //! | read by tenant       | a tenant's trails whole, with their seals: never a trail filtered for it    |
 //! | liveness             | per Host, `live`, `stale` after three `audit.ship_interval`, `dead` after `audit.host_dead_after` |
 //!

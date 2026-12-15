@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Inventory Plane's module: its section, its listeners, its routes on both transports, the
-//! documents every Plane serves, and the coordinator it publishes to the Host of its own process
-//! ([`crate::in_process`]).
+//! documents every Plane serves, the coordinator it publishes to the Host of its own process
+//! ([`crate::in_process`]), and the pass that learns the Hosts the Authority Plane revoked
+//! ([`crate::revocations`]).
 
 use std::sync::{Arc, OnceLock};
 
@@ -119,10 +120,16 @@ impl PlaneModule for InventoryPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
-        // The Host of this process enrolls here in process.
-        vec![Box::new(crate::in_process::Publish::new(Arc::clone(
-            &self.composition,
-        )))]
+        vec![
+            // The Host of this process enrolls here in process.
+            Box::new(crate::in_process::Publish::new(Arc::clone(
+                &self.composition,
+            ))),
+            // The revoked Hosts learnt.
+            Box::new(crate::revocations::Revocations::new(Arc::clone(
+                &self.composition,
+            ))),
+        ]
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {

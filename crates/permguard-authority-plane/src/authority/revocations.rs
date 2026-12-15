@@ -8,7 +8,7 @@
 //! | A Host revoked       | `POST /authority/v1/revocations/hosts`, under `tokens.revoke` on `plane/authority`: its tokens marked revoked, and no token for it again |
 //! | A key denied         | by its authority's CRL, in the change that brings the CRL: no token for it in any certificate or proof |
 //! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's attestation keys, each proved the Host's by a registration its identity key and the key itself signed |
-//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked alone under `keys.report`, a coordinator's |
+//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked alone to the Inventory Plane the platform record names, on a token bound to its attestation |
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
@@ -211,8 +211,11 @@ impl Authority {
     }
 
     /// `GET /authority/v1/revocations[?page_size=…&page_token=…]`: every revocation under
-    /// `tokens.read`; the Hosts revoked alone under `keys.report`, what a coordinator that holds
-    /// registrations reads to refuse a revoked Host and report its keys (D-WP21-6).
+    /// `tokens.read`; under `keys.report`, what a coordinator that holds registrations reads to
+    /// refuse a revoked Host and report its keys, and to revoke the registration of a key denied
+    /// (D-WP21-6, Revocation: Key of a replica revoked): the Hosts revoked and the keys denied,
+    /// never an authority's other revocations; and to the Inventory Plane the platform record
+    /// names, on a token bound to its attestation, the Hosts revoked alone, which it refuses.
     pub fn list_revocations(
         &self,
         actor: &Actor,
@@ -221,10 +224,11 @@ impl Authority {
     ) -> Result<RevocationList, Refusal> {
         let hosts_only = match self.admit_on(actor, operations::TOKENS_READ, &resource()) {
             Ok(_) => false,
+            Err(_) if self.names_the_inventory(actor) => true,
             Err(refused) => {
                 self.admit_on(actor, operations::KEYS_REPORT, &resource())
                     .map_err(|_| refused)?;
-                true
+                false
             }
         };
         let size = page_size.unwrap_or(DEFAULT_PAGE);
@@ -251,6 +255,30 @@ impl Authority {
             revocations: held.into_iter().map(RevocationView::of).collect(),
             next_page_token,
         })
+    }
+
+    /// Whether `actor` is the Inventory Plane the platform record names, on a token bound to its
+    /// attestation: what reads the Hosts revoked to refuse them (`req1-iam-community.md`
+    /// Revocation, Host compromised).
+    fn names_the_inventory(&self, actor: &Actor) -> bool {
+        let Actor::Authenticated(context) = actor else {
+            return false;
+        };
+        let bound = matches!(
+            context.confirmation(),
+            Some(permguard_core::authz::Confirmation::Certificate(_))
+                | Some(permguard_core::authz::Confirmation::Key(_))
+        );
+        let permguard_core::authz::Principal::Identifier { identifier, .. } =
+            context.authorization_principal()
+        else {
+            return false;
+        };
+        bound
+            && identifier.kind() == Kind::InventoryPlane
+            && self
+                .platform_record()
+                .is_some_and(|record| record.inventory().identifier == *identifier)
     }
 
     /// `POST /authority/v1/revocations/hosts`: revokes a compromised Host (Revocation, Host

@@ -44,6 +44,7 @@ pub use permguard_offline::factories;
 pub mod health;
 pub mod in_process;
 pub mod listeners;
+pub mod revocations;
 pub mod settings;
 
 pub use discovery::{

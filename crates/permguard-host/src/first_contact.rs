@@ -202,23 +202,56 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
     Ok((claims, chain))
 }
 
-/// A space that proves who it is at first contact: its attestation's certificate, read again for
-/// every proof, so a certificate replaced on disk is the one the next proof carries, and its key, a
-/// file read with it or a key the Host's custody holds, which signs there.
-#[derive(Debug, Clone)]
+/// A space that proves who it is: its attestation's certificate, read again for every signature,
+/// so a certificate replaced on disk is the one the next one carries, and its key, a file read with
+/// it or a key the Host's custody holds, which signs there; or an X.509-SVID and its key, as the
+/// Workload API gives them at each signature.
+#[derive(Clone)]
 pub struct Attesting {
-    certificate: PathBuf,
-    key: KeyAt,
+    source: Attested,
+}
+
+/// Where an attestation is read.
+#[derive(Clone)]
+enum Attested {
+    Files { certificate: PathBuf, key: KeyAt },
+    Svid(FetchSvid),
+}
+
+/// What reads an X.509-SVID from the Workload API: its chain and its key, PEM, the one held until
+/// it is due to be read again.
+pub type FetchSvid =
+    Arc<dyn Fn() -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String> + Send + Sync>;
+
+impl std::fmt::Debug for Attesting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.source {
+            Attested::Files { certificate, key } => f
+                .debug_struct("Attesting")
+                .field("certificate", certificate)
+                .field("key", key)
+                .finish(),
+            Attested::Svid(_) => f.write_str("Attesting(svid)"),
+        }
+    }
+}
+
+/// The key an attestation signs with, as read.
+enum Key {
+    Pem(zeroize::Zeroizing<Vec<u8>>),
+    Held(Arc<HeldKey>),
 }
 
 impl Attesting {
-    /// The attestation the Host read for a space at start: `None` for an SVID, whose certificate
-    /// the Host reads from the Workload API: it proves no identifier here.
+    /// The attestation the Host read for a space at start, from its files: `None` for an SVID,
+    /// whose certificate the Host reads from the Workload API ([`Attesting::svid`]).
     pub fn of(attestation: &SpaceAttestation) -> Option<Self> {
         match &attestation.source {
             Source::Files { certificate, key } => Some(Self {
-                certificate: certificate.clone(),
-                key: key.clone(),
+                source: Attested::Files {
+                    certificate: certificate.clone(),
+                    key: key.clone(),
+                },
             }),
             Source::Svid { .. } => None,
         }
@@ -227,14 +260,47 @@ impl Attesting {
     /// The attestation at `certificate` and `key`.
     pub fn at(certificate: PathBuf, key: PathBuf) -> Self {
         Self {
-            certificate,
-            key: KeyAt::File(key),
+            source: Attested::Files {
+                certificate,
+                key: KeyAt::File(key),
+            },
+        }
+    }
+
+    /// The X.509-SVID `fetch` reads, and its key: a space attested by an SVID signs its key
+    /// registrations with it (`req1-iam-community.md` One SVID per space, Key registration).
+    pub fn svid(fetch: FetchSvid) -> Self {
+        Self {
+            source: Attested::Svid(fetch),
+        }
+    }
+
+    /// The chain, PEM, and the key that signs for it, as they are now.
+    fn read(&self) -> Result<(Vec<u8>, Key), String> {
+        match &self.source {
+            Attested::Files { certificate, key } => {
+                let chain = std::fs::read(certificate)
+                    .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+                let key = match key {
+                    KeyAt::File(path) => Key::Pem(zeroize::Zeroizing::new(
+                        std::fs::read(path)
+                            .map_err(|error| format!("reading {}: {error}", path.display()))?,
+                    )),
+                    KeyAt::Held(key) => Key::Held(Arc::clone(key)),
+                };
+                Ok((chain, key))
+            }
+            Attested::Svid(fetch) => {
+                let (chain, key) = fetch()?;
+                Ok((chain, Key::Pem(key)))
+            }
         }
     }
 
     /// The proof of the Host `presentation` and the ring `statement` presented beside it, for the
     /// caller's `challenge`: the identifier the attestation names, the fingerprint of the Host
-    /// identity's epoch-1 key, as a pin names it, and the statement's digest.
+    /// identity's epoch-1 key, as a pin names it, and the statement's digest. An SVID proves no
+    /// identifier here: its SPIFFE ID is one only through its authority's mapping.
     pub fn prove(
         &self,
         challenge: &str,
@@ -242,6 +308,9 @@ impl Attesting {
         statement: &[u8],
     ) -> Result<String, String> {
         use crate::session::record::Presentation;
+        let Attested::Files { certificate, .. } = &self.source else {
+            return Err("an SVID proves no identifier at first contact".to_owned());
+        };
         let presented = Presentation::decode(presentation)
             .map_err(|error| format!("the Host presentation does not parse: {error}"))?;
         let identity = crate::identity::verify_published(
@@ -250,7 +319,7 @@ impl Attesting {
             &presented.first_public_key,
         )
         .map_err(|error| format!("the Host identity does not verify: {error}"))?;
-        let identifier = crate::attestation::identifier_of(&self.certificate)?;
+        let identifier = crate::attestation::identifier_of(certificate)?;
         self.sign(&Claims {
             challenge: challenge.to_owned(),
             identifier: identifier.to_string(),
@@ -259,20 +328,13 @@ impl Attesting {
         })
     }
 
-    /// `claims` signed with the attestation as it is now: its key file read with the certificate,
-    /// or its key signing in the custody.
+    /// `claims` signed with the attestation as it is now: its key read with the certificate, or
+    /// its key signing in the custody.
     pub(crate) fn sign(&self, claims: &Claims) -> Result<String, String> {
-        let chain = std::fs::read(&self.certificate)
-            .map_err(|error| format!("reading {}: {error}", self.certificate.display()))?;
-        match &self.key {
-            KeyAt::File(path) => {
-                let key = zeroize::Zeroizing::new(
-                    std::fs::read(path)
-                        .map_err(|error| format!("reading {}: {error}", path.display()))?,
-                );
-                sign(&chain, &key, claims)
-            }
-            KeyAt::Held(key) => signed(&chain, claims, |leaf| Signer::held(leaf, key)),
+        let (chain, key) = self.read()?;
+        match key {
+            Key::Pem(key) => sign(&chain, &key, claims),
+            Key::Held(key) => signed(&chain, claims, |leaf| Signer::held(leaf, &key)),
         }
     }
 }
@@ -280,8 +342,7 @@ impl Attesting {
 impl Attesting {
     /// The end entity of the attestation as it is now, in DER, and the key that signs for it.
     fn leaf_and_signer(&self) -> Result<(Vec<u8>, Signer), String> {
-        let chain = std::fs::read(&self.certificate)
-            .map_err(|error| format!("reading {}: {error}", self.certificate.display()))?;
+        let (chain, key) = self.read()?;
         let leaf = crate::x509::pem_certificates(
             std::str::from_utf8(&chain)
                 .map_err(|_| "the attestation is not PEM text".to_owned())?,
@@ -289,15 +350,9 @@ impl Attesting {
         .into_iter()
         .next()
         .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
-        let signer = match &self.key {
-            KeyAt::File(path) => {
-                let key = zeroize::Zeroizing::new(
-                    std::fs::read(path)
-                        .map_err(|error| format!("reading {}: {error}", path.display()))?,
-                );
-                Signer::of(&leaf, &key)?
-            }
-            KeyAt::Held(key) => Signer::held(&leaf, key)?,
+        let signer = match key {
+            Key::Pem(key) => Signer::of(&leaf, &key)?,
+            Key::Held(key) => Signer::held(&leaf, &key)?,
         };
         Ok((leaf, signer))
     }

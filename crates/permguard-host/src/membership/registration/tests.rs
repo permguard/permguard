@@ -35,8 +35,8 @@ use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
 
 use super::testing::{
-    self, Attests, DATA_PLANE, Live, NOW, ORG, TestHost, TestSpace, body, data_space, identifier,
-    principal, scratch, signed,
+    self, Attests, DATA_PLANE, Live, NOW, ORG, TestHost, TestSpace, asker, body, data_space,
+    identifier, principal, scratch, signed,
 };
 
 const AUDIT_PLANE: &str = "permguard://acme.com/global/eu-west-1/audit-plane";
@@ -163,7 +163,10 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
     let data = RingKey(Arc::clone(&host.data));
     let live = Live::default();
 
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (body, signers) = body(
         &host,
         &space,
@@ -178,7 +181,10 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
 
     // The space's own token cannot enroll its Host: only the Host's own does.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
     let refused = coordinator
         .registrar
@@ -229,7 +235,10 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
     enroll(&coordinator, &host);
 
     // Signed by another Host's identity: refused.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (mut forged, signers) = body(
         &host,
         &space,
@@ -251,7 +260,10 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
 
     // A registered key that did not sign: another ring's key named, this one signing.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let other = RingKey(Arc::clone(&stranger.data));
     let (named, _) = body(
         &host,
@@ -276,7 +288,10 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
 
     // An attestation other than the one the call proves, and a registration for another
     // workload than the token's `sub`.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (body_ok, signers) = body(
         &host,
         &space,
@@ -370,7 +385,10 @@ fn sec_007_a_live_clone_is_refused_at_registration() {
     let live = Live::default();
     enroll(&coordinator, &host);
 
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -388,7 +406,10 @@ fn sec_007_a_live_clone_is_refused_at_registration() {
 
     // A copy of the volume: another boot, the same claim generation, the chain continued.
     let copy = |generation: Generation| {
-        let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+        let challenge = coordinator
+            .registrar
+            .challenge(&asker(), NOW)
+            .expect("a challenge");
         let (mut next, signers) = body(
             &host,
             &space,
@@ -427,7 +448,10 @@ fn sec_007_a_live_clone_is_refused_at_registration() {
     let taken_over = copy(Generation::Claim(5));
     register(&coordinator, &space, &taken_over, &live, NOW).expect("a fenced takeover");
     // The old boot, back, is stale: its generation went down, and its `previous` forks.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (back, signers) = body(
         &host,
         &space,
@@ -462,7 +486,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
     enroll(&coordinator, &host);
     enroll(&coordinator, &other);
 
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -513,7 +540,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
     };
     assert_eq!(refused.code, codes::iam::REGISTRATION_STALE, "{refused}");
     // A `previous` that skips: none, while one is held.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (skip, signers) = body(
         &host,
         &space,
@@ -532,7 +562,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
     .expect_err("skips the chain");
     assert_eq!(refused.code, codes::iam::REGISTRATION_STALE, "{refused}");
     // The next one in the chain: a rotation keeps the generation.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (next, signers) = body(
         &host,
         &space,
@@ -564,7 +597,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
         ..other_space
     };
     let other_data = RingKey(Arc::clone(&other.data));
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (takeover, signers) = body(
         &other,
         &other_space,
@@ -604,7 +640,10 @@ fn a_new_host_key_for_a_known_host_is_refused() {
         "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_owned();
     registry.revision += 1;
     super::registrar::RegistrationStore::store(&store, expected, &registry).expect("stored");
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
     let refused = coordinator
         .registrar
@@ -666,7 +705,10 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
     let data = RingKey(Arc::clone(&host.data));
     let live = Live::default();
     enroll(&coordinator, &host);
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -695,7 +737,10 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
         codes::common::CONFLICT
     );
     // No enrollment, no registration, no call proving its keys.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
     let refused = coordinator
         .registrar
@@ -710,7 +755,10 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
         )
         .expect_err("revoked");
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (next, signers) = body(
         &host,
         &space,
@@ -787,7 +835,10 @@ fn a_report_naming_another_workloads_key_is_refused() {
     let space = data_space(&host);
     let data = RingKey(Arc::clone(&host.data));
     enroll(&coordinator, &host);
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -854,7 +905,10 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
     let data = RingKey(Arc::clone(&host.data));
     let live = Live::default();
     enroll(&coordinator, &host);
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (first, signers) = body(
         &host,
         &space,
@@ -865,7 +919,10 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
     );
     let first = signed(&host, &space, first, &signers);
     // Refused: no number.
-    let challenge = coordinator.registrar.challenge(NOW).expect("a challenge");
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
     let (skip, skip_signers) = body(
         &host,
         &space,
@@ -957,7 +1014,7 @@ impl Coordinator for Link<'_> {
 
     fn challenge(&self, _registrant: Registrant) -> BoxFuture<'_, Result<String, Refusal>> {
         let now = self.now.load(std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async move { self.coordinator.registrar.challenge(now) })
+        Box::pin(async move { self.coordinator.registrar.challenge(&asker(), now) })
     }
 
     fn enroll<'a>(&'a self, enrollment: &'a [u8]) -> BoxFuture<'a, Result<(), Refusal>> {
@@ -1274,7 +1331,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         MutationHandle::new(engine, super::registrar::DOMAIN),
     )
     .expect("opens");
-    let challenge = failing.challenge(NOW).expect("a challenge");
+    let challenge = failing.challenge(&asker(), NOW).expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
     failing
         .enroll(
@@ -1287,7 +1344,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
             NOW,
         )
         .expect("enrolled");
-    let challenge = failing.challenge(NOW).expect("a challenge");
+    let challenge = failing.challenge(&asker(), NOW).expect("a challenge");
     let (body, signers) = body(
         &host,
         &space,
@@ -1407,4 +1464,234 @@ fn each_space_registers_the_key_sets_of_its_kind_and_the_audit_and_platform_plan
     ] {
         assert_eq!(key_sets(kind), None, "{kind:?}");
     }
+}
+
+/// Revocation, Key of a replica revoked ("Its registration revoked"): a key the Authority Plane
+/// revoked that a registration here proved revokes that registration, as a security mutation of
+/// the coordinating space; a call proving it is refused, no registration is taken under it again,
+/// one under a new key is; a key no registration here proved is `not_found`, and one revoked
+/// already `conflict`.
+#[test]
+fn a_key_revoked_revokes_the_registration_that_proved_it() {
+    let root = scratch("key-revoked");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let space = data_space(&host);
+    let data = RingKey(Arc::clone(&host.data));
+    let live = Live::default();
+    enroll(&coordinator, &host);
+    let make = |space: &TestSpace, previous| {
+        let challenge = coordinator
+            .registrar
+            .challenge(&asker(), NOW)
+            .expect("a challenge");
+        let (body, signers) = body(
+            &host,
+            space,
+            &[&data],
+            Generation::Claim(1),
+            previous,
+            challenge,
+        );
+        signed(&host, space, body, &signers)
+    };
+    let first = make(&space, None);
+    let public = first.body().keys[0].public.clone();
+    let held = register(&coordinator, &space, &first, &live, NOW)
+        .expect("registered")
+        .digest;
+    let initiator = principal(AUDIT_PLANE);
+    let refused = coordinator
+        .registrar
+        .revoke_key(&initiator, "no-such-key", NOW)
+        .expect_err("not proved here");
+    assert_eq!(refused.code, codes::common::NOT_FOUND);
+    coordinator
+        .registrar
+        .revoke_key(&initiator, space.key.thumbprint(), NOW)
+        .expect("revoked");
+    let refused = coordinator
+        .registrar
+        .revoke_key(&initiator, space.key.thumbprint(), NOW)
+        .expect_err("revoked already");
+    assert_eq!(refused.code, codes::common::CONFLICT);
+    let registry = coordinator.registrar.registry().expect("read");
+    assert!(registry.revoked(space.plane_id.as_bytes()).expect("read"));
+    assert_eq!(
+        coordinator
+            .numbered()
+            .last()
+            .map(|(change, _, _)| change.as_str()),
+        Some("key_revoked"),
+        "a security mutation of the coordinating space"
+    );
+    let refused = coordinator
+        .registrar
+        .check_key(space.plane_id.as_bytes(), "decision.attest", &public)
+        .expect_err("a call proving the revoked registration's key");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+
+    let previous = permguard_objects::digest::Digest::parse(&held).ok();
+    let refused = register(
+        &coordinator,
+        &space,
+        &make(&space, previous.clone()),
+        &live,
+        NOW,
+    )
+    .expect_err("no registration under a revoked key");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+    let (attesting, key) = host.attest("data-plane-renewed", DATA_PLANE);
+    let renewed = TestSpace {
+        identifier: space.identifier.clone(),
+        plane_id: space.plane_id,
+        attesting,
+        key,
+    };
+    register(
+        &coordinator,
+        &renewed,
+        &make(&renewed, previous),
+        &live,
+        NOW,
+    )
+    .expect("a new key registers");
+    assert!(
+        !coordinator
+            .registrar
+            .registry()
+            .expect("read")
+            .revoked(space.plane_id.as_bytes())
+            .expect("read")
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Security (a caller drawing challenges evicts no other's): one caller holds at most
+/// `MAX_CHALLENGES_PER_CALLER`, its own oldest dropped for the next; another caller's outstanding
+/// challenge stays, and is used.
+#[test]
+fn a_caller_holds_at_most_its_share_of_challenges_and_drops_none_of_another() {
+    let root = scratch("challenges");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let host_caller = principal(&host.host_identifier().to_string());
+    let kept = coordinator
+        .registrar
+        .challenge(&host_caller, NOW)
+        .expect("a challenge");
+    let mut drawn = Vec::new();
+    for _ in 0..super::registrar::MAX_CHALLENGES_PER_CALLER + 5 {
+        drawn.push(
+            coordinator
+                .registrar
+                .challenge(&asker(), NOW)
+                .expect("a challenge"),
+        );
+    }
+    let registry = coordinator.registrar.registry().expect("read");
+    let held = |challenge: &String| registry.challenges.contains_key(challenge);
+    assert_eq!(
+        drawn.iter().filter(|challenge| held(challenge)).count(),
+        super::registrar::MAX_CHALLENGES_PER_CALLER
+    );
+    assert!(drawn.iter().rev().take(5).all(held), "its newest kept");
+    assert!(held(&kept), "another caller's stays");
+    let enrollment = Enrollment::sign(&host.identity, &kept, NOW).expect("signed");
+    coordinator
+        .registrar
+        .enroll(
+            Caller {
+                principal: &host_caller,
+                attestation: None,
+                stands: None,
+            },
+            enrollment.bytes(),
+            NOW,
+        )
+        .expect("enrolled on its challenge");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Revocation (`revocation.max_staleness`): a coordinator is degraded past
+/// `revocation.max_staleness` with no successful read of the Authority Plane's revocations since
+/// its start, or since its last read, refusing `unavailable`; each read makes it fresh again.
+#[test]
+fn a_coordinator_is_degraded_past_max_staleness_without_a_read_of_the_revocations() {
+    use super::revocations::Freshness;
+    let freshness = Freshness::new(Duration::from_secs(300), NOW - 400);
+    assert!(freshness.degraded(NOW), "nothing read since start");
+    assert_eq!(
+        freshness.stands(NOW).expect_err("degraded").code,
+        codes::common::UNAVAILABLE
+    );
+    assert!(!Freshness::new(Duration::from_secs(300), NOW).degraded(NOW + 300));
+    freshness.read(NOW);
+    assert!(!freshness.degraded(NOW + 300));
+    freshness.stands(NOW + 300).expect("fresh");
+    assert!(
+        freshness.degraded(NOW + 301),
+        "past revocation.max_staleness"
+    );
+    freshness.read(NOW - 10);
+    assert_eq!(freshness.read_at(), NOW, "a read never goes back");
+}
+
+/// One SVID per space; Key registration (G-6): a space attested by an X.509-SVID signs its key
+/// registration with the SVID and its key, as the Workload API gives them, and the coordinator
+/// takes it under the key the call proves.
+#[test]
+fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
+    let root = scratch("svid");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let (der, key) = host.ca.attest(DATA_PLANE);
+    let (chain, private) = (testing::pem(&der).into_bytes(), key.serialize_pem());
+    let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reads = Arc::clone(&fetched);
+    let space = TestSpace {
+        identifier: identifier(DATA_PLANE),
+        plane_id: PlaneId::from_bytes([2; 16]),
+        attesting: Attesting::svid(Arc::new(move || {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok((
+                chain.clone(),
+                zeroize::Zeroizing::new(private.clone().into_bytes()),
+            ))
+        })),
+        key: AttestationKey::of_certificate(&der).expect("its key"),
+    };
+    assert_eq!(
+        space.attesting.thumbprint().expect("read"),
+        space.key.thumbprint(),
+        "the key the SVID holds"
+    );
+    enroll(&coordinator, &host);
+    let data = RingKey(Arc::clone(&host.data));
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
+    let (body, signers) = body(
+        &host,
+        &space,
+        &[&data],
+        Generation::Claim(1),
+        None,
+        challenge,
+    );
+    let registration = signed(&host, &space, body, &signers);
+    register(&coordinator, &space, &registration, &Live::default(), NOW)
+        .expect("registered under the SVID's key");
+    assert!(
+        fetched.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "read from the Workload API"
+    );
+    assert!(
+        Attesting::svid(Arc::new(|| Err("no SVID".to_owned())))
+            .thumbprint()
+            .is_err(),
+        "no SVID, no signature"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }

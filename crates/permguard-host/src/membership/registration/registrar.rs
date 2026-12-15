@@ -18,8 +18,9 @@
 //! | another `boot_id` beside a live session of the one held                 | `registration_clone`             |
 //! | the same boot: the same generation or higher; another: a higher one, of the same kind | `registration_stale` |
 //! | a new `host_key` for a known `host_id`                                  | `forbidden`                      |
+//! | an attestation key the Authority Plane revoked                          | `forbidden`                      |
 //!
-//! Every accepted enrollment, registration and revocation of a Host is one operation of the
+//! Every accepted enrollment, registration and revocation of a Host or of a key is one operation of the
 //! mutation transaction, a security mutation of the coordinator's space: it takes the next number
 //! of its `security_seq` and its record carries the whole change (Restore and clone). The same
 //! registration sent again is answered as held, so a Host that lost the answer learns it.
@@ -60,19 +61,25 @@ pub const INVENTORY_DOMAIN: &str = "inventory.registrations";
 pub const ENROLL: &str = "registrations.enroll";
 pub const REGISTER: &str = "registrations.register";
 pub const REVOKE_HOST: &str = "registrations.revoke_host";
+pub const REVOKE_KEY: &str = "registrations.revoke_key";
 pub const REPORTED: &str = "registrations.reported";
 /// The audit actions of the phases.
 pub const AUDIT_ENROLLED: &str = "host.registration.enrolled";
 pub const AUDIT_REGISTERED: &str = "host.registration.registered";
 pub const AUDIT_HOST_REVOKED: &str = "host.registration.host_revoked";
+pub const AUDIT_KEY_REVOKED: &str = "host.registration.key_revoked";
 pub const AUDIT_REPORTED: &str = "host.registration.reported";
 /// The record of each change, whole, with the space's `security_seq`: what `restore reconcile`
 /// replays.
 pub const AUDIT_RECORDED: &str = "host.registration.recorded";
 /// How long a challenge stays usable once issued.
 pub const CHALLENGE_LIFETIME: u64 = 300;
-/// The most challenges outstanding at once: a caller that asks more has the oldest dropped.
+/// The most challenges outstanding at once: past it a new one is refused, retryably, and none
+/// is dropped for it.
 pub const MAX_CHALLENGES: usize = 4096;
+/// The most challenges one caller holds outstanding: a caller that asks more has its own oldest
+/// dropped, never another caller's.
+pub const MAX_CHALLENGES_PER_CALLER: usize = 16;
 /// How far a body's `issued_at` may be ahead of the coordinator's clock.
 const CLOCK_SKEW: u64 = 60;
 
@@ -163,11 +170,50 @@ pub struct Registry {
     /// The challenges issued and not used, with when each expires.
     #[serde(default)]
     pub challenges: BTreeMap<String, u64>,
+    /// Who asked each challenge outstanding, and when: what bounds one caller's share.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub challengers: BTreeMap<String, Asked>,
     /// Every attestation key a registration proved here, by its thumbprint, with the last
     /// registration that named it: what a key report carries once its Host is revoked, a key a
     /// renewed certificate replaced included.
     #[serde(default)]
     pub attestations: BTreeMap<String, Attested>,
+    /// The attestation keys the Authority Plane revoked, by their thumbprint, with when this
+    /// coordinator learnt it: a registration that names one is revoked, and none is accepted
+    /// under it again (`req1-iam-community.md` Revocation, Key of a replica revoked).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revoked_keys: BTreeMap<String, u64>,
+}
+
+impl Registry {
+    /// Whether the registration of the space `plane_id` held here is revoked: its Host revoked,
+    /// or the attestation key it names. A space holding none answers `false`.
+    pub fn revoked(&self, plane_id: &[u8; 16]) -> Result<bool, String> {
+        let Some(held) = self.spaces.get(&uuid_text(plane_id)) else {
+            return Ok(false);
+        };
+        if self
+            .hosts
+            .get(&held.host_id)
+            .is_none_or(|host| host.revoked_at.is_some())
+        {
+            return Ok(true);
+        }
+        let registration =
+            Registration::decode(&held.bytes()?).map_err(|error| error.to_string())?;
+        Ok(self
+            .revoked_keys
+            .contains_key(&registration.body().attestation))
+    }
+}
+
+/// Who asked a challenge, by its principal, and at which revision of the registry: the oldest of a
+/// caller's is the one dropped for its next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asked {
+    pub caller: String,
+    pub revision: u64,
 }
 
 /// An attestation key a registration proved, and that registration.
@@ -260,6 +306,10 @@ pub enum Change {
         host_id: String,
         at: u64,
     },
+    KeyRevoked {
+        thumbprint: String,
+        at: u64,
+    },
     Reported {
         host_id: String,
     },
@@ -271,6 +321,7 @@ impl Change {
             Self::Enrolled { .. } => "enrolled",
             Self::Registered { .. } => "registered",
             Self::HostRevoked { .. } => "host_revoked",
+            Self::KeyRevoked { .. } => "key_revoked",
             Self::Reported { .. } => "reported",
         }
     }
@@ -310,6 +361,9 @@ impl Change {
                     .get_mut(&host_id)
                     .ok_or_else(|| format!("the Host {host_id} is not enrolled"))?;
                 host.revoked_at.get_or_insert(at);
+            }
+            Self::KeyRevoked { thumbprint, at } => {
+                registry.revoked_keys.entry(thumbprint).or_insert(at);
             }
             Self::Reported { host_id } => {
                 if let Some(host) = registry.hosts.get_mut(&host_id) {
@@ -448,24 +502,54 @@ impl Registrar {
         self.store.load().map_err(unavailable)
     }
 
-    /// Issues a single-use challenge, usable until `now` + [`CHALLENGE_LIFETIME`]: what an
-    /// enrollment or a registration signs.
-    pub fn challenge(&self, now: u64) -> Result<String, Refusal> {
+    /// Issues `caller` a single-use challenge, usable until `now` + [`CHALLENGE_LIFETIME`]: what
+    /// an enrollment or a registration signs. A caller holds at most
+    /// [`MAX_CHALLENGES_PER_CALLER`], its own oldest dropped for a new one; past
+    /// [`MAX_CHALLENGES`] in all a new one is refused, `unavailable`, so no caller's outstanding
+    /// challenge is ever dropped for another's.
+    pub fn challenge(&self, caller: &Principal, now: u64) -> Result<String, Refusal> {
         let challenge = crate::first_contact::challenge().map_err(unavailable)?;
+        let caller = caller.to_string();
         let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
         let mut registry = self.registry()?;
         let expected = registry.revision;
         registry.challenges.retain(|_, expires| *expires > now);
-        while registry.challenges.len() >= MAX_CHALLENGES {
-            let oldest = registry
-                .challenges
+        let Registry {
+            challenges,
+            challengers,
+            ..
+        } = &mut registry;
+        challengers.retain(|held, _| challenges.contains_key(held));
+        loop {
+            let own: Vec<(&String, u64)> = challengers
                 .iter()
-                .min_by_key(|(_, expires)| **expires)
+                .filter(|(_, asked)| asked.caller == caller)
+                .map(|(held, asked)| (held, asked.revision))
+                .collect();
+            if own.len() < MAX_CHALLENGES_PER_CALLER {
+                break;
+            }
+            let oldest = own
+                .into_iter()
+                .min_by_key(|(_, revision)| *revision)
                 .map(|(held, _)| held.clone());
             if let Some(oldest) = oldest {
-                registry.challenges.remove(&oldest);
+                challenges.remove(&oldest);
+                challengers.remove(&oldest);
             }
         }
+        if challenges.len() >= MAX_CHALLENGES {
+            return Err(unavailable(
+                "too many challenges are outstanding at this coordinator: ask again later",
+            ));
+        }
+        challengers.insert(
+            challenge.clone(),
+            Asked {
+                caller,
+                revision: expected,
+            },
+        );
         registry
             .challenges
             .insert(challenge.clone(), now.saturating_add(CHALLENGE_LIFETIME));
@@ -575,7 +659,8 @@ impl Registrar {
             let revoked = registry
                 .hosts
                 .get(&host_id)
-                .is_none_or(|host| host.revoked_at.is_some());
+                .is_none_or(|host| host.revoked_at.is_some())
+                || registry.revoked_keys.contains_key(&body.attestation);
             if let Some(held) = registry.spaces.get(&plane_id)
                 && held.digest == digest
                 && !revoked
@@ -613,6 +698,12 @@ impl Registrar {
             })?;
             if host.revoked_at.is_some() {
                 return Err(forbidden("the space's Host is revoked"));
+            }
+            if registry.revoked_keys.contains_key(&body.attestation) {
+                return Err(forbidden(
+                    "the attestation key the call proves is revoked: a registration is made only \
+                     under a key not revoked",
+                ));
             }
             if host.host_key != body.host_key {
                 return Err(forbidden(
@@ -714,6 +805,52 @@ impl Registrar {
         .map(|_| ())
     }
 
+    /// An attestation key the Authority Plane revoked, `thumbprint` (RFC 7638), that a registration
+    /// held here proved: every registration naming it is revoked from now on, a call proving it
+    /// refused, and none is accepted under it again (`req1-iam-community.md` Revocation, Key of a
+    /// replica revoked). A key no registration here proved is `not_found`.
+    pub fn revoke_key(
+        &self,
+        initiator: &Principal,
+        thumbprint: &str,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let check = |registry: &Registry| -> Result<(), Refusal> {
+            if !registry.attestations.contains_key(thumbprint) {
+                return Err(refusal(
+                    codes::common::NOT_FOUND,
+                    "no registration here proved that key",
+                ));
+            }
+            if registry.revoked_keys.contains_key(thumbprint) {
+                return Err(refusal(
+                    codes::common::CONFLICT,
+                    "the key is revoked already",
+                ));
+            }
+            Ok(())
+        };
+        self.change(
+            initiator,
+            REVOKE_KEY,
+            AUDIT_KEY_REVOKED,
+            format!("key/{thumbprint}"),
+            None,
+            check,
+            Change::KeyRevoked {
+                thumbprint: thumbprint.to_owned(),
+                at: now,
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// The mutation transaction this registrar's changes run in: what a coordinating Plane's own
+    /// writes outside it hold the backup barrier with.
+    pub fn mutations(&self) -> &MutationHandle {
+        &self.mutations
+    }
+
     /// The keys of every revoked Host not yet acknowledged by the Authority Plane, by `host_id`.
     pub fn pending_reports(&self) -> Result<Vec<(String, KeyReport)>, Refusal> {
         let registry = self.registry()?;
@@ -793,6 +930,14 @@ impl Registrar {
         }
         let registration = Registration::decode(&held.bytes().map_err(unavailable)?)
             .map_err(|error| unavailable(error.0))?;
+        if registry
+            .revoked_keys
+            .contains_key(&registration.body().attestation)
+        {
+            return Err(forbidden(
+                "the attestation key the space's registration names is revoked",
+            ));
+        }
         if registration
             .body()
             .keys
@@ -840,6 +985,7 @@ impl Registrar {
                 let expected = registry.revision;
                 if let Some(challenge) = challenge {
                     registry.challenges.remove(challenge);
+                    registry.challengers.remove(challenge);
                 }
                 change
                     .apply(&mut registry)

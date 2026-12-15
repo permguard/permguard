@@ -85,26 +85,56 @@ fn unavailable(reason: impl Into<String>) -> Refusal {
     }
 }
 
+/// What a [`Registrants`] is made of, taken from the composition and owned: a pass that could not
+/// make one at start makes it again at its next tick.
+#[derive(Clone)]
+pub struct Parts {
+    config: permguard_core::Config,
+    in_process: Option<Arc<InProcess>>,
+    platform: Option<Arc<HeldPlatform>>,
+    attestations: Option<Arc<SpaceAttestations>>,
+}
+
+impl Parts {
+    /// The parts the Host composed under `context`.
+    pub fn of(context: &PlaneContext<'_>) -> Self {
+        Self {
+            config: context.config().clone(),
+            in_process: context.extension::<InProcess>(),
+            platform: context.extension::<HeldPlatform>(),
+            attestations: context.extension::<SpaceAttestations>(),
+        }
+    }
+}
+
 impl Registrants {
     /// The calls of the Host composed under `context`: its authenticator, its platform record,
     /// `platform.anchor` and every space's attestation.
     pub fn of(context: &PlaneContext<'_>) -> Result<Self, String> {
-        let config = context.config();
+        Self::made(&Parts::of(context))
+    }
+
+    /// The calls `parts` make: `platform.anchor` read now.
+    pub fn made(parts: &Parts) -> Result<Self, String> {
         let authenticator = Arc::clone(
-            context
-                .extension::<InProcess>()
+            parts
+                .in_process
+                .as_ref()
                 .ok_or("the Host publishes no coordinator of this process")?
                 .authenticator(),
         );
-        let platform = context
-            .extension::<HeldPlatform>()
+        let platform = parts
+            .platform
+            .clone()
             .ok_or("the Host holds no platform record")?;
-        let named = config
+        let named = parts
+            .config
             .platform()
             .ok_or("`platform` names no Platform Plane")?;
-        let anchor = Arc::new(PlatformAnchor::read(&config.resolve(named.anchor()))?);
-        let attestations = context
-            .extension::<SpaceAttestations>()
+        let anchor = Arc::new(PlatformAnchor::read(&parts.config.resolve(named.anchor()))?);
+        let attestations = parts
+            .attestations
+            .clone()
             .ok_or("the Host read no attestation")?;
         Ok(Self {
             authenticator,

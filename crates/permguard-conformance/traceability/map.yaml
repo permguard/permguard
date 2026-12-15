@@ -2989,7 +2989,7 @@ sections:
       - crates/permguard-data-plane/src/temporal/streams.rs::a_retry_after_entries_failed_is_recognised_not_recorded_twice
       - crates/permguard-data-plane/src/temporal/imported/tests.rs::a_damaged_or_ahead_index_is_rebuilt_and_a_vanished_run_forgotten
     gaps:
-      - "recorded divergence: the layout is planes/data/temporal/<zone>/<ledger>/\u2026, and the origin set, checkpoints and gaps live in the Host import state"
+      - "recorded divergence: the layout is spaces/<plane_id>/data/temporal/<zone>/<ledger>/\u2026, in the Data Plane's space, and the origin set, checkpoints and gaps live in the Host import state"
   "4-data-plane/5-data-plane-temporal.md#current-implementation-and-target":
     paths:
       - crates/permguard-data-plane/src/temporal/host.rs

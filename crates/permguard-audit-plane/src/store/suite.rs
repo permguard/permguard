@@ -267,6 +267,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
                 .to_owned(),
         host_id: HOST,
         host_key: "thumbprint".to_owned(),
+        attestation: "attested".to_owned(),
         plane_id,
         boot_id: [4; 16],
         generation,

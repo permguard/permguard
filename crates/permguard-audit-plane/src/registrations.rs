@@ -21,8 +21,7 @@
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
-use permguard_core::authz::{Actor, Principal, Resource};
-use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::authz::{Actor, Resource};
 use permguard_core::keys::{Jwk, JwkSet};
 use permguard_core::{AccessDenial, ErrorClass, codes};
 use permguard_host::keys::PublicKey;
@@ -147,6 +146,7 @@ impl Registration {
             identifier: body.identifier.clone(),
             host_id: body.host_id,
             host_key: body.host_key.clone(),
+            attestation: body.attestation.clone(),
             plane_id,
             boot_id: body.boot_id,
             generation: body.generation.value(),
@@ -166,7 +166,7 @@ impl AuditPlane {
         self.writable()?;
         call.stands(self.now())?;
         self.registrar()
-            .challenge(self.now())
+            .challenge(&principal_of(actor)?, self.now())
             .map_err(Refusal::of_registration)
     }
 
@@ -175,11 +175,10 @@ impl AuditPlane {
     pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<(), Refusal> {
         self.authorize(actor, ENROLL, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
-        self.writable()?;
-        call.stands(self.now())?;
+        self.commits(actor, &call)?;
         let principal = principal_of(actor)?;
         let stands = || {
-            self.commits(&call)
+            self.commits(actor, &call)
                 .map_err(|refusal| refusal.to_registration())
         };
         self.registrar()
@@ -209,8 +208,7 @@ impl AuditPlane {
     ) -> Result<String, Refusal> {
         self.authorize(actor, JOIN, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
-        self.writable()?;
-        call.stands(self.now())?;
+        self.commits(actor, &call)?;
         let invalid = |why: String| {
             Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
         };
@@ -228,7 +226,7 @@ impl AuditPlane {
         let prepared = self.prepare(&call, &kept)?;
         let principal = principal_of(actor)?;
         let stands = || {
-            self.commits(&call)
+            self.commits(actor, &call)
                 .map_err(|refusal| refusal.to_registration())
         };
         let registered = self
@@ -247,73 +245,21 @@ impl AuditPlane {
                 self.now(),
             )
             .map_err(Refusal::of_registration)?;
-        self.keep(&call, &prepared)?;
+        self.keep(actor, &call, &prepared)?;
         Ok(registered.digest)
     }
 
-    /// Refuses a call once its token no longer stands, or this Audit Plane is no longer the
-    /// active one: what every commit asks.
-    pub(crate) fn commits(&self, call: &Call) -> Result<(), Refusal> {
+    /// Refuses a call once this Audit Plane is no longer the active one, the token of `actor`'s
+    /// call no longer stands, as a unary call's is checked (its expiry, its status list, the
+    /// Plane's degraded mode), or the Authority Plane's revocations have not been read within
+    /// `revocation.max_staleness`: what every write asks at acceptance and in its commit.
+    pub(crate) fn commits(&self, actor: &Actor, call: &Call) -> Result<(), Refusal> {
         self.writable()?;
-        call.stands(self.now())
-    }
-
-    /// The Hosts the Authority Plane revoked, as its revocations list them: each one enrolled here
-    /// under that identifier, and not revoked here yet, is revoked now, so its enrollments,
-    /// registrations and every batch proving a key it registered are refused, and its keys are
-    /// pending a report to the Authority Plane (`req1-iam-community.md` Revocation, Host
-    /// compromised). A Host of another partition, or never enrolled here, changes nothing. Answers
-    /// how many were revoked now.
-    pub fn hosts_revoked(
-        &self,
-        revoked: &[Identifier],
-        initiator: &Principal,
-    ) -> Result<usize, Refusal> {
-        let registry = self
-            .registrar()
-            .registry()
-            .map_err(Refusal::of_registration)?;
-        let mut now_revoked = 0;
-        for host in revoked {
-            if host.kind() != Kind::Host
-                || host.org() != self.identifier().org()
-                || host.partition() != self.identifier().partition()
-            {
-                continue;
-            }
-            let Some(host_id) = host
-                .name()
-                .and_then(|name| permguard_host::secrets::parse_uuid(name.as_str()))
-            else {
-                continue;
-            };
-            let enrolled = registry
-                .hosts
-                .get(&permguard_host::identity::record::uuid_text(&host_id));
-            if enrolled.is_none_or(|enrolled| {
-                enrolled.revoked_at.is_some() || enrolled.identifier != host.to_string()
-            }) {
-                continue;
-            }
-            self.registrar()
-                .revoke_host(initiator, &host_id, self.now())
-                .map_err(Refusal::of_registration)?;
-            now_revoked += 1;
-        }
-        Ok(now_revoked)
-    }
-
-    /// Whether the Host `host_id` is revoked at this Audit Plane: its registrations, and every
-    /// batch signed by a key it registered, are refused (Revocation, Host compromised).
-    pub(crate) fn revoked(&self, host_id: &[u8; 16]) -> Result<bool, Refusal> {
-        let registry = self
-            .registrar()
-            .registry()
-            .map_err(Refusal::of_registration)?;
-        Ok(registry
-            .hosts
-            .get(&permguard_host::identity::record::uuid_text(host_id))
-            .is_some_and(|host| host.revoked_at.is_some()))
+        call.stands(self.now())?;
+        self.authorization().token_stands(actor)?;
+        self.revocations()
+            .stands(self.now())
+            .map_err(Refusal::of_registration)
     }
 }
 

@@ -85,6 +85,14 @@ pub trait SvidClient: Send + Sync {
     /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
     fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
 
+    /// The SVID `id` the Workload API at `socket` gives and its key, each PEM: what a space
+    /// attested by it signs its key registrations with.
+    fn svid_and_key(
+        &self,
+        socket: &str,
+        id: &str,
+    ) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String>;
+
     /// The Authority Plane's published authorities, verified at `now`: from the Authority Plane
     /// `record` names, or, with no record held, the one the Platform Plane at `url`, attested as
     /// `platform`, names; each server proved under `anchor`, `platform.anchor`.
@@ -568,6 +576,26 @@ impl Composition {
                 .filter_map(|declare| declare(config))
                 .flat_map(|(_, _, declaration)| declaration.own_operations().to_vec()),
         )
+    }
+
+    /// What signs `attestation`'s key registrations: its files, or the X.509-SVID the Workload API
+    /// gives, read through the binary's client at each registration; `None` for an SVID without
+    /// a client.
+    fn registration_attesting(
+        &self,
+        attestation: &permguard_host::attestation::SpaceAttestation,
+    ) -> Option<permguard_host::first_contact::Attesting> {
+        use permguard_host::first_contact::Attesting;
+        match &attestation.source {
+            permguard_host::attestation::Source::Svid { socket, id } => {
+                let client = self.svid_client.clone()?;
+                let (socket, id) = (socket.clone(), id.clone());
+                Some(Attesting::svid(Arc::new(move || {
+                    client.svid_and_key(&socket, &id)
+                })))
+            }
+            permguard_host::attestation::Source::Files { .. } => Attesting::of(attestation),
+        }
     }
 
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
@@ -3520,9 +3548,10 @@ impl Composition {
         );
         // The Host enrolled at the Inventory Plane, and its spaces' keys registered at the Audit
         // Plane, when either runs in this process: at once each is published, then every
-        // `audit.ship_interval`.
-        let _registering = (self.runs_plane(config, "audit")
-            || self.runs_plane(config, "inventory"))
+        // `audit.ship_interval`. An embedded Host publishes no coordinator, its Planes being
+        // facades its application calls (D-584): it runs no pass that could find none.
+        let _registering = (!config.is_embedded()
+            && (self.runs_plane(config, "audit") || self.runs_plane(config, "inventory")))
         .then(|| -> Result<crate::registering::Driven> {
             use crate::registering::{Driving, Registers};
             use permguard_host::membership::registration::host::Registrant;
@@ -3558,7 +3587,7 @@ impl Composition {
                             .space
                             .map_or(Registrant::Host, Registrant::Space),
                         attestation.identifier.clone(),
-                        permguard_host::first_contact::Attesting::of(attestation),
+                        self.registration_attesting(attestation),
                         &ring,
                     )
                 })

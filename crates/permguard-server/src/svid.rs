@@ -46,6 +46,14 @@ impl permguard_runtime::composition::SvidClient for SvidReader {
         permguard_host::x509::pem_certificates(chain)
     }
 
+    fn svid_and_key(
+        &self,
+        socket: &str,
+        id: &str,
+    ) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String> {
+        self.api(socket, id)?.fetch()
+    }
+
     fn published(
         &self,
         url: &str,

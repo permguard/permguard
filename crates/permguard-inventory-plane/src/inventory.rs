@@ -7,10 +7,10 @@
 //!
 //! | Step | Check                                                                              | Refused        |
 //! | ---: | ---------------------------------------------------------------------------------- | -------------- |
-//! | 1    | the platform record names this Plane, active: one in `history` reads only          | `infrastructure_mismatch` |
-//! | 2    | the call's token holds `inventory.report` on `plane/inventory`, and its `sub` is a Host of this partition | denied |
+//! | 1    | the call's token holds `inventory.report` on `plane/inventory`, and its `sub` is a Host of this partition, enrolled here and not revoked | denied |
+//! | 2    | the platform record names this Plane, active: one in `history` reads only; the Authority Plane's revocations read within `revocation.max_staleness` | `infrastructure_mismatch`, `unavailable` |
 //! | 3    | the report reads, and its `host` and `host_id` are the token's `sub` and its name  | `invalid_argument`, denied |
-//! | 4    | in the step that keeps it: step 1 again, and the token of this very call still stands, so a write begun under a valid token never commits past its expiry | `infrastructure_mismatch`, denied |
+//! | 4    | in the step that keeps it, under the Host's backup barrier: step 2 again, and the token of this very call still stands, so a write begun under a valid token never commits past its expiry | `infrastructure_mismatch`, `unavailable`, denied |
 //! | 5    | ordered by Host: a higher generation wins; within one boot a higher sequence; between two boots of one generation the last to arrive; an older one changes nothing, the same one again neither | — |
 //!
 //! Nothing here is read by an authorization, a revocation, a uniqueness check or a liveness that
@@ -27,6 +27,7 @@ use permguard_core::{AccessDenial, ApiError, ErrorClass};
 use permguard_host::authz::Authorization;
 use permguard_host::inventory::{Ack, Heartbeat, Report, digest};
 use permguard_host::membership::registration::registrar::{Caller, Registrar};
+use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::session;
 use permguard_host::time::TimeGuard;
@@ -186,6 +187,9 @@ pub struct Inventory {
     /// Key registration's coordinator for this Plane's space: the Hosts enrolled here, a report
     /// bound to one of them (`req1-iam-community.md` Inventory Plane, Bound; Revocation).
     registrar: Registrar,
+    /// When the Authority Plane's revocations were last read here, or it started: past
+    /// `revocation.max_staleness`, degraded, and every report and enrollment refused.
+    revocations: Freshness,
 }
 
 /// Who reports: a Host of this partition, by its token's `sub`.
@@ -197,7 +201,8 @@ struct Reporter {
 impl Inventory {
     /// The Inventory Plane `own`, keeping its Hosts in `hosts`, deciding with `authorization`,
     /// standing as the platform record `platform` holds says, its clock `time`, its Hosts enrolled
-    /// with `registrar`.
+    /// with `registrar`, degraded past `max_staleness` without a read of the revocations.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         own: Identifier,
         hosts: Arc<dyn HostStore>,
@@ -206,7 +211,9 @@ impl Inventory {
         time: Arc<TimeGuard>,
         liveness: Liveness,
         registrar: Registrar,
+        max_staleness: Duration,
     ) -> Self {
+        let revocations = Freshness::new(max_staleness, time.now_secs());
         Self {
             own,
             hosts,
@@ -215,7 +222,35 @@ impl Inventory {
             time,
             liveness,
             registrar,
+            revocations,
         }
+    }
+
+    /// Applies the Authority Plane's revocations, read whole now: each Host enrolled here that
+    /// they name is revoked here, its reports, heartbeats and enrollments refused from then on
+    /// (`req1-iam-community.md` Revocation, Host compromised), then the read recorded, so the
+    /// Inventory Plane is not degraded until `revocation.max_staleness` from now.
+    pub fn learn(&self, revoked: &Revoked, initiator: &Principal) -> Result<Learnt, Refusal> {
+        let now = self.time.now_secs();
+        let learnt = revocations::learn(&self.registrar, &self.own, revoked, initiator, now)
+            .map_err(Refusal::of_registration)?;
+        self.revocations.read(now);
+        Ok(learnt)
+    }
+
+    /// Whether it is degraded now: the Authority Plane's revocations not read within
+    /// `revocation.max_staleness`, so it takes no report and no enrollment.
+    pub fn degraded(&self) -> bool {
+        self.revocations.degraded(self.time.now_secs())
+    }
+
+    /// Refused unless the record names this Plane, active, and its revocations are fresh: what
+    /// every write asks, at acceptance and in its commit.
+    fn takes(&self) -> Result<(), Refusal> {
+        self.writable()?;
+        self.revocations
+            .stands(self.time.now_secs())
+            .map_err(Refusal::of_registration)
     }
 
     /// Key registration's coordinator for this Plane's space.
@@ -225,15 +260,18 @@ impl Inventory {
 
     /// A single-use challenge for a Host's enrollment, under `hosts.enroll` on `plane/inventory`.
     pub fn challenge(&self, actor: &Actor) -> Result<String, Refusal> {
-        self.writable()?;
         self.authorization.authorize(
             actor,
             operations::HOSTS_ENROLL,
             &Resource::plane(SELECTOR_PLANE),
         )?;
+        self.writable()?;
         self.authorization.token_stands(actor)?;
+        let Actor::Authenticated(context) = actor else {
+            return Err(AccessDenial::unauthenticated("an access token is required").into());
+        };
         self.registrar
-            .challenge(self.time.now_secs())
+            .challenge(context.authorization_principal(), self.time.now_secs())
             .map_err(Refusal::of_registration)
     }
 
@@ -241,7 +279,6 @@ impl Inventory {
     /// own token (`hosts.enroll`): what a report is bound to from then on. Checked against the
     /// token of this call at acceptance and in the commit.
     pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<(), Refusal> {
-        self.writable()?;
         self.authorization.authorize(
             actor,
             operations::HOSTS_ENROLL,
@@ -251,7 +288,7 @@ impl Inventory {
             return Err(AccessDenial::unauthenticated("an access token is required").into());
         };
         let stands = || {
-            self.writable()
+            self.takes()
                 .and_then(|()| {
                     self.authorization
                         .token_stands(actor)
@@ -286,8 +323,8 @@ impl Inventory {
 
     /// Takes a Host's report, sent whole, under the token of this call.
     pub fn report(&self, actor: &Actor, bytes: &[u8]) -> Result<Ack, Refusal> {
-        self.writable()?;
         let reporter = self.reporter(actor)?;
+        self.takes()?;
         let report = Report::decode(bytes)
             .map_err(|error| Refusal::invalid(format!("not an inventory.report: {}", error.0)))?;
         self.check(&reporter, &report)?;
@@ -322,8 +359,8 @@ impl Inventory {
 
     /// Takes a Host's heartbeat: the report it stands for, by its digest, unchanged.
     pub fn heartbeat(&self, actor: &Actor, bytes: &[u8]) -> Result<Ack, Refusal> {
-        self.writable()?;
         let reporter = self.reporter(actor)?;
+        self.takes()?;
         let heartbeat = Heartbeat::decode(bytes).map_err(|error| {
             Refusal::invalid(format!("not an inventory.report heartbeat: {}", error.0))
         })?;
@@ -366,12 +403,12 @@ impl Inventory {
 
     /// The partition by region, cluster, Host and space; `region`'s part alone when asked.
     pub fn partition(&self, actor: &Actor, region: Option<&str>) -> Result<PartitionView, Refusal> {
-        self.readable()?;
         self.authorization.authorize(
             actor,
             operations::INVENTORY_READ,
             &Resource::plane(SELECTOR_PLANE),
         )?;
+        self.readable()?;
         if let Some(region) = region {
             self.region(region)?;
         }
@@ -388,7 +425,6 @@ impl Inventory {
 
     /// The Control and Data Planes that hold or serve `tenant`, their Hosts, and its usage.
     pub fn tenant(&self, actor: &Actor, tenant: &str) -> Result<TenantView, Refusal> {
-        self.readable()?;
         let parsed = Tenant::parse(tenant).ok_or_else(|| {
             Refusal::invalid(
                 "a tenant is `administration`, `application` or a UUID in lower case with hyphens",
@@ -399,6 +435,7 @@ impl Inventory {
             operations::INVENTORY_READ,
             &Resource::plane_tenant(SELECTOR_PLANE, parsed),
         )?;
+        self.readable()?;
         let hosts = self
             .hosts
             .all()
@@ -408,12 +445,12 @@ impl Inventory {
 
     /// One Host's last report, its endpoints, its last contact and its liveness.
     pub fn host(&self, actor: &Actor, host_id: &str) -> Result<HostView, Refusal> {
-        self.readable()?;
         self.authorization.authorize(
             actor,
             operations::INVENTORY_READ,
             &Resource::plane(SELECTOR_PLANE),
         )?;
+        self.readable()?;
         self.host_identifier(host_id)?;
         let kept = self
             .hosts
@@ -623,18 +660,26 @@ impl Inventory {
     }
 
     /// Runs `decide` on what is kept of `host_id` and keeps what it answers, in one step that first
-    /// checks again, in it, that the record names this Plane and that the call's token stands.
+    /// checks again, in it, that the record names this Plane, that its revocations are fresh and
+    /// that the call's token stands; held by the Host's backup barrier as a mutation is, refused
+    /// retryably while one holds.
     fn store(
         &self,
         host_id: &str,
         actor: &Actor,
         decide: &(dyn Fn(Option<Kept>) -> Result<Step, Refusal> + Sync),
     ) -> Result<Ack, Refusal> {
-        let committed = self.hosts.change(host_id, &|held| {
-            self.writable()?;
-            self.authorization.token_stands(actor)?;
-            decide(held)
-        });
+        let committed = self
+            .registrar
+            .mutations()
+            .beside(|| {
+                self.hosts.change(host_id, &|held| {
+                    self.takes()?;
+                    self.authorization.token_stands(actor)?;
+                    decide(held)
+                })
+            })
+            .map_err(|why| Refusal::unavailable(&format!("{why}: send it again")))?;
         match committed {
             Ok(answered) => answered,
             Err(error) => Err(Refusal::unavailable(&error.0)),

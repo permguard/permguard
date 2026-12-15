@@ -170,7 +170,8 @@ service AttestationService {
 // `plane/authority`; every revocation a security mutation with the space's `security_seq`.
 service RevocationService {
   // `GET /authority/v1/revocations?page_size=…&page_token=…`: every revocation under `tokens.read`;
-  // the Hosts revoked alone under `keys.report`, a coordinator's.
+  // the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked
+  // alone to the Inventory Plane the platform record names, on a token bound to its attestation.
   rpc ListRevocations(ListRevocationsRequest) returns (ListRevocationsResponse);
   // `POST /authority/v1/revocations/hosts`, body `identifier`: a compromised Host revoked, its
   // tokens marked revoked, and no token for it again.

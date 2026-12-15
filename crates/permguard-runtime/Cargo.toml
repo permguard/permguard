@@ -32,6 +32,8 @@ permguard-std = { workspace = true, features = ["keys"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
+# The key of a space's X.509-SVID, wiped once it has signed a key registration.
+zeroize.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }

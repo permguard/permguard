@@ -2620,6 +2620,20 @@ impl MutationHandle {
         self.domain
     }
 
+    /// Runs `write`, a write of the Plane outside the mutation transaction, held by the backup
+    /// barrier as a mutation is ([`crate::operations::mutation::Engine::beside`]): `Err` while a
+    /// barrier holds, and `write` was then not run.
+    pub fn beside<R>(&self, write: impl FnOnce() -> R) -> Result<R, String> {
+        let mut write = Some(write);
+        let mut answer = None;
+        self.engine.beside(&mut || {
+            if let Some(write) = write.take() {
+                answer = Some(write());
+            }
+        })?;
+        answer.ok_or_else(|| "the write was not run".to_owned())
+    }
+
     /// The engine behind it: a Plane that declared two domains runs the second on a handle of
     /// its own, [`MutationHandle::new`].
     pub fn engine(&self) -> Arc<dyn crate::operations::mutation::Engine> {

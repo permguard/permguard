@@ -127,6 +127,9 @@ pub struct Registered {
     pub host_id: [u8; 16],
     /// The thumbprint of the Host's identity key the registration is bound to.
     pub host_key: String,
+    /// The RFC 7638 thumbprint of the attestation key the registration's call proved: the key
+    /// every batch of its trail is shipped on a call proving, and no other.
+    pub attestation: String,
     /// The space's id; `None` for the Host's own registration.
     pub plane_id: Option<[u8; 16]>,
     pub boot_id: [u8; 16],

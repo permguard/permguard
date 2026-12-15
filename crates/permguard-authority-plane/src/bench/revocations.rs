@@ -1074,16 +1074,45 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
     );
 }
 
-/// D-WP21-6: the revocations are read under `tokens.read`, whole, or under `keys.report`, a
-/// coordinator's, the Hosts revoked alone: what it refuses and whose keys it reports, and nothing
-/// of the keys denied; a caller with neither reads nothing.
+/// D-WP21-6, D-WP88-3: the revocations are read under `tokens.read`, whole; under `keys.report`, a
+/// coordinator's, the Hosts revoked, which it refuses and whose keys it reports, and the keys
+/// denied, whose registrations it revokes (Revocation, Key of a replica revoked); by the Inventory
+/// Plane the platform record names, on a token bound to its attestation, the Hosts alone; a caller
+/// with none of these reads nothing.
 #[test]
-fn a_coordinator_reads_the_hosts_revoked_alone_under_keys_report() {
-    let bench = bench_with(
+fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_the_hosts_alone() {
+    use permguard_core::platform::{AuthorityPlane, SharedPlane};
+
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let inventory = format!("{planes}/inventory-plane");
+    let shared = |identifier: &str| SharedPlane {
+        identifier: Identifier::parse(identifier).expect("parses"),
+        peer: "https://peer.acme.internal:5445".to_owned(),
+        url: "https://shared.acme.com".to_owned(),
+        history: Vec::new(),
+    };
+    let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+        Identifier::parse(&format!("{planes}/platform-plane")).expect("parses"),
+    ));
+    platform.offer(
+        permguard_host::platform::document::sealed(
+            Identifier::parse(&format!("{planes}/platform-plane")).expect("parses"),
+            AuthorityPlane {
+                identifier: Identifier::parse(AP).expect("parses"),
+                url: "https://authority.example:8443".to_owned(),
+                issuer: "https://authority.example:8443".to_owned(),
+            },
+            shared(&format!("{planes}/audit-plane")),
+            shared(&inventory),
+        )
+        .expect("a record"),
+    );
+    let mut bench = bench_with(
         "list-under-keys-report",
         AssuranceProfile::Development,
         Authorization::closed(),
     );
+    bench.authority.read_platform(platform);
     bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
     let key = rcgen::KeyPair::generate().expect("a key");
     let certificate = bench.ca.attest_key(DP, &key);
@@ -1110,23 +1139,67 @@ fn a_coordinator_reads_the_hosts_revoked_alone_under_keys_report() {
             .collect::<Vec<_>>()
     };
     assert_eq!(kinds(&whole), ["host", "key"]);
-    let hosts = bench
+    let reported = bench
         .authority
         .list_revocations(&reporter(), None, None)
         .expect("listed under keys.report");
-    assert_eq!(kinds(&hosts), ["host"]);
+    assert_eq!(kinds(&reported), ["host", "key"]);
     assert_eq!(
-        hosts.revocations[0].identifier.as_deref(),
+        reported.revocations[0].identifier.as_deref(),
         Some(registered.host.as_str())
     );
-    assert_eq!(hosts.revision, whole.revision);
-    // Paged as the whole list is, over the Hosts alone.
+    assert!(
+        reported.revocations[1].thumbprint.is_some(),
+        "the key denied"
+    );
+    assert_eq!(reported.revision, whole.revision);
+    // Paged as the whole list is.
     let first = bench
         .authority
         .list_revocations(&reporter(), Some(1), None)
         .expect("one page");
     assert_eq!(kinds(&first), ["host"]);
-    assert!(first.next_page_token.is_empty());
+    assert!(!first.next_page_token.is_empty());
+
+    // The Inventory Plane the record names, on a token bound to its attestation: the Hosts alone.
+    let attested = |subject: &str, confirmation: Confirmation| {
+        let Actor::Authenticated(context) =
+            bearer(subject, &[(&["members.join"], "plane/authority")])
+        else {
+            unreachable!("a token's caller")
+        };
+        let mut grant = context.token().expect("a token").clone();
+        grant.confirmation = confirmation;
+        Actor::Authenticated(ActorContext::of_token(
+            context.authorization_principal().clone(),
+            grant,
+        ))
+    };
+    let hosts = bench
+        .authority
+        .list_revocations(
+            &attested(&inventory, Confirmation::Certificate("x5t".to_owned())),
+            None,
+            None,
+        )
+        .expect("listed to the Inventory Plane named");
+    assert_eq!(kinds(&hosts), ["host"]);
+    for (caller, confirmation) in [
+        (inventory.clone(), Confirmation::Bearer),
+        (
+            format!("{planes}/inventory-plane/2027"),
+            Confirmation::Certificate("x5t".to_owned()),
+        ),
+    ] {
+        let refused = bench
+            .authority
+            .list_revocations(&attested(&caller, confirmation), None, None)
+            .expect_err("not the Inventory Plane named, on a bound token");
+        assert!(
+            format!("{refused:?}").contains(codes::common::FORBIDDEN),
+            "{refused:?}"
+        );
+    }
 
     let neither = bench
         .authority

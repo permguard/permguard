@@ -8,12 +8,14 @@
 //! (`/`, `/version`, `/health`). What it keeps and how a report is taken is
 //! `permguard-inventory-plane`'s; a report reaches it by `inventory.report`, a membership task the
 //! Host sends with its own token. A Host that runs it in its own process enrolls here through the
-//! coordinator its module publishes.
+//! coordinator its module publishes, and the Hosts the Authority Plane revoked are learnt every
+//! `revocation.refresh` ([`revocations`]).
 
 mod grpc;
 mod http;
 mod in_process;
 mod module;
+mod revocations;
 mod wire;
 
 #[allow(clippy::all, clippy::pedantic, missing_docs)]

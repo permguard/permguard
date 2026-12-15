@@ -516,6 +516,15 @@ pub trait Engine: Send + Sync {
         false
     }
 
+    /// Runs `write`, a write of a Plane outside the mutation transaction that holds with the
+    /// backup barrier as a mutation does: refused while a barrier holds, `write` not run, and
+    /// counted while it runs, so a barrier raised meanwhile waits for it to end and a snapshot
+    /// holds it whole or not at all. An engine with no barrier runs it.
+    fn beside(&self, write: &mut dyn FnMut()) -> Result<(), String> {
+        write();
+        Ok(())
+    }
+
     /// Writes a record of an operation's own facts beside its phases, through the same audit
     /// projection, failure answered: what a phase record cannot carry (WP-4.2: an operator
     /// approval's principal, scope, reason and expiry). Called from inside the operation's
@@ -1061,6 +1070,11 @@ impl crate::keys::ring::MaintenanceHold for BarrierView {
     }
 }
 
+/// What a write outside the transaction is admitted past the backup barrier as
+/// ([`Engine::beside`]): never let through while a barrier holds.
+const BESIDE_DOMAIN: &str = "beside";
+const BESIDE_OPERATION: &str = "beside.write";
+
 /// The domain a backup barrier lets through: the backup's own prepare, finalize and abort.
 pub const BARRIER_DOMAIN: &str = "backup";
 /// The operations of [`BARRIER_DOMAIN`] the barrier lets through, and no other.
@@ -1159,6 +1173,12 @@ impl Engine for Mutations {
 
     fn quiesced(&self) -> bool {
         Mutations::quiesced(self)
+    }
+
+    fn beside(&self, write: &mut dyn FnMut()) -> Result<(), String> {
+        let _admitted = self.admit(BESIDE_DOMAIN, BESIDE_OPERATION)?;
+        write();
+        Ok(())
     }
 
     fn security_seq(

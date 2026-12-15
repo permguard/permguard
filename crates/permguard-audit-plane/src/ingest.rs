@@ -5,11 +5,14 @@
 //! Plane; Changing the Audit Plane, the rules after the step table).
 //!
 //! ```text
-//! batch ─▶ the call's token: not expired, its subject the Host or the space that wrote the trail
+//! batch ─▶ the call's own token, as a unary call's: `audit.ship`, not expired, not revoked, the
+//!          Plane not degraded; its subject the Host or the space that wrote the trail, the key
+//!          the call proves the one that space registered here, not revoked
 //!       ─▶ the Audit Plane it names: this one, active
 //!       ─▶ every record: of the trail, its Host and space, consecutive and chained
 //!       ─▶ the trail's start: its first record, its anchor or a handover, else a gap
 //!       ─▶ every seal: under the Host's registered keys, chained, over records kept
+//!       ─▶ every record past the last seal: naming a key the Host registered here
 //!       ─▶ kept, the token checked again inside the commit ─▶ acknowledged
 //! ```
 //!
@@ -30,6 +33,7 @@ use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
+use permguard_host::membership::registration::keys::AttestationKey;
 
 use crate::Refusal;
 use crate::plane::AuditPlane;
@@ -109,6 +113,8 @@ pub struct Registration {
     pub host_id: [u8; 16],
     /// The thumbprint of the Host's identity key.
     pub host_key: String,
+    /// The RFC 7638 thumbprint of the attestation key the registration's call proves.
+    pub attestation: String,
     /// The space's id; `None` for the Host's own registration.
     pub plane_id: Option<[u8; 16]>,
     pub boot_id: [u8; 16],
@@ -120,7 +126,8 @@ pub struct Registration {
 }
 
 /// One stream of `audit.ship` batches, opened with the token of its call: closed once that token
-/// has expired, so the Host sends the next batch on a new one, with a new token.
+/// has expired, so the Host sends the next batch on a new one, with a new token. Each batch is
+/// checked against the token of its own call, never only the one that opened the stream.
 pub struct Stream {
     plane: Arc<AuditPlane>,
     call: Call,
@@ -141,9 +148,15 @@ impl Stream {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// Accepts `batch` on this stream: checked against the stream's token at acceptance and in
-    /// the commit, kept, and acknowledged. A token expired closes the stream for good.
-    pub fn accept(&self, batch: &Batch) -> Result<Ack, Refusal> {
+    /// Accepts `batch` on this stream, sent on a call of its own: `actor` its token and
+    /// `attestation` the key that call proves, checked as a unary call is, at acceptance and in
+    /// the commit, then kept and acknowledged. The stream's own token expired closes it for good.
+    pub fn accept(
+        &self,
+        actor: &Actor,
+        attestation: &AttestationKey,
+        batch: &Batch,
+    ) -> Result<Ack, Refusal> {
         if self.closed() || self.call.expired(self.plane.now()) {
             self.closed.store(true, Ordering::Release);
             return Err(AccessDenial::unauthenticated(
@@ -152,7 +165,7 @@ impl Stream {
             )
             .into());
         }
-        let answer = self.plane.accept(&self.call, batch);
+        let answer = self.plane.accept(actor, attestation, batch);
         if self.call.expired(self.plane.now()) {
             self.closed.store(true, Ordering::Release);
         }
@@ -543,6 +556,30 @@ pub(crate) fn judge(
         });
         trail.seals += 1;
         trail.last_seal = Some(seal_digest);
+    }
+
+    // Every record past the last seal waits for the seal that will cover it: kept now only when it
+    // names a key the Host registered here, on a call bound to the registration (`bound`); one
+    // naming none is verified by no registered key, and refused.
+    let sealed = new_seals.last().map(|seal| seal.last_seq);
+    if let Some(unsealed) = fresh
+        .iter()
+        .filter(|record| sealed.is_none_or(|sealed| record.seq > sealed))
+        .find(|record| {
+            read.iter()
+                .find(|item| item.record.seq == record.seq)
+                .is_none_or(|item| item.record.key.is_none())
+        })
+    {
+        let (reason, refusal) = unverified(
+            &batch.trail,
+            format!(
+                "the record {}, past the trail's last seal, names no key the Host registered \
+                 here: no registered key verifies it",
+                unsealed.seq
+            ),
+        );
+        return Ok(Judged::Quarantine(reason, refusal));
     }
 
     let through = read

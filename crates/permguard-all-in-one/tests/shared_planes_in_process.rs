@@ -17,7 +17,9 @@
 //! 2. the administrator revokes the Host at the Authority Plane;
 //! 3. the Audit Plane learns it from the Authority Plane's revocations, refuses the Host, and
 //!    reports its keys, which the Authority Plane lists as reported and denies: no token is issued
-//!    to the attestation of the Host or of a space it registered.
+//!    to the attestation of the Host or of a space it registered;
+//! 4. the Inventory Plane learns it from the same revocations, read with its own token, and
+//!    refuses the Host.
 
 #![allow(clippy::expect_used)]
 
@@ -322,6 +324,12 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         (AUTHORITY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
         (INVENTORY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
         (AUDIT_PLANE, AUTHORITY_PLANE, "key-reporter@plane/authority"),
+        // The Inventory Plane reads the Hosts revoked with its own token (D-WP88-3).
+        (
+            INVENTORY_PLANE,
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
     ] {
         cli(
             &dir,
@@ -413,7 +421,12 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
             "host.operations",
         ])
     );
-    // The Inventory Plane takes the Host's enrollment alone.
+    // The Inventory Plane takes the Host's enrollment alone, on a pass of its own: waited for.
+    wait_until(&dir, "the Host enrolled at the Inventory Plane", || {
+        registry(&dir, Kind::InventoryPlane)
+            .hosts
+            .contains_key(&host_id)
+    });
     let inventory = registry(&dir, Kind::InventoryPlane);
     assert_eq!(inventory.hosts[&host_id].identifier, host.to_string());
     assert!(inventory.spaces.is_empty());
@@ -454,6 +467,14 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         )
         .expect("the revocation is answered");
     assert_eq!(revoked.status, 200, "{}", revoked.body);
+
+    // SEC-003: the Inventory Plane learns it too, and refuses the Host from then on.
+    wait_until(&dir, "the Host revoked at the Inventory Plane", || {
+        registry(&dir, Kind::InventoryPlane)
+            .hosts
+            .get(&host_id)
+            .is_some_and(|held| held.revoked_at.is_some())
+    });
 
     // SEC-003: the Audit Plane learns it, refuses the Host from then on, and reports every
     // attestation key a registration of it proved, until the Authority Plane acknowledges them.

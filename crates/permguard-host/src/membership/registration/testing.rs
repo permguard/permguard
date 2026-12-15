@@ -52,6 +52,11 @@ pub fn identifier(text: &str) -> Identifier {
     Identifier::parse(text).expect("an identifier")
 }
 
+/// Who asks a test's challenges: any caller, a Data Plane.
+pub fn asker() -> Principal {
+    principal(DATA_PLANE)
+}
+
 pub fn principal(text: &str) -> Principal {
     Principal::Identifier {
         issuer: ISSUER.to_owned(),
@@ -234,7 +239,9 @@ pub fn signed(
 
 /// Enrolls `host` at `registrar`, with the Host's own token.
 pub fn enroll(registrar: &Registrar, host: &TestHost) {
-    let challenge = registrar.challenge(NOW).expect("a challenge");
+    let challenge = registrar
+        .challenge(&principal(&host.host_identifier().to_string()), NOW)
+        .expect("a challenge");
     let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
     registrar
         .enroll(
@@ -292,22 +299,56 @@ impl crate::operations::mutation::Projection for Discarding {
 /// registry under `spaces/<plane_id>/members/`, its changes numbered by the space's
 /// `security_seq`, its records kept nowhere.
 pub fn registrar_on(root: &std::path::Path, space: PlaneId) -> Registrar {
+    coordinator_on(root, space).0
+}
+
+/// The same, and the mutation transaction its changes run in: the backup barrier a test raises
+/// over the coordinating Plane's writes.
+pub fn coordinator_on(
+    root: &std::path::Path,
+    space: PlaneId,
+) -> (Registrar, Arc<crate::operations::mutation::Mutations>) {
+    coordinator_with(root, space, Arc::new(Discarding))
+}
+
+/// The same, its records handed to `projection`: what a test that acts between a change's intent
+/// and its write hooks.
+pub fn coordinator_with(
+    root: &std::path::Path,
+    space: PlaneId,
+    projection: Arc<dyn crate::operations::mutation::Projection>,
+) -> (Registrar, Arc<crate::operations::mutation::Mutations>) {
     let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
+    coordinator_in(&volume, space, projection)
+}
+
+/// The same on `volume`, held already: a coordinating Plane on its Host's own volume, its changes
+/// in the Host's mutation transaction.
+pub fn coordinator_in(
+    volume: &Volume,
+    space: PlaneId,
+    projection: Arc<dyn crate::operations::mutation::Projection>,
+) -> (Registrar, Arc<crate::operations::mutation::Mutations>) {
+    let root = volume.root();
     let engine = Arc::new(
         crate::operations::mutation::Mutations::open(
-            &volume,
-            Arc::new(Discarding),
+            volume,
+            projection,
             Arc::new(TimeGuard::system(Duration::from_secs(30))),
         )
         .expect("a transaction"),
     );
     let handle =
         crate::composition::MutationHandle::new(Arc::clone(&engine), super::registrar::DOMAIN)
-            .numbered_by(crate::spaces::SecurityCounter::new(engine, space));
-    Registrar::open(
+            .numbered_by(crate::spaces::SecurityCounter::new(
+                Arc::clone(&engine) as Arc<dyn crate::operations::mutation::Engine>,
+                space,
+            ));
+    let registrar = Registrar::open(
         space,
         Arc::new(super::store::VolumeRegistrations::new(root, space)),
         handle,
     )
-    .expect("opens")
+    .expect("opens");
+    (registrar, engine)
 }
