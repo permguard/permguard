@@ -357,7 +357,7 @@ impl Capabilities {
     }
 
     /// The same contracts without the side `role` takes in `task`: a side this Host cannot serve,
-    /// as `zone.secrets` without a coordinator root (BUG-0096).
+    /// as `zone.secrets` on a Host that runs no Control Plane (BUG-0096).
     pub fn without(mut self, task: TaskType, role: Role) -> Self {
         self.0.retain(|held| {
             !(held.task_type == task && held.role == record::ContractRole::of(task, role))
@@ -592,8 +592,8 @@ pub struct Store {
     fence_held: Mutex<Option<Box<dyn store::Fence>>>,
     /// The replay windows read so far, by membership and task (WP-4.4).
     windows: Mutex<BTreeMap<([u8; 16], String), replay::Window>>,
-    /// The version of the coordinator root this Host delivers zone keys at, `0` without a root:
-    /// what a member's receipt is compared with to say it is behind (BUG-0097).
+    /// The version of the zone roots this side delivers zone keys at, `0` on a side that
+    /// delivers none: what a member's receipt is compared with to say it is behind (BUG-0097).
     root_version: std::sync::atomic::AtomicU64,
     /// The `dr` restore of this volume, when it was restored: what a coordinator's first revision
     /// of a membership it held before re-anchors the chain on (BUG-0199).
@@ -1569,7 +1569,7 @@ impl Store {
         Ok(())
     }
 
-    /// Records the coordinator root's version this Host delivers zone keys at (BUG-0097).
+    /// Records the version of the zone roots this side delivers zone keys at (BUG-0097).
     pub fn hold_root_version(&self, version: u64) {
         self.root_version
             .store(version, std::sync::atomic::Ordering::SeqCst);
@@ -1732,7 +1732,7 @@ impl Store {
             .collect()
     }
 
-    /// The coordinator root's version zone keys are delivered at; `None` without a root.
+    /// The version of the zone roots keys are delivered at; `None` on a side that delivers none.
     pub fn root_version(&self) -> Option<u64> {
         Some(self.root_version.load(std::sync::atomic::Ordering::SeqCst)).filter(|held| *held > 0)
     }

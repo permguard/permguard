@@ -444,9 +444,15 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Evidence { action, .. } => {
             commands::host_ops::evidence_command(&globals, action, &trace)
         }
-        Command::Backup { action } => {
-            commands::offline_ops::backup_command(&globals, action, &trace)
-        }
+        Command::Backup {
+            server_config,
+            action,
+        } => commands::offline_ops::backup_command(
+            &globals,
+            server_config.as_deref(),
+            action,
+            &trace,
+        ),
         Command::Migrate {
             server_config,
             action,

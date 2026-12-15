@@ -21,8 +21,11 @@ is cut.
 
 - **`restore reconcile` brings a Server restored as `dr` back into service.**
   It reads, at the Audit Plane the Platform Plane names and at each one of its history, every trail of each space the restore left awaiting, verifies them by their seals with the Host's keys, and replays the security mutations past the snapshot in `security_seq` order; the Authority and Control Planes serve once their space is `reconciled`.
-  A missing number, a fork or a trail without the snapshot's checkpoint leaves the space not ready; an Audit Plane restored or unreachable leaves it `recovery_uncertain`, which only `--accept-risk` with `--operator` settles, as `risk_accepted`, never as reconciled, and refused under `regulated`.
-  It runs on a volume; on PostgreSQL and S3 it is refused and the restored Planes keep waiting.
+  A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the other spaces are still settled; an Audit Plane restored or unreachable leaves it `recovery_uncertain`, which only `--accept-risk` with `--operator` settles, as `risk_accepted`, never as reconciled, and refused under `regulated`.
+  A Control Plane's zones created, renamed and deleted, its tenants' fences and a deleted tenant's tombstone are each recorded whole in the trail and replayed, as the Authority Plane's rights, authorities, accounts and revocations are.
+  A key document given with `--keys` counts only the keys a binding of the Host's identity attests: `host keys export` now carries the ring's `bindings`.
+  The Host's own space is replayed too, without making the Host wait: a fingerprint trusted with `host authority trust` and a key revoked after the snapshot are trusted and revoked again; a ring rotated or the identity rotated or reset after it cannot be replayed, and the report names each under `unreplayable` so the operator rotates again.
+  It runs on a volume and, with `--server-config`, on PostgreSQL and S3, under the Host's lease.
 
 - **`restore plan` and `restore run` work on a Server that keeps its state in PostgreSQL and S3.**
   With `--server-config` naming that backend they restore its database and its bucket, as they restore a volume, where they answered `storage_backend_unsupported`.

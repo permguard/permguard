@@ -266,6 +266,17 @@ pub struct Mutation {
     pub refused: &'static str,
     pub authorized: &'static str,
     pub fenced: FencedCall,
+    /// A zone's change, a security mutation recorded whole (Restore and clone); `None` for a
+    /// ledger's.
+    pub zone: Option<ZoneChange>,
+}
+
+/// A change of a zone, as its security record names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneChange {
+    Created,
+    Renamed,
+    Deleted,
 }
 
 pub(crate) const ZONE_CREATE: Mutation = Mutation {
@@ -274,6 +285,7 @@ pub(crate) const ZONE_CREATE: Mutation = Mutation {
     refused: "zone.create.refused",
     authorized: permguard_core::authz::operations::ZONES_WRITE,
     fenced: FencedCall::Other,
+    zone: Some(ZoneChange::Created),
 };
 pub(crate) const ZONE_RENAME: Mutation = Mutation {
     operation: "catalog.zone.rename",
@@ -281,6 +293,7 @@ pub(crate) const ZONE_RENAME: Mutation = Mutation {
     refused: "zone.rename.refused",
     authorized: permguard_core::authz::operations::ZONES_WRITE,
     fenced: FencedCall::Other,
+    zone: Some(ZoneChange::Renamed),
 };
 pub(crate) const ZONE_DELETE: Mutation = Mutation {
     operation: "catalog.zone.delete",
@@ -289,6 +302,7 @@ pub(crate) const ZONE_DELETE: Mutation = Mutation {
     authorized: permguard_core::authz::operations::ZONES_WRITE,
     // A step of a tenant's deletion, which a fence `deleting` serves.
     fenced: FencedCall::Deletion,
+    zone: Some(ZoneChange::Deleted),
 };
 /// A ledger a re-home creates: journalled as a ledger's creation, authorized as the import that
 /// makes it, under `zones.write` on its zone (with `policy.push`, checked by the import first).
@@ -302,6 +316,7 @@ pub(crate) const LEDGER_CREATE: Mutation = Mutation {
     refused: "ledger.create.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
     fenced: FencedCall::Other,
+    zone: None,
 };
 pub(crate) const LEDGER_RENAME: Mutation = Mutation {
     operation: "catalog.ledger.rename",
@@ -309,6 +324,7 @@ pub(crate) const LEDGER_RENAME: Mutation = Mutation {
     refused: "ledger.rename.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
     fenced: FencedCall::Other,
+    zone: None,
 };
 pub(crate) const LEDGER_DELETE: Mutation = Mutation {
     operation: "catalog.ledger.delete",
@@ -317,6 +333,7 @@ pub(crate) const LEDGER_DELETE: Mutation = Mutation {
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
     // A step of a tenant's deletion, which a fence `deleting` serves.
     fenced: FencedCall::Deletion,
+    zone: None,
 };
 pub(crate) const LEDGER_ARCHIVE: Mutation = Mutation {
     operation: "catalog.ledger.archive",
@@ -324,6 +341,7 @@ pub(crate) const LEDGER_ARCHIVE: Mutation = Mutation {
     refused: "ledger.archive.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
     fenced: FencedCall::Other,
+    zone: None,
 };
 pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
     operation: "catalog.ledger.restore",
@@ -331,6 +349,7 @@ pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
     refused: "ledger.restore.refused",
     authorized: permguard_core::authz::operations::CATALOG_WRITE,
     fenced: FencedCall::Other,
+    zone: None,
 };
 
 /// What a caller asks of one catalog mutation (WP-7.3a): its idempotency key, and the request as
@@ -399,6 +418,11 @@ pub trait Record: Sized {
     fn target(&self, tenant: permguard_core::identifier::Tenant) -> String;
     fn at(catalog: &dyn Catalog, target: &str) -> Result<Self, CatalogError>;
 
+    /// The zone it is, when it is one: what a zone's security record carries.
+    fn zone(&self) -> Option<&Zone> {
+        None
+    }
+
     /// The answer of a change recovery committed, the operation `operation_id`, read again by its
     /// target.
     fn reconciled(
@@ -432,6 +456,9 @@ impl<T: Record> Record for Committed<T> {
     fn revision(&self) -> u64 {
         self.value.revision()
     }
+    fn zone(&self) -> Option<&Zone> {
+        self.value.zone()
+    }
     fn target(&self, tenant: permguard_core::identifier::Tenant) -> String {
         self.value.target(tenant)
     }
@@ -458,6 +485,9 @@ fn unnamed(target: &str) -> CatalogError {
 impl Record for permguard_core::Zone {
     fn revision(&self) -> u64 {
         self.revision
+    }
+    fn zone(&self) -> Option<&Zone> {
+        Some(self)
     }
     fn target(&self, _tenant: permguard_core::identifier::Tenant) -> String {
         target::zone(self.tenant, &self.id)
@@ -810,11 +840,20 @@ impl CatalogFacade {
                         call: mutation.fenced,
                     }),
                 }) {
-                    Ok(value) => Ok(Applied {
-                        revision: value.revision(),
-                        target: Some(value.target(change.tenant)),
-                        value,
-                    }),
+                    Ok(value) => {
+                        // A zone's change recorded whole with its number, which reconcile replays.
+                        if let (Some(kind), Some(zone)) = (mutation.zone, value.zone()) {
+                            self.record_zone(mutations, applying, actor, kind, zone)
+                                .map_err(|detail| {
+                                    Failure::Indeterminate(CatalogError::Unavailable { detail })
+                                })?;
+                        }
+                        Ok(Applied {
+                            revision: value.revision(),
+                            target: Some(value.target(change.tenant)),
+                            value,
+                        })
+                    }
                     // A write that failed may have landed: recovery asks the record. One the
                     // storage refused before writing did not, and is closed as failed (BUG-0345).
                     Err(
@@ -845,6 +884,41 @@ impl CatalogFacade {
             .map_err(catalog_refusal),
             Err(error) => Err(self.failed(mutation, error).await),
         }
+    }
+
+    /// Records the change `kind` of `zone`, a security mutation, whole: the zone as a creation or
+    /// a rename left it, the tombstone a deletion left.
+    fn record_zone(
+        &self,
+        mutations: &permguard_host::composition::MutationHandle,
+        applying: &permguard_host::operations::mutation::Applying<'_>,
+        actor: &permguard_core::authz::Actor,
+        kind: ZoneChange,
+        zone: &Zone,
+    ) -> Result<(), String> {
+        use permguard_core::catalog::ReplayedZone;
+
+        let change = match kind {
+            ZoneChange::Created => ReplayedZone::Created(zone.clone()),
+            ZoneChange::Renamed => ReplayedZone::Renamed(zone.clone()),
+            ZoneChange::Deleted => ReplayedZone::Deleted(
+                self.catalog
+                    .zone_tombstone(zone.tenant, &zone.id)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "the zone deleted left no tombstone".to_owned())?,
+            ),
+        };
+        let principal = actor
+            .principal()
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        let name = principal.to_string();
+        crate::security::record(
+            mutations,
+            applying,
+            Subject::Principal(&name),
+            crate::security::zone_change(&change),
+            &crate::security::Mutation::Zone(change),
+        )
     }
 
     /// The refusal a transaction's error answers.

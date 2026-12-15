@@ -1112,7 +1112,8 @@ struct SecretsSection {
     directory: Option<String>,
     #[serde(default)]
     env_prefix: Option<String>,
-    /// The coordinator root zone keys are derived from (WP-3.3).
+    /// Removed: read only so a file that still names it is refused at start with what replaces
+    /// it, each Control Plane's space minting the zone root of each tenant.
     #[serde(default)]
     coordinator_root_ref: Option<String>,
     /// The version of the zone keys, `vN` (WP-3.3).

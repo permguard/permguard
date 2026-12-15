@@ -400,9 +400,10 @@ pub const SETTING_SECRETS_DIRECTORY: &str = "PERMGUARD_SECRETS_DIRECTORY";
 /// Runtime setting key for the variable prefix the `environment` provider reads.
 pub const SETTING_SECRETS_ENV_PREFIX: &str = "PERMGUARD_SECRETS_ENV_PREFIX";
 
-/// Runtime setting key for the coordinator root (WP-3.3): the secret zone roots, and the keys
-/// distributed per zone, purpose and scope, are derived from. Optional: a Host without one
-/// coordinates no zone.
+/// Removed: the one configured coordinator root the zone keys were derived from. Each Control
+/// Plane's space mints a zone root per tenant in its own secrets (`req1-iam-community.md` Files
+/// on the volume, Secrets), which no setting names; a configuration that still sets this is
+/// refused at start, naming what replaces it.
 pub const SETTING_SECRETS_COORDINATOR_ROOT_REF: &str = "PERMGUARD_SECRETS_COORDINATOR_ROOT_REF";
 
 /// Runtime setting key for the version of the zone keys this Host derives or uses, `vN`
@@ -931,8 +932,8 @@ pub const SETTING_RESPONSE_SIGNING_VALIDITY: &str = "PERMGUARD_DECISIONS_RESPONS
 pub const SETTING_RESPONSE_SIGNING_CLOCK_SKEW: &str =
     "PERMGUARD_DECISIONS_RESPONSE_SIGNING_CLOCK_SKEW";
 
-/// Retired (WP-3.3): input tags are keyed by the per-ledger zone key derived from
-/// [`SETTING_SECRETS_COORDINATOR_ROOT_REF`]; a configuration that still sets this is refused.
+/// Retired (WP-3.3): input tags are keyed by the per-ledger zone key derived from the zone root
+/// of the ledger's tenant; a configuration that still sets this is refused.
 pub const SETTING_LOG_COMMITMENT_KEY_REF: &str = "PERMGUARD_DECISIONS_LOG_COMMITMENT_KEY_REF";
 
 /// Retired with [`SETTING_LOG_COMMITMENT_KEY_REF`]: the version is
@@ -1630,7 +1631,6 @@ pub struct Config {
     secrets_provider: SecretProvider,
     secrets_directory: Option<String>,
     secrets_env_prefix: String,
-    secrets_coordinator_root_ref: Option<SecretRef>,
     secrets_zone_key_version: String,
     audit_destination: AuditDestination,
     audit_refusals: bool,
@@ -1882,7 +1882,6 @@ impl Default for Config {
             secrets_provider: SecretProvider::None,
             secrets_directory: None,
             secrets_env_prefix: "PERMGUARD_SECRET".to_owned(),
-            secrets_coordinator_root_ref: None,
             secrets_zone_key_version: DEFAULT_KEY_VERSION.to_owned(),
             audit_destination: AuditDestination::default(),
             audit_refusals: false,
@@ -4291,12 +4290,8 @@ produce: use `EdDSA` or `ES256`"
         &self.secrets_env_prefix
     }
 
-    /// The coordinator root, when this Host coordinates zones (WP-3.3).
-    pub fn secrets_coordinator_root_ref(&self) -> Option<&SecretRef> {
-        self.secrets_coordinator_root_ref.as_ref()
-    }
-
-    /// The version of the zone keys this Host derives or uses, `vN` (WP-3.3).
+    /// The version of the zone keys this Host derives or uses, `vN` (WP-3.3): each Control Plane's
+    /// space mints a zone root per tenant at it, the first time a key of that tenant is asked.
     pub fn secrets_zone_key_version(&self) -> &str {
         &self.secrets_zone_key_version
     }
@@ -5475,10 +5470,6 @@ produce: use `EdDSA` or `ES256`"
             SETTING_SECRETS_PROVIDER => Some(self.secrets_provider.as_str().to_owned()),
             SETTING_SECRETS_DIRECTORY => Some(self.secrets_directory().display().to_string()),
             SETTING_SECRETS_ENV_PREFIX => Some(self.secrets_env_prefix.clone()),
-            SETTING_SECRETS_COORDINATOR_ROOT_REF => self
-                .secrets_coordinator_root_ref
-                .as_ref()
-                .map(|reference| reference.name().to_owned()),
             SETTING_SECRETS_ZONE_KEY_VERSION => Some(self.secrets_zone_key_version.clone()),
             SETTING_AUDIT_PSEUDONYM_ENABLED => b(self.audit_pseudonym_enabled),
             SETTING_AUDIT_PSEUDONYM_KEY_REF => self
@@ -6371,8 +6362,16 @@ produce: use `EdDSA` or `ES256`"
             self.secrets_env_prefix.clone_from(value);
         }
 
-        if let Some(value) = settings.get(SETTING_SECRETS_COORDINATOR_ROOT_REF) {
-            self.secrets_coordinator_root_ref = Some(SecretRef::new(value.clone()));
+        // A tenant's zone root is minted in its Control Plane's space, never named by a setting
+        // (`req1-iam-community.md` Files on the volume, Secrets): no fallback, no alias (S-001).
+        if settings.contains_key(SETTING_SECRETS_COORDINATOR_ROOT_REF) {
+            bail!(
+                "{SETTING_SECRETS_COORDINATOR_ROOT_REF} (`operations.secrets.coordinator_root_ref`) \
+                 is removed: each Control Plane's space mints the zone root of each tenant in its \
+                 own secrets, spaces/<plane_id>/secrets/tenants/<tenant>/zone-root on a volume and \
+                 sealed in its rows on postgresql-s3, at `operations.secrets.zone_key_version`; \
+                 remove the setting"
+            );
         }
 
         if let Some(value) = settings.get(SETTING_SECRETS_ZONE_KEY_VERSION) {
@@ -6811,15 +6810,15 @@ produce: use `EdDSA` or `ES256`"
             if settings.contains_key(retired) {
                 anyhow::bail!(
                     "{retired} (`decisions.log.commitment`) is retired: decision input tags are \
-                     keyed per ledger by the zone keys derived from \
-                     `operations.secrets.coordinator_root_ref`, at \
+                     keyed per ledger by the zone keys derived from the zone root of the ledger's \
+                     tenant, which its Control Plane's space mints, at \
                      `operations.secrets.zone_key_version`"
                 );
             }
         }
         // Input tags and the subjects' pseudonyms are keyed per zone and ledger by the zone keys
-        // the Host holds: derived from `operations.secrets.coordinator_root_ref`, or delivered by
-        // its coordinator over `zone.secrets`, which a member holding no root receives after it
+        // the Host holds: derived from the zone roots of the Control Plane's space it runs, or
+        // delivered by its coordinator over `zone.secrets`, which a member receives after it
         // started (BUG-0344, DEC-0035). Nothing is ever committed under a public key: without the
         // zone's keys the plane records no decision, answers none, and holds its readiness.
 

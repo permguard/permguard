@@ -812,6 +812,29 @@ async fn side_with(
                     },
                 )
             })
+            .and_then(|handlers| {
+                // The zone keys of its zones, under the roots its space mints per tenant (D-617).
+                handlers.register(
+                    permguard_host::membership::record::TaskType::ZoneSecrets,
+                    permguard_host::membership::zone::VERSION,
+                    Arc::new(permguard_host::membership::zone::ZoneSecrets {
+                        coordinator: permguard_host::secrets::Coordinator::new(
+                            Arc::new(
+                                permguard_host::secrets::files::FileSpaceSecrets::open(
+                                    &host.volume,
+                                    permguard_host::membership::sides::testing::SPACE,
+                                )
+                                .expect("the space's secrets"),
+                            ),
+                            host.identity.host_id(),
+                            permguard_host::secrets::KeyVersion::new(1).expect("v1"),
+                        ),
+                        store: Arc::clone(&members),
+                        time: Arc::clone(&host.time),
+                        fences: Arc::default(),
+                    }),
+                )
+            })
             .expect("the handlers"),
         // A quiet watch heartbeats soon, so a test sees one.
         watch_heartbeat: Duration::from_millis(300),
@@ -4744,8 +4767,9 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
 mod examples;
 
 /// The whole of it, in one process and over one wire: an application embeds the Data Plane with
-/// no listener, joins a served coordinator from an invitation, is approved, decides the
-/// repository's example, records each decision on its Host's stream, and ships them to the
+/// no listener, joins a served coordinator from an invitation, is approved, receives the zone keys
+/// its coordinator mints per tenant over `zone.secrets` (D-617), decides the repository's example,
+/// records each decision on its Host's stream, and ships them to the
 /// coordinator over the `decisions.ship` task of its membership when it stops. Nothing is owed
 /// once it has stopped, and the stop is complete.
 // The invitation is a file only its owner reads, which is said in Unix permissions.
@@ -4792,9 +4816,35 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         "coordinator",
         "host.operations",
         permguard_host::membership::Capabilities::default()
-            .declare(TaskType::DecisionsShip, Role::Coordinator),
+            .declare(TaskType::DecisionsShip, Role::Coordinator)
+            .declare(TaskType::ZoneSecrets, Role::Coordinator),
     )
     .await;
+    // The zone keys the member records with: its zone's shared pseudonym key and its ledger's
+    // input-tag key, delivered by its coordinator under the root of the zone's tenant, never a
+    // root of its own (D-617).
+    let zone_keys =
+        |task_id: &str, selector: String, purpose: &str| permguard_host::api::members::TaskView {
+            task_id: task_id.to_owned(),
+            task_type: "zone.secrets".to_owned(),
+            selector,
+            resource_types: vec![purpose.to_owned()],
+            ..decisions()
+        };
+    let zone = format!("plane/data/tenant/application/profile/native/zone/{ZONE_ID}");
+    let tasks = vec![
+        decisions(),
+        zone_keys(
+            "zone-pseudonyms",
+            format!("{zone}/*"),
+            permguard_core::domains::kdf::AUDIT_PSEUDONYM,
+        ),
+        zone_keys(
+            "ledger-tags",
+            format!("{zone}/ledger/{LEDGER_ID}"),
+            permguard_core::domains::kdf::DECISION_COMMITMENT,
+        ),
+    ];
     let invited = coordinator
         .api
         .create_invite(
@@ -4802,7 +4852,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             CreateInvite {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
                 selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
+                tasks: tasks.clone(),
                 expires: None,
                 expected_fingerprint: None,
                 min_assurance: None,
@@ -4813,7 +4863,8 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         )
         .await
         .expect("invited");
-    let join = join_of(&coordinator, &invited, "join");
+    let mut join = join_of(&coordinator, &invited, "join");
+    join.requested.tasks = tasks;
     let invitation = root.join("invitation.json");
     std::fs::write(
         &invitation,
@@ -4831,12 +4882,11 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     std::fs::set_permissions(&invitation, std::fs::Permissions::from_mode(0o400))
         .expect("owner-only");
 
-    // The application's Host: its volume, the root its zone keys derive from, its client
-    // identity, its rings, a decision log, one public grant, and no listener anywhere.
+    // The application's Host: its volume, its client identity, its rings, a decision log, one
+    // public grant, and no listener anywhere.
     let volume = root.join("embedded-volume");
     let secrets = volume.join("operations/secrets");
     std::fs::create_dir_all(&secrets).expect("the secrets directory");
-    std::fs::write(secrets.join("coordinator-root"), "5a".repeat(32)).expect("the root");
     std::fs::write(secrets.join("audit-pseudonym"), "6b".repeat(32)).expect("the key");
     // The Platform Plane's document, read before and kept on the volume: the Host works on it
     // while the Platform Plane does not answer.
@@ -4854,7 +4904,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\nadmin:\n  tls:\n    cert: {cert}\n    \
              key: {key}\n    client_auth: attestation\noperations:\n  keys:\n    enabled: true\n    \
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
-             provider: directory\n    coordinator_root_ref: coordinator-root\n  audit:\n    \
+             provider: directory\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
              key_version: \"v1\"\nattestation:\n  cert: {host_cert}\n  key: {host_key}\n\
              platform:\n  url: https://localhost:1\n  \
@@ -4971,19 +5021,33 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         }
         assert!(active, "the member never read its approval");
         // A member now: the example decided as its cases say, each decision recorded on the
-        // Host's stream before it is answered.
+        // Host's stream before it is answered, once the zone keys its coordinator delivers are
+        // held: received at the member's zone pass, which runs at start and every minute.
         let mut decided = 0;
         for (name, case) in examples::cases("basics") {
             let Some(wanted) = case.expect.decision.as_deref() else {
                 continue;
             };
-            let answer = handle
-                .evaluate(
-                    &permguard_core::authz::Actor::Anonymous,
-                    examples::request(&name, &case),
-                    None,
-                )
-                .await
+            let mut answered = None;
+            for _ in 0..300 {
+                let asked = handle
+                    .evaluate(
+                        &permguard_core::authz::Actor::Anonymous,
+                        examples::request(&name, &case),
+                        None,
+                    )
+                    .await;
+                let waiting = asked
+                    .as_ref()
+                    .is_err_and(|refused| format!("{refused:?}").contains("key is not held"));
+                answered = Some(asked);
+                if !waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let answer = answered
+                .expect("asked")
                 .unwrap_or_else(|refused| panic!("{name}/{}: refused: {refused:?}", case.name));
             assert_eq!(answer.decision, wanted == "permit", "{name}/{}", case.name);
             decided += 1;

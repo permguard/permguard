@@ -1037,6 +1037,7 @@ impl Fences {
             )
             .into());
         };
+        let principal = actor.principal()?.to_string();
         let begin = Begin {
             domain: DOMAIN,
             operation,
@@ -1066,14 +1067,35 @@ impl Fences {
                     Ok(changed)
                 };
                 match self.store.update(tenant, &mut tagged) {
-                    Ok(updated) => Ok(Applied {
-                        revision: updated.record.generation,
-                        target: Some(target(tenant)),
-                        value: Changed {
-                            operation_id,
-                            record: updated.record,
-                        },
-                    }),
+                    Ok(updated) => {
+                        // The fence as the change left it, recorded whole with the number it
+                        // took, which reconcile replays.
+                        if action == SET.1 || action == EXCLUDE.1 {
+                            let change = if action == SET.1 {
+                                crate::security::FENCE_SET
+                            } else {
+                                crate::security::FENCE_EXCLUDED
+                            };
+                            crate::security::record(
+                                mutations,
+                                applying,
+                                Subject::Principal(&principal),
+                                change,
+                                &crate::security::Mutation::Fence(crate::security::Fence::of(
+                                    &updated.record,
+                                )),
+                            )
+                            .map_err(|detail| Failure::Indeterminate(Refused::Store(detail)))?;
+                        }
+                        Ok(Applied {
+                            revision: updated.record.generation,
+                            target: Some(target(tenant)),
+                            value: Changed {
+                                operation_id,
+                                record: updated.record,
+                            },
+                        })
+                    }
                     Err(Failed::Refused(refused)) => Err(Failure::Refused(refused)),
                     Err(Failed::Store(detail)) => {
                         Err(Failure::Indeterminate(Refused::Store(detail)))

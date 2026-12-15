@@ -1077,52 +1077,26 @@ fn test_a_secret_shorter_than_256_bits_is_refused() {
 
 const COORDINATING: &str = "public:\n  http: 0.0.0.0:5556\noperations:\n  secrets:\n    provider: environment\n    env_prefix: PERMGUARD_APP_TEST\n    coordinator_root_ref: coordinator-root\n    zone_key_version: \"v4\"\n";
 
-/// WP-3.3: the coordinator root is resolved, at least 256 bits, and witnessed under its role at
-/// the zone key version; without the setting the Host coordinates nothing.
+/// WP-3.3, D-617: no configured root keys a zone. A configuration that still names
+/// `operations.secrets.coordinator_root_ref` is refused at start, naming the zone roots each Control
+/// Plane's space mints per tenant, which replace it: no fallback, no alias (S-001).
 #[test]
-fn test_the_coordinator_root_is_resolved_witnessed_and_bound_to_this_host() {
+fn test_a_configured_coordinator_root_is_refused_naming_what_replaces_it() {
     let path = config_file("coordinating", COORDINATING);
-    let app = app();
-    let config = app
+    let refused = app()
         .config_for(&serve_action(&path))
-        .expect("the config builds");
-    let volume = pseudonym_volume("coordinating");
-    let store = secrets();
-    let coordinator = app
-        .coordinator_for(&config, Some(store.as_ref()), &witnesses(&volume), HOST_ID)
-        .expect("resolved")
-        .expect("the configuration names one");
-    assert_eq!(coordinator.authority(), HOST_ID);
-    assert_eq!(coordinator.version().to_string(), "v4");
-    assert!(
-        volume
-            .host()
-            .path()
-            .join("state/witness/by-role/coordinator/v4")
-            .exists()
-    );
-
-    let short: Box<dyn SecretStore> = Box::new(ShortSecret);
-    let refused = app
-        .coordinator_for(
-            &config,
-            Some(short.as_ref()),
-            &witnesses(&pseudonym_volume("short-root")),
-            HOST_ID,
-        )
         .err()
         .map(|error| format!("{error:#}"))
-        .expect("a short root is refused");
-    assert!(refused.contains("at least 32"), "{refused}");
-
-    let plain = app
-        .config_for(&serve_action(&config_file("not-coordinating", SERVABLE)))
-        .expect("the config builds");
+        .expect("refused at start");
     assert!(
-        app.coordinator_for(&plain, Some(store.as_ref()), &witnesses(&volume), HOST_ID)
-            .expect("nothing to resolve")
-            .is_none()
+        refused.contains("coordinator_root_ref")
+            && refused.contains("removed")
+            && refused.contains("spaces/<plane_id>/secrets/tenants/<tenant>/zone-root"),
+        "{refused}"
     );
+    app()
+        .config_for(&serve_action(&config_file("not-coordinating", SERVABLE)))
+        .expect("without it the configuration builds");
 }
 
 /// A section of the kind a crate outside this workspace would define — and not about keys.

@@ -496,8 +496,8 @@ dataPlane:
   #           age: "24h"
   #         sample: { permits: "1.0" }
   #         # The input commitments and the subjects' pseudonyms are keyed by the zone keys the
-  #         # Host holds: derived from `operations.secrets.coordinator_root_ref`, or, on a member
-  #         # holding no root, delivered by its coordinator over `zone.secrets`. Until they are held
+  #         # Host holds: derived from the zone root of the zone's tenant its Control Plane's space
+  #         # mints, or, on a member, delivered by its coordinator over `zone.secrets`. Until they are held
   #         # the plane records nothing, answers nothing and is not ready: a commitment keyed by
   #         # anything public is a dictionary away from the attribute it hides.
   #         include:

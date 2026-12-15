@@ -458,6 +458,24 @@ pub fn verify_binding(
     ring: &str,
     now: u64,
 ) -> Result<Binding, String> {
+    let binding = attested_binding(envelope, identity_suite, identity_public_key, host_id, ring)?;
+    if now < binding.not_before || now >= binding.not_after {
+        return Err("the binding is outside its validity".to_owned());
+    }
+    Ok(binding)
+}
+
+/// What a ring binding attests, signed by the identity key `(suite, public_key)` of `host_id` for
+/// `ring`, whenever it was valid: what tells a key set the Host's identity once bound, read after
+/// the binding's validity, as `restore reconcile` reads the keys an operator kept apart. A
+/// binding for another Host or ring, or under another key, is refused.
+pub fn attested_binding(
+    envelope: &[u8],
+    identity_suite: Suite,
+    identity_public_key: &[u8],
+    host_id: &[u8; 16],
+    ring: &str,
+) -> Result<Binding, String> {
     if envelope.len() > MAX_BINDING_ENVELOPE_BYTES {
         return Err(format!(
             "a ring binding envelope takes at most {MAX_BINDING_ENVELOPE_BYTES} bytes"
@@ -480,9 +498,6 @@ pub fn verify_binding(
             "the binding names `{}`, not `{ring}`",
             binding.ring
         ));
-    }
-    if now < binding.not_before || now >= binding.not_after {
-        return Err("the binding is outside its validity".to_owned());
     }
     Ok(binding)
 }
@@ -2154,6 +2169,13 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
             })
         })
         .collect();
+    // Every binding the identity signed of the ring's sets: what attests the published set to
+    // the Host's identity wherever the document is read (`restore reconcile --keys`).
+    let bindings: Vec<String> = store
+        .kept_bindings()?
+        .iter()
+        .map(|envelope| B64.encode(envelope))
+        .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "ring": ring,
         "epoch": state.epoch,
@@ -2161,6 +2183,7 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
         "keys": keys,
         "retained": retained,
         "revoked": revoked,
+        "bindings": bindings,
     }))
     .map_err(|error| RingError::Corrupt(error.to_string()))
 }

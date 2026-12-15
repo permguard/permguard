@@ -37,9 +37,10 @@
 //! | `dr`: producer runs rolled over            | none: the shared backend keeps no producer run (E6) |
 //! | `clone`: every directory of `spaces/` gone | every row keyed by a copied space and its objects in the bucket gone |
 //!
-//! The manifest of a prepared backup is a volume's: the shared backend's backups are the
-//! database's and the bucket's own (iteration 03, E5), so its restore binds no recovery key, and
-//! from `production` still resolves one.
+//! On both, the recovery key is checked against the manifest of the newest backup still prepared
+//! in the snapshot, the barrier it was taken in: on `postgresql-s3` the row the restored database
+//! keeps of it. A barrier the snapshot holds is lowered by the plan, under the fence: no instance
+//! of the restored Host prepared it, as a volume's barrier goes with its process.
 
 use permguard_core::encoding::hex;
 use std::path::Path;
@@ -256,14 +257,19 @@ pub fn restore_command(
             RestoreAction::Plan { mode, reason, out } => {
                 plan_shared(globals, server_config, mode_of(&mode)?, reason, &out, trace)?;
             }
-            // Reconcile reads a stopped Plane's state on a volume: on the shared backend its
-            // spaces stay awaiting, as a restore leaves them (D-WP25-12).
-            RestoreAction::Reconcile { .. } => {
-                return Err(Failure::usage(
-                    "`restore reconcile` runs on a volume in this release: a Host on \
-                     `postgresql-s3` restored as `dr` keeps its Authority and Control Planes \
-                     awaiting it",
-                ));
+            RestoreAction::Reconcile {
+                keys,
+                accept_risk,
+                operator,
+            } => {
+                super::reconcile::reconcile_shared(
+                    globals,
+                    server_config,
+                    &keys,
+                    accept_risk,
+                    operator,
+                    trace,
+                )?;
             }
             RestoreAction::Run { mode, confirm_file } => {
                 run_shared(
@@ -1166,6 +1172,23 @@ fn shared_scan(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The recovery key the configuration resolves, checked against the one the manifest of the
+/// newest backup still prepared in the restored database binds (TS-5), as a volume's restore
+/// checks its own: a database restored outside a barrier is crash-consistent, bound to no key.
+#[cfg(feature = "shared-backend")]
+fn shared_key_bound(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
+    let snapshot =
+        permguard_s3::backup::snapshot_manifest(&backend.connected).map_err(|error| {
+            Failure::unavailable(format!("reading the snapshot's manifest: {error}"))
+        })?;
+    if snapshot.is_none() {
+        trace.say(
+            "no prepared backup in the database: a crash-consistent snapshot, bound to no recovery key",
+        );
+    }
+    key_bound(snapshot.as_ref(), &backend.config, trace)
+}
+
 /// The fence's refusal: the Host's lease held by another than this restore.
 #[cfg(feature = "shared-backend")]
 fn lease_held(backend: &SharedBackend) -> Failure {
@@ -1244,7 +1267,11 @@ fn planned_shared(
             ))
         })?;
     shared_scan(&backend, trace)?;
-    key_bound(None, &backend.config, trace)?;
+    shared_key_bound(&backend, trace)?;
+    // The barrier the snapshot was taken in, held by no instance of the restored Host: lowered
+    // before the plan is recorded, which it would refuse.
+    permguard_s3::restore::lower_barrier(&backend.connected)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
     let deployment = hex(&backend.shared.home);
     let host = backend.open()?;
     let spaces = host.spaces()?.iter().map(named).collect();
@@ -1471,7 +1498,7 @@ fn ran_shared(
     }
     shared_scan(&backend, trace)?;
     // Again at the run: the configuration may have changed since the plan.
-    key_bound(None, &backend.config, trace)?;
+    shared_key_bound(&backend, trace)?;
     let deployment = hex(&backend.shared.home);
     let host = backend.open()?;
     // The run is not an incarnation: the plan's start stays the last, as a run again checks.

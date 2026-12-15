@@ -415,10 +415,12 @@ impl permguard_host::operations::mutation::Projection for Numbers {
 
 /// SEC-027 (`req1-iam-community.md` Restore and clone): a change under `zones.write` and a fence
 /// set are security mutations of the Control Plane's space, each taking the next number of its
-/// `security_seq` in its own transaction, its outcome record carrying the space, the epoch and
-/// the number, in the order they commit; a write the fence refused takes none.
+/// `security_seq` in its own transaction, in the order they commit, and recorded whole in a record
+/// of its own that carries the number; a write the fence refused takes none. The records replay
+/// into a stopped Control Plane restored from before them: the zone created, renamed and deleted,
+/// the fence at its last generation, and replayed again, nothing changes.
 #[tokio::test]
-async fn sec_027_zone_changes_and_fence_sets_carry_the_spaces_security_seq_in_order() {
+async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_replay() {
     let root = std::env::temp_dir().join(format!(
         "permguard-catalog-numbered-{}-{:?}",
         std::process::id(),
@@ -525,7 +527,7 @@ async fn sec_027_zone_changes_and_fence_sets_carry_the_spaces_security_seq_in_or
     .await
     .expect("deleted");
 
-    let numbered: Vec<(String, String, String, String)> = numbers
+    let numbered: Vec<(String, String, String, String, String)> = numbers
         .0
         .lock()
         .expect("the records")
@@ -539,31 +541,78 @@ async fn sec_027_zone_changes_and_fence_sets_carry_the_spaces_security_seq_in_or
             };
             Some((
                 action.clone(),
-                fact("plane_id")?,
+                fact("change")?,
                 fact("security_epoch")?,
                 fact("security_number")?,
+                fact("after")?,
             ))
         })
         .collect();
-    let space = space.to_string();
-    let expected: Vec<(String, String, String, String)> = [
-        ("catalog.zone.created", "1"),
-        ("tenants.fence.set", "2"),
-        ("tenants.fence.set", "3"),
-        ("catalog.zone.renamed", "4"),
-        ("catalog.zone.deleted", "5"),
-    ]
-    .into_iter()
-    .map(|(action, number)| {
-        (
-            action.to_owned(),
-            space.clone(),
-            "0".to_owned(),
-            number.to_owned(),
-        )
-    })
-    .collect();
-    assert_eq!(numbered, expected);
+    let summary: Vec<(&str, &str, &str, &str)> = numbered
+        .iter()
+        .map(|(action, change, epoch, number, _)| {
+            (
+                action.as_str(),
+                change.as_str(),
+                epoch.as_str(),
+                number.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("catalog.zone.recorded", "created", "0", "1"),
+            ("tenants.fence.recorded", "set", "0", "2"),
+            ("tenants.fence.recorded", "set", "0", "3"),
+            ("catalog.zone.recorded", "renamed", "0", "4"),
+            ("catalog.zone.recorded", "deleted", "0", "5"),
+        ]
+    );
+
+    // A stopped Control Plane restored from before them: each record decoded by its registered
+    // type, from its facts as reconcile hands them, and written back.
+    let mut registry = permguard_core::security::MutationRegistry::default();
+    crate::security::register(&mut registry).expect("registered");
+    let mutations: Vec<crate::security::Mutation> = numbered
+        .iter()
+        .map(|(action, change, _, _, after)| {
+            let facts = serde_json::json!({ "change": change, "after": after }).to_string();
+            registry
+                .decode(action, 1, facts.as_bytes())
+                .expect("a registered type decodes it")
+        })
+        .collect();
+    let restored = root.join("restored");
+    let state = crate::security::State {
+        catalog: Arc::new(FileCatalog::new(restored.join("zones"))),
+        fences: Arc::new(crate::fences::FileFences::new(restored.join("fences"))),
+    };
+    for round in 0..2 {
+        for mutation in &mutations {
+            crate::security::apply(&state, mutation, "reconcile").expect("replayed");
+        }
+        assert!(
+            state.catalog.list_zones(tenant).expect("listed").is_empty(),
+            "round {round}: the zone created then deleted is gone"
+        );
+        let buried = state
+            .catalog
+            .zone_tombstone(tenant, &zone.id)
+            .expect("read")
+            .expect("its tombstone");
+        assert_eq!(
+            (buried.name.as_str(), buried.tenant),
+            ("payroll-eu", tenant),
+            "round {round}: deleted under the name its rename gave it"
+        );
+        let fence = state.fences.get(tenant).expect("read").expect("the fence");
+        assert_eq!(
+            (fence.state, fence.generation),
+            (FenceState::Open, 2),
+            "round {round}"
+        );
+    }
 }
 
 /// SEC-024 and the three ends of a deletion (Tenants on the volume): once `gc tenant run` left a

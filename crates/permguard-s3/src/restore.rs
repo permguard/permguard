@@ -12,6 +12,7 @@
 //! | the mutation journal's last `security_seq`s  | `permguard_security_seq`: [`security_seqs`]       |
 //! | the layout scan of `spaces/` and `tenants/`  | the registry and the tenant keys: [`layout_findings`] |
 //! | a `clone` removes every directory of `spaces/` | [`Fence::retire_copied_spaces`]                 |
+//! | a backup's barrier goes with the process     | the snapshot's barrier lowered: [`lower_barrier`] |
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -152,4 +153,13 @@ pub fn layout_findings(connected: &Connected) -> Result<Vec<String>> {
     pg::host_state::layout_findings(&connected.database)
         .map_err(anyhow::Error::msg)
         .context("scanning the shared state")
+}
+
+/// Lowers the backup barrier the snapshot was taken in, which no instance of the restored Host
+/// prepared, under the restore's fence: as a volume's barrier goes with its process, mutations of
+/// the restored Host, the restore's own first, are not held by it.
+pub fn lower_barrier(connected: &Connected) -> Result<()> {
+    pg::backups::lower_any(&connected.database)
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("lowering the snapshot's backup barrier")
 }

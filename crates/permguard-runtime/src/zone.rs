@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The zone keys pass (WP-4.7): every minute, this Host receives, as a member, the keys each of its
-//! `zone.secrets` tasks grants whose receipt is not of its manifest's epoch, then reloads the
-//! keyrings its Planes read, so the keys they use follow the receipts (iteration 05, decision C11).
-//! A Host holding a coordinator root keys with it only what no coordinator delivered (BUG-0344).
-//! Each space keeps its own keyring, the keys its side received from its own Control Plane, so two
-//! Data Planes of one Host, each following a Control Plane of its own, never key with the other's
-//! (`req1-iam-community.md` Host Space Capabilities, Secrets).
+//! `zone.secrets` tasks grants whose receipt is not of its manifest's epoch, each into its own
+//! space's secrets, then reloads the keyrings its Planes read, so the keys they use follow the
+//! receipts (iteration 05, decision C11). A Host running one Control Plane keys with that space's
+//! zone roots only what no coordinator delivered (BUG-0344). Each space keeps its own keyring, the
+//! keys its side received from its own Control Plane, so two Data Planes of one Host, each
+//! following a Control Plane of its own, never key with the other's (`req1-iam-community.md` Host
+//! Space Capabilities, Secrets).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +22,7 @@ use permguard_host::spaces::PlaneId;
 /// The keyrings a Host's Planes read: each side's, and the Host's own for every other space.
 #[derive(Clone, Default)]
 pub struct Keyrings {
-    /// The keyring of a space that keeps no side: its coordinator root's keys alone.
+    /// The keyring of a space that keeps no side: the keys of the Host's one Control Plane alone.
     pub host: Arc<ZoneKeyring>,
     /// Each side's keyring, by its space.
     pub spaces: Vec<(PlaneId, Arc<ZoneKeyring>)>,
@@ -39,17 +41,20 @@ impl Keyrings {
     }
 }
 
+/// The delivered zone keys of each space that follows a Control Plane, by its plane id.
+pub type SpaceKeys = BTreeMap<PlaneId, Arc<ZoneKeys>>;
+
 /// Holds in each keyring the zone keys it reads now: a side's, those it received from its Control
-/// Plane, then for every purpose none delivered those of this Host's own coordinator root, `own`;
-/// the Host's, its root's alone.
+/// Plane into its space's keys, then for every purpose none delivered those of the Control Plane's
+/// space of this Host, `own`; the Host's, `own`'s alone.
 pub fn reload(
     sides: &Sides,
-    keys: &ZoneKeys,
+    keys: &SpaceKeys,
     keyrings: &Keyrings,
     own: Option<&Coordinator>,
 ) -> Result<(), MembershipError> {
     for (space, keyring) in &keyrings.spaces {
-        if let Some(side) = sides.of(*space) {
+        if let (Some(side), Some(keys)) = (sides.of(*space), keys.get(space)) {
             side.store.reload_zone_keys(keys, keyring, own)?;
         }
     }
@@ -79,7 +84,7 @@ impl Drop for Receiving {
 pub fn drive(
     api: Arc<HostApi>,
     sides: Sides,
-    keys: Arc<ZoneKeys>,
+    keys: SpaceKeys,
     keyrings: Keyrings,
     own: Option<Coordinator>,
 ) -> Receiving {

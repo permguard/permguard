@@ -358,7 +358,14 @@ fn facade(tag: &str) -> Arc<HostApi> {
             })],
         })
         .with_streams(Arc::new(FixedStreams))
-        .with_backups(Arc::new(backups), mutations, None, None),
+        .with_backups(
+            Arc::new(permguard_host::operations::backup::OnVolume::new(
+                Arc::new(backups),
+                mutations,
+            )),
+            None,
+            None,
+        ),
     );
     // The object sweep a Control Plane provides (WP-7.11b), answering fixed reports.
     api.gc_jobs()

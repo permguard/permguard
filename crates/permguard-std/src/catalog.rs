@@ -69,8 +69,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use permguard_core::catalog::{
-    Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Selector, Tombstone,
-    Write, Zone, is_guid_shaped, validate_name,
+    Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, ReplayedZone, Selector,
+    Tombstone, Write, Zone, is_guid_shaped, validate_name,
 };
 use permguard_core::identifier::Tenant;
 
@@ -436,6 +436,39 @@ impl FileCatalog {
         })
     }
 
+    /// The ledgers of the zone `zone_id`, renamed from `from` to `to`, leave their paths under
+    /// the old name with it: a zone that takes that name later creates its ledgers above them
+    /// (BUG-0146). They take the paths under the new name above every revision a ledger reached
+    /// there, as a ledger created there would: a change read from a ledger deleted under that path
+    /// never matches them. Written before the zone, so a crash leaves a revision only higher.
+    fn move_ledger_paths(&self, tenant: Tenant, zone_id: &str, from: &str, to: &str) -> Result<()> {
+        let ledger_lock = self.ledger_lock(zone_id)?;
+        let _ledgers = ledger_lock
+            .lock()
+            .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
+        let mut ledgers: LedgerIndex = self.read_index(&self.ledgers_path(tenant, zone_id))?;
+        let mut raised = false;
+        for ledger in &mut ledgers.ledgers {
+            self.mark_name(
+                &self.ledger_paths_path(tenant),
+                &Self::ledger_path_key(from, &ledger.name),
+                ledger.revision,
+            )?;
+            let floor = self.first_revision_for(
+                &self.ledger_paths_path(tenant),
+                &Self::ledger_path_key(to, &ledger.name),
+            )?;
+            if ledger.revision < floor {
+                ledger.revision = floor;
+                raised = true;
+            }
+        }
+        if raised {
+            self.write_index(&self.ledgers_path(tenant, zone_id), &ledgers)?;
+        }
+        Ok(())
+    }
+
     /// `tenant`'s zone a selector refers to, or the error that says so.
     fn require_zone(&self, tenant: Tenant, zone: &Selector) -> Result<Zone> {
         let index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
@@ -737,38 +770,7 @@ impl Catalog for FileCatalog {
             return Ok(found.clone());
         }
         self.mark_name(&self.zone_names_path(tenant), &found.name, found.revision)?;
-        // Its ledgers leave their paths under the old name with it: a zone that takes that name
-        // later creates its ledgers above them (BUG-0146). They take the paths under the new name
-        // above every revision a ledger reached there, as a ledger created there would: a change
-        // read from a ledger deleted under that path never matches them. Written before the zone,
-        // so a crash leaves a revision only higher.
-        {
-            let ledger_lock = self.ledger_lock(&found.id)?;
-            let _ledgers = ledger_lock
-                .lock()
-                .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
-            let mut ledgers: LedgerIndex =
-                self.read_index(&self.ledgers_path(tenant, &found.id))?;
-            let mut raised = false;
-            for ledger in &mut ledgers.ledgers {
-                self.mark_name(
-                    &self.ledger_paths_path(tenant),
-                    &Self::ledger_path_key(&found.name, &ledger.name),
-                    ledger.revision,
-                )?;
-                let floor = self.first_revision_for(
-                    &self.ledger_paths_path(tenant),
-                    &Self::ledger_path_key(name, &ledger.name),
-                )?;
-                if ledger.revision < floor {
-                    ledger.revision = floor;
-                    raised = true;
-                }
-            }
-            if raised {
-                self.write_index(&self.ledgers_path(tenant, &found.id), &ledgers)?;
-            }
-        }
+        self.move_ledger_paths(tenant, &found.id, &found.name, name)?;
         found.name = name.to_owned();
         found.updated_at = permguard_core::time::unix_now();
         found.revision = found.revision.max(
@@ -1218,6 +1220,141 @@ impl Catalog for FileCatalog {
                     self.tenant_directory(tenant).display()
                 ))
             })
+    }
+
+    fn replay_zone(&self, change: &ReplayedZone, write: &Write<'_>) -> Result<()> {
+        let _guard = self
+            .zones_lock
+            .lock()
+            .map_err(|_| CatalogError::backend("the zone lock is poisoned"))?;
+        let (tenant, id) = match change {
+            ReplayedZone::Created(zone) | ReplayedZone::Renamed(zone) => (zone.tenant, &zone.id),
+            ReplayedZone::Deleted(tombstone) => (tombstone.tenant, &tombstone.id),
+        };
+        let mut index: ZoneIndex = self.read_index(&self.zones_path(tenant))?;
+        let held = Self::find_zone(&index, &Selector::Id(id.clone())).cloned();
+        let buried = Self::read_tombstone(self.zone_tombstone_path(tenant, id))?.is_some();
+        let taken = |name: &str| -> Result<()> {
+            match self.name_holder(tenant, name)? {
+                Some(holder) if holder.id != *id => Err(CatalogError::NameTaken {
+                    name: name.to_owned(),
+                    scope: format!("the zones of the tenant `{tenant}`"),
+                }),
+                _ => Ok(()),
+            }
+        };
+        match change {
+            // An empty zone: what a ledger of it held is the storage's recovery point.
+            ReplayedZone::Created(zone) => {
+                if held.is_some() || buried {
+                    return Ok(());
+                }
+                taken(&zone.name)?;
+                fs::create_dir_all(self.zone_directory(tenant, id).join(LEDGERS_DIRECTORY))
+                    .map_err(|error| {
+                        CatalogError::backend(format!("creating the zone directory: {error}"))
+                    })?;
+                index.zones.push(Zone {
+                    operation: write.operation.map(str::to_owned),
+                    ..zone.clone()
+                });
+                index.zones.sort_by(|a, b| a.id.cmp(&b.id));
+                self.write_index(&self.zones_path(tenant), &index)
+            }
+            ReplayedZone::Renamed(zone) => {
+                let Some(found) = held else {
+                    return if buried {
+                        Ok(())
+                    } else {
+                        Err(CatalogError::NotFound {
+                            kind: "zone",
+                            selector: id.clone(),
+                        })
+                    };
+                };
+                if found.name == zone.name && found.revision >= zone.revision {
+                    return Ok(());
+                }
+                taken(&zone.name)?;
+                self.mark_name(&self.zone_names_path(tenant), &found.name, found.revision)?;
+                self.move_ledger_paths(tenant, &found.id, &found.name, &zone.name)?;
+                for held in &mut index.zones {
+                    if held.id == *id {
+                        held.name = zone.name.clone();
+                        held.updated_at = zone.updated_at;
+                        held.revision = held.revision.max(zone.revision);
+                        held.operation = write.operation.map(str::to_owned);
+                    }
+                }
+                self.write_index(&self.zones_path(tenant), &index)
+            }
+            // A deletion, its ledgers with it: each tombstoned, then the zone.
+            ReplayedZone::Deleted(tombstone) => {
+                let Some(found) = held else {
+                    return if buried {
+                        Ok(())
+                    } else {
+                        Err(CatalogError::NotFound {
+                            kind: "zone",
+                            selector: id.clone(),
+                        })
+                    };
+                };
+                let ledger_lock = self.ledger_lock(&found.id)?;
+                let _ledgers = ledger_lock
+                    .lock()
+                    .map_err(|_| CatalogError::backend("the ledger lock is poisoned"))?;
+                let ledgers: LedgerIndex =
+                    self.read_index(&self.ledgers_path(tenant, &found.id))?;
+                for ledger in &ledgers.ledgers {
+                    self.mark_name(
+                        &self.ledger_names_path(tenant, &found.id),
+                        &ledger.name,
+                        ledger.revision,
+                    )?;
+                    self.mark_name(
+                        &self.ledger_paths_path(tenant),
+                        &Self::ledger_path_key(&found.name, &ledger.name),
+                        ledger.revision,
+                    )?;
+                    let path = self
+                        .ledger_tombstone_path(tenant, &found.id, &ledger.id)
+                        .ok_or_else(|| CatalogError::backend("a ledger id that is not a GUID"))?;
+                    self.write_index(
+                        &path,
+                        &Tombstone {
+                            id: ledger.id.clone(),
+                            zone_id: Some(found.id.clone()),
+                            name: ledger.name.clone(),
+                            deleted_at: tombstone.deleted_at,
+                            revision: ledger.revision,
+                            operation: write.operation.map(str::to_owned),
+                            tenant,
+                        },
+                    )?;
+                }
+                if !ledgers.ledgers.is_empty() {
+                    self.write_index(
+                        &self.ledgers_path(tenant, &found.id),
+                        &LedgerIndex::default(),
+                    )?;
+                }
+                self.mark_name(&self.zone_names_path(tenant), &found.name, found.revision)?;
+                let path = self
+                    .zone_tombstone_path(tenant, &found.id)
+                    .ok_or_else(|| CatalogError::backend("a zone id that is not a GUID"))?;
+                index.zones.retain(|candidate| candidate.id != found.id);
+                self.bury(
+                    &path,
+                    &Tombstone {
+                        operation: write.operation.map(str::to_owned),
+                        ..tombstone.clone()
+                    },
+                    &self.zones_path(tenant),
+                    &index,
+                )
+            }
+        }
     }
 
     fn zone_tombstone(&self, tenant: Tenant, zone_id: &str) -> Result<Option<Tombstone>> {

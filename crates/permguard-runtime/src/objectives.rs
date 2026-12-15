@@ -277,9 +277,9 @@ impl Drop for Monitoring {
 pub struct Sources {
     pub health: permguard_core::Health,
     pub metrics: permguard_core::Metrics,
-    /// The volume's backups; `None` on a backend with no volume, whose database and bucket are
-    /// backed up by their own mechanisms (E5): no backup interval is measured here then.
-    pub backups: Option<Arc<permguard_host::operations::backup::Backups>>,
+    /// The Host's backups, on its volume or on `postgresql-s3`: the interval since the last one
+    /// finalized is measured from them.
+    pub backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>>,
     /// The decision spool's capacity, when this process spools decisions.
     pub spool_capacity: Option<u64>,
     /// The Host's guarded time: a monitor never reads a clock of its own.

@@ -1046,11 +1046,34 @@ mod tests {
                 data.join("zones/z1/ledgers/l1"),
                 data.join("ZONE_KEYS"),
                 space_dir.join(format!("streams/events/1/consumer/tenants/{tenant}/run")),
-                space_dir.join(format!("secrets/tenants/{tenant}/zone-root")),
+                space_dir.join(format!("secrets/tenants/{tenant}/zone-use")),
             ]
         };
+        // The zone keys its Control Plane delivered to the replica, each in its tenant's secrets.
+        let keys = permguard_host::secrets::ZoneKeys::open(&volume, space.plane_id())
+            .expect("the replica's keys");
+        let coordinator = permguard_host::secrets::Coordinator::of_root(
+            permguard_host::secrets::Root::from_material(
+                &[9; 32],
+                permguard_host::secrets::KeyVersion::new(1).expect("v1"),
+            )
+            .expect("a root"),
+            [9; 16],
+        );
         for tenant in [deleted, Tenant::Application] {
+            coordinator
+                .deliver(
+                    &keys,
+                    tenant,
+                    permguard_host::secrets::ZonePurpose::AuditPseudonym,
+                    &[3; 16],
+                    &[3; 16],
+                )
+                .expect("delivered");
             for held in held_by(tenant) {
+                if held.ends_with("zone-use") {
+                    continue;
+                }
                 if held.ends_with("l1") || held.ends_with("run") {
                     std::fs::create_dir_all(&held).expect("a directory");
                 } else {

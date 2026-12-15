@@ -422,6 +422,96 @@ impl Keys {
         Ok(keys)
     }
 
+    /// Reads a key document kept apart from the volume (`host keys export`, read by
+    /// `restore reconcile --keys`), counting only the keys the Host's identity attests: its
+    /// published set, whose digest one of its `bindings` binds, signed by one of `identity`, the
+    /// keys the Host `host_id`'s identity has held, each key's kid the thumbprint of its own bytes.
+    /// A key the document lists outside that set, its retained ones, counts for nothing; its
+    /// revocations are kept, since a revocation only takes trust away. A document no binding of
+    /// the Host's identity attests is refused (`req1-iam-community.md` Restore and clone: "each
+    /// verified by its seals with the Host's keys").
+    pub fn from_attested_document(
+        text: &str,
+        host_id: &[u8; 16],
+        identity: &[(Suite, Vec<u8>)],
+    ) -> std::result::Result<Self, String> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+
+        let read = Self::from_document(text)?;
+        let document: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| format!("not a key document: {error}"))?;
+        let epoch = document
+            .get("epoch")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "the key document names no epoch".to_owned())?;
+        let mut attested = Self {
+            revoked: read.revoked,
+            ..Self::default()
+        };
+        let mut thumbprints = Vec::new();
+        let mut suite = None;
+        for jwk in document
+            .get("keys")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let jwk: Jwk = serde_json::from_value(jwk.clone())
+                .map_err(|error| format!("a key of the document does not read: {error}"))?;
+            attested.add(&jwk)?;
+            let (key_suite, bytes) = &attested.keys[&jwk.kid];
+            let thumbprint = crate::keys::thumbprint_of(&crate::keys::PublicKey {
+                suite: *key_suite,
+                bytes: bytes.clone(),
+            })
+            .map_err(|error| error.to_string())?;
+            if permguard_objects::crypto::thumbprint::split_kid(&jwk.kid)
+                .is_none_or(|(_, named)| named != thumbprint)
+            {
+                return Err(format!(
+                    "the key `{}` is not the key its kid names",
+                    jwk.kid
+                ));
+            }
+            if suite.is_some_and(|held| held != *key_suite) {
+                return Err("the key document's published set mixes suites".to_owned());
+            }
+            suite = Some(*key_suite);
+            thumbprints.push(thumbprint);
+        }
+        let suite = suite.ok_or_else(|| "the key document publishes no key".to_owned())?;
+        let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+        let digest = crate::keys::ring::key_set_digest(HOST_OPERATIONS, epoch, suite, &refs)?;
+        let bound = document
+            .get("bindings")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter_map(|text| B64.decode(text).ok())
+            .any(|envelope| {
+                identity.iter().any(|(identity_suite, public)| {
+                    crate::keys::ring::attested_binding(
+                        &envelope,
+                        *identity_suite,
+                        public,
+                        host_id,
+                        HOST_OPERATIONS,
+                    )
+                    .is_ok_and(|binding| binding.epoch == epoch && binding.key_set_digest == digest)
+                })
+            });
+        if !bound {
+            return Err(
+                "no binding the Host's identity signed attests the key document's published set: \
+                 its keys are not the Host's"
+                    .to_owned(),
+            );
+        }
+        Ok(attested)
+    }
+
     fn add(&mut self, jwk: &Jwk) -> std::result::Result<(), String> {
         use base64::Engine as _;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;

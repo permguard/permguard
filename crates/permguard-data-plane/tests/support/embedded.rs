@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use permguard_core::authz::Resource;
 use permguard_core::config::{
     SETTING_ASSURANCE_PROFILE, SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF,
-    SETTING_LOG_ENABLED, SETTING_SECRETS_COORDINATOR_ROOT_REF, SETTING_WORKING_DIR,
+    SETTING_LOG_ENABLED, SETTING_WORKING_DIR,
 };
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance, Metrics};
@@ -146,7 +146,6 @@ pub fn config(working: &std::path::Path, extra: &[(&str, &str)]) -> Config {
                 // `interfaces`, which `production` requires.
                 (SETTING_ASSURANCE_PROFILE, "development"),
                 (SETTING_LOG_ENABLED, "true"),
-                (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
                 (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
                 (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
                 (SETTING_WORKING_DIR, working.to_str().expect("a path")),
@@ -194,7 +193,7 @@ pub fn host(working: &std::path::Path, streams: Arc<Recording>) -> Host {
         )
         .expect("the volume is claimed"),
     ));
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );

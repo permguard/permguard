@@ -1389,36 +1389,6 @@ impl Composition {
         Ok(streams)
     }
 
-    /// The coordinator root (WP-3.3), when `operations.secrets.coordinator_root_ref` names one:
-    /// resolved, at least 256 bits, witnessed, at `operations.secrets.zone_key_version`, with this
-    /// Host as the authority of the zones it coordinates.
-    pub fn coordinator_for(
-        &self,
-        config: &Config,
-        secrets: Option<&dyn SecretStore>,
-        witnesses: &permguard_host::secrets::Witnesses,
-        host_id: [u8; 16],
-    ) -> Result<Option<permguard_host::secrets::Coordinator>> {
-        let Some(reference) = config.secrets_coordinator_root_ref() else {
-            return Ok(None);
-        };
-        let secrets = secrets.context(
-            "`operations.secrets.coordinator_root_ref` is set and this build resolved no secret \
-             store",
-        )?;
-        let root = resolve_root(
-            secrets,
-            witnesses,
-            reference,
-            config.secrets_zone_key_version(),
-            "the coordinator root",
-            "coordinator",
-        )?;
-        Ok(Some(permguard_host::secrets::Coordinator::new(
-            root, host_id,
-        )))
-    }
-
     /// Builds the secret store the effective configuration names.
     pub fn secrets_for(&self, config: &Config) -> Result<Option<Box<dyn SecretStore>>> {
         match &self.secrets_factory {
@@ -2126,20 +2096,13 @@ impl Composition {
                 permguard_host::jobs::Jobs::clone(&jobs)
             });
         // The backups' recovery key (TS-5): resolved, its id its fingerprint, which every snapshot
-        // manifest binds from here on; from `production` the whole backup policy is declared. A
-        // backend with no volume takes no snapshot: its database's and bucket's own mechanisms.
-        let recovery_key_id = match &volume {
-            Some(_) => permguard_offline::volume::recovery_key_id_from(config, secrets)
-                .context("resolving the backups' recovery key")?,
-            None => None,
-        };
-        let shortfalls = match &volume {
-            Some(_) => permguard_offline::volume::backup_policy_shortfalls(
-                config,
-                recovery_key_id.as_deref(),
-            ),
-            None => Vec::new(),
-        };
+        // manifest binds from here on; from `production` the whole backup policy is declared. On
+        // a volume and on `postgresql-s3` alike, whose backups bind it the same way (One
+        // semantics on both backends).
+        let recovery_key_id = permguard_offline::volume::recovery_key_id_from(config, secrets)
+            .context("resolving the backups' recovery key")?;
+        let shortfalls =
+            permguard_offline::volume::backup_policy_shortfalls(config, recovery_key_id.as_deref());
         if !shortfalls.is_empty() {
             if config
                 .assurance()
@@ -2291,9 +2254,6 @@ impl Composition {
             )),
             None => None,
         };
-        // The coordinator root (WP-3.3): the zone keys this Host derives as its own authority.
-        let coordinator =
-            self.coordinator_for(config, secrets, &witnesses, host_identity.host_id())?;
 
         // Before the first record is written, not after: the damage a silent key change does is
         // done by the records made under it.
@@ -2853,17 +2813,11 @@ impl Composition {
         // A coordinator restored for disaster recovery on the shared backend re-anchors each
         // membership's chain at its first revision since, as a volume's does (BUG-0199).
         let restored = match &shared {
-            Some(shared) if volume.is_none() => shared
-                .restore
-                .load()
-                .map_err(anyhow::Error::msg)
-                .context("reading the restore of the shared backend")?
-                .filter(|marker| marker.mode == permguard_host::restore::Mode::Dr)
-                .map(|marker| permguard_host::membership::record::RestoreAnchor {
-                    plan_id: marker.plan_id,
-                    previous_boot_id: marker.previous_boot_id,
-                    at: marker.at,
-                }),
+            Some(shared) if volume.is_none() => {
+                permguard_host::restore::anchor(shared.restore.as_ref())
+                    .map_err(anyhow::Error::msg)
+                    .context("reading the restore of the shared backend")?
+            }
             _ => None,
         };
         let sides = permguard_host::membership::Sides::new(
@@ -2911,11 +2865,6 @@ impl Composition {
             if let Some(engine) = &file_mutations {
                 side.store.set_hold(Arc::new(engine.barrier()));
             }
-            // The root version keys are delivered at, what the member view compares a receipt with
-            // (BUG-0097).
-            if let Some(coordinator) = &coordinator {
-                side.store.hold_root_version(coordinator.version().get());
-            }
             mutations
                 .recover(&permguard_host::membership::Memberships(&side.store))
                 .map_err(anyhow::Error::msg)
@@ -2942,38 +2891,128 @@ impl Composition {
                 ));
             }
         }
+        // Each side's space keeps its secrets by tenant (`req1-iam-community.md` Files on the
+        // volume, Secrets; Tenants on the volume): `spaces/<plane_id>/secrets/tenants/<tenant>/`
+        // on the volume, rows keyed by its plane id and tenant on the shared backend, sealed by
+        // the `file` custody's key-encryption key, bound to this Host. A Control Plane's space
+        // keeps there the zone root it mints per tenant, a Data Plane's the zone keys its Control
+        // Plane delivered to it.
+        let space_secrets: std::collections::BTreeMap<
+            permguard_host::spaces::PlaneId,
+            Arc<dyn permguard_host::secrets::SpaceSecrets>,
+        > = {
+            let sealer = match &shared {
+                Some(_) if volume.is_none() => Some(Arc::new(
+                    custodian
+                        .sealer(host_identity.host_id())
+                        .map_err(anyhow::Error::msg)
+                        .context("sealing the spaces' secrets")?,
+                )),
+                _ => None,
+            };
+            sides
+                .iter()
+                .map(|side| {
+                    let plane_id = side.space.plane_id();
+                    let secrets: Arc<dyn permguard_host::secrets::SpaceSecrets> =
+                        match (&volume, &shared, &sealer) {
+                            (Some(volume), ..) => Arc::new(
+                                permguard_host::secrets::files::FileSpaceSecrets::open(
+                                    volume, plane_id,
+                                )
+                                .with_context(|| {
+                                    format!("opening the secrets of {}", side.space.identifier())
+                                })?,
+                            ),
+                            (None, Some(shared), Some(sealer)) => {
+                                (shared.secrets)(Arc::clone(sealer), plane_id)
+                            }
+                            _ => unreachable!("a process is on a volume or on a shared backend"),
+                        };
+                    Ok((plane_id, secrets))
+                })
+                .collect::<Result<_>>()?
+        };
+        // Each Control Plane's space coordinates the zones of its tenants with the roots it keeps,
+        // at `operations.secrets.zone_key_version`, this Host the authority of their keys (WP-3.3).
+        let zone_key_version: permguard_host::secrets::KeyVersion = config
+            .secrets_zone_key_version()
+            .parse()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let coordinators: std::collections::BTreeMap<
+            permguard_host::spaces::PlaneId,
+            permguard_host::secrets::Coordinator,
+        > = sides
+            .coordinating()
+            .filter_map(|side| {
+                let plane_id = side.space.plane_id();
+                space_secrets.get(&plane_id).map(|secrets| {
+                    (
+                        plane_id,
+                        permguard_host::secrets::Coordinator::new(
+                            Arc::clone(secrets),
+                            host_identity.host_id(),
+                            zone_key_version,
+                        ),
+                    )
+                })
+            })
+            .collect();
+        for side in sides.coordinating() {
+            // The version keys are delivered at, what the member view compares a receipt with
+            // (BUG-0097).
+            side.store.hold_root_version(zone_key_version.get());
+        }
         let members_joined: Arc<dyn permguard_host::authz::bootstrap::Joined> =
             Arc::new(sides.clone());
-        // The volume's backups (WP-7.8): a prepare a restart cut short is aborted, and recorded.
-        // Recovery first: an ending a crash left open is judged on its own write, then what is
-        // still prepared is cut.
-        // A backend with no volume takes no snapshot (E5): there are no backups to recover.
-        let backups = match (&volume, &file_mutations) {
-            (Some(volume), Some(engine)) => {
-                let backups = permguard_host::operations::backup::Backups::open(volume)
-                    .with_context(|| {
-                        format!("opening the backups on {}", volume.host().path().display())
-                    })?;
-                engine
-                    .recover(&backups)
-                    .context("recovering the backup mutations a crash left open")?;
-                let cut = backups
-                    .cut(time.now_secs())
-                    .context("aborting the backups a restart cut short")?;
-                if !cut.is_empty() {
-                    let recorded = backups.record_cut(engine, &cut, time.now_secs());
-                    tracing::warn!(
-                        event.name = "host.backup_cut",
-                        component = "server",
-                        backups = cut.len(),
-                        recorded,
-                        "a restart cut a prepared backup short: it is aborted"
-                    );
+        // The Host's backups (WP-7.8). On a volume a prepare a restart cut short is aborted, and
+        // recorded: recovery first, so an ending a crash left open is judged on its own write,
+        // then what is still prepared is cut. On `postgresql-s3` the barrier is the Host's, kept
+        // in its database for every instance until its backup ends or it expires: a start
+        // records aborted what expired while no instance ran.
+        let backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>> =
+            match (&volume, &file_mutations, &shared) {
+                (Some(volume), Some(engine), _) => {
+                    let backups = permguard_host::operations::backup::Backups::open(volume)
+                        .with_context(|| {
+                            format!("opening the backups on {}", volume.host().path().display())
+                        })?;
+                    engine
+                        .recover(&backups)
+                        .context("recovering the backup mutations a crash left open")?;
+                    let cut = backups
+                        .cut(time.now_secs())
+                        .context("aborting the backups a restart cut short")?;
+                    if !cut.is_empty() {
+                        let recorded = backups.record_cut(engine, &cut, time.now_secs());
+                        tracing::warn!(
+                            event.name = "host.backup_cut",
+                            component = "server",
+                            backups = cut.len(),
+                            recorded,
+                            "a restart cut a prepared backup short: it is aborted"
+                        );
+                    }
+                    Some(Arc::new(permguard_host::operations::backup::OnVolume::new(
+                        Arc::new(backups),
+                        Arc::clone(engine),
+                    )))
                 }
-                Some(Arc::new(backups))
-            }
-            _ => None,
-        };
+                (None, None, Some(shared)) => {
+                    let backups = (shared.backups)(Arc::clone(&mutations));
+                    if let Some(ended) = backups.expire(time.now_secs()) {
+                        tracing::warn!(
+                            event.name = "host.backup_cut",
+                            component = "server",
+                            backup = %ended.backup,
+                            "a prepared backup's barrier expired with no instance to end it: it is \
+                             aborted"
+                        );
+                    }
+                    Some(backups)
+                }
+                _ => None,
+            };
         let _ = retention_members.set(sides.clone());
         // Retention deletes a day of an exported trail only once its seal is acknowledged
         // (WP-5.9, owner decision).
@@ -3404,10 +3443,10 @@ impl Composition {
                     permguard_host::membership::Capabilities::host(),
                     |capabilities, (_, _, declaration)| capabilities.with_declared(&declaration),
                 );
-            // Without a coordinator root this Host serves no zone keys: it does not offer the
+            // Without a Control Plane's space this Host serves no zone keys: it does not offer the
             // coordinator's side of `zone.secrets`, so an approval naming it is refused
             // `task_unserved` instead of signing a task nothing can deliver (BUG-0096).
-            let capabilities = if coordinator.is_none() {
+            let capabilities = if coordinators.is_empty() {
                 use permguard_host::membership::record::TaskType;
                 capabilities.without(TaskType::ZoneSecrets, TaskType::ZoneSecrets.provider())
             } else {
@@ -3435,8 +3474,9 @@ impl Composition {
                 let fences = fence_gates.get(&plane_id).cloned().with_context(|| {
                     format!("no tenant fences composed for {}", side.space.identifier())
                 })?;
-                // The Host serves `zone.secrets` itself once it holds a coordinator root (WP-4.7).
-                let handlers = match coordinator.clone() {
+                // The Host serves `zone.secrets` itself, each Control Plane's space with the zone
+                // roots it keeps by tenant (WP-4.7).
+                let handlers = match coordinators.get(&plane_id).cloned() {
                     Some(coordinator) => permguard_host::membership::task::TaskHandlers::default()
                         .register(
                             permguard_host::membership::record::TaskType::ZoneSecrets,
@@ -3730,16 +3770,14 @@ impl Composition {
                     .map(|(identifier, slot)| (identifier.clone(), Arc::clone(slot)))
                     .collect(),
             );
-            // The application-consistent snapshot's barrier (WP-7.8).
-            let api = api.with_backend(config.storage_backend());
-            let api = match (&backups, &file_mutations) {
-                (Some(backups), Some(engine)) => api.with_backups(
+            // The application-consistent snapshot's barrier (WP-7.8), on either backend.
+            let api = match &backups {
+                Some(backups) => api.with_backups(
                     Arc::clone(backups),
-                    Arc::clone(engine),
                     config.backup_recovery_key_id().map(str::to_owned),
                     config.backup_encryption_profile().map(str::to_owned),
                 ),
-                _ => api,
+                None => api,
             };
             // A Host running both Planes ships its Data Plane's decisions and events to its own
             // Control Plane through local tasks, verified under its own `data.attest`: what the
@@ -3994,35 +4032,51 @@ impl Composition {
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
         let _dormancy = (!repinning_coordinator.is_empty())
             .then(|| crate::dormancy::drive(repinning_coordinator.clone(), jobs.clone()));
-        // The zone keys this Host's memberships as a member grant, received and confirmed (WP-4.7).
-        let zone_keys = Arc::new(match (&volume, &shared) {
-            (Some(volume), _) => permguard_host::secrets::ZoneKeys::open(volume)
-                .context("opening the delivered zone keys")?,
-            (None, Some(shared)) => {
-                // Sealed by the `file` custody's key-encryption key, bound to this Host.
-                let sealer = custodian
-                    .sealer(host_identity.host_id())
-                    .map_err(anyhow::Error::msg)
-                    .context("sealing the delivered zone keys")?;
-                permguard_host::secrets::ZoneKeys::new(
-                    (shared.delivered)(Arc::new(sealer)),
-                    permguard_host::secrets::Witnesses::new(Arc::clone(&shared.witnesses)),
-                )
-            }
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        });
+        // The zone keys each side that follows a Control Plane is granted as a member, received
+        // and confirmed into its own space's secrets, under each key's tenant (WP-4.7).
+        let zone_keys: std::collections::BTreeMap<_, _> = sides
+            .following()
+            .filter_map(|side| {
+                let plane_id = side.space.plane_id();
+                space_secrets.get(&plane_id).map(|secrets| {
+                    let witnesses = match (&volume, &shared) {
+                        (Some(volume), _) => permguard_host::secrets::Witnesses::open(volume),
+                        (None, Some(shared)) => Ok(permguard_host::secrets::Witnesses::new(
+                            Arc::clone(&shared.witnesses),
+                        )),
+                        (None, None) => {
+                            unreachable!("a process is on a volume or on a shared backend")
+                        }
+                    };
+                    witnesses.map(|witnesses| {
+                        (
+                            plane_id,
+                            Arc::new(permguard_host::secrets::ZoneKeys::new(
+                                Arc::clone(secrets),
+                                witnesses,
+                            )),
+                        )
+                    })
+                })
+            })
+            .collect::<Result<_, _>>()
+            .context("opening the delivered zone keys")?;
         // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): those
-        // delivered to it as a member, reloaded at every zone pass, and for every purpose none
-        // delivered those its coordinator root derives (BUG-0344).
-        // Each space its own keyring (Host Space Capabilities, Secrets).
+        // delivered to each space as a member, reloaded at every zone pass, and for every purpose
+        // none delivered those the Control Plane's space of this Host derives, when it runs one
+        // (BUG-0344). Each space its own keyring (Host Space Capabilities, Secrets).
+        let own_coordinator = match coordinators.values().collect::<Vec<_>>().as_slice() {
+            [only] => Some((*only).clone()),
+            _ => None,
+        };
         let zone_keyrings = crate::zone::Keyrings::of(&sides);
         let _receiving = serving.as_ref().map(|api| {
             crate::zone::drive(
                 Arc::clone(api),
                 sides.clone(),
-                Arc::clone(&zone_keys),
+                zone_keys.clone(),
                 zone_keyrings.clone(),
-                coordinator.clone(),
+                own_coordinator.clone(),
             )
         });
         // A member joins the coordinator its configured invitation names, by itself (TD-5).
@@ -4133,12 +4187,12 @@ impl Composition {
                 Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
             );
         }
-        // The zone keys each side received as a member as its receipts stand now, and those its
-        // coordinator root derives for every purpose none delivered: a Data Plane keys with its
-        // coordinator's keys, so its records compare with that coordinator's (BUG-0344, DEC-0035).
-        // The zone pass reloads them at every change (iteration 05, decision C11), so a key
-        // received later serves at once.
-        crate::zone::reload(&sides, &zone_keys, &zone_keyrings, coordinator.as_ref())
+        // The zone keys each side received as a member as its receipts stand now, and those the
+        // Control Plane's space of this Host derives for every purpose none delivered: a Data
+        // Plane keys with its coordinator's keys, so its records compare with that coordinator's
+        // (BUG-0344, DEC-0035). The zone pass reloads them at every change (iteration 05,
+        // decision C11), so a key received later serves at once.
+        crate::zone::reload(&sides, &zone_keys, &zone_keyrings, own_coordinator.as_ref())
             .context("reading the delivered zone keys")?;
         host = host.zone_keyring(Arc::clone(&zone_keyrings.host));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
@@ -4204,6 +4258,12 @@ impl Composition {
                     .iter()
                     .find(|(space, _)| *space == plane_id)
                     .map(|(_, keyring)| Arc::clone(keyring)),
+                // On the shared backend a tenant's secrets are rows the space's deletion removes;
+                // on a volume its directory goes whole.
+                secrets: volume
+                    .is_none()
+                    .then(|| space_secrets.get(&plane_id).cloned())
+                    .flatten(),
                 ..permguard_host::composition::SpaceMembers::default()
             };
             if side.coordinates() {

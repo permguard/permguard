@@ -31,7 +31,7 @@ platform:
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
-  secrets: { provider: directory, coordinator_root_ref: zone-root }
+  secrets: { provider: directory }
   audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
   # The backups' recovery key (TS-5): generated here, as every lab secret is, and kept on the
   # volume beside what it protects — a lab's concession; a deployment keeps it apart. Every snapshot

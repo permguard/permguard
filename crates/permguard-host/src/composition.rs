@@ -641,6 +641,10 @@ pub struct SpaceMembers {
     /// Where its Control Plane hands its registrations, which the Host's Peer API serves to the
     /// Hosts and spaces that register there (Key registration).
     pub registrations: Option<Arc<RegistrationSlot>>,
+    /// The space's secrets by tenant on a backend that is not a volume, which deleting a tenant
+    /// removes as a volume's `secrets/tenants/<tenant>/` goes (Tenants on the volume, steps 3 and
+    /// 6): `None` on a volume, whose directory goes whole.
+    pub secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
 }
 
 /// Builds the [`Host`] from the collaborators composition resolved.
@@ -1220,6 +1224,7 @@ impl Host {
             tenant_fences: None,
             revoked_hosts: None,
             registrations: None,
+            secrets: None,
         };
         let members = own.unwrap_or(&fallback);
         // The hub carries hints by resource, a zone being one Control Plane's: it is the Host's.
@@ -1388,6 +1393,7 @@ impl Host {
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
                 .flatten(),
+            secrets: members.secrets.clone(),
             volume: self.volume.clone(),
             space,
         })
@@ -1436,6 +1442,7 @@ pub struct Registration {
     revoked_hosts: Option<Arc<RevocationSlot>>,
     registrations: Option<Arc<RegistrationSlot>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
+    secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     space: Option<crate::spaces::Space>,
 }
@@ -1990,15 +1997,20 @@ impl Registration {
     }
 
     /// This Plane's data by tenant in its space, what deleting a tenant removes whole
-    /// (`req1-iam-community.md` Tenants on the volume, steps 3 and 6): `None` when the Host
-    /// composes no volume, the shared backend's being keyed by tenant (WP-17).
+    /// (`req1-iam-community.md` Tenants on the volume, steps 3 and 6): its directories on a volume,
+    /// its secrets' rows on a shared backend, whose other stores are keyed by tenant (WP-17);
+    /// `None` when the Host composes neither for its space.
     pub fn tenant_data(&self) -> Option<TenantData> {
-        let (Some((root, _)), Some(space)) = (&self.volume, &self.space) else {
-            return None;
+        let volume = match (&self.volume, &self.space) {
+            (Some((root, _)), Some(space)) => Some((root.clone(), space.clone())),
+            _ => None,
         };
+        if volume.is_none() && self.secrets.is_none() {
+            return None;
+        }
         Some(TenantData {
-            root: root.clone(),
-            space: space.clone(),
+            volume,
+            secrets: self.secrets.clone(),
         })
     }
 
@@ -2015,7 +2027,7 @@ impl Registration {
     }
 
     /// The zone keys of `purpose` as this Host holds them now: `None` when it holds none (no
-    /// coordinator root and nothing delivered), never another purpose's. A member's follow its
+    /// Control Plane beside it and nothing delivered), never another purpose's. A member's follow its
     /// receipts (iteration 05, decision C11), so a Plane asks at each use rather than keeping one.
     pub fn zone_key(
         &self,
@@ -2870,6 +2882,18 @@ impl MutationHandle {
         }
     }
 
+    /// Writes `event`, a record of the operation's own facts beside its phases, from inside the
+    /// operation's write ([`crate::operations::mutation::Engine::project`]), kept in the trails
+    /// of this handle's space when the Plane runs in one: what a Plane records a security
+    /// mutation whole in (`req1-iam-community.md` Restore and clone).
+    pub fn project(&self, event: permguard_core::audit::AuditEvent<'_>) -> Result<(), String> {
+        let event = match self.space {
+            Some(space) => event.in_space(*space.as_bytes()),
+            None => event,
+        };
+        self.engine.project(&event)
+    }
+
     /// This handle, its operations applied under the gate of the subsystem `name` (iteration
     /// 03, decision E26): the domain write of each, every store it changes, is one step for
     /// every other operation of the subsystem and for every read made through
@@ -3072,13 +3096,22 @@ impl<T: AuditSchema> std::fmt::Debug for AuditHandle<T> {
     }
 }
 
-/// A Plane's data by tenant in its space on the volume: `data/tenants/<tenant>/` and
-/// `secrets/tenants/<tenant>/`, which deleting a tenant removes whole (`req1-iam-community.md`
-/// Tenants on the volume, steps 3 and 6).
-#[derive(Debug, Clone)]
+/// A Plane's data by tenant in its space: on the volume `data/tenants/<tenant>/` and
+/// `secrets/tenants/<tenant>/`, on a shared backend the rows of its secrets, which deleting a
+/// tenant removes whole (`req1-iam-community.md` Tenants on the volume, steps 3 and 6).
+#[derive(Clone)]
 pub struct TenantData {
-    root: std::path::PathBuf,
-    space: crate::spaces::Space,
+    volume: Option<(std::path::PathBuf, crate::spaces::Space)>,
+    secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
+}
+
+impl std::fmt::Debug for TenantData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantData")
+            .field("volume", &self.volume)
+            .field("secrets", &self.secrets.is_some())
+            .finish()
+    }
 }
 
 impl TenantData {
@@ -3086,14 +3119,36 @@ impl TenantData {
     /// without a Host.
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(root: std::path::PathBuf, space: crate::spaces::Space) -> Self {
-        Self { root, space }
+        Self {
+            volume: Some((root, space)),
+            secrets: None,
+        }
     }
 
-    /// Removes every directory of `tenant` the Plane keeps in its space, each whole; answers
-    /// whether anything was there.
+    /// The secrets of a space on a shared backend: what a test of a Plane composes without a
+    /// Host.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn of_secrets(secrets: Arc<dyn crate::secrets::SpaceSecrets>) -> Self {
+        Self {
+            volume: None,
+            secrets: Some(secrets),
+        }
+    }
+
+    /// Removes everything of `tenant` the Plane keeps in its space, each directory whole and every
+    /// row of its secrets; answers whether anything was there.
     pub fn remove(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
-        crate::spaces::remove_tenant(&self.root, &self.space, tenant)
-            .map_err(|error| error.to_string())
+        let mut removed = false;
+        if let Some((root, space)) = &self.volume {
+            removed |= crate::spaces::remove_tenant(root, space, tenant)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(secrets) = &self.secrets {
+            removed |= secrets
+                .remove_tenant(tenant)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(removed)
     }
 }
 

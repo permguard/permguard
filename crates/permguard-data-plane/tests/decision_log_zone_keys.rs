@@ -200,7 +200,7 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
     );
 
     // The coordinator's keys, as the zone pass holds them once they are received.
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [5; 16],
     );
@@ -223,8 +223,16 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
         keys.pseudonyms
             .as_ref()
             .expect("the zone's pseudonym key")
-            .fingerprint(&zone, &zone),
-        ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator).fingerprint(&zone, &zone),
+            .fingerprint(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &zone
+            ),
+        ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator).fingerprint(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &zone
+        ),
         "the coordinator's key, named by the coordinator's fingerprint"
     );
     service.stop(&context).await.expect("it stops");

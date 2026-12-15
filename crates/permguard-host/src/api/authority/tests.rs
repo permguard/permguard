@@ -160,22 +160,25 @@ async fn under_dual_control_a_confirmation_runs_once_another_operator_approved_i
     assert_eq!(trust.identity().as_deref(), Some(OTHER));
 }
 
-/// `host authority trust` is a registered security mutation type: its record, the fingerprint,
-/// replays whole, and anything else is a gap.
+/// `host authority trust` is a registered security mutation type: its record carries the
+/// fingerprint and the issuer whole, which replay, and anything else is a gap.
 #[test]
 fn host_authority_trust_is_a_registered_security_mutation() {
+    use crate::restore::host::{Mutation, TRUSTED, register};
     let mut registry = permguard_core::security::MutationRegistry::default();
     register(&mut registry).expect("registered");
+    let facts = serde_json::json!({ "identity": FIRST, "issuer": "https://authority" }).to_string();
     assert_eq!(
         registry
-            .decode(TRUSTED, 1, FIRST.as_bytes())
+            .decode(TRUSTED, 1, facts.as_bytes())
             .expect("replayed"),
-        Trusted {
-            identity: FIRST.to_owned()
+        Mutation::Trusted {
+            identity: FIRST.to_owned(),
+            issuer: "https://authority".to_owned(),
         }
     );
-    assert!(registry.decode(TRUSTED, 1, b"sha256:nothex").is_err());
-    assert!(registry.decode(TRUSTED, 2, FIRST.as_bytes()).is_err());
+    assert!(registry.decode(TRUSTED, 1, FIRST.as_bytes()).is_err());
+    assert!(registry.decode(TRUSTED, 2, facts.as_bytes()).is_err());
 }
 
 /// The `security_seq` numbers one record of a numbered action carries: its space, epoch and
@@ -214,9 +217,10 @@ fn numbers(trail: &Recording, action: &str) -> Vec<(String, u64, u64)> {
 async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_seq_in_order() {
     use crate::api::identity::RotateIdentity;
     use crate::api::keys::{PlanKeyRevoke, RotateRing, RunKeyRevoke};
-    use crate::audit::{AUDIT_AUTHORITY_TRUST_PLANNED, AUDIT_AUTHORITY_TRUSTED};
+    use crate::audit::AUDIT_AUTHORITY_TRUST_PLANNED;
     use crate::identity::AUDIT_ROTATED as IDENTITY_ROTATED;
-    use crate::keys::ring::{AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_ROTATED};
+    use crate::keys::ring::{AUDIT_REVOKE_PLANNED, AUDIT_ROTATED};
+    use crate::restore::host::{REVOKED, TRUSTED};
 
     let (api, _, trail) = facade("security-seq-host", false);
     let host = crate::spaces::PlaneId::HOST.to_string();
@@ -293,9 +297,10 @@ async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_se
     .expect("the identity rotated");
 
     let numbered = |action: &str| numbers(&trail, action);
-    assert_eq!(numbered(AUDIT_AUTHORITY_TRUSTED), [(host.clone(), 0, 1)]);
+    // The trust and the revocation carry their number in a record of their own, whole.
+    assert_eq!(numbered(TRUSTED), [(host.clone(), 0, 1)]);
     assert_eq!(numbered(AUDIT_ROTATED), [(host.clone(), 0, 2)]);
-    assert_eq!(numbered(AUDIT_REVOKED), [(host.clone(), 0, 3)]);
+    assert_eq!(numbered(REVOKED), [(host.clone(), 0, 3)]);
     assert_eq!(numbered(IDENTITY_ROTATED), [(host, 0, 4)]);
     assert!(
         numbered(AUDIT_AUTHORITY_TRUST_PLANNED).is_empty()

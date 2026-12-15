@@ -124,14 +124,14 @@ if [ "${profile}" = production ]; then
     (
         cd "${work}"
         umask 077
-        for secret in kek audit-pseudonym zone-root backup-recovery; do
+        for secret in kek audit-pseudonym backup-recovery; do
             openssl rand 32 >"${secret}"
         done
     )
     k create secret generic host-secrets --from-file="${work}/kek" \
-        --from-file="${work}/audit-pseudonym" --from-file="${work}/zone-root" \
+        --from-file="${work}/audit-pseudonym" \
         --from-file="${work}/backup-recovery" >/dev/null
-    log "secret host-secrets: the key-encryption key, the audit pseudonym, the zone root, the backup recovery key"
+    log "secret host-secrets: the key-encryption key, the audit pseudonym, the backup recovery key"
 fi
 
 # Two groups, one zone each, one replica each, joining by themselves once their Secrets exist;
@@ -208,7 +208,7 @@ ${secret_volumes}
     # memberships' manifests with \`host.operations\`, and routes no task session without it.
     operations:
       keys: { enabled: "true", publish_ahead: ${publish_ahead}, rotate_every: 1h, retain: ${retain}${custody} }
-      secrets: { provider: directory, coordinator_root_ref: zone-root${secrets_directory} }
+      secrets: { provider: directory${secrets_directory} }
       audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
     controlPlane:
       # The signing ring, as values-production.yaml states it: without it no NOTP is served.
@@ -226,7 +226,7 @@ ${secret_volumes}
   extraConfig:
     operations:
       keys: { enabled: "true", publish_ahead: ${publish_ahead}, rotate_every: 1h, retain: ${retain}${custody} }
-      secrets: { provider: directory, coordinator_root_ref: zone-root${secrets_directory} }
+      secrets: { provider: directory${secrets_directory} }
       audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
     # A mirror older than this alarms, inside the declared mirror staleness objective.
     dataPlane: { mirrors: { stale_after: 30m } }

@@ -128,7 +128,7 @@ pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
             "{log}",
             "operations:\n",
             "  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n",
-            "  secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n",
+            "  secrets: {{ provider: directory }}\n",
             "  audit:\n",
             "    sink: file\n",
             "    retention: 7d\n",

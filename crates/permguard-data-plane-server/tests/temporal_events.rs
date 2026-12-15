@@ -77,7 +77,7 @@ const LEDGER: &str = "agent-governance";
 /// What storage is keyed by: a request may name either, and one ledger keeps one journal.
 /// The zone's shared pseudonyms, as the Host's coordinator holds them (WP-3.3).
 fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
-    let coordinator = permguard_host::secrets::Coordinator::new(
+    let coordinator = permguard_host::secrets::Coordinator::of_root(
         permguard_host::secrets::Root::from_material(
             &[0x5a; 32],
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),

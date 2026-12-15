@@ -395,11 +395,13 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                 }])
                 // The application-consistent backups (TC-3).
                 .with_backups(
-                    Arc::new(
-                        permguard_host::operations::backup::Backups::open(&volume)
-                            .expect("the backups open"),
-                    ),
-                    Arc::clone(&mutations),
+                    Arc::new(permguard_host::operations::backup::OnVolume::new(
+                        Arc::new(
+                            permguard_host::operations::backup::Backups::open(&volume)
+                                .expect("the backups open"),
+                        ),
+                        Arc::clone(&mutations),
+                    )),
                     None,
                     None,
                 ),

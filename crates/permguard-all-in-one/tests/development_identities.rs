@@ -93,7 +93,7 @@ fn configure(dir: &Path) -> (u16, u16) {
              authorityPlane:\n  public:\n    {}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
              dataPlane:\n  public:\n    {}\n",

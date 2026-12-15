@@ -780,7 +780,7 @@ sections:
   "1-architecture/4-architecture-server-host-keys.md#stores":
     paths:
       - crates/permguard-postgres/src/slots.rs
-      - crates/permguard-postgres/src/delivered.rs
+      - crates/permguard-postgres/src/space_secrets.rs
       - crates/permguard-host/src/secrets/sealed.rs
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs
       - crates/permguard-host/src/keys/ring/store.rs
@@ -800,7 +800,7 @@ sections:
       - crates/permguard-postgres/tests/instances.rs::instances_read_again_the_ring_another_maintained_on_postgresql
       - crates/permguard-postgres/tests/host_stores.rs::the_key_slots_keep_their_contract_on_postgresql
       - crates/permguard-postgres/tests/instances.rs::instances_sign_with_one_sealed_key_on_postgresql
-      - crates/permguard-postgres/tests/host_stores.rs::the_delivered_keys_keep_their_contract_sealed_on_postgresql
+      - crates/permguard-postgres/tests/host_stores.rs::sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql
       - crates/permguard-host/src/secrets/sealed.rs::a_secret_opens_only_as_what_it_was_sealed_for
       - crates/permguard-host/src/secrets/sealed.rs::a_secret_of_the_previous_kek_opens_and_is_wrapped_again
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs::the_cursor_roots_keep_their_contract_sealed_on_postgresql
@@ -1400,7 +1400,9 @@ sections:
       - crates/permguard-core/tests/config.rs::test_the_storage_backend_is_files_unless_the_configuration_says_otherwise
       - crates/permguard-server/tests/app.rs::test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands
       - crates/permguard-server/src/app/cli.rs::the_commands_that_act_on_a_volume_are_named
-      - crates/permguard-host/src/api/backups/tests.rs::a_backend_with_no_volume_refuses_every_backup_operation
+      - crates/permguard-host/src/api/backups/tests.rs::no_backup_route_is_refused_for_the_backend_and_a_host_without_backups_is_unavailable
+      - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_postgresql_and_s3
+      - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresql_and_s3
       - crates/permguard-cli/tests/restore.rs::a_restore_of_a_backend_with_no_volume_goes_to_its_database
     gaps:
       - "open (code): the PostgreSQL and S3 backend and everything of several instances are not built (iteration 03, phases 27 and 28); a configuration that names that backend is refused at start"

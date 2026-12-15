@@ -107,31 +107,42 @@ impl TestHost {
             NOW * 1000,
         )
         .expect("provisioned");
-        let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
-        let ring = |id| {
-            let ring = Ring::open(
-                &volume,
-                id,
-                Suite::Ed25519Sha256V1,
-                Policy {
-                    publish_ahead: Duration::from_secs(600),
-                    rotate_every: Duration::from_secs(86_400),
-                    retain: Duration::from_secs(86_400),
-                },
-                Arc::clone(&time),
-            )
-            .expect("the ring opens");
-            ring.maintain().expect("its first key");
-            Arc::new(ring)
-        };
         Self {
-            operations: ring(HOST_OPERATIONS),
-            data: ring(DATA_ATTEST),
+            operations: ring(&volume, HOST_OPERATIONS),
+            data: ring(&volume, DATA_ATTEST),
             root,
             _volume: volume,
             identity,
             ca: Ca::new("acme-ca", None),
             org: org.to_owned(),
+        }
+    }
+
+    /// The same Host started again on its volume: a new boot under the claim generation it held,
+    /// its identity, rings, attestations and CA kept, as a plain restart of its process.
+    pub fn restart(self) -> Self {
+        let Self {
+            root,
+            _volume,
+            identity,
+            operations,
+            data,
+            ca,
+            org,
+        } = self;
+        drop((identity, operations, data, _volume));
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed again");
+        let (_, keys) = crate::identity::directories(&volume).expect("directories");
+        let identity =
+            Identity::open(&volume, Arc::new(FileKeyProvider::new(keys))).expect("opened again");
+        Self {
+            operations: ring(&volume, HOST_OPERATIONS),
+            data: ring(&volume, DATA_ATTEST),
+            root,
+            _volume: volume,
+            identity,
+            ca,
+            org,
         }
     }
 
@@ -155,6 +166,24 @@ impl TestHost {
             AttestationKey::of_certificate(&der).expect("its key"),
         )
     }
+}
+
+/// The ring `id` on `volume`, opened with its first key.
+fn ring(volume: &Volume, id: &'static str) -> Arc<Ring> {
+    let ring = Ring::open(
+        volume,
+        id,
+        Suite::Ed25519Sha256V1,
+        Policy {
+            publish_ahead: Duration::from_secs(600),
+            rotate_every: Duration::from_secs(86_400),
+            retain: Duration::from_secs(86_400),
+        },
+        Arc::new(TimeGuard::system(Duration::from_secs(30))),
+    )
+    .expect("the ring opens");
+    ring.maintain().expect("its first key");
+    Arc::new(ring)
 }
 
 /// Which sessions are live: none unless a test says so.

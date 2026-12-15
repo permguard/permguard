@@ -95,8 +95,9 @@ pub fn witnessed_tenants(data: &std::path::Path) -> Vec<permguard_core::identifi
 /// one witnessed under another key in the tenant's `ZONE_KEYS` in the Plane's data `data`.
 /// Records the version and its witness there the first time (owner decision of 2026-10-08).
 ///
-/// The witness is the tag of a fixed input under the key of the nil zone and ledger: it names the
-/// key without showing it. A Host holding only delivered keys cannot compute it and records `-`.
+/// The witness is the tag of a fixed input under the key of the nil zone and ledger of `tenant`,
+/// under that tenant's zone root: it names the key without showing it. A Host holding only
+/// delivered keys cannot compute it and records `-`.
 ///
 /// The witness is the Host's (BUG-0079): the zone keys derive from the `host_id`, so the Host an
 /// identity reset provisions witnesses its own key under the configured version, and the retired
@@ -113,6 +114,7 @@ pub fn check_zone_key_version(
     let version = keys.version().to_string();
     let witness = keys
         .mac(
+            tenant,
             &[0; 16],
             &[0; 16],
             &[permguard_core::domains::digest::SECRET_WITNESS.as_bytes()],

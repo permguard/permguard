@@ -10,10 +10,10 @@
 
 use std::sync::Arc;
 
+use permguard_host::secrets::{KeyVersion, SpaceSecrets as _};
 use permguard_postgres::audit::PostgresTrails;
 use permguard_postgres::bootstrap::PostgresBootstrap;
 use permguard_postgres::catalog::PostgresCatalog;
-use permguard_postgres::delivered::PostgresDeliveredKeys;
 use permguard_postgres::held::PostgresHeld;
 use permguard_postgres::holds::PostgresHolds;
 use permguard_postgres::identity::PostgresIdentity;
@@ -22,6 +22,7 @@ use permguard_postgres::peers::PostgresSeen;
 use permguard_postgres::replay::PostgresReplay;
 use permguard_postgres::ring::PostgresRing;
 use permguard_postgres::slots::PostgresSlots;
+use permguard_postgres::space_secrets::PostgresSpaceSecrets;
 use permguard_postgres::testing::{Cases, server};
 use permguard_postgres::witnesses::{PostgresVersionWitnesses, PostgresWitnesses};
 
@@ -383,27 +384,37 @@ fn sec_018_each_space_keeps_the_key_slots_of_its_own_ring_on_postgresql() {
     );
 }
 
+/// SEC-023, the tenant part, on `postgresql-s3`: a space's secrets keep the contract a volume's
+/// do, each tenant's zone roots and delivered keys read under that tenant alone and removed with
+/// it, and every one sealed, none in the clear.
 #[test]
-fn the_delivered_keys_keep_their_contract_sealed_on_postgresql() {
-    let Some(server) = server("the_delivered_keys_keep_their_contract_sealed_on_postgresql") else {
+fn sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql() {
+    let Some(server) =
+        server("sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql")
+    else {
         return;
     };
     let cases = Cases::new(server);
-    permguard_host::secrets::suite::run_delivered(&|| {
-        Arc::new(PostgresDeliveredKeys::new(
+    permguard_host::secrets::suite::run_space_secrets(&|| {
+        Arc::new(PostgresSpaceSecrets::new(
             cases.next(),
             permguard_postgres::testing::sealer(),
+            SPACE,
         ))
     });
-    // What the last case kept: every key sealed, none in the clear.
+    // What the last case kept: every secret sealed, none in the clear.
     let rows: Vec<Vec<u8>> = cases
         .current()
         .write(|unit| {
-            Ok(unit
-                .query("SELECT wrapped FROM permguard_delivered_keys", &[])?
-                .into_iter()
-                .map(|row| row.get(0))
-                .collect())
+            let mut rows = Vec::new();
+            for table in ["permguard_zone_roots", "permguard_delivered_keys"] {
+                rows.extend(
+                    unit.query(&format!("SELECT wrapped FROM {table}"), &[])?
+                        .into_iter()
+                        .map(|row| row.get::<_, Vec<u8>>(0)),
+                );
+            }
+            Ok(rows)
         })
         .expect("read");
     assert!(!rows.is_empty());
@@ -411,8 +422,78 @@ fn the_delivered_keys_keep_their_contract_sealed_on_postgresql() {
         for byte in 1..=4u8 {
             assert!(
                 !row.windows(32).any(|window| window == [byte; 32]),
-                "a key is in the clear"
+                "a secret is in the clear"
             );
         }
     }
+}
+
+/// SEC-018 on `postgresql-s3`: every instance of a shared Host reads one state per Plane, and a
+/// space's zone roots are that space's: two Control Planes of one Host on one database each mint
+/// and read their own root of a tenant, a row moved to another space does not open there, and
+/// removing a tenant of one space leaves the other's.
+#[test]
+fn sec_018_each_space_keeps_its_own_zone_roots_on_postgresql() {
+    let Some(server) = server("sec_018_each_space_keeps_its_own_zone_roots_on_postgresql") else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let other_space = permguard_host::spaces::PlaneId::from_bytes([0xc2; 16]);
+    let space = |plane_id| {
+        PostgresSpaceSecrets::new(
+            database.clone(),
+            permguard_postgres::testing::sealer(),
+            plane_id,
+        )
+    };
+    let v1 = KeyVersion::new(1).expect("a version");
+    let tenant = permguard_core::identifier::Tenant::Application;
+    assert_eq!(
+        *space(SPACE).keep_root(tenant, v1, &[1; 32]).expect("kept"),
+        [1; 32]
+    );
+    assert!(
+        space(other_space).root(tenant, v1).expect("read").is_none(),
+        "another space holds none of this space's roots"
+    );
+    assert_eq!(
+        *space(other_space)
+            .keep_root(tenant, v1, &[2; 32])
+            .expect("kept"),
+        [2; 32]
+    );
+    // A second instance of the Host reads the same rows.
+    assert_eq!(
+        space(SPACE).root(tenant, v1).expect("read").as_deref(),
+        Some(&[1; 32])
+    );
+    // A row sealed for one space, moved under another, does not open there.
+    database
+        .write(|unit| {
+            unit.execute(
+                "DELETE FROM permguard_zone_roots WHERE plane_id = $1",
+                &[&other_space.as_bytes().as_slice()],
+            )?;
+            unit.execute(
+                "INSERT INTO permguard_zone_roots
+                     SELECT $1, tenant, version, kek_ref, kek_version, wrap_algorithm, wrapped
+                     FROM permguard_zone_roots WHERE plane_id = $2",
+                &[
+                    &other_space.as_bytes().as_slice(),
+                    &SPACE.as_bytes().as_slice(),
+                ],
+            )
+        })
+        .expect("moved");
+    assert!(
+        space(other_space).root(tenant, v1).is_err(),
+        "a root sealed for another space is refused, never read"
+    );
+    assert!(space(other_space).remove_tenant(tenant).expect("removed"));
+    assert_eq!(
+        space(SPACE).root(tenant, v1).expect("read").as_deref(),
+        Some(&[1; 32]),
+        "removing one space's tenant leaves another space's"
+    );
 }

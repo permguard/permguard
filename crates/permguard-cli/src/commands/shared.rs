@@ -229,6 +229,50 @@ fn connected(config: &permguard_core::Config) -> Result<permguard_s3::backend::C
     })
 }
 
+/// `permguard backup verify --server-config <file>` (`req1-iam-community.md` CL Storage backends:
+/// backup as on a volume): the database and the bucket the configuration names, restored from a
+/// snapshot, against the manifest of the backup it was taken in. The outer error is the command's
+/// own, the inner one the verification's refusal.
+pub(crate) fn backup_verified(
+    server_config: Option<&Path>,
+    manifest: &[u8],
+    bundle_manifest: &[u8],
+    bundle_items: &[Vec<u8>],
+    pin: &str,
+) -> Result<Result<permguard_host::operations::backup::Verdict, String>, Failure> {
+    let config = shared_config(server_config, "verify the snapshot with --volume <dir>")?;
+    verified_backend(&config, manifest, bundle_manifest, bundle_items, pin)
+}
+
+#[cfg(feature = "shared-backend")]
+fn verified_backend(
+    config: &permguard_core::Config,
+    manifest: &[u8],
+    bundle_manifest: &[u8],
+    bundle_items: &[Vec<u8>],
+    pin: &str,
+) -> Result<Result<permguard_host::operations::backup::Verdict, String>, Failure> {
+    let connected = connected(config)?;
+    Ok(permguard_s3::backup::verify(
+        &connected,
+        manifest,
+        bundle_manifest,
+        bundle_items,
+        pin,
+    ))
+}
+
+#[cfg(not(feature = "shared-backend"))]
+fn verified_backend(
+    config: &permguard_core::Config,
+    _manifest: &[u8],
+    _bundle_manifest: &[u8],
+    _bundle_items: &[Vec<u8>],
+    _pin: &str,
+) -> Result<Result<permguard_host::operations::backup::Verdict, String>, Failure> {
+    Err(unsupported(config))
+}
+
 /// What `host audit copy` answers.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct AuditCopied {

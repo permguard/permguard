@@ -1527,6 +1527,73 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 40,
+        name: "each space's secrets by tenant",
+        // A space keeps its secrets by tenant, as a volume keeps them under
+        // `spaces/<plane_id>/secrets/tenants/<tenant>/` (`req1-iam-community.md` Files on the
+        // volume, Secrets; Tenants on the volume, Every backend): a Control Plane's space a zone
+        // root per tenant and version, minted once and sealed; a member space the zone keys its
+        // Control Plane delivered to it. Made again, as a first setup holds none (S-001).
+        statements: "
+        DROP TABLE permguard_delivered_keys;
+        CREATE TABLE permguard_zone_roots (
+            plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+            tenant text NOT NULL,
+            version bigint NOT NULL CHECK (version >= 1),
+            kek_ref text NOT NULL,
+            kek_version bigint NOT NULL,
+            wrap_algorithm text NOT NULL,
+            wrapped bytea NOT NULL,
+            PRIMARY KEY (plane_id, tenant, version)
+        );
+        CREATE TABLE permguard_delivered_keys (
+            plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+            tenant text NOT NULL,
+            authority bytea NOT NULL CHECK (octet_length(authority) = 16),
+            zone bytea NOT NULL CHECK (octet_length(zone) = 16),
+            purpose text NOT NULL,
+            scope bytea NOT NULL CHECK (octet_length(scope) = 16),
+            version bigint NOT NULL CHECK (version >= 1),
+            kek_ref text NOT NULL,
+            kek_version bigint NOT NULL,
+            wrap_algorithm text NOT NULL,
+            wrapped bytea NOT NULL,
+            PRIMARY KEY (plane_id, tenant, authority, zone, purpose, scope, version)
+        );
+    ",
+    },
+    Migration {
+        version: 41,
+        name: "the backups and their barrier",
+        // The Host's application-consistent backups on `postgresql-s3`, as a volume keeps them
+        // under `host/backups/` (`req1-iam-community.md` CL Storage backends: backup as on a
+        // volume; One semantics on both backends): the barrier, one row every instance's mutation
+        // reads in its own transaction, and each backup with its state, the digest of its token,
+        // its signed manifest and the inventory the manifest binds.
+        statements: "
+        CREATE TABLE permguard_backup_barrier (
+            only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+            operation_id bytea CHECK (octet_length(operation_id) = 16),
+            raised_at timestamptz,
+            held_until timestamptz,
+            spoiled_at timestamptz
+        );
+        INSERT INTO permguard_backup_barrier DEFAULT VALUES;
+        CREATE TABLE permguard_backups (
+            operation_id bytea PRIMARY KEY CHECK (octet_length(operation_id) = 16),
+            state text NOT NULL CHECK (state IN ('prepared', 'finalized', 'aborted')),
+            at bigint NOT NULL CHECK (at >= 0),
+            ended_at bigint CHECK (ended_at >= 0),
+            snapshot_id text,
+            token_digest bytea NOT NULL UNIQUE CHECK (octet_length(token_digest) = 32),
+            manifest bytea NOT NULL,
+            inventory bytea NOT NULL,
+            CHECK ((state = 'prepared') = (ended_at IS NULL)),
+            CHECK (snapshot_id IS NULL OR state = 'finalized')
+        );
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

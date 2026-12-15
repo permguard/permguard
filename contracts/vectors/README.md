@@ -30,6 +30,7 @@ Each envelope's `kid` is its signing epoch in decimal ASCII.
 Its `refused` cases are proofs a verifier must refuse against the transcript it expects: a replay, a relay, a reflection and an unknown-key share; `crates/permguard-host/tests/session_vectors.rs` reproduces the bytes and refuses each case.
 
 `secrets.json` freezes the secrets and zone derivations (WP-3.3): a root's witness, a Host-local key and audit pseudonym, a cursor key, a zone root, the distributed keys of a zone, and the shared pseudonym and input tag under them.
+Its `coordinator_root` is one tenant's zone root, which a Control Plane's space mints for that tenant: the tenant enters the derivation through its root alone, so no tuple carries it.
 `secrets.py` computes them with the standard library alone, HKDF-SHA256 over the closed CBOR tuples of the keys architecture; `crates/permguard-host/tests/secrets_vectors.rs` reproduces them.
 Since WP-4.7 it also freezes a `zone.secrets` confirmation: the `zone-confirm` key derived from each delivered key, the MAC over the session's tuple and nonce, and the transcript digest, reproduced by `the_zone_confirmation_and_its_transcript_are_the_generators`.
 

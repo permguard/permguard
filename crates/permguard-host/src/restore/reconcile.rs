@@ -111,11 +111,23 @@ pub struct Numbered {
 pub fn known_trails(root: &Path, space: PlaneId) -> Result<Vec<Known>, String> {
     use crate::audit::ship::{ShippedStore as _, Shipper, VolumeShipped};
     let shipped = VolumeShipped::new(root).load()?;
-    let trails = root
-        .join(crate::spaces::DIRECTORY)
-        .join(space.to_string())
-        .join(DIRECTORY)
-        .join(TRAILS);
+    // The Host's own space keeps its trails under `host/`, every other under `spaces/`.
+    let (trails, shipper) = if space == PlaneId::HOST {
+        (
+            root.join(crate::storage::volume::HOST)
+                .join(DIRECTORY)
+                .join(TRAILS),
+            Shipper::Host,
+        )
+    } else {
+        (
+            root.join(crate::spaces::DIRECTORY)
+                .join(space.to_string())
+                .join(DIRECTORY)
+                .join(TRAILS),
+            Shipper::Space(*space.as_bytes()),
+        )
+    };
     let mut known = Vec::new();
     for class in subdirs(&trails)? {
         for digest in subdirs(&trails.join(&class))? {
@@ -135,15 +147,76 @@ pub fn known_trails(root: &Path, space: PlaneId) -> Result<Vec<Known>, String> {
                 }
             };
             let name = format!("{}:{}", meta.class, meta.resource);
-            let acknowledged = shipped
-                .of(Shipper::Space(*space.as_bytes()), &name)
-                .and_then(|acked| acked.through);
+            let acknowledged = shipped.of(shipper, &name).and_then(|acked| acked.through);
             known.push(Known {
                 name,
                 checkpoint,
                 acknowledged,
             });
         }
+    }
+    known.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(known)
+}
+
+/// What the snapshot of a Host its audit `engine` keeps knows of the trails of `space`, whatever
+/// backend keeps them: each trail of the space with the digest of its last checkpoint, and what
+/// the Audit Plane acknowledged of it when `shipped` holds that. A trail is the space's when the
+/// space keeps it apart, or when its resource names the Plane of the one space of its kind in
+/// `spaces`. Reads only: what `known_trails` reads from a volume's files, for the shared backend.
+pub fn known_in(
+    engine: &crate::audit::Engine,
+    spaces: &crate::spaces::Spaces,
+    space: PlaneId,
+    shipped: Option<&crate::audit::ship::Shipped>,
+) -> Result<Vec<Known>, String> {
+    use crate::audit::ship::Shipper;
+    let owner = |resource: &str| -> Option<PlaneId> {
+        let plane = resource.strip_prefix("plane/")?.split('/').next()?;
+        let kind = format!("{plane}-plane");
+        let mut of_kind = spaces.iter().filter(|held| held.kind().as_str() == kind);
+        match (of_kind.next(), of_kind.next()) {
+            (Some(one), None) => Some(one.plane_id()),
+            _ => None,
+        }
+    };
+    let mut known = Vec::new();
+    for (apart, class, resource) in engine.every_trail().map_err(|error| error.to_string())? {
+        // A trail no space keeps apart and whose resource names no space's Plane is the Host's.
+        let of = apart
+            .map(PlaneId::from_bytes)
+            .or_else(|| owner(&resource))
+            .unwrap_or(PlaneId::HOST);
+        if of != space {
+            continue;
+        }
+        let listed = engine
+            .checkpoints_in(apart, class, &resource, None)
+            .map_err(|error| format!("{error:?}"))?;
+        let last = ordered(listed.files.iter().map(|file| file.name.clone()))
+            .last()
+            .cloned();
+        let checkpoint = last.and_then(|name| {
+            listed
+                .files
+                .iter()
+                .find(|file| file.name == name)
+                .map(|file| envelope_digest(&file.envelope))
+        });
+        let name = format!("{}:{resource}", class.as_str());
+        let shipper = if space == PlaneId::HOST {
+            Shipper::Host
+        } else {
+            Shipper::Space(*space.as_bytes())
+        };
+        let acknowledged = shipped
+            .and_then(|shipped| shipped.of(shipper, &name))
+            .and_then(|acked| acked.through);
+        known.push(Known {
+            name,
+            checkpoint,
+            acknowledged,
+        });
     }
     known.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(known)

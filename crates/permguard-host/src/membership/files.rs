@@ -810,13 +810,7 @@ impl Store {
     pub fn open(volume: &Volume, plane_id: PlaneId) -> Result<Arc<Self>, MembershipError> {
         // A coordinator restored for disaster recovery re-anchors each membership's chain at its
         // first revision since (BUG-0199).
-        let restored = crate::restore::marked(volume)?
-            .filter(|marker| marker.mode == crate::restore::Mode::Dr)
-            .map(|marker| record::RestoreAnchor {
-                plan_id: marker.plan_id,
-                previous_boot_id: marker.previous_boot_id,
-                at: marker.at,
-            });
+        let restored = crate::restore::marked(volume)?.and_then(|marker| marker.anchor());
         Self::open_in(Arc::new(FileMembers::open(volume, plane_id)?), restored)
     }
 }

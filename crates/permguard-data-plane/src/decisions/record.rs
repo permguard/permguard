@@ -203,13 +203,15 @@ pub fn marker(
             key_fingerprint: commitment.fingerprint_in(scope),
         },
         // A subject's pseudonym is keyed by its zone alone (WP-3.3).
-        pseudonyms: pseudonyms.zip(scope).and_then(|(handle, (zone, _))| {
-            Some(Pseudonyms {
-                alg: commitment::COMMITMENT_ALGORITHM.to_owned(),
-                key_version: handle.version().to_string(),
-                key_fingerprint: handle.fingerprint(zone, zone)?,
-            })
-        }),
+        pseudonyms: pseudonyms
+            .zip(scope)
+            .and_then(|(handle, (tenant, zone, _))| {
+                Some(Pseudonyms {
+                    alg: commitment::COMMITMENT_ALGORITHM.to_owned(),
+                    key_version: handle.version().to_string(),
+                    key_fingerprint: handle.fingerprint(*tenant, zone, zone)?,
+                })
+            }),
     }
 }
 
@@ -376,7 +378,7 @@ mod tests {
     fn pseudonyms(material: u8) -> ZoneHandle {
         ZoneHandle::coordinated(
             ZonePurpose::AuditPseudonym,
-            Coordinator::new(
+            Coordinator::of_root(
                 Root::from_material(&[material; 32], KeyVersion::new(1).expect("a version"))
                     .expect("a root"),
                 [1; 16],
@@ -385,7 +387,11 @@ mod tests {
     }
 
     fn marker(commitment: &Commitment, handle: Option<&ZoneHandle>) -> MarkerBody {
-        let scope = ([2u8; 16], [3u8; 16]);
+        let scope = (
+            permguard_core::identifier::Tenant::Application,
+            [2u8; 16],
+            [3u8; 16],
+        );
         match marker_body(&epoch(), commitment, handle, Some(&scope), None) {
             Body::Marker(marker) => *marker,
             other => panic!("not a marker: {other:?}"),

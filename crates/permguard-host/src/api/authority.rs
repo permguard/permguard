@@ -254,7 +254,16 @@ impl HostApi {
                 let (plan, wanted) = presented().map_err(Failure::Refused)?;
                 // A security mutation of the Host's own space: it takes the next number of its
                 // `security_seq` (Restore and clone).
-                self.numbered_in_host(applying)?;
+                let seq = self.numbered_in_host(applying)?;
+                self.record_in_host(
+                    applying,
+                    &admitted.principal,
+                    seq,
+                    &crate::restore::host::Mutation::Trusted {
+                        identity: wanted.identity.clone(),
+                        issuer: trust.issuer().unwrap_or_default(),
+                    },
+                )?;
                 trust.trust_identity(&wanted.identity).map_err(|why| {
                     Failure::Refused(Refusal::new(
                         ErrorClass::Unavailable,
@@ -304,38 +313,6 @@ impl HostApi {
             },
         )
     }
-}
-
-/// The security mutation `host authority trust` makes, as `restore reconcile` replays it
-/// (`req1-iam-community.md` Restore and clone): its record's target is the fingerprint trusted,
-/// the whole mutation.
-pub const TRUSTED: &str = AUDIT_AUTHORITY_TRUSTED;
-
-/// What a `host authority trust` record replays: the Host identity of the Authority Plane the
-/// Host trusts from then on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Trusted {
-    pub identity: String,
-}
-
-fn decode_trusted(record: &[u8]) -> Result<Trusted, String> {
-    let identity = std::str::from_utf8(record)
-        .map_err(|_| "the fingerprint recorded is not text".to_owned())?;
-    crate::authz::authority::check_fingerprint(identity)?;
-    Ok(Trusted {
-        identity: identity.to_owned(),
-    })
-}
-
-/// Registers the Host's security mutation type of `host authority trust` in `registry`.
-pub fn register(
-    registry: &mut permguard_core::security::MutationRegistry<Trusted>,
-) -> Result<(), permguard_core::security::RegistryError> {
-    registry.register(permguard_core::security::MutationType {
-        name: TRUSTED,
-        version: 1,
-        decode: decode_trusted,
-    })
 }
 
 fn invalid(detail: impl Into<String>) -> Refusal {

@@ -36,8 +36,8 @@ use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{
     Applied, Applying, Begin, Failure as MutationFailure, Mutations,
 };
-use permguard_host::secrets::files::{FileDeliveredKeys, FileWitnesses};
-use permguard_host::secrets::{DeliveredKeys, KeyVersion, WitnessStore, ZonePurpose, ZoneTuple};
+use permguard_host::secrets::files::{FileSpaceSecrets, FileWitnesses};
+use permguard_host::secrets::{KeyVersion, SpaceSecrets, WitnessStore, ZonePurpose, ZoneTuple};
 use permguard_host::session::peers::files::FileSeen;
 use permguard_host::session::peers::{Seen, SeenStore};
 use permguard_host::storage::volume::Volume;
@@ -46,12 +46,12 @@ use permguard_objects::cbor::{self, Value};
 use permguard_objects::digest::Digest;
 use permguard_postgres::audit::PostgresTrails;
 use permguard_postgres::catalog::PostgresCatalog;
-use permguard_postgres::delivered::PostgresDeliveredKeys;
 use permguard_postgres::held::PostgresHeld;
 use permguard_postgres::identity::PostgresIdentity;
 use permguard_postgres::members::PostgresMembers;
 use permguard_postgres::peers::PostgresSeen;
 use permguard_postgres::ring::PostgresRing;
+use permguard_postgres::space_secrets::PostgresSpaceSecrets;
 use permguard_postgres::testing::{Cases, server};
 use permguard_postgres::witnesses::{PostgresVersionWitnesses, PostgresWitnesses};
 use permguard_std::catalog::FileCatalog;
@@ -725,7 +725,7 @@ fn the_catalog_is_imported_as_it_was() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The witnesses, the delivered keys, the seen peers, the versions' witnesses, the key slots
+/// The witnesses, a space's secrets, the seen peers, the versions' witnesses, the key slots
 /// and what a Host held of the Authority Plane, read back on PostgreSQL as the file backend held
 /// them.
 #[test]
@@ -762,21 +762,41 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
         );
     }
 
-    let delivered = FileDeliveredKeys::open(&volume).expect("opens");
+    // A space's secrets, by tenant: a zone root and a delivered key, sealed there for this Host.
+    let space = permguard_host::spaces::PlaneId::from_bytes([0xc1; 16]);
+    let secrets = FileSpaceSecrets::open(&volume, space).expect("opens");
+    let tenant = permguard_core::identifier::Tenant::Application;
     let tuple = ZoneTuple {
+        tenant,
         authority: [1; 16],
         zone: [2; 16],
         purpose: ZonePurpose::AuditPseudonym,
-        scope: [3; 16],
+        scope: [2; 16],
         version: KeyVersion::new(2).expect("a version"),
     };
-    delivered.keep(&tuple, &[5; 32]).expect("kept");
-    let target =
-        PostgresDeliveredKeys::new(database.clone(), permguard_postgres::testing::sealer());
-    for (tuple, key) in delivered.export().expect("exported") {
+    secrets.keep(&tuple, &[5; 32]).expect("kept");
+    secrets
+        .keep_root(tenant, KeyVersion::new(2).expect("a version"), &[6; 32])
+        .expect("kept");
+    let target = PostgresSpaceSecrets::new(
+        database.clone(),
+        permguard_postgres::testing::sealer(),
+        space,
+    );
+    for (tuple, key) in secrets.export_delivered().expect("exported") {
         target.keep(&tuple, &key).expect("kept");
     }
+    for (tenant, version, root) in secrets.export_roots().expect("exported") {
+        target.keep_root(tenant, version, &root).expect("kept");
+    }
     assert_eq!(target.key(&tuple).expect("read").as_deref(), Some(&[5; 32]));
+    assert_eq!(
+        target
+            .root(tenant, KeyVersion::new(2).expect("a version"))
+            .expect("read")
+            .as_deref(),
+        Some(&[6; 32])
+    );
 
     let seen = Seen {
         host_id: [7; 16],

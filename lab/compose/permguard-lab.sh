@@ -205,9 +205,7 @@ cmd_pki() {
             head -c 32 /dev/urandom >"${backend}/kek"
             # The Host's own secrets, written once for every instance (WP-28.6): material an
             # instance generated would be its own, and the database refuses another's.
-            for name in audit-pseudonym zone-root; do
-                head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"${backend}/${name}"
-            done
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"${backend}/audit-pseudonym"
         )
         log "the lab authority wrote the postgresql-s3 backend's secrets, the Host's and its bucket"
     fi
@@ -258,13 +256,13 @@ listener_env() {
 
 # The `postgresql-s3` backend's secrets the lab's authority wrote, installed as files of this
 # instance, beside its configuration: the database's password, the bucket's secret, the KEK, and
-# the Host's pseudonymisation key and coordinator root, the same in every instance, as one Secret
-# mounted in each.
+# the Host's pseudonymisation key, the same in every instance, as one Secret mounted in each. The
+# zone roots are minted by each Control Plane's space, per tenant, in the backend itself.
 backend_secrets() {
     local secrets="${volume}/operations/secrets" name
     mkdir -p "${secrets}"
     chmod 0700 "${volume}" "${volume}/operations" "${secrets}"
-    for name in postgres-password s3-secret kek audit-pseudonym zone-root; do
+    for name in postgres-password s3-secret kek audit-pseudonym; do
         install -m 0600 "${backend}/${name}" "${secrets}/${name}"
     done
 }

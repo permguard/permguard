@@ -393,8 +393,8 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
 
 /// SEC-007 (`req1-iam-community.md` Restore and clone, Key registration): a copied volume never
 /// takes over by itself: another boot beside a live session of the registration held is a clone,
-/// refused; once that session ended, the new boot registers only above the generation held, of the
-/// same kind, and never below it.
+/// refused; once that session ended, the new boot registers under the claim generation held, the
+/// owner's restart, or a higher one, a fenced takeover, never below it nor under the other kind.
 #[test]
 fn sec_007_a_live_clone_is_refused_at_registration() {
     let root = scratch("sec-007");
@@ -454,23 +454,36 @@ fn sec_007_a_live_clone_is_refused_at_registration() {
     .expect_err("a live clone");
     assert_eq!(refused.code, codes::iam::REGISTRATION_CLONE, "{refused}");
 
-    // The held boot's session ended: the new boot needs a generation above the one held.
+    // The held boot's session ended: the new boot registers under the claim held or a higher one,
+    // never a lower one nor one of the other kind.
     live.0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    for stale in [
-        Generation::Claim(4),
-        Generation::Claim(3),
-        Generation::Lease(9),
-    ] {
+    for stale in [Generation::Claim(3), Generation::Lease(9)] {
         let refused = register(&coordinator, &space, &copy(stale), &live, NOW)
-            .expect_err("not above the generation held");
+            .expect_err("below the claim held, or of the other kind");
         assert_eq!(refused.code, codes::iam::REGISTRATION_STALE, "{refused}");
     }
-    let taken_over = copy(Generation::Claim(5));
+    let restarted = copy(Generation::Claim(4));
+    register(&coordinator, &space, &restarted, &live, NOW).expect("the owner's restart");
+    // A fenced takeover, a third boot under a raised claim, continues the chain.
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
+    let (mut taken_over, signers) = body(
+        &host,
+        &space,
+        &[&data],
+        Generation::Claim(5),
+        Some(restarted.digest()),
+        challenge,
+    );
+    taken_over.boot_id = [0xb3; 16];
+    let taken_over = signed(&host, &space, taken_over, &signers);
     register(&coordinator, &space, &taken_over, &live, NOW).expect("a fenced takeover");
-    // The old boot, back, is stale: its generation went down, and its `previous` forks.
+    // The old boot, back, is stale: its claim went down, and its `previous` forks.
     let challenge = coordinator
         .registrar
         .challenge(&asker(), NOW)
@@ -1270,6 +1283,188 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         "the Inventory Plane takes the enrollment alone"
     );
     let _ = (renewed_space, second);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// SEC-007 and SEC-002 (`req1-iam-community.md` Key registration, Restore and clone, Instances), on
+/// a volume: a Host started again on its own volume takes a new boot under the claim it held, and
+/// its spaces register again, the chain continued, once the session of the boot before has ended,
+/// then rotate as before; a copy of the volume running beside it is refused as a clone.
+#[tokio::test]
+async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live_clone_is_refused()
+{
+    let root = scratch("restart");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let space = data_space(&host);
+    let link = Link {
+        coordinator: &coordinator,
+        name: identifier(AUDIT_PLANE),
+        host: host.host_identifier(),
+        space: &space,
+        live: Live::default(),
+        lose_answer: std::sync::atomic::AtomicBool::new(false),
+        sent: Mutex::new(Vec::new()),
+        now: std::sync::atomic::AtomicU64::new(NOW),
+    };
+    let store = VolumeRegistered::new(&host.root);
+    let first = {
+        let registering = Registering::new(
+            &host.identity,
+            &store,
+            Generation::Claim(host.identity.generation()),
+        );
+        let data = RingKey(
+            Arc::clone(&host.data),
+            crate::composition::DATA_ATTEST.as_str(),
+        );
+        let registered = Space {
+            registrant: Registrant::Space(space.plane_id),
+            identifier: space.identifier.clone(),
+            attestation: &space.attesting,
+            keys: vec![&data],
+        };
+        registering
+            .register(&link, &registered, NOW)
+            .await
+            .expect("registered")
+            .expect("a registration")
+    };
+    let (before, claim) = (host.identity.boot_id(), host.identity.generation());
+
+    // A plain restart: a new boot, the same claim generation.
+    let host = host.restart();
+    assert_ne!(host.identity.boot_id(), before, "a new boot");
+    assert_eq!(host.identity.generation(), claim, "the claim held");
+    let registering = Registering::new(&host.identity, &store, Generation::Claim(claim));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    let registered = Space {
+        registrant: Registrant::Space(space.plane_id),
+        identifier: space.identifier.clone(),
+        attestation: &space.attesting,
+        keys: vec![&data],
+    };
+    // While the boot before still has a live session, the new one is beside it.
+    let session = |boot: [u8; 16]| (*space.plane_id.as_bytes(), boot);
+    link.live
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(session(before));
+    let refused = registering
+        .register(&link, &registered, NOW)
+        .await
+        .expect_err("beside the live session of the boot before");
+    assert_eq!(refused.code, codes::iam::REGISTRATION_CLONE, "{refused}");
+    // Its session ended: the restart registers under the claim held, the next in the chain.
+    link.live
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let again = registering
+        .register(&link, &registered, NOW)
+        .await
+        .expect("the restart registers again")
+        .expect("a registration");
+    let held = &coordinator.registrar.registry().expect("read").spaces[&space.plane_id.to_string()];
+    assert_eq!(held.digest, again);
+    assert_eq!(held.boot_id, uuid_text(&host.identity.boot_id()));
+    assert_eq!(
+        (held.generation_kind.as_str(), held.generation),
+        ("claim", claim)
+    );
+    let sent = |link: &Link<'_>| {
+        let sent = link.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        Registration::decode(sent.last().expect("sent")).expect("reads")
+    };
+    assert_eq!(
+        sent(&link)
+            .body()
+            .previous
+            .as_ref()
+            .map(ToString::to_string),
+        Some(first)
+    );
+
+    // A rotation after the restart, a renewed certificate, is the next in the chain, under the
+    // same boot and claim.
+    let (renewed, key) = host.attest("data-plane", DATA_PLANE);
+    let renewed_space = TestSpace {
+        identifier: space.identifier.clone(),
+        plane_id: space.plane_id,
+        attesting: Attesting::at(
+            host.root.join("data-plane.pem"),
+            host.root.join("data-plane.key"),
+        ),
+        key,
+    };
+    let link = Link {
+        space: &renewed_space,
+        ..link
+    };
+    let rotated = registering
+        .register(
+            &link,
+            &Space {
+                attestation: &renewed,
+                ..registered
+            },
+            NOW,
+        )
+        .await
+        .expect("the rotation registers")
+        .expect("a registration");
+    assert_eq!(
+        sent(&link)
+            .body()
+            .previous
+            .as_ref()
+            .map(ToString::to_string),
+        Some(again)
+    );
+    assert_eq!(
+        coordinator.registrar.registry().expect("read").spaces[&space.plane_id.to_string()].digest,
+        rotated
+    );
+
+    // A copy of the volume running beside the restarted Host: another boot under the same claim,
+    // the chain continued, beside the live session of the boot held, is a clone.
+    link.live
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(session(host.identity.boot_id()));
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
+    let (mut copy, signers) = body(
+        &host,
+        &renewed_space,
+        &[&data],
+        Generation::Claim(claim),
+        Some(permguard_objects::digest::Digest::parse(&rotated).expect("a digest")),
+        challenge,
+    );
+    copy.boot_id = [0xc1; 16];
+    let refused = register(
+        &coordinator,
+        &renewed_space,
+        &signed(&host, &renewed_space, copy, &signers),
+        &link.live,
+        NOW,
+    )
+    .expect_err("a live clone");
+    assert_eq!(refused.code, codes::iam::REGISTRATION_CLONE, "{refused}");
+    assert_eq!(
+        coordinator.registrar.registry().expect("read").spaces[&space.plane_id.to_string()].digest,
+        rotated,
+        "the registration held stays the restarted Host's"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

@@ -99,7 +99,7 @@ fn a_server_without_a_host_api_listener_still_presents_its_host() {
                 "    http: {{ enabled: true, addr: 127.0.0.1:{data} }}\n",
                 "operations:\n",
                 "  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n",
-                "  secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n",
+                "  secrets: {{ provider: directory }}\n",
             ),
             host = host,
             control = control,

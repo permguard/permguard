@@ -66,7 +66,7 @@ fn start(dir: &Path, port: u16) -> Running {
                 "{platform}",
                 "operations:\n",
                 "  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n",
-                "  secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n",
+                "  secrets: {{ provider: directory }}\n",
             ),
             host = host,
             platform = support::platform(port, "https://localhost:8443"),

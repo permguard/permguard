@@ -86,6 +86,9 @@ rego = ["permguard-languages/rego"]
 shared-backend = ["dep:permguard-s3"]
 # The `pkcs11` custody of the offline commands, which reach it through `permguard-offline` (BUG-0342).
 pkcs11 = ["permguard-offline/pkcs11"]
+# The storage library's named crash points, for the crash test of a backup on `postgresql-s3`.
+# Tests only.
+crash-points = ["permguard-host/crash-points"]
 
 [dev-dependencies]
 # The tests stand real listeners and a real Host API to drive the command line against.

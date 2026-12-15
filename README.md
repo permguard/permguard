@@ -619,7 +619,9 @@ Two pseudonyms, or two commitments, compare exactly when their markers name the 
 
 Data planes whose records must be correlated therefore share the zone's keys: they are members of one coordinator, which delivers the keys over each membership's `zone.secrets` task.
 A member needs no root of its own: its decision log starts before the keys arrive, records nothing and holds the plane's readiness until they do, and takes them within a pass of the zone keys, every 60 seconds, without a restart.
-A Host that holds `operations.secrets.coordinator_root_ref` keys with its own root only what no coordinator delivered to it, so a member's pseudonyms compare with its coordinator's in either case.
+No setting names a root: each Control Plane's space mints a zone root per tenant, kept in that tenant's secrets, `spaces/<plane_id>/secrets/tenants/<tenant>/zone-root/` on a volume and sealed in its rows on `postgresql-s3`, and goes with the tenant when it is deleted.
+A Data Plane beside its Control Plane on one Host keys with that space's roots only what no coordinator delivered to it, so a member's pseudonyms compare with its coordinator's in either case.
+A configuration that still names `operations.secrets.coordinator_root_ref` is refused at start.
 
 ## Examples
 

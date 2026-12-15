@@ -788,3 +788,251 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
     );
     assert_eq!(fences(elsewhere).list().expect("listed"), Vec::new());
 }
+
+/// The Control Plane's space and the Data Plane's of the deletion test below, both of one shared
+/// Host, as its registry names them.
+fn deletion_space(plane_id: [u8; 16], identifier: &str) -> permguard_host::spaces::Space {
+    permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes(plane_id),
+        permguard_core::identifier::Identifier::parse(identifier).expect("an identifier"),
+    )
+    .expect("a space")
+}
+
+/// The data a Plane of `space` is handed of its tenants as a shared Host composes it: no volume,
+/// the space's secrets in its rows (`req1-iam-community.md` Tenants on the volume, Every backend).
+fn tenant_data_on_the_shared_backend(
+    space: &permguard_host::spaces::Space,
+    secrets: Arc<dyn permguard_host::secrets::SpaceSecrets>,
+) -> permguard_host::composition::TenantData {
+    let key = "deletion";
+    permguard_host::composition::Host::builder()
+        .space(key, space.clone())
+        .space_members(
+            space.plane_id(),
+            permguard_host::composition::SpaceMembers {
+                secrets: Some(secrets),
+                ..permguard_host::composition::SpaceMembers::default()
+            },
+        )
+        .build()
+        .register(permguard_host::composition::Declaration::new(key))
+        .expect("registered")
+        .tenant_data()
+        .expect("the space's tenant data")
+}
+
+/// SEC-039, SEC-023 on `postgresql-s3`: deleting a tenant removes its secrets from the shared
+/// backend as from a volume, and nothing of another tenant's. A Data Plane replica's cleanup
+/// (step 3) removes the zone keys its Control Plane delivered to it in that tenant, then
+/// `gc tenant run` on the Control Plane (step 6), composed as the product composes it over the
+/// shared backend, removes the tenant's zone roots: afterwards no row of `permguard_zone_roots` or
+/// `permguard_delivered_keys` names the tenant, and another tenant's rows stay.
+#[test]
+fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql() {
+    use std::collections::BTreeSet;
+
+    use permguard_control_plane::fences::{Fences, Report as Round};
+    use permguard_core::catalog::{Catalog, Selector};
+    use permguard_core::fence::FenceState;
+    use permguard_core::identifier::Tenant;
+    use permguard_host::gc::GcJob as _;
+    use permguard_host::secrets::{Coordinator, KeyVersion, ZoneKeys, ZonePurpose};
+    use permguard_postgres::space_secrets::PostgresSpaceSecrets;
+
+    let test = "sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql";
+    let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let control = deletion_space(
+        [0x5c; 16],
+        "permguard://localhost/global/local/control-plane/billing",
+    );
+    let data = deletion_space(
+        [0x5d; 16],
+        "permguard://localhost/global/local/data-plane/dp-01",
+    );
+    let deleted = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+    let kept = Tenant::Application;
+    let secrets = |space: &permguard_host::spaces::Space| {
+        Arc::new(PostgresSpaceSecrets::new(
+            database.clone(),
+            permguard_postgres::testing::sealer(),
+            space.plane_id(),
+        ))
+    };
+
+    // Each tenant's zone root, minted by the Control Plane's space, and a zone key of each tenant
+    // delivered to the Data Plane's (D-617).
+    let coordinator = Coordinator::new(secrets(&control), [9; 16], KeyVersion::new(1).expect("v1"));
+    let member = ZoneKeys::new(
+        secrets(&data),
+        permguard_host::secrets::Witnesses::new(Arc::new(
+            permguard_postgres::witnesses::PostgresWitnesses::new(database.clone()),
+        )),
+    );
+    for tenant in [deleted, kept] {
+        coordinator
+            .deliver(
+                &member,
+                tenant,
+                ZonePurpose::AuditPseudonym,
+                &[3; 16],
+                &[3; 16],
+            )
+            .expect("delivered");
+    }
+    let rows = |table: &str, space: &permguard_host::spaces::Space, tenant: Tenant| -> i64 {
+        database
+            .write(|unit| {
+                Ok(unit
+                    .query_one(
+                        &format!(
+                            "SELECT count(*) FROM {table} WHERE plane_id = $1 AND tenant = $2"
+                        ),
+                        &[&space.plane_id().as_bytes().as_slice(), &tenant.to_string()],
+                    )?
+                    .get(0))
+            })
+            .expect("counted")
+    };
+    for tenant in [deleted, kept] {
+        assert_eq!(rows("permguard_zone_roots", &control, tenant), 1);
+        assert_eq!(rows("permguard_delivered_keys", &data, tenant), 1);
+    }
+
+    // The Control Plane over the shared backend: its fences, its catalog and ledgers, its
+    // catalog's mutation transaction, and the data it is handed of its tenants.
+    let fence_store = Arc::new(permguard_s3::control_plane::PostgresFences::new(
+        database.clone(),
+        control.plane_id(),
+    ));
+    let fences = Arc::new(Fences {
+        store: fence_store.clone(),
+        ack_timeout: permguard_core::config::DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
+        max_clock_skew: std::time::Duration::from_secs(30),
+        dual_control: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        recorder: None,
+        mutations: None,
+        authorization: Arc::new(permguard_host::composition::Authorization::closed()),
+        catalog: None,
+    });
+    let catalog = Arc::new(
+        permguard_postgres::catalog::PostgresCatalog::new(database.clone(), control.plane_id())
+            .with_fences(fence_store),
+    );
+    let job = permguard_control_plane::deletion::TenantJob {
+        catalog: Arc::clone(&catalog) as Arc<dyn Catalog>,
+        fences: Arc::clone(&fences),
+        holds: None,
+        consumers: Vec::new(),
+        ledgers: Arc::new(PostgresLedgers::new(
+            database.clone(),
+            bucket,
+            control.plane_id(),
+        )),
+        tenant_data: Some(tenant_data_on_the_shared_backend(
+            &control,
+            secrets(&control),
+        )),
+        mutations: Some(permguard_host::composition::MutationHandle::over(
+            Arc::new(permguard_postgres::testing::engine(database.clone())),
+            permguard_control_plane::catalog::CATALOG_DOMAIN,
+        )),
+    };
+    let scope =
+        permguard_core::authz::Resource::plane_tenant(permguard_control_plane::PLANE, deleted);
+    let round = |generation: u64, cleaned: bool| {
+        fences
+            .round(
+                "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                &Round {
+                    data_plane: data.identifier().to_string(),
+                    plane_id: data.plane_id().to_string(),
+                    expire_after: Some(600),
+                    acknowledged: vec![(deleted, generation, cleaned)],
+                },
+                &BTreeSet::from([deleted]),
+            )
+            .expect("a round");
+    };
+
+    // A zone of the tenant, then the tenant fenced `deleting` and its zone deleted (steps 1, 2).
+    let zone = catalog.create_zone("billing", deleted).expect("a zone");
+    round(0, false);
+    fences
+        .store
+        .update(deleted, &mut |record| {
+            record.state = FenceState::Deleting;
+            record.generation += 1;
+            Ok(true)
+        })
+        .expect("fenced");
+    catalog
+        .delete_zone(deleted, &Selector::Id(zone.id.clone()))
+        .expect("deleted");
+    // Incomplete: nothing of the tenant leaves before every replica cleaned up.
+    round(1, false);
+    assert!(
+        job.run(&scope, "plan").is_err(),
+        "the replica has not cleaned up"
+    );
+    assert_eq!(rows("permguard_zone_roots", &control, deleted), 1);
+
+    // Step 3: the replica removes its own secrets of the tenant, then acknowledges its cleanup.
+    assert!(
+        tenant_data_on_the_shared_backend(&data, secrets(&data))
+            .remove(deleted)
+            .expect("cleaned up")
+    );
+    round(1, true);
+
+    // Step 6: `gc tenant run` on the Control Plane.
+    job.plan(&scope).expect("planned");
+    job.run(&scope, "plan").expect("ran");
+    assert!(
+        catalog.tenant_tombstone(deleted).expect("read").is_some(),
+        "the tenant's tombstone is left"
+    );
+    assert_eq!(
+        rows("permguard_zone_roots", &control, deleted),
+        0,
+        "the deleted tenant's zone roots are gone"
+    );
+    assert_eq!(
+        rows("permguard_delivered_keys", &data, deleted),
+        0,
+        "the keys delivered in the deleted tenant are gone"
+    );
+    assert_eq!(
+        rows("permguard_zone_roots", &control, kept),
+        1,
+        "another tenant's root stays"
+    );
+    assert_eq!(
+        rows("permguard_delivered_keys", &data, kept),
+        1,
+        "another tenant's delivered key stays"
+    );
+    // Another tenant's keys still derive from the root it keeps, the same as before.
+    let again = member
+        .load(&permguard_host::secrets::ZoneTuple {
+            tenant: kept,
+            authority: [9; 16],
+            zone: [3; 16],
+            purpose: ZonePurpose::AuditPseudonym,
+            scope: [3; 16],
+            version: KeyVersion::new(1).expect("v1"),
+        })
+        .expect("read")
+        .expect("held");
+    assert_eq!(
+        *again,
+        *coordinator
+            .distributed(kept, ZonePurpose::AuditPseudonym, &[3; 16], &[3; 16])
+            .expect("derived")
+    );
+}

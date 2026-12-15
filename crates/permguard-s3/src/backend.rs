@@ -599,7 +599,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
 
     let database = connected.database.clone();
     let home = claim_home(&database, &connected.bucket)?;
-    let delivered = database.clone();
+    let secrets = database.clone();
     let mutations = database.clone();
     let outage = permguard_host::backend::Outage::default();
     let held_off = outage.clone();
@@ -629,10 +629,11 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
         },
         seen: Arc::new(pg::peers::PostgresSeen::new(database.clone())),
         witnesses: Arc::new(pg::witnesses::PostgresWitnesses::new(database.clone())),
-        delivered: Box::new(move |sealer| {
-            Arc::new(pg::delivered::PostgresDeliveredKeys::new(
-                delivered.clone(),
+        secrets: Box::new(move |sealer, plane_id| {
+            Arc::new(pg::space_secrets::PostgresSpaceSecrets::new(
+                secrets.clone(),
                 sealer,
+                plane_id,
             ))
         }),
         versions: Arc::new(pg::witnesses::PostgresVersionWitnesses::new(
@@ -710,6 +711,18 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             database.clone(),
             instance.clone(),
         )),
+        // The Host's backups: the barrier every instance's mutation holds with, and the manifest
+        // of the database's rows and the bucket's objects (CL Storage backends).
+        backups: {
+            let connected = connected.clone();
+            Box::new(move |engine| {
+                Arc::new(crate::backup::SharedBackups::new(
+                    connected.clone(),
+                    home,
+                    engine,
+                )) as _
+            })
+        },
         handles: vec![
             Arc::new(connected.clone()),
             // The task sessions every instance holds, for the clone alarm (WP-28.4).

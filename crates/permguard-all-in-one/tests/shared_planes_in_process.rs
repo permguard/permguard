@@ -112,7 +112,7 @@ fn configure(dir: &Path) -> Ports {
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 secrets: {{ provider: directory }}\n\
              auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
              controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
              dataPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{data} }}\n\
@@ -287,20 +287,11 @@ fn wait_until(dir: &Path, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_reported_once_revoked() {
-    let dir = std::env::temp_dir().join(format!("permguard-shared-planes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-    let _scratch = Scratch(dir.clone());
-    let ports = configure(&dir);
-    let _running = start(&dir);
-
-    // The rights of the specification's table (Rights), given again through the API as an
-    // administrator gives them: the Host toward the Audit and the Inventory Plane, the spaces that
-    // ship their trail toward the Audit Plane, and the coordinators that read the revocations, the
-    // Audit, Inventory and Control Planes, toward the Authority Plane.
+/// The rights of the specification's table (Rights), given again through the API as an
+/// administrator gives them: the Host toward the Audit and the Inventory Plane, the spaces that
+/// ship their trail toward the Audit Plane, and the coordinators that read the revocations, the
+/// Audit, Inventory and Control Planes, toward the Authority Plane.
+fn give_rights(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
     for (identifier, resource, scope) in [
         (
@@ -341,7 +332,7 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         ),
     ] {
         cli(
-            &dir,
+            dir,
             ports,
             &[
                 "authority",
@@ -355,39 +346,59 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
             ],
         );
     }
+}
 
-    // The Host and the spaces that register at the Audit Plane: every one but the Audit and the
-    // Platform Plane's, each under its own plane id.
+/// The Host, and the spaces that register at the Audit Plane: every one but the Audit and the
+/// Platform Plane's, each under its own plane id, the Host's own among them.
+fn registering(dir: &Path) -> (Identifier, Vec<(PlaneId, Identifier)>) {
     let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's attestation");
-    let host_id = host.name().expect("a Host's name").as_str().to_owned();
-    let registering: Vec<(PlaneId, Identifier)> = [
+    let spaces = [
         Kind::AuthorityPlane,
         Kind::ControlPlane,
         Kind::DataPlane,
         Kind::InventoryPlane,
     ]
     .into_iter()
-    .map(|kind| space(&dir, kind))
+    .map(|kind| space(dir, kind))
     .chain([(PlaneId::HOST, host.clone())])
     .collect();
-    // Registered at the Audit Plane, and the acknowledgement kept by the Host, which writes it
-    // once the call returns.
-    let registered = || {
-        let held = registry(&dir, Kind::AuditPlane);
-        let Ok(kept) = VolumeRegistered::new(&dir).load() else {
-            return false;
-        };
-        registering.iter().all(|(plane_id, _)| {
-            held.spaces.get(&plane_id.to_string()).is_some_and(|held| {
-                kept.coordinators
-                    .get(AUDIT_PLANE)
-                    .and_then(|at| at.spaces.get(&plane_id.to_string()))
-                    .and_then(|at| at.acknowledged.as_deref())
-                    == Some(held.digest.as_str())
-            })
-        })
+    (host, spaces)
+}
+
+/// Whether every space of `registering` is registered at the Audit Plane, and its acknowledgement
+/// kept by the Host, which writes it once the call returns.
+fn acknowledged(dir: &Path, registering: &[(PlaneId, Identifier)]) -> bool {
+    let held = registry(dir, Kind::AuditPlane);
+    let Ok(kept) = VolumeRegistered::new(dir).load() else {
+        return false;
     };
+    registering.iter().all(|(plane_id, _)| {
+        held.spaces.get(&plane_id.to_string()).is_some_and(|held| {
+            kept.coordinators
+                .get(AUDIT_PLANE)
+                .and_then(|at| at.spaces.get(&plane_id.to_string()))
+                .and_then(|at| at.acknowledged.as_deref())
+                == Some(held.digest.as_str())
+        })
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_reported_once_revoked() {
+    let dir = std::env::temp_dir().join(format!("permguard-shared-planes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let ports = configure(&dir);
+    let _running = start(&dir);
+
+    give_rights(&dir, ports);
+
+    let (host, registering) = registering(&dir);
+    let host_id = host.name().expect("a Host's name").as_str().to_owned();
+    let registered = || acknowledged(&dir, &registering);
     wait_until(
         &dir,
         "every space's keys registered at the Audit Plane and acknowledged",
@@ -430,11 +441,15 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
             "host.operations",
         ])
     );
-    // The Inventory Plane takes the Host's enrollment alone, on a pass of its own: waited for.
+    // The Inventory Plane takes the Host's enrollment alone, on a pass of its own: waited for, and
+    // its acknowledgement too, which the Host keeps once the call returns.
     wait_until(&dir, "the Host enrolled at the Inventory Plane", || {
         registry(&dir, Kind::InventoryPlane)
             .hosts
             .contains_key(&host_id)
+            && VolumeRegistered::new(&dir)
+                .load()
+                .is_ok_and(|kept| kept.coordinators.contains_key(INVENTORY_PLANE))
     });
     let inventory = registry(&dir, Kind::InventoryPlane);
     assert_eq!(inventory.hosts[&host_id].identifier, host.to_string());
@@ -564,4 +579,68 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         let refused = source(&dir, ports, stem).token(Some(AUDIT_PLANE), Listener::Mtls, None);
         assert!(refused.is_err(), "{stem}: its key is denied");
     }
+}
+
+/// SEC-007 and SEC-019 (`req1-iam-community.md` Key registration, Restore and clone): a Host
+/// started again on its own volume, a new boot under the claim generation it held, registers
+/// every space again at the Audit Plane of its process, each the next in its chain, as at its
+/// first start: no space is left refused `registration_stale` (D-668).
+#[cfg(unix)]
+#[test]
+fn sec_007_sec_019_a_host_started_again_on_its_volume_registers_every_space_again() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-shared-planes-restart-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let ports = configure(&dir);
+    let running = start(&dir);
+    give_rights(&dir, ports);
+    let (_, registering) = registering(&dir);
+    wait_until(&dir, "every space registered at its first start", || {
+        acknowledged(&dir, &registering)
+    });
+    let before = registry(&dir, Kind::AuditPlane).spaces;
+
+    // A plain restart: the process stops and starts again on the same volume, its claim unchanged.
+    drop(running);
+    let _running = start(&dir);
+    wait_until(&dir, "every space registered again by the new boot", || {
+        let held = registry(&dir, Kind::AuditPlane).spaces;
+        acknowledged(&dir, &registering)
+            && registering.iter().all(|(plane_id, _)| {
+                let space = plane_id.to_string();
+                held[&space].boot_id != before[&space].boot_id
+            })
+    });
+    let after = registry(&dir, Kind::AuditPlane).spaces;
+    for (plane_id, identifier) in &registering {
+        let space = plane_id.to_string();
+        let (first, again) = (&before[&space], &after[&space]);
+        assert_eq!(
+            (again.generation_kind.as_str(), again.generation),
+            (first.generation_kind.as_str(), first.generation),
+            "{identifier}: the claim held"
+        );
+        let registration = permguard_host::membership::registration::record::Registration::decode(
+            &again.bytes().expect("held"),
+        )
+        .expect("reads");
+        assert_eq!(
+            registration
+                .body()
+                .previous
+                .as_ref()
+                .map(ToString::to_string),
+            Some(first.digest.clone()),
+            "{identifier}: the next in its chain"
+        );
+    }
+    assert!(
+        !logged(&dir).contains("registration_stale"),
+        "no registration refused stale:\n{}",
+        logged(&dir)
+    );
 }

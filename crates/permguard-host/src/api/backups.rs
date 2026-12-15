@@ -12,7 +12,9 @@
 //! | `GET /host/v1/backups`              | `backup.read`   |                          | the backups this Host knows              |
 //!
 //! The Host owns only the barrier: the storage driver takes the snapshot between the prepare and
-//! the finalize, bound to the token. A prepare nobody ends aborts when its barrier expires.
+//! the finalize, bound to the token. A prepare nobody ends aborts when its barrier expires. The
+//! same on a volume and on `postgresql-s3`, whose database and bucket the snapshot is
+//! (`req1-iam-community.md` One semantics on both backends).
 
 use std::sync::Arc;
 
@@ -26,7 +28,7 @@ use permguard_core::{ErrorClass, codes};
 use super::rfc3339;
 use super::{HostApi, Receipt, Refusal};
 use crate::keys::ring::HOST_OPERATIONS;
-use crate::operations::backup::{self, Backups, Refused, Signing};
+use crate::operations::backup::{self, BackupStore, Refused, Signing};
 use crate::operations::journal::Initiator;
 
 /// `POST /host/v1/backup/prepare`: nothing but the call.
@@ -153,25 +155,11 @@ fn refusal_of(refused: Refused) -> Refusal {
 }
 
 impl HostApi {
-    /// The backups and the transaction they run through, or `unavailable` without either.
-    fn backups(
-        &self,
-    ) -> Result<(&Arc<Backups>, &Arc<crate::operations::mutation::Mutations>), Refusal> {
-        // A backend with no volume has nothing a snapshot could hold (decision E5): the one
-        // stable refusal, on both transports.
-        if !self.backend.has_volume() {
-            return Err(Refusal::new(
-                ErrorClass::Conflict,
-                codes::storage::BACKEND_UNSUPPORTED,
-                permguard_core::volume::unsupported(self.backend, "a backup"),
-            ));
-        }
-        match &self.backups {
-            Some((backups, mutations)) => Ok((backups, mutations)),
-            None => Err(unavailable(
-                "this Host keeps no backups: it runs without a volume",
-            )),
-        }
+    /// The Host's backups, or `unavailable` when the server composed none.
+    fn backups(&self) -> Result<&Arc<dyn BackupStore>, Refusal> {
+        self.backups
+            .as_ref()
+            .ok_or_else(|| unavailable("this Host keeps no backups"))
     }
 
     /// `POST /host/v1/backup/prepare` under `backup.manage` (WP-7.8): raises the barrier, signs
@@ -183,9 +171,9 @@ impl HostApi {
         _request: PrepareBackup,
     ) -> Result<BackupPrepared, Refusal> {
         let admitted = self.admit_host(actor, operations::BACKUP_MANAGE)?;
-        let (backups, mutations) = self.backups()?;
+        let backups = self.backups()?;
         let now = self.time.now_secs();
-        backups.expire(mutations, now);
+        backups.expire(now);
         let ring = self.keys.ring(HOST_OPERATIONS).ok_or_else(|| {
             unavailable(format!(
                 "a snapshot manifest is signed under `{HOST_OPERATIONS}`, which this Host does \
@@ -198,7 +186,6 @@ impl HostApi {
             .ok_or_else(|| unavailable("no Host identity is open on this process"))?;
         let prepared = backups
             .prepare(
-                mutations,
                 Initiator::of(&admitted.principal),
                 &Signing {
                     ring,
@@ -211,8 +198,7 @@ impl HostApi {
             .map_err(refusal_of)?;
         // The barrier ends by itself: an operator who never finalizes holds nothing for long.
         let time = Arc::clone(&self.time);
-        if let Err(error) = backups.watch(Arc::clone(mutations), Arc::new(move || time.now_secs()))
-        {
+        if let Err(error) = backups.watch(Arc::new(move || time.now_secs())) {
             // Every later backup call and every mutation past the deadline still sees it expire.
             tracing::warn!(
                 event.name = "host.backup_timer_failed",
@@ -238,12 +224,11 @@ impl HostApi {
         request: FinalizeBackup,
     ) -> Result<BackupEnded, Refusal> {
         let admitted = self.admit_host(actor, operations::BACKUP_MANAGE)?;
-        let (backups, mutations) = self.backups()?;
+        let backups = self.backups()?;
         let now = self.time.now_secs();
-        backups.expire(mutations, now);
+        backups.expire(now);
         let backup = backups
             .finalize(
-                mutations,
                 Initiator::of(&admitted.principal),
                 &request.token,
                 &request.snapshot_id,
@@ -266,16 +251,11 @@ impl HostApi {
         request: AbortBackup,
     ) -> Result<BackupEnded, Refusal> {
         let admitted = self.admit_host(actor, operations::BACKUP_MANAGE)?;
-        let (backups, mutations) = self.backups()?;
+        let backups = self.backups()?;
         let now = self.time.now_secs();
-        backups.expire(mutations, now);
+        backups.expire(now);
         let backup = backups
-            .abort(
-                mutations,
-                Initiator::of(&admitted.principal),
-                &request.token,
-                now,
-            )
+            .abort(Initiator::of(&admitted.principal), &request.token, now)
             .map_err(refusal_of)?;
         Ok(BackupEnded {
             backup: backup.backup.to_string(),
@@ -289,8 +269,8 @@ impl HostApi {
     /// first.
     pub fn list_backups(&self, actor: &Actor) -> Result<BackupList, Refusal> {
         let _admitted = self.admit_host(actor, operations::BACKUP_READ)?;
-        let (backups, mutations) = self.backups()?;
-        backups.expire(mutations, self.time.now_secs());
+        let backups = self.backups()?;
+        backups.expire(self.time.now_secs());
         Ok(BackupList {
             backups: backups
                 .list()

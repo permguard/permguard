@@ -1601,3 +1601,100 @@ fn arch_010_a_key_sets_name_kid_and_directory_carry_no_profile() {
         assert!(!held.contains("profile"), "{held}");
     }
 }
+
+/// audit-g10 G-6, Restore and clone ("each verified by its seals with the Host's keys"): a key
+/// document kept apart counts only the keys the Host's identity attests, the published set one of
+/// its bindings binds. A document whose set another key was added to, one stripped of its
+/// bindings, and one read against another identity are refused, so a seal by a key the Host never
+/// held verifies by nothing.
+#[test]
+fn sec_027_a_key_document_counts_only_the_keys_the_hosts_identity_attests() {
+    use crate::audit::checkpoint::Keys;
+
+    let fixture = Fixture::new("attested-document");
+    let identity = identity(&fixture);
+    let ring = Ring::open(
+        &fixture.volume,
+        HOST_OPERATIONS,
+        Suite::Ed25519Sha256V1,
+        policy(),
+        fixture.time.clone(),
+    )
+    .expect("opens")
+    .with_binder(identity.clone());
+    ring.maintain().expect("first key, bound");
+    let document = ring.export_document().expect("exported");
+    let attesting: Vec<(Suite, Vec<u8>)> = identity
+        .public_keys()
+        .expect("the identity's keys")
+        .into_iter()
+        .map(|key| (key.suite, key.bytes))
+        .collect();
+    let host_id = identity.host_id();
+    let held = Keys::from_attested_document(&document, &host_id, &attesting)
+        .expect("the Host's own document is attested");
+    assert!(!held.is_empty());
+
+    // A key the Host never held, added to the published set: the set's digest is no longer the
+    // one the identity bound.
+    let generated = || {
+        SigningKey::from_pkcs8(
+            Suite::Ed25519Sha256V1,
+            &SigningKey::generate_pkcs8(Suite::Ed25519Sha256V1).expect("generated"),
+        )
+        .expect("reads")
+    };
+    let stranger = generated();
+    let public = crate::keys::PublicKey {
+        suite: Suite::Ed25519Sha256V1,
+        bytes: stranger.public_key().to_vec(),
+    };
+    let thumbprint = crate::keys::thumbprint_of(&public).expect("a thumbprint");
+    let mut forged: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+    forged["keys"]
+        .as_array_mut()
+        .expect("keys")
+        .push(serde_json::json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "alg": "EdDSA",
+            "use": "sig",
+            "kid": format!("{HOST_OPERATIONS}:{thumbprint}"),
+            "x": B64.encode(&public.bytes),
+        }));
+    let refused = Keys::from_attested_document(&forged.to_string(), &host_id, &attesting)
+        .expect_err("a key not attested is refused");
+    assert!(refused.contains("binding"), "{refused}");
+    // The same document, its bindings taken away.
+    let mut unbound: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+    unbound["bindings"] = serde_json::json!([]);
+    assert!(Keys::from_attested_document(&unbound.to_string(), &host_id, &attesting).is_err());
+    // Read against another Host's identity.
+    let other = generated();
+    assert!(
+        Keys::from_attested_document(
+            &document,
+            &host_id,
+            &[(Suite::Ed25519Sha256V1, other.public_key().to_vec())]
+        )
+        .is_err()
+    );
+    assert!(Keys::from_attested_document(&document, &[9; 16], &attesting).is_err());
+    // Nothing a refused document named verifies: the stranger's seal meets no key of the Host's.
+    let seal = permguard_objects::cose::Sign1::sign_with(
+        Suite::Ed25519Sha256V1,
+        permguard_core::domains::protected::AUDIT_CHECKPOINT,
+        format!("{HOST_OPERATIONS}:{thumbprint}").as_bytes(),
+        b"not a checkpoint".to_vec(),
+        |bytes| {
+            stranger
+                .sign(bytes)
+                .map(|signature| signature.to_vec())
+                .map_err(|error| error.to_string())
+        },
+    )
+    .expect("signed")
+    .encode()
+    .expect("encoded");
+    assert!(held.verify(&seal).is_err());
+}

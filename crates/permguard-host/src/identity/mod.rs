@@ -815,6 +815,34 @@ impl Identity {
         self.read().envelope.clone()
     }
 
+    /// The public key of every epoch this identity has held, the first first: each one after it
+    /// the key its succession names, verified under the key before. What attests a key set the
+    /// identity bound at any epoch (`restore reconcile --keys`).
+    pub fn public_keys(&self) -> Result<Vec<PublicKey>, IdentityError> {
+        let current = self.read();
+        let suite = current.public.suite;
+        let mut keys = vec![PublicKey {
+            suite,
+            bytes: self.first_public.clone(),
+        }];
+        for bytes in &current.successions {
+            let verified = Sign1::decode(bytes)
+                .and_then(|envelope| {
+                    let held = keys.last().map(|key| key.bytes.clone()).unwrap_or_default();
+                    envelope
+                        .verify(suite, &held, protected::HOST_SUCCESSION)
+                        .map(<[u8]>::to_vec)
+                })
+                .map_err(corrupt)?;
+            let record = Succession::decode(&verified)?;
+            keys.push(PublicKey {
+                suite,
+                bytes: record.public_key,
+            });
+        }
+        Ok(keys)
+    }
+
     /// Every succession record, oldest first.
     pub fn successions(&self) -> Vec<Vec<u8>> {
         self.read().successions.clone()

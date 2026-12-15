@@ -44,6 +44,8 @@ PSEUDONYM = b"permguard.audit.pseudonym.v1\n"
 INPUT = b"permguard.input.v1\n"
 
 ROOT = bytes(range(32))
+# One tenant's zone root, as a Control Plane's space mints it for that tenant: the tenant enters
+# the derivation through its root alone, so the tuples below carry none.
 COORDINATOR_ROOT = bytes(range(32, 64))
 HOST = bytes.fromhex("01a3185c500071119111111111111111")
 OTHER_HOST = bytes.fromhex("01a3185c50007222a222222222222222")

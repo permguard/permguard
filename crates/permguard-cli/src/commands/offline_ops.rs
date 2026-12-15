@@ -51,11 +51,16 @@ struct BackupVerified {
     /// `application_consistent` or `crash_consistent`.
     consistency: String,
     operation_id: String,
-    volume_id: String,
+    /// The volume snapshotted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_id: Option<String>,
+    /// The deployment snapshotted, on `postgresql-s3`: the id its database keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment: Option<String>,
     host_id: String,
     /// When the manifest was signed, RFC 3339.
     at: String,
-    /// The files that differ from the manifest; empty when it is consistent.
+    /// The files, rows and objects that differ from the manifest; empty when it is consistent.
     differences: Vec<String>,
     /// Append-only files grown past the prepare, their bound prefix intact.
     grown: Vec<String>,
@@ -72,7 +77,12 @@ impl Report for BackupVerified {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         writeln!(out, "Snapshot {}", self.consistency.replace('_', "-"))?;
         writeln!(out, "backup       {}", self.operation_id)?;
-        writeln!(out, "volume_id    {}", self.volume_id)?;
+        if let Some(volume_id) = &self.volume_id {
+            writeln!(out, "volume_id    {volume_id}")?;
+        }
+        if let Some(deployment) = &self.deployment {
+            writeln!(out, "deployment   {deployment}")?;
+        }
         writeln!(out, "host_id      {}", self.host_id)?;
         writeln!(out, "prepared at  {}", self.at)?;
         for difference in &self.differences {
@@ -107,6 +117,7 @@ fn read(path: &Path, flag: &str, what: &str) -> Result<Vec<u8>, Failure> {
 /// Runs `permguard backup …`.
 pub fn backup_command(
     globals: &Globals,
+    server_config: Option<&Path>,
     action: BackupVerifyAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
@@ -115,7 +126,7 @@ pub fn backup_command(
         bundle,
         pin,
     } = action;
-    let volume = volume_of(globals)?;
+    let shared = super::shared::keeps_no_volume(server_config)?;
     let manifest = manifest_bytes(read(
         &rooted_file(globals, &manifest),
         "--manifest",
@@ -138,10 +149,20 @@ pub fn backup_command(
         .iter()
         .map(|item| decode(item))
         .collect::<Result<Vec<_>, _>>()?;
-    let verdict =
-        backup::verify(&volume, &manifest, &bundle_manifest, &items, &pin).map_err(|error| {
-            Failure::not_passed(error, permguard_core::codes::client::BACKUP_UNVERIFIED)
-        })?;
+    let verified = if shared {
+        super::shared::backup_verified(server_config, &manifest, &bundle_manifest, &items, &pin)?
+    } else {
+        backup::verify(
+            &volume_of(globals)?,
+            &manifest,
+            &bundle_manifest,
+            &items,
+            &pin,
+        )
+    };
+    let verdict = verified.map_err(|error| {
+        Failure::not_passed(error, permguard_core::codes::client::BACKUP_UNVERIFIED)
+    })?;
     let (consistency, differences) = match verdict.consistency {
         Consistency::ApplicationConsistent => ("application_consistent", Vec::new()),
         Consistency::CrashConsistent(differences) => ("crash_consistent", differences),
@@ -149,7 +170,8 @@ pub fn backup_command(
     let report = BackupVerified {
         consistency: consistency.to_owned(),
         operation_id: hex(&verdict.manifest.operation_id),
-        volume_id: hex(&verdict.manifest.volume_id),
+        volume_id: (!shared).then(|| hex(&verdict.manifest.volume_id)),
+        deployment: shared.then(|| hex(&verdict.manifest.volume_id)),
         host_id: hex(&verdict.manifest.host_id),
         at: permguard_core::time::to_rfc3339(
             i64::try_from(verdict.manifest.at).unwrap_or(i64::MAX),

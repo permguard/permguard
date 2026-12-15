@@ -143,7 +143,7 @@ async fn the_data_plane_decides_over_a_host_with_no_listener_and_stops_in_order(
 async fn a_decision_log_this_build_does_not_keep_is_refused_by_name() {
     let said = refusal(
         "no-log",
-        "operations:\n  secrets:\n    coordinator_root_ref: coordinator-root\n  audit:\n    pseudonym:\n      enabled: \"true\"\n      key_ref: audit-pseudonym\ndataPlane:\n  decisions:\n    log:\n      enabled: \"true\"\n",
+        "operations:\n  audit:\n    pseudonym:\n      enabled: \"true\"\n      key_ref: audit-pseudonym\ndataPlane:\n  decisions:\n    log:\n      enabled: \"true\"\n",
     )
     .await;
     assert!(said.contains("decision-evidence"), "{said}");

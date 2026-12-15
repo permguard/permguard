@@ -462,7 +462,23 @@ pub const REGISTRY: &[ActionSchema] = &[
         phases: false,
     },
     mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
-    numbered(AUDIT_AUTHORITY_TRUSTED, HOST),
+    mutation(AUDIT_AUTHORITY_TRUSTED, HOST),
+    // The fingerprint `host authority trust` confirmed, whole, with the Host's own space's
+    // `security_seq`, which `restore reconcile` replays (Restore and clone).
+    ActionSchema {
+        action: crate::restore::host::TRUSTED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("identity", FactType::Text(80)),
+            ("issuer", FactType::Text(2048)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
     // Key registration at a coordinating space (`req1-iam-community.md` Key registration): each
     // enrollment, registration, Host revoked, key revoked and report acknowledged, recorded at each
     // phase, and the change whole with the coordinator space's `security_seq`, which `restore
@@ -612,7 +628,25 @@ pub const REGISTRY: &[ActionSchema] = &[
     },
     numbered("host.keys.rotated", HOST),
     mutation("host.keys.revoke_planned", HOST),
-    numbered("host.keys.revoked", HOST),
+    mutation("host.keys.revoked", HOST),
+    // A key revoked, whole, with the Host's own space's `security_seq`, which `restore reconcile`
+    // replays (Restore and clone).
+    ActionSchema {
+        action: crate::restore::host::REVOKED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("ring", FactType::Text(128)),
+            ("kid", FactType::Text(256)),
+            ("reason", FactType::Text(256)),
+            ("compromised_at", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
     // The memberships (WP-4.1): every change of an invitation or a membership a mutation, on
     // either side; no token, proof or key is ever a fact.
     mutation("host.membership.invited", HOST),
@@ -852,9 +886,9 @@ pub const REGISTRY: &[ActionSchema] = &[
     action("ledger.restore.refused", Class::Security, CONTROL),
     // A catalog mutation (WP-7.3a, owner decision of 2026-10-20): the phases of one mutation
     // transaction (WP-3.6). The plain actions above stay registered for the trails they wrote.
-    numbered("catalog.zone.created", CONTROL),
-    numbered("catalog.zone.renamed", CONTROL),
-    numbered("catalog.zone.deleted", CONTROL),
+    mutation("catalog.zone.created", CONTROL),
+    mutation("catalog.zone.renamed", CONTROL),
+    mutation("catalog.zone.deleted", CONTROL),
     mutation("catalog.ledger.created", CONTROL),
     mutation("catalog.ledger.renamed", CONTROL),
     mutation("catalog.ledger.deleted", CONTROL),
@@ -862,11 +896,54 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("catalog.ledger.restored", CONTROL),
     // A tenant's fence set, a replica excluded from a deletion (`req1-iam-community.md`, Tenants),
     // and a participant replica listed past `tenants.fence.ack_timeout`.
-    numbered("tenants.fence.set", CONTROL),
+    mutation("tenants.fence.set", CONTROL),
     // A tenant's deletion on a Control Plane (`gc tenant run`), its tombstone left in the catalog
     // (Tenants on the volume, step 6).
-    numbered("catalog.tenant.deleted", CONTROL),
-    numbered("tenants.fence.excluded", CONTROL),
+    mutation("catalog.tenant.deleted", CONTROL),
+    mutation("tenants.fence.excluded", CONTROL),
+    // Each of the mutations above whole, with the space's `security_seq`, in the trail of its
+    // tenant, so `restore reconcile` replays it (`req1-iam-community.md` Restore and clone): a
+    // zone created or renamed, or the tombstone of one deleted; a fence as a change left it; a
+    // deleted tenant's tombstone.
+    ActionSchema {
+        action: "catalog.zone.recorded",
+        class: Class::Security,
+        root: CONTROL,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(4 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
+    ActionSchema {
+        action: "tenants.fence.recorded",
+        class: Class::Security,
+        root: CONTROL,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
+    ActionSchema {
+        action: "catalog.tenant.recorded",
+        class: Class::Security,
+        root: CONTROL,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
     // A `stopped` exclusion planned under `operations.dual_control`, and a second principal's
     // approval of it.
     mutation("tenants.fence.planned", CONTROL),

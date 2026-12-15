@@ -248,15 +248,9 @@ pub struct HostApi {
     /// The spaces of this Host, as its registry holds them: what a call about a space's own is
     /// checked against, the token's `aud` that space's identifier.
     spaces: Vec<crate::spaces::Space>,
-    /// The application-consistent snapshots (WP-7.8), given once the server opened them.
-    /// The volume's backups and the file engine whose barrier they raise.
-    backups: Option<(
-        Arc<crate::operations::backup::Backups>,
-        Arc<crate::operations::mutation::Mutations>,
-    )>,
-    /// Where the process keeps its state: on a backend with no volume a backup has nothing to
-    /// act on (iteration 03, decision E5).
-    backend: permguard_core::volume::Backend,
+    /// The application-consistent snapshots (WP-7.8), given once the server opened them, on the
+    /// volume or on the shared backend.
+    backups: Option<Arc<dyn crate::operations::backup::BackupStore>>,
     /// The recovery-key id and encryption profile every snapshot manifest binds.
     backup_labels: (Option<String>, Option<String>),
     /// The garbage-collection jobs the Planes provide (WP-7.11b), filled as they register.
@@ -339,7 +333,6 @@ impl HostApi {
             streams: None,
             spaces: Vec::new(),
             backups: None,
-            backend: permguard_core::volume::Backend::Files,
             backup_labels: (None, None),
             gc: Arc::default(),
             volume: None,
@@ -427,22 +420,15 @@ impl HostApi {
         self
     }
 
-    /// This facade on a process that keeps its state on `backend` (iteration 03, decision E7).
-    pub fn with_backend(mut self, backend: permguard_core::volume::Backend) -> Self {
-        self.backend = backend;
-        self
-    }
-
-    /// This facade serving the volume's backups (WP-7.8), binding `recovery_key_id` and
-    /// `encryption_profile` in every manifest.
+    /// This facade serving the Host's backups (WP-7.8), on whichever backend keeps them, binding
+    /// `recovery_key_id` and `encryption_profile` in every manifest.
     pub fn with_backups(
         mut self,
-        backups: Arc<crate::operations::backup::Backups>,
-        engine: Arc<crate::operations::mutation::Mutations>,
+        backups: Arc<dyn crate::operations::backup::BackupStore>,
         recovery_key_id: Option<String>,
         encryption_profile: Option<String>,
     ) -> Self {
-        self.backups = Some((backups, engine));
+        self.backups = Some(backups);
         self.backup_labels = (recovery_key_id, encryption_profile);
         self
     }
@@ -659,11 +645,13 @@ impl HostApi {
     /// `security_seq` (`req1-iam-community.md` Restore and clone): a security mutation of the
     /// Host, its outcome record carrying the number. The Host's key rings and its identity are
     /// files of the Host (`host/`), so their mutations are numbered in its space.
-    fn numbered_in_host(&self, applying: &Applying<'_>) -> Result<(), Failure<Refusal>> {
+    fn numbered_in_host(
+        &self,
+        applying: &Applying<'_>,
+    ) -> Result<Option<permguard_core::security::SecuritySeq>, Failure<Refusal>> {
         self.mutations()
             .map_err(Failure::Refused)?
             .security_seq(applying, &crate::spaces::PlaneId::HOST)
-            .map(|_| ())
             .map_err(|why| {
                 Failure::Refused(Refusal::new(
                     ErrorClass::Unavailable,
@@ -671,6 +659,36 @@ impl HostApi {
                     why,
                 ))
             })
+    }
+
+    /// Records `mutation`, a security mutation of the Host's own space numbered `seq`, whole, from
+    /// inside the operation `applying` names (`req1-iam-community.md` Restore and clone): what
+    /// `restore reconcile` replays. An engine that numbers nothing records nothing of its own.
+    fn record_in_host(
+        &self,
+        applying: &Applying<'_>,
+        principal: &Principal,
+        seq: Option<permguard_core::security::SecuritySeq>,
+        mutation: &crate::restore::host::Mutation,
+    ) -> Result<(), Failure<Refusal>> {
+        let Some(seq) = seq else {
+            return Ok(());
+        };
+        let name = principal.to_string();
+        crate::restore::host::record(
+            self.mutations().map_err(Failure::Refused)?,
+            applying,
+            permguard_core::Subject::Principal(&name),
+            seq,
+            mutation,
+        )
+        .map_err(|why| {
+            Failure::Indeterminate(Refusal::new(
+                ErrorClass::Unavailable,
+                codes::host::AUDIT_UNAVAILABLE,
+                format!("the security trail did not take the change's record: {why}"),
+            ))
+        })
     }
 
     /// Runs one grant mutation of `principal` through the transaction (WP-3.6): once per

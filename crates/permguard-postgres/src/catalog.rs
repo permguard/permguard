@@ -28,8 +28,8 @@
 use std::sync::Arc;
 
 use permguard_core::catalog::{
-    Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance, Selector,
-    Tombstone, Write, WriteFence, validate_name,
+    Catalog, CatalogError, Exported, FIRST_REVISION, Ledger, LedgerState, Provenance, ReplayedZone,
+    Selector, Tombstone, Write, WriteFence, validate_name,
 };
 use permguard_core::identifier::Tenant;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
@@ -347,6 +347,66 @@ fn bury(
             &at.space,
         ],
     )?;
+    Ok(())
+}
+
+/// Keeps `tombstone` as it was recorded: what a replayed deletion leaves.
+fn entomb(unit: &Unit, at: In<'_>, tombstone: &Tombstone) -> Step<()> {
+    unit.execute(
+        "INSERT INTO permguard_catalog_tombstones
+             (id, zone_id, name, deleted_at, revision, operation, tenant, plane_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        &[
+            &tombstone.id,
+            &tombstone.zone_id,
+            &tombstone.name,
+            &stored(tombstone.deleted_at)?,
+            &stored(tombstone.revision)?,
+            &tombstone.operation,
+            &tombstone.tenant.to_string(),
+            &at.space,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The ledgers of the zone `zone_id`, renamed from `from` to `to`, leave their paths under the
+/// old name with it: a zone that takes that name later creates its ledgers above them. They take
+/// the paths under the new name above every revision a ledger reached there, as a ledger created
+/// there would: a change read from a ledger deleted under that path never matches them
+/// (BUG-0146).
+fn move_ledger_paths(
+    unit: &Unit,
+    at: In<'_>,
+    tenant: Tenant,
+    zone_id: &str,
+    from: &str,
+    to: &str,
+) -> Step<()> {
+    for row in unit.query(
+        "SELECT id, name, revision FROM permguard_ledgers
+         WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
+        &[&at.space, &tenant.to_string(), &zone_id],
+    )? {
+        let (id, ledger): (String, String) = (row.get(0), row.get(1));
+        let revision = number(&row, 2)?;
+        mark_name(
+            unit,
+            at,
+            tenant,
+            LEDGER_PATHS,
+            &path(from, &ledger),
+            revision,
+        )?;
+        let floor = first_revision_for(unit, at, tenant, LEDGER_PATHS, &path(to, &ledger))?;
+        if revision < floor {
+            unit.execute(
+                "UPDATE permguard_ledgers SET revision = $2
+                 WHERE plane_id = $3 AND tenant = $4 AND id = $1",
+                &[&id, &stored(floor)?, &at.space, &tenant.to_string()],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -731,35 +791,7 @@ impl Catalog for PostgresCatalog {
                 return Ok(found);
             }
             mark_name(unit, at, tenant, ZONE_NAMES, &found.name, found.revision)?;
-            // Its ledgers leave their paths under the old name with it: a zone that takes that
-            // name later creates its ledgers above them. They take the paths under the new name
-            // above every revision a ledger reached there, as a ledger created there would: a
-            // change read from a ledger deleted under that path never matches them (BUG-0146).
-            for row in unit.query(
-                "SELECT id, name, revision FROM permguard_ledgers
-                 WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
-                &[&at.space, &tenant.to_string(), &found.id],
-            )? {
-                let (id, ledger): (String, String) = (row.get(0), row.get(1));
-                let revision = number(&row, 2)?;
-                mark_name(
-                    unit,
-                    at,
-                    tenant,
-                    LEDGER_PATHS,
-                    &path(&found.name, &ledger),
-                    revision,
-                )?;
-                let floor =
-                    first_revision_for(unit, at, tenant, LEDGER_PATHS, &path(name, &ledger))?;
-                if revision < floor {
-                    unit.execute(
-                        "UPDATE permguard_ledgers SET revision = $2
-                         WHERE plane_id = $3 AND tenant = $4 AND id = $1",
-                        &[&id, &stored(floor)?, &at.space, &tenant.to_string()],
-                    )?;
-                }
-            }
+            move_ledger_paths(unit, at, tenant, &found.id, &found.name, name)?;
             found.name = name.to_owned();
             found.updated_at = permguard_core::time::unix_now();
             found.revision = found
@@ -1122,6 +1154,135 @@ impl Catalog for PostgresCatalog {
                 ],
             )?;
             Ok(kept)
+        })
+    }
+
+    fn replay_zone(&self, change: &ReplayedZone, write: &Write<'_>) -> Result<(), CatalogError> {
+        let at = self.at();
+        let (tenant, id) = match change {
+            ReplayedZone::Created(zone) | ReplayedZone::Renamed(zone) => (zone.tenant, &zone.id),
+            ReplayedZone::Deleted(tombstone) => (tombstone.tenant, &tombstone.id),
+        };
+        let selector = Selector::Id(id.clone());
+        let operation = write.operation.map(str::to_owned);
+        self.unit(|unit| {
+            let held = find_zone(unit, at, tenant, &selector)?;
+            let buried = tombstone(unit, at, tenant, id, None)?.is_some();
+            let taken = |name: &str| -> Step<()> {
+                match name_holder(unit, at, tenant, name)? {
+                    Some(holder) if holder.id != *id => refused(CatalogError::NameTaken {
+                        name: name.to_owned(),
+                        scope: format!("the zones of the tenant `{tenant}`"),
+                    }),
+                    _ => Ok(()),
+                }
+            };
+            let Some(found) = held else {
+                return match change {
+                    // An empty zone: what a ledger of it held is the storage's recovery point.
+                    ReplayedZone::Created(zone) if !buried => {
+                        taken(&zone.name)?;
+                        unit.execute(
+                            "INSERT INTO permguard_zones
+                                 (plane_id, id, name, created_at, updated_at, revision, operation,
+                                  tenant)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                            &[
+                                &at.space,
+                                &zone.id,
+                                &zone.name,
+                                &stored(zone.created_at)?,
+                                &stored(zone.updated_at)?,
+                                &stored(zone.revision)?,
+                                &operation,
+                                &tenant.to_string(),
+                            ],
+                        )?;
+                        Ok(())
+                    }
+                    _ if buried => Ok(()),
+                    _ => refused(missing("zone", &selector)),
+                };
+            };
+            match change {
+                ReplayedZone::Created(_) => Ok(()),
+                ReplayedZone::Renamed(zone) => {
+                    if found.name == zone.name && found.revision >= zone.revision {
+                        return Ok(());
+                    }
+                    taken(&zone.name)?;
+                    mark_name(unit, at, tenant, ZONE_NAMES, &found.name, found.revision)?;
+                    move_ledger_paths(unit, at, tenant, &found.id, &found.name, &zone.name)?;
+                    unit.execute(
+                        "UPDATE permguard_zones
+                         SET name = $2, updated_at = $3, revision = $4, operation = $5
+                         WHERE plane_id = $6 AND tenant = $7 AND id = $1",
+                        &[
+                            &found.id,
+                            &zone.name,
+                            &stored(zone.updated_at)?,
+                            &stored(found.revision.max(zone.revision))?,
+                            &operation,
+                            &at.space,
+                            &tenant.to_string(),
+                        ],
+                    )?;
+                    Ok(())
+                }
+                // A deletion, its ledgers with it: each tombstoned, then the zone.
+                ReplayedZone::Deleted(deleted) => {
+                    for row in unit.query(
+                        "SELECT id, name, revision FROM permguard_ledgers
+                         WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
+                        &[&at.space, &tenant.to_string(), &found.id],
+                    )? {
+                        let (ledger, name): (String, String) = (row.get(0), row.get(1));
+                        let revision = number(&row, 2)?;
+                        mark_name(unit, at, tenant, &ledger_names(&found.id), &name, revision)?;
+                        mark_name(
+                            unit,
+                            at,
+                            tenant,
+                            LEDGER_PATHS,
+                            &path(&found.name, &name),
+                            revision,
+                        )?;
+                        entomb(
+                            unit,
+                            at,
+                            &Tombstone {
+                                id: ledger,
+                                zone_id: Some(found.id.clone()),
+                                name,
+                                deleted_at: deleted.deleted_at,
+                                revision,
+                                operation: operation.clone(),
+                                tenant,
+                            },
+                        )?;
+                    }
+                    unit.execute(
+                        "DELETE FROM permguard_ledgers
+                         WHERE plane_id = $1 AND tenant = $2 AND zone_id = $3",
+                        &[&at.space, &tenant.to_string(), &found.id],
+                    )?;
+                    mark_name(unit, at, tenant, ZONE_NAMES, &found.name, found.revision)?;
+                    entomb(
+                        unit,
+                        at,
+                        &Tombstone {
+                            operation: operation.clone(),
+                            ..deleted.clone()
+                        },
+                    )?;
+                    unit.execute(
+                        "DELETE FROM permguard_zones
+                         WHERE plane_id = $1 AND tenant = $2 AND id = $3",
+                        &[&at.space, &tenant.to_string(), &found.id],
+                    )?;
+                    Ok(())
+                }
+            }
         })
     }
 

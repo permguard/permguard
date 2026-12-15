@@ -31,7 +31,7 @@ fn scratch(tag: &str) -> PathBuf {
 fn tags(root: u8, version: u64) -> ZoneHandle {
     ZoneHandle::coordinated(
         ZonePurpose::DecisionCommitment,
-        Coordinator::new(
+        Coordinator::of_root(
             Root::from_material(&[root; 32], KeyVersion::new(version).expect("a version"))
                 .expect("a root"),
             [1; 16],
@@ -129,7 +129,7 @@ fn the_witness_is_the_tenants_and_nothing_outside_its_data_is_read() {
 fn tags_of(root: u8, version: u64, host: [u8; 16]) -> ZoneHandle {
     ZoneHandle::coordinated(
         ZonePurpose::DecisionCommitment,
-        Coordinator::new(
+        Coordinator::of_root(
             Root::from_material(&[root; 32], KeyVersion::new(version).expect("a version"))
                 .expect("a root"),
             host,

@@ -15,7 +15,7 @@ description: Discover and inspect the Planes, operate a Server Host through its 
 
 These are the operator's commands.
 `discover` and `inspect` find out what is running; the `host` family works on a Server Host through its listener at `--host-endpoint`, or offline on its volume at `--volume`.
-`migrate` and `backup verify` work only on a stopped Server's volume, `restore` on its volume or on its database and bucket, and `gc` and `reclaim` free storage through the Host listener.
+`migrate` works only on a stopped Server's volume, `backup verify` and `restore` on its volume or on its database and bucket, and `gc` and `reclaim` free storage through the Host listener.
 A Control Plane that keeps its state in PostgreSQL and S3 has no volume: its offline commands take its configuration instead, as [PostgreSQL and S3](#postgresql-and-s3) says.
 
 ## version
@@ -165,10 +165,12 @@ The commands that work on a stopped server take its configuration, `--server-con
 | verify the audit trails apart            | `host audit copy --out <DIRECTORY>`, then the server's `audit verify` on the copy   |
 | rotate an evidence store's cursor root   | `evidence rotate-cursor-root --store decisions` or `events`, every instance stopped |
 | restore the database and the bucket      | `restore plan` and `restore run`, every instance stopped                            |
+| verify a restored database and bucket    | `backup verify --manifest <FILE> --bundle <FILE> --pin <PIN>`                       |
 
 Given with `--volume` too, they still act on the database: the server reads no volume.
-`host backup`, `migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
-The database and the bucket are backed up by their own mechanisms, so no backup manifest binds a recovery key there; from `production` a restore still resolves it.
+`migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
+`host backup` works on every instance alike: its barrier holds the changes of every instance, and its manifest binds every row of the database and every object of the bucket, and the recovery key.
+The database's and the bucket's own mechanisms take the snapshot between `prepare` and `finalize`, and a restore checks the recovery key the backup bound.
 After a `forensic` restore, the commands that write refuse the backend.
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
@@ -502,7 +504,7 @@ permguard host backup list [OPTIONS]
 
 | Command    | What it does                                                                                                    |
 | ---------- | --------------------------------------------------------------------------------------------------------------- |
-| `prepare`  | mutations stop, the volume is flushed, the signed manifest is printed, the snapshot token written to a new file |
+| `prepare`  | mutations stop, the state is inventoried, the signed manifest printed, the snapshot token written to a new file |
 | `finalize` | records the storage driver's snapshot of a prepared backup, and resumes mutations                               |
 | `abort`    | aborts a prepared backup, and resumes mutations                                                                 |
 | `list`     | lists the backups this Host knows, each with its manifest                                                       |
@@ -546,7 +548,7 @@ A hold removed or changed outside `add` and `release`, as its index and the secu
 
 ## backup verify
 
-Checks a snapshot at `--volume` against its signed manifest, offline.
+Checks a snapshot at `--volume`, or the database and the bucket a stopped Server's `--server-config` names, restored from a snapshot, against its signed manifest, offline.
 
 ```sh
 permguard backup verify [OPTIONS] --manifest <FILE> --bundle <FILE> --pin <PIN>
@@ -560,9 +562,10 @@ permguard backup verify [OPTIONS] --manifest <FILE> --bundle <FILE> --pin <PIN>
 
 ```sh
 permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…
+permguard backup verify --server-config restored.yml --manifest manifest.txt --bundle bundle.json --pin sha256:ab12…
 ```
 
-It reports `consistent` when every file is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
+It reports `consistent` when every file, row and object is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
 
 ## restore
 

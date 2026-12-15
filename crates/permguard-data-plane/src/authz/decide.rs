@@ -1822,10 +1822,12 @@ struct Signed {
 }
 
 #[cfg(feature = "decision-evidence")]
-/// The zone and the ledger of `mirror` as their 16 UUID bytes: the scope its records' tags and
-/// pseudonyms are keyed by (WP-3.3); `None` for ids that are not UUIDs.
+/// The tenant of `mirror`, and its zone and ledger as their 16 UUID bytes: the scope its records'
+/// tags and pseudonyms are keyed by, under the tenant's zone root (WP-3.3); `None` for ids that
+/// are not UUIDs.
 fn scope_of(mirror: &store::Mirror) -> Option<permguard_decisions::commitment::Scope> {
     Some((
+        mirror.identity.tenant,
         permguard_host::secrets::parse_uuid(&mirror.identity.zone_id)?,
         permguard_host::secrets::parse_uuid(&mirror.identity.ledger_id)?,
     ))
@@ -2169,7 +2171,9 @@ impl Decider {
             subjects
                 .as_ref()
                 .and_then(|subjects| {
-                    scope.and_then(|(zone, _)| subjects.pseudonym(&zone, identifier_type, value))
+                    scope.and_then(|(tenant, zone, _)| {
+                        subjects.pseudonym(tenant, &zone, identifier_type, value)
+                    })
                 })
                 .ok_or_else(unpseudonymizable)
         };
@@ -2314,7 +2318,9 @@ impl Decider {
             subjects
                 .as_ref()
                 .and_then(|subjects| {
-                    scope.and_then(|(zone, _)| subjects.pseudonym(&zone, identifier_type, value))
+                    scope.and_then(|(tenant, zone, _)| {
+                        subjects.pseudonym(tenant, &zone, identifier_type, value)
+                    })
                 })
                 .ok_or_else(unpseudonymizable)
         };

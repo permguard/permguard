@@ -768,8 +768,19 @@ impl HostApi {
             || presented().map(|_| ()),
             |applying| {
                 let (plan, revocation) = presented().map_err(Failure::Refused)?;
-                // A security mutation of the Host's space (Restore and clone).
-                self.numbered_in_host(applying)?;
+                // A security mutation of the Host's space (Restore and clone), recorded whole.
+                let seq = self.numbered_in_host(applying)?;
+                self.record_in_host(
+                    applying,
+                    &admitted.principal,
+                    seq,
+                    &crate::restore::host::Mutation::Revoked {
+                        ring: name.to_owned(),
+                        kid: revocation.kid.clone(),
+                        reason: revocation.reason.clone(),
+                        compromised_at: revocation.compromised_at,
+                    },
+                )?;
                 // The epoch is compared under the ring's lock: a ring changed since the plan is
                 // refused with its current epoch.
                 let revoked = ring

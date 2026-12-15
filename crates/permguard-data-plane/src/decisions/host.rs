@@ -137,7 +137,7 @@ impl RecordKeys {
             witnessed_as: Some(Arc::clone(&commitment)),
             commitment: Commitment::with_scoped_mac(
                 commitment.version().to_string(),
-                move |(zone, ledger), parts| commitment.mac(zone, ledger, parts),
+                move |(tenant, zone, ledger), parts| commitment.mac(*tenant, zone, ledger, parts),
             ),
             pseudonyms: Some(pseudonyms),
         }
@@ -576,7 +576,7 @@ impl HostLog {
                 Some(refused) => format!("{NO_ZONE_KEYS}: {refused}"),
                 None => format!(
                     "{NO_ZONE_KEYS}: a member receives its coordinator's over `zone.secrets`, a \
-                     coordinator derives them from `operations.secrets.coordinator_root_ref`"
+                     Data Plane beside its Control Plane derives them from that space's zone roots"
                 ),
             });
         }
@@ -1056,7 +1056,7 @@ mod key_tests {
     }
 
     fn coordinator(material: u8, version: u64) -> Coordinator {
-        Coordinator::new(
+        Coordinator::of_root(
             Root::from_material(
                 &[material; 32],
                 KeyVersion::new(version).expect("a version"),
@@ -1118,7 +1118,11 @@ mod key_tests {
             ledger: "main-ledger",
             zone_id: "zone-1",
             ledger_id: "ledger-1",
-            scope: Some((ZONE, LEDGER)),
+            scope: Some((
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                LEDGER,
+            )),
             commit: "sha256:ec1773bf",
             counter: 3,
             profile: "default",
@@ -1173,8 +1177,19 @@ mod key_tests {
         let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone());
         let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone());
         (
-            tags.fingerprint(&ZONE, &LEDGER).expect("a key"),
-            subjects.fingerprint(&ZONE, &ZONE).expect("a key"),
+            tags.fingerprint(
+                permguard_core::identifier::Tenant::Application,
+                &ZONE,
+                &LEDGER,
+            )
+            .expect("a key"),
+            subjects
+                .fingerprint(
+                    permguard_core::identifier::Tenant::Application,
+                    &ZONE,
+                    &ZONE,
+                )
+                .expect("a key"),
         )
     }
 

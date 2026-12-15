@@ -28,7 +28,6 @@
 //! │   ├── audit/                            the trail, when it is kept here rather than in the log
 //! │   ├── keys/                             the ring that seals the trail, which maintains itself
 //! │   ├── secrets/audit-pseudonym           32 random bytes
-//! │   ├── secrets/coordinator-root          32 random bytes, when the Host coordinates zones
 //! │   └── secrets/<recovery key>            32 random bytes, when `operations.backup` names one
 //! ├── tls/ca.{pem,key}                      a local authority: the Authority Plane's `local` one
 //! ├── tls/ca.crl                            its revocation list, revoking nothing yet
@@ -280,17 +279,6 @@ fn prepare_secrets(config: &Config, volume: &Volume) -> Result<()> {
     if config.audit_pseudonym_enabled()
         && let Some(reference) = config.audit_pseudonym_key_ref()
     {
-        generate_secret(
-            &volume.secrets(config).join(reference.name()),
-            reference.name(),
-        )?;
-    }
-
-    // The coordinator root, when this Host coordinates zones (WP-3.3): the zone keys input tags
-    // and the zone's shared pseudonyms are derived from. A *different* secret from the
-    // pseudonymisation one, and deliberately: they protect different things, and rotating one
-    // to crypto-shred the Host's own pseudonyms must not silently change every zone's keys too.
-    if let Some(reference) = config.secrets_coordinator_root_ref() {
         generate_secret(
             &volume.secrets(config).join(reference.name()),
             reference.name(),

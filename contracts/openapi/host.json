@@ -11,7 +11,7 @@
       "post": {
         "operationId": "prepareBackup",
         "summary": "Prepare an application-consistent backup",
-        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction — grants, keys, memberships, the catalog, the refs, the collections — is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `data/` and `operations/` and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
+        "description": "Under `backup.manage` on the Host (WP-7.8). Raises the barrier: every new operation of the mutation transaction — grants, keys, memberships, the catalog, the refs, the collections — is refused `unavailable` until the backup is finalized, aborted, or its barrier expires after ten minutes; reads and decisions go on. Records `host.backup.prepared`, writes the inventory of every file below `host/`, `operations/` and `spaces/` of a volume, or of every row of the database and every object of the bucket on `postgresql-s3`, whose barrier holds every instance, and the COSE_Sign1 `permguard.snapshot.manifest.v1` under `host.operations`, flushes the roots and answers the token once. A client that disconnects before the answer leaves the backup prepared and its token unread: the barrier then holds until it expires.",
         "requestBody": {
           "required": true,
           "description": "Nothing but the call.",
@@ -72,7 +72,7 @@
             }
           },
           "409": {
-            "description": "A backup is already prepared (`conflict`); this process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "description": "A backup is already prepared (`conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -187,7 +187,7 @@
             }
           },
           "409": {
-            "description": "A credential was cut off while the backup was prepared: the backup is aborted, prepare it again (`conflict`); this process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
+            "description": "A credential was cut off while the backup was prepared: the backup is aborted, prepare it again (`conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -291,16 +291,6 @@
               }
             }
           },
-          "409": {
-            "description": "This process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
           "503": {
             "description": "This Host keeps no backups, or the record could not be written (`unavailable`); the principal is over its bound (`principal_bound_exceeded`).",
             "content": {
@@ -361,16 +351,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "This process keeps its state on a backend with no volume, which has no backup (`storage_backend_unsupported`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
                 }
               }
             }

@@ -27,13 +27,15 @@
 //! | `zones_created_together_are_one`       | of the creations of one zone name at once, one succeeds     |
 //! | `ledgers_created_together_are_one`     | of the creations of one ledger name at once, one succeeds   |
 //! | `changes_together_apply_once`          | of the changes held to one revision at once, one succeeds   |
+//! | `a_replayed_zone_states_its_result`    | a replay writes the zone empty, renamed, deleted with its ledgers; again, nothing new |
 
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::sync::{Arc, Barrier};
 
 use super::{
-    Catalog, CatalogError, FIRST_REVISION, ImportedHead, LedgerState, Provenance, Selector, Write,
+    Catalog, CatalogError, FIRST_REVISION, ImportedHead, LedgerState, Provenance, ReplayedZone,
+    Selector, Tombstone, Write, Zone,
 };
 use crate::identifier::Tenant;
 
@@ -60,6 +62,101 @@ pub fn run(make: &dyn Fn() -> Arc<dyn Catalog>) {
     zones_created_together_are_one(&make());
     ledgers_created_together_are_one(&make());
     changes_together_apply_once(&make());
+    a_replayed_zone_states_its_result(make().as_ref());
+}
+
+/// `restore reconcile` (Restore and clone): a creation replays as an empty zone under its recorded
+/// id, a rename as the zone it left, a deletion as a deletion, its ledgers with it; each write
+/// states the result, so a replay run again writes nothing new; a name another zone holds refuses.
+fn a_replayed_zone_states_its_result(catalog: &dyn Catalog) {
+    let write = Write {
+        operation: Some("reconcile"),
+        ..Write::default()
+    };
+    let created = Zone {
+        id: "0198f2aa-0000-7000-8000-0000000000c1".to_owned(),
+        name: "payroll".to_owned(),
+        tenant: Tenant::Application,
+        created_at: 10,
+        updated_at: 10,
+        revision: 1,
+        operation: None,
+    };
+    let renamed = Zone {
+        name: "payroll-eu".to_owned(),
+        updated_at: 11,
+        revision: 2,
+        ..created.clone()
+    };
+    for _ in 0..2 {
+        catalog
+            .replay_zone(&ReplayedZone::Created(created.clone()), &write)
+            .expect("an empty zone");
+        catalog
+            .replay_zone(&ReplayedZone::Renamed(renamed.clone()), &write)
+            .expect("renamed");
+    }
+    let held = catalog
+        .get_zone(Tenant::Application, &Selector::Id(created.id.clone()))
+        .expect("held under its own id");
+    assert_eq!(
+        (held.name.as_str(), held.created_at, held.revision),
+        ("payroll-eu", 10, 2)
+    );
+    let ledger = catalog
+        .create_ledger(
+            Tenant::Application,
+            &Selector::Id(created.id.clone()),
+            "main",
+        )
+        .expect("a ledger");
+    let clash = Zone {
+        id: "0198f2aa-0000-7000-8000-0000000000c2".to_owned(),
+        ..renamed.clone()
+    };
+    assert!(
+        catalog
+            .replay_zone(&ReplayedZone::Created(clash), &write)
+            .is_err(),
+        "a name another zone holds refuses"
+    );
+    let deleted = Tombstone {
+        id: created.id.clone(),
+        zone_id: None,
+        name: renamed.name.clone(),
+        deleted_at: 12,
+        revision: 2,
+        operation: None,
+        tenant: Tenant::Application,
+    };
+    for _ in 0..2 {
+        catalog
+            .replay_zone(&ReplayedZone::Deleted(deleted.clone()), &write)
+            .expect("deleted");
+        // A creation of a zone deleted since writes nothing.
+        catalog
+            .replay_zone(&ReplayedZone::Created(created.clone()), &write)
+            .expect("nothing written");
+    }
+    assert!(
+        catalog
+            .list_zones(Tenant::Application)
+            .expect("listed")
+            .is_empty()
+    );
+    assert!(
+        catalog
+            .zone_tombstone(Tenant::Application, &created.id)
+            .expect("read")
+            .is_some_and(|tombstone| tombstone.deleted_at == 12)
+    );
+    assert!(
+        catalog
+            .ledger_tombstone(Tenant::Application, &created.id, &ledger.id)
+            .expect("read")
+            .is_some(),
+        "its ledger went with it"
+    );
 }
 
 /// A write held to `revision`, by the operation `operation`.

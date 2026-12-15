@@ -240,17 +240,48 @@ fn host(
         .map_err(said)
         .context("importing the secrets' witnesses")?;
     imported.carried("secret witnesses", witnesses);
-    let delivered = permguard_host::secrets::files::FileDeliveredKeys::open(volume)
-        .map_err(said)?
-        .export()
-        .map_err(said)?;
-    let target = pg::delivered::PostgresDeliveredKeys::new(database.clone(), Arc::clone(sealer));
-    for (tuple, key) in &delivered {
-        permguard_host::secrets::DeliveredKeys::keep(&target, tuple, key)
-            .map_err(said)
-            .context("importing a delivered zone key")?;
-    }
-    imported.carried("delivered zone keys", delivered.len());
+    // Each space's secrets, by tenant, under its plane id there as under
+    // `spaces/<plane_id>/secrets/tenants/<tenant>/` here: the zone roots a Control Plane's space
+    // minted and the zone keys a member space was delivered, each sealed again for this Host.
+    let (roots, delivered) = {
+        use permguard_host::secrets::SpaceSecrets as _;
+        use permguard_host::spaces::SpaceStore as _;
+        let (mut roots, mut delivered) = (0, 0);
+        let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+            .load()
+            .map_err(anyhow::Error::msg)
+            .context("reading the space registry")?
+            .unwrap_or_default();
+        for space in spaces.iter().filter(|space| {
+            permguard_host::secrets::files::FileSpaceSecrets::held(volume, space.plane_id())
+        }) {
+            let source =
+                permguard_host::secrets::files::FileSpaceSecrets::open(volume, space.plane_id())
+                    .map_err(said)?;
+            let target = pg::space_secrets::PostgresSpaceSecrets::new(
+                database.clone(),
+                Arc::clone(sealer),
+                space.plane_id(),
+            );
+            for (tenant, version, root) in source.export_roots().map_err(said)? {
+                target
+                    .keep_root(tenant, version, &root)
+                    .map_err(said)
+                    .context("importing a zone root")?;
+                roots += 1;
+            }
+            for (tuple, key) in source.export_delivered().map_err(said)? {
+                target
+                    .keep(&tuple, &key)
+                    .map_err(said)
+                    .context("importing a delivered zone key")?;
+                delivered += 1;
+            }
+        }
+        (roots, delivered)
+    };
+    imported.carried("zone roots", roots);
+    imported.carried("delivered zone keys", delivered);
     let versions =
         permguard_host::identity::witness::files::FileVersionWitnesses::new(volume.root())
             .export()

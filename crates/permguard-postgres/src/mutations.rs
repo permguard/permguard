@@ -8,6 +8,7 @@
 //! BEGIN
 //!   the answer a retry learns, when the request id was applied inside the window
 //!   the caller's validation
+//!   the backup barrier: its scope held shared to the commit, refused while a backup holds it
 //!   the operation's row
 //!   the domain write, inside this transaction: the token carries it
 //!     a security mutation's number, its space's `permguard_security_seq` row raised
@@ -282,6 +283,11 @@ impl PostgresMutations {
         }
         if !checked {
             return Err(Stopped::Unchecked.into());
+        }
+        // A backup barrier refuses what is new, on every instance; what was admitted before it
+        // holds the barrier's scope to its commit, and the raise waits for it.
+        if let Some(held) = crate::backups::admit(&unit, &self.database, begin)? {
+            return Err(Stopped::Quiesced(held.to_owned()).into());
         }
         let operation_id = OperationId::mint()
             .ok_or_else(|| unavailable("the OS random source refused an operation id"))?;
@@ -598,6 +604,24 @@ impl Engine for PostgresMutations {
 
     fn subsystem(&self, name: &str) -> Subsystem {
         crate::gate::PostgresGate::subsystem(self.database.clone(), name)
+    }
+
+    /// Whether a backup barrier holds now, on any instance: read from the database, never kept,
+    /// so it lowers when the backup ends whichever instance ends it. A database that does not
+    /// answer holds none: the write it guards fails on it anyway.
+    fn quiesced(&self) -> bool {
+        crate::backups::barrier(&self.database).is_ok_and(|held| held.is_some())
+    }
+
+    /// Runs `write` unless a backup barrier holds (D-589): each such write is a transaction of
+    /// its own, whole or absent in any snapshot of the database, so only its admission is held;
+    /// one that raced a raise is a row the snapshot's verification names.
+    fn beside(&self, write: &mut dyn FnMut()) -> Result<(), String> {
+        if self.quiesced() {
+            return Err(crate::backups::HELD.to_owned());
+        }
+        write();
+        Ok(())
     }
 
     /// The next number of `space`'s `security_seq`: its row of `permguard_security_seq` raised in

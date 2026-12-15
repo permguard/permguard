@@ -940,7 +940,12 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     let marker = snapshot.marker().expect("recorded");
     let mut awaiting: Vec<_> = marker.awaiting.iter().map(|space| space.plane_id).collect();
     awaiting.sort();
-    let mut expected = vec![at(AUTHORITY), at(CONTROL)];
+    // The Host's own space too, whose records reconcile replays; no Plane of it waits.
+    let mut expected = vec![
+        at(AUTHORITY),
+        at(CONTROL),
+        permguard_host::spaces::PlaneId::HOST,
+    ];
     expected.sort();
     assert_eq!(awaiting, expected);
     assert!(!marker.awaits(at(DATA)), "a Data Plane awaits nothing");

@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use permguard_core::config::{
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_LOG_ENABLED,
-    SETTING_SECRETS_COORDINATOR_ROOT_REF,
 };
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
@@ -137,12 +136,11 @@ fn the_data_plane_signs_its_evidence_and_nothing_else() {
 fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     let logging = config(&[
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
         // A decision log needs pseudonymised subjects; the configuration refuses one without.
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ]);
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );
@@ -183,23 +181,38 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     let value = serde_json::json!({"principal": {"id": "alice", "type": "user"}});
     let through_handle = permguard_decisions::Commitment::with_scoped_mac("v1", {
         let tags = Arc::clone(&tags);
-        move |(zone, ledger), parts| tags.mac(zone, ledger, parts)
+        move |(tenant, zone, ledger), parts| tags.mac(*tenant, zone, ledger, parts)
     });
     let with_the_key = permguard_decisions::Commitment::new(
         coordinator
-            .distributed(ZonePurpose::DecisionCommitment, &zone, &ledger)
+            .distributed(
+                permguard_core::identifier::Tenant::Application,
+                ZonePurpose::DecisionCommitment,
+                &zone,
+                &ledger,
+            )
             .expect("derived")
             .to_vec(),
         "v1",
     );
     let tagged = through_handle
-        .commit_in(Some(&(zone, ledger)), &value)
+        .commit_in(
+            Some(&(
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                ledger,
+            )),
+            &value,
+        )
         .expect("committed");
     assert_eq!(tagged, with_the_key.commit(&value).expect("committed"));
     assert_ne!(
         tagged,
         through_handle
-            .commit_in(Some(&(zone, other)), &value)
+            .commit_in(
+                Some(&(permguard_core::identifier::Tenant::Application, zone, other)),
+                &value
+            )
             .expect("committed"),
         "another ledger, another key"
     );
@@ -230,7 +243,6 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
 fn a_zone_key_held_after_registration_serves_without_a_restart() {
     let logging = config(&[
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ]);
@@ -246,7 +258,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
         assert!(held(purpose).is_none(), "nothing held yet");
     }
 
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );
@@ -258,20 +270,40 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     let (zone, ledger) = ([2u8; 16], [3u8; 16]);
     let tag = held(ZonePurpose::DecisionCommitment)
         .expect("held now")
-        .mac(&zone, &ledger, &[b"input"]);
+        .mac(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &ledger,
+            &[b"input"],
+        );
     assert!(tag.is_some());
     assert_eq!(
         tag,
-        coordinated(ZonePurpose::DecisionCommitment).mac(&zone, &ledger, &[b"input"]),
+        coordinated(ZonePurpose::DecisionCommitment).mac(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &ledger,
+            &[b"input"]
+        ),
         "the registered Plane signs under the key held after it registered"
     );
     let pseudonym = held(ZonePurpose::AuditPseudonym)
         .expect("held now")
-        .pseudonym(&zone, "user", "alice");
+        .pseudonym(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "user",
+            "alice",
+        );
     assert!(pseudonym.is_some());
     assert_eq!(
         pseudonym,
-        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&zone, "user", "alice")
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "user",
+            "alice"
+        )
     );
 
     keyring.replace(Vec::new());

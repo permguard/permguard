@@ -461,9 +461,14 @@ pub enum Command {
     },
     /// Verify a snapshot against its signed manifest, offline.
     ///
-    /// Every file the manifest's inventory binds is checked, under the keys bundle exported from
-    /// the Host and its identity pin.
+    /// Every file the manifest's inventory binds is checked, or every row and object of a
+    /// database and a bucket restored on `postgresql-s3`, under the keys bundle exported from the
+    /// Host and its identity pin.
     Backup {
+        /// The server's configuration file, read with the environment as the server reads them:
+        /// on `postgresql-s3`, the database and the bucket restored from the snapshot.
+        #[arg(long, global = true, value_name = "FILE")]
+        server_config: Option<PathBuf>,
         #[command(subcommand)]
         action: BackupVerifyAction,
     },
@@ -3217,16 +3222,18 @@ Examples:
     /// Each space the restore left awaiting takes its trails' records past the snapshot's
     /// `security_seq`, verified by their seals, and its Plane serves once reconciled.
     #[command(
-        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork or a trail without the snapshot's checkpoint leaves the space not ready; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled.
+        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the others are still settled; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled. On `postgresql-s3` name the server's configuration with --server-config: the Host's lease is taken as the fence while it runs.
 
 Examples:
   permguard restore reconcile --volume /var/lib/permguard --server-config /etc/permguard/config.yml
   permguard restore reconcile --volume ./volume --keys host-operations.json -o json
-  permguard restore reconcile --volume ./volume --accept-risk \"the Audit Plane was lost\" --operator mario"
+  permguard restore reconcile --volume ./volume --accept-risk \"the Audit Plane was lost\" --operator mario
+  permguard restore reconcile --server-config /etc/permguard/config.yml"
     )]
     Reconcile {
         /// A `host.operations` key document kept apart from the volume (`host keys export`),
-        /// beside the volume's own keys, for seals signed after the snapshot. Repeated.
+        /// beside the volume's own keys, for seals signed after the snapshot: only the keys a
+        /// binding of the Host's identity attests count. Repeated.
         #[arg(long, value_name = "FILE")]
         keys: Vec<PathBuf>,
         /// Settle a space whose completeness cannot be proved as `risk_accepted`, saying why:
@@ -3242,11 +3249,12 @@ Examples:
 /// `permguard backup …` (TC-3), offline.
 #[derive(Debug, Subcommand)]
 pub enum BackupVerifyAction {
-    /// Check the snapshot at `--volume` against its manifest.
+    /// Check the snapshot at `--volume`, or the database and the bucket `--server-config` names,
+    /// against its manifest.
     #[command(
-        after_help = "`consistent` when every file is the one the manifest binds, `crash_consistent` (exit 2) when any differs.
+        after_help = "`consistent` when every file, row and object is the one the manifest binds, `crash_consistent` (exit 2) when any differs.
 
-Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…\n  permguard backup verify --volume ./snapshot --manifest manifest.txt --bundle bundle.json --pin sha256:ab12… -o json"
+Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…\n  permguard backup verify --server-config restored.yml --manifest manifest.txt --bundle bundle.json --pin sha256:ab12… -o json"
     )]
     Verify {
         /// The snapshot's manifest: its COSE_Sign1 bytes, or their base64url text as `host backup

@@ -492,12 +492,14 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
         .map(|space| (space.plane_id, space.last))
         .collect();
     awaiting.sort();
+    // The Host's own space too, whose records reconcile replays; no Plane of it waits.
     let mut expected = vec![
         (plane(&spaces, AUTHORITY), None),
         (
             plane(&spaces, CONTROL),
             permguard_core::security::SecuritySeq::new(0, 2),
         ),
+        (PlaneId::HOST, None),
     ];
     expected.sort();
     assert_eq!(awaiting, expected);
@@ -523,6 +525,76 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     // The plan is spent, and the Host restored under its fence.
     let again = snapshot.restore("dr", &plan);
     assert!(!again.status.success());
+}
+
+/// SEC-042 and SEC-010 on `postgresql-s3` (CL Storage backends: "reconciliation on these backends
+/// as on a volume"; D-WP85-24): `restore reconcile --server-config` runs on the shared Host under
+/// the Host's lease, released at its end. With no Audit Plane to read the trails at, nothing is
+/// proved: every space stays awaiting, `recovery_uncertain`; the operator's confirmation settles
+/// each as `risk_accepted`, never as reconciled, its next epoch opened on the space's row.
+#[test]
+fn sec_042_restore_reconcile_runs_on_postgresql_and_s3_under_the_hosts_lease() {
+    let test = "sec_042_restore_reconcile_runs_on_postgresql_and_s3_under_the_hosts_lease";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[AUTHORITY, CONTROL, DATA]);
+    let control = plane(&spaces, CONTROL);
+    snapshot.number(control, 2);
+    let plan = snapshot.dir.join("restore.plan");
+    json(&snapshot.plan("dr", &plan));
+    json(&snapshot.restore("dr", &plan));
+
+    let uncertain = snapshot.run(&["restore", "reconcile"]);
+    assert!(!uncertain.status.success(), "nothing is proved");
+    let said = stderr(&uncertain);
+    assert!(
+        said.contains("restore_not_reconciled") && said.contains("recovery_uncertain"),
+        "{said}"
+    );
+    assert!(
+        snapshot.lease_free(),
+        "the reconcile released the Host's lease"
+    );
+    let marker = snapshot.marker().expect("recorded");
+    assert!(marker.awaits(control) && marker.awaits(plane(&spaces, AUTHORITY)));
+
+    let accepted = json(&snapshot.run(&[
+        "restore",
+        "reconcile",
+        "--accept-risk",
+        "no Audit Plane in this test",
+        "--operator",
+        "mario",
+    ]));
+    let states: Vec<&str> = accepted
+        .as_array()
+        .expect("a report a space")
+        .iter()
+        .filter_map(|space| space["state"].as_str())
+        .collect();
+    // The Authority and Control Planes, and the Host's own space.
+    assert_eq!(
+        states,
+        ["risk_accepted", "risk_accepted", "risk_accepted"],
+        "{accepted}"
+    );
+    let marker = snapshot.marker().expect("recorded");
+    let settled = marker.settled(control).expect("the Control Plane settled");
+    assert_eq!(settled.settlement.as_str(), "risk_accepted");
+    assert_eq!(settled.by, "mario");
+    assert_eq!(
+        settled.watermark,
+        permguard_core::security::SecuritySeq::new(1, 1),
+        "the next epoch opened at 1"
+    );
+    assert!(!marker.awaits(control));
+    assert!(
+        snapshot.lease_free(),
+        "the reconcile released the Host's lease"
+    );
+    // Settled: run again, nothing awaits.
+    json(&snapshot.run(&["restore", "reconcile"]));
 }
 
 /// SEC-007 on `postgresql-s3` (Restore and clone: `clone` starts no copied space): a clone is a new

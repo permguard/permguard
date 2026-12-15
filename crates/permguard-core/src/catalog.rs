@@ -207,6 +207,20 @@ pub struct TenantTombstone {
     pub operation: Option<String>,
 }
 
+/// A zone's change as `restore reconcile` writes it back into a stopped catalog
+/// (`req1-iam-community.md` Restore and clone): a creation as an empty zone, a rename as the
+/// zone it left, a deletion as a deletion, its ledgers with it. What a ledger holds is the
+/// storage's recovery point, never reconciled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayedZone {
+    /// The zone as its creation left it: its id, name, tenant and times.
+    Created(Zone),
+    /// The zone as its rename left it.
+    Renamed(Zone),
+    /// The tombstone its deletion left.
+    Deleted(Tombstone),
+}
+
 /// Everything a catalog holds, each record as it was written: what an import carries to another
 /// backend at rest (iteration 03, WP-27.6).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -596,6 +610,17 @@ pub trait Catalog: Send + Sync {
         Err(CatalogError::backend(
             "this catalog keeps no tenant's deletion",
         ))
+    }
+
+    /// Writes `change` back, a zone's change `restore reconcile` replays, with the operation
+    /// `write` names: each write states the result, so a replay run again leaves the same
+    /// catalog. A creation of a zone this catalog holds, or whose tombstone it holds, writes
+    /// nothing; a rename of a zone deleted since writes nothing; a deletion tombstones the zone
+    /// and every ledger it still holds. Refused when the change contradicts the catalog: a name
+    /// another zone holds, or a zone neither held nor deleted. By default a catalog replays none.
+    fn replay_zone(&self, change: &ReplayedZone, write: &Write<'_>) -> Result<(), CatalogError> {
+        let _ = (change, write);
+        Err(CatalogError::backend("this catalog replays no zone"))
     }
 
     /// Archives or restores a ledger, held to `write` (WP-7.3b). A ledger already in `state` is

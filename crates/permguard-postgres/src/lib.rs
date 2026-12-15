@@ -10,6 +10,7 @@
 //! | [`schema`]     | the versioned schema, forward only, checked at start                                |
 //! | [`lease`]      | a lease with a generation, checked inside the transaction that writes under it      |
 //! | [`host_state`] | the Host's shared state: its spaces and its platform record, under the Host's lease |
+//! | [`backups`]    | the backups' barrier every instance's mutation holds with, and the rows a manifest binds |
 //! | [`registrations`] | a coordinating space's registry of key registrations, and the Host's own side   |
 //! | [`time`]       | the clock's high-water mark, the first store contract kept here                     |
 //!
@@ -26,10 +27,10 @@
 //! No state is kept in memory: every decision reads inside its transaction.
 
 pub mod audit;
+pub mod backups;
 pub mod bootstrap;
 pub mod catalog;
 pub mod database;
-pub mod delivered;
 pub mod deployment;
 pub mod gate;
 pub mod held;
@@ -47,6 +48,7 @@ pub mod ring;
 pub mod schema;
 pub mod sessions;
 pub mod slots;
+pub mod space_secrets;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod time;

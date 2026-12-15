@@ -38,6 +38,7 @@ COMPOSITION_ROOTS=(
     "crates/permguard-cli/src/commands/host.rs"
     "crates/permguard-cli/src/commands/restore.rs"
     "crates/permguard-cli/src/commands/shared.rs"
+    "crates/permguard-cli/src/commands/reconcile.rs"
     "crates/permguard-host/src/authz/mapper.rs"
     "crates/permguard-host/src/authz/oidc.rs"
     "crates/permguard-host/src/authz/testing.rs"

@@ -3,20 +3,24 @@
 
 //! Secrets, their witnesses and the keys derived from them (WP-3.3).
 //!
-//! | Contract          | Holds                                          | File backend, [`files`] |
-//! | ----------------- | ---------------------------------------------- | ----------------------- |
-//! | [`WitnessStore`]  | what a root or a delivered key was first seen as | `host/state/witness/` |
-//! | [`DeliveredKeys`] | the zone keys a coordinator delivered          | `host/zone-use/`        |
+//! | Contract          | Holds                                                    | File backend, [`files`]                     |
+//! | ----------------- | -------------------------------------------------------- | ------------------------------------------- |
+//! | [`WitnessStore`]  | what a root or a delivered key was first seen as         | `host/state/witness/`                       |
+//! | [`SpaceSecrets`]  | a space's secrets by tenant: its roots, its delivered keys | `spaces/<plane_id>/secrets/tenants/<tenant>/` |
 //!
-//! | Root                 | Derivation                                                                  | Who holds it            |
-//! | -------------------- | --------------------------------------------------------------------------- | ----------------------- |
-//! | a Host-local root    | `derive_host_local(root, owner, purpose, authority, resource, N)`           | the Host                |
-//! | the coordinator root | `zone_root(zone, N)`, then `distributed_key(purpose, zone, scope, N)`       | the coordinator only    |
-//! | a delivered key      | none: it is the distributed key of one `(purpose, zone, scope, N)`          | the members it was given |
+//! | Root                     | Derivation                                                            | Who holds it                 |
+//! | ------------------------ | --------------------------------------------------------------------- | ---------------------------- |
+//! | a Host-local root        | `derive_host_local(root, owner, purpose, authority, resource, N)`     | the Host                     |
+//! | a tenant's zone root     | `zone_root(zone, N)`, then `distributed_key(purpose, zone, scope, N)` | its Control Plane's space    |
+//! | a delivered key          | none: it is the distributed key of one `(purpose, zone, scope, N)`    | the member spaces it was given |
 //!
-//! Configuration names a root by its `SecretRef`; the root is resolved through the existing
+//! A Host-local root is named by the configuration's `SecretRef`, resolved through the existing
 //! stores, refused under 256 bits, and witnessed per `(reference, version)`: other material under
-//! a version already seen refuses the start. A root is never used directly: every key leaves this
+//! a version already seen refuses the start. A tenant's zone root is named by nothing: each
+//! Control Plane's space mints one per tenant, at each version, the first time a key of that
+//! tenant is asked, and keeps it in its own secrets (`req1-iam-community.md` Files on the volume,
+//! Secrets; Tenants on the volume), so one tenant's keys open that tenant's secrets alone and a
+//! deleted tenant's go with its directory. A root is never used directly: every key leaves this
 //! module derived for one registered purpose, and a Plane gets a non-displayable handle that MACs,
 //! never the bytes. Versions are integers written `vN` (owner decision of 2026-10-08).
 
@@ -31,6 +35,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use permguard_core::domains::{digest, kdf as purposes};
+use permguard_core::identifier::Tenant;
 use permguard_core::{SecretRef, SecretStore};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN, MIN_ROOT_LEN};
@@ -49,8 +54,12 @@ pub use files::WITNESS;
 pub const BY_ROLE: &str = "by-role";
 
 /// The delivered zone keys: the first part of their witnesses' name, and on the file backend
-/// their directory below `host/`.
+/// their directory below a tenant's secrets.
 pub const ZONE_USE: &str = purposes::ZONE_USE;
+
+/// A tenant's zone roots: on the file backend their directory below the tenant's secrets, one
+/// file per version (`req1-iam-community.md` Files on the volume, Secrets).
+pub const ZONE_ROOT: &str = purposes::ZONE_ROOT;
 
 /// Why a secret did not resolve, verify or derive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,9 +451,10 @@ impl permguard_core::Pseudonymizer for HostPseudonymizer {
     }
 }
 
-/// One delivered key's coordinates.
+/// One delivered key's coordinates: the tenant whose secrets keep it, then what it is the key of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ZoneTuple {
+    pub tenant: Tenant,
     pub authority: [u8; 16],
     pub zone: [u8; 16],
     pub purpose: ZonePurpose,
@@ -453,6 +463,8 @@ pub struct ZoneTuple {
 }
 
 impl ZoneTuple {
+    /// Where the key is kept below its tenant's delivered keys:
+    /// `<authority>/<zone>/<purpose>/<scope>/<version>`.
     pub(crate) fn path(&self) -> Vec<String> {
         vec![
             uuid_text(&self.authority),
@@ -462,85 +474,37 @@ impl ZoneTuple {
             self.version.to_string(),
         ]
     }
-}
 
-/// The coordinator root: zone roots and the distributed keys of them, in memory only.
-#[derive(Clone)]
-pub struct Coordinator {
-    root: Root,
-    authority: [u8; 16],
-}
-
-impl fmt::Debug for Coordinator {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Coordinator")
-            .field("authority", &uuid_text(&self.authority))
-            .field("version", &self.root.version)
-            .finish_non_exhaustive()
+    /// The tuple as a message names it: its tenant, then its path.
+    pub(crate) fn named(&self) -> String {
+        format!("{}/{}", self.tenant, self.path().join("/"))
     }
 }
 
-impl Coordinator {
-    /// The coordinator of `authority` (this Host's `host_id`) over `root`.
-    pub fn new(root: Root, authority: [u8; 16]) -> Self {
-        Self { root, authority }
-    }
-
-    pub fn authority(&self) -> [u8; 16] {
-        self.authority
-    }
-
-    pub fn version(&self) -> KeyVersion {
-        self.root.version
-    }
-
-    /// The distributed key of `purpose` for `scope` in `zone`, at the root's version. The zone
-    /// root is derived, used and dropped here: it never leaves this function.
-    pub fn distributed(
+/// The store of one space's secrets, by tenant (`req1-iam-community.md` Files on the volume,
+/// Secrets; Tenants on the volume): a Control Plane's space keeps there the zone root of each
+/// tenant it coordinates zones of, a Data Plane's the zone keys its Control Plane delivered to it.
+/// The only way the Host reads and writes them (`1-architecture/8` Store contracts); a read for a
+/// tenant opens that tenant's secrets alone.
+pub trait SpaceSecrets: Send + Sync {
+    /// The zone root of `tenant` at `version`; `None` when none was minted. What is there and is
+    /// not a root is an error, never none.
+    fn root(
         &self,
-        purpose: ZonePurpose,
-        zone: &[u8; 16],
-        scope: &[u8; 16],
-    ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretsError> {
-        if !purpose.takes(zone, scope) {
-            return Err(SecretsError::Scope);
-        }
-        let version = self.root.version.get();
-        let zone_root = kdf::derive_zone_root(&self.root.material, &self.authority, zone, version)?;
-        Ok(kdf::derive_distributed_key(
-            &zone_root[..],
-            &self.authority,
-            purpose.as_str(),
-            zone,
-            scope,
-            version,
-        )?)
-    }
+        tenant: Tenant,
+        version: KeyVersion,
+    ) -> Result<Option<Zeroizing<[u8; KEY_LEN]>>, SecretsError>;
 
-    /// Delivers the key of `purpose` for `scope` in `zone` to a member's store: the local half of
-    /// the `zone.secrets` task (WP-11 carries it between Hosts).
-    pub fn deliver(
+    /// The zone root held for `tenant` at `version`, which is `root` when none was: a root is kept
+    /// once, and of the roots minted together, on any instance, one is kept and every caller is
+    /// answered that one.
+    fn keep_root(
         &self,
-        member: &ZoneKeys,
-        purpose: ZonePurpose,
-        zone: &[u8; 16],
-        scope: &[u8; 16],
-    ) -> Result<ZoneTuple, SecretsError> {
-        let tuple = ZoneTuple {
-            authority: self.authority,
-            zone: *zone,
-            purpose,
-            scope: *scope,
-            version: self.root.version,
-        };
-        member.store(&tuple, &*self.distributed(purpose, zone, scope)?)?;
-        Ok(tuple)
-    }
-}
+        tenant: Tenant,
+        version: KeyVersion,
+        root: &[u8; KEY_LEN],
+    ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretsError>;
 
-/// The store of the delivered zone keys: the only way the Host reads and writes them
-/// (`1-architecture/8` Store contracts).
-pub trait DeliveredKeys: Send + Sync {
     /// The key held under `tuple`, which is `key` when none was: a key is kept once under its
     /// coordinates, and a later one is answered the first. Of the keys that arrive together
     /// under one tuple, one is kept and every caller is answered that one.
@@ -554,18 +518,123 @@ pub trait DeliveredKeys: Send + Sync {
     /// key is an error, never none.
     fn key(&self, tuple: &ZoneTuple) -> Result<Option<Zeroizing<[u8; KEY_LEN]>>, SecretsError>;
 
-    /// Every tuple a key is held under for `authority`, `purpose` and `version`.
+    /// Every tuple a key is held under for `authority`, `purpose` and `version`, in every tenant
+    /// the space keeps secrets of.
     fn delivered(
         &self,
         authority: &[u8; 16],
         purpose: ZonePurpose,
         version: KeyVersion,
     ) -> Result<Vec<ZoneTuple>, SecretsError>;
+
+    /// Removes every secret of `tenant`, its roots and its delivered keys, and nothing of another
+    /// tenant's: what deleting a tenant removes of the space's secrets (Tenants on the volume,
+    /// steps 3 and 6). Answers whether anything was there.
+    fn remove_tenant(&self, tenant: Tenant) -> Result<bool, SecretsError>;
 }
 
-/// The delivered zone keys of a Host, each with its witness.
+/// The zone roots of one Control Plane's space, one per tenant at each version, and the
+/// distributed keys of them, derived in memory: the coordinator side of `zone.secrets`.
+#[derive(Clone)]
+pub struct Coordinator {
+    secrets: Arc<dyn SpaceSecrets>,
+    authority: [u8; 16],
+    version: KeyVersion,
+}
+
+impl fmt::Debug for Coordinator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Coordinator")
+            .field("authority", &uuid_text(&self.authority))
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Coordinator {
+    /// The coordinator over the roots `secrets` keeps, at `version`, with `authority` (this
+    /// Host's `host_id`) as the authority of the zones it coordinates.
+    pub fn new(secrets: Arc<dyn SpaceSecrets>, authority: [u8; 16], version: KeyVersion) -> Self {
+        Self {
+            secrets,
+            authority,
+            version,
+        }
+    }
+
+    pub fn authority(&self) -> [u8; 16] {
+        self.authority
+    }
+
+    pub fn version(&self) -> KeyVersion {
+        self.version
+    }
+
+    /// The zone root of `tenant` at this version: the one held, or one minted now from the
+    /// operating system's random source and kept once, whichever instance minted it first.
+    fn root(&self, tenant: Tenant) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretsError> {
+        if let Some(root) = self.secrets.root(tenant, self.version)? {
+            return Ok(root);
+        }
+        let mut minted = Zeroizing::new([0u8; KEY_LEN]);
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut minted[..]).map_err(
+            |_| SecretsError::Storage("the operating system refused random bytes".to_owned()),
+        )?;
+        self.secrets.keep_root(tenant, self.version, &minted)
+    }
+
+    /// The distributed key of `purpose` for `scope` in `zone` of `tenant`, at this version, under
+    /// that tenant's root alone. The zone root is derived, used and dropped here: it never leaves
+    /// this function.
+    pub fn distributed(
+        &self,
+        tenant: Tenant,
+        purpose: ZonePurpose,
+        zone: &[u8; 16],
+        scope: &[u8; 16],
+    ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretsError> {
+        if !purpose.takes(zone, scope) {
+            return Err(SecretsError::Scope);
+        }
+        let version = self.version.get();
+        let zone_root =
+            kdf::derive_zone_root(&self.root(tenant)?[..], &self.authority, zone, version)?;
+        Ok(kdf::derive_distributed_key(
+            &zone_root[..],
+            &self.authority,
+            purpose.as_str(),
+            zone,
+            scope,
+            version,
+        )?)
+    }
+
+    /// Delivers the key of `purpose` for `scope` in `zone` of `tenant` to a member's keys: the
+    /// local half of the `zone.secrets` task, which a session carries between Hosts.
+    pub fn deliver(
+        &self,
+        member: &ZoneKeys,
+        tenant: Tenant,
+        purpose: ZonePurpose,
+        zone: &[u8; 16],
+        scope: &[u8; 16],
+    ) -> Result<ZoneTuple, SecretsError> {
+        let tuple = ZoneTuple {
+            tenant,
+            authority: self.authority,
+            zone: *zone,
+            purpose,
+            scope: *scope,
+            version: self.version,
+        };
+        member.store(&tuple, &*self.distributed(tenant, purpose, zone, scope)?)?;
+        Ok(tuple)
+    }
+}
+
+/// The zone keys delivered to one member space, each with its witness.
 pub struct ZoneKeys {
-    keys: Arc<dyn DeliveredKeys>,
+    keys: Arc<dyn SpaceSecrets>,
     witnesses: Witnesses,
 }
 
@@ -577,13 +646,13 @@ impl fmt::Debug for ZoneKeys {
 
 impl ZoneKeys {
     /// The keys `keys` holds, each checked against `witnesses`.
-    pub fn new(keys: Arc<dyn DeliveredKeys>, witnesses: Witnesses) -> Self {
+    pub fn new(keys: Arc<dyn SpaceSecrets>, witnesses: Witnesses) -> Self {
         Self { keys, witnesses }
     }
 
-    /// The name a delivered key is witnessed under.
+    /// The name a delivered key is witnessed under: its tenant, then its path.
     fn witness_name(tuple: &ZoneTuple) -> Vec<String> {
-        let mut name = vec![ZONE_USE.to_owned()];
+        let mut name = vec![ZONE_USE.to_owned(), tuple.tenant.to_string()];
         name.extend(tuple.path());
         name
     }
@@ -594,7 +663,7 @@ impl ZoneKeys {
         if !tuple.purpose.takes(&tuple.zone, &tuple.scope) {
             return Err(SecretsError::Scope);
         }
-        let what = format!("the delivered key {}", tuple.path().join("/"));
+        let what = format!("the delivered key {}", tuple.named());
         // The key held first: a refused key never leaves its witness behind.
         if let Some(held) = self.keys.key(tuple)?
             && !equal(&held[..], key)
@@ -621,7 +690,7 @@ impl ZoneKeys {
         self.witnesses.check(
             &Self::witness_name(tuple),
             &key[..],
-            &format!("the delivered key {}", tuple.path().join("/")),
+            &format!("the delivered key {}", tuple.named()),
         )?;
         Ok(Some(key))
     }
@@ -655,20 +724,22 @@ fn decode_hex(hex: &str) -> Option<[u8; 16]> {
     Some(bytes)
 }
 
-/// The keys of one purpose by `(zone, scope)`.
-type Keys = BTreeMap<([u8; 16], [u8; 16]), Zeroizing<[u8; KEY_LEN]>>;
+/// The keys of one purpose by `(tenant, zone, scope)`.
+type Keys = BTreeMap<(Tenant, [u8; 16], [u8; 16]), Zeroizing<[u8; KEY_LEN]>>;
 
 /// Where a zone handle's keys come from.
 enum Source {
-    /// This Host is the coordinator: keys derived in memory.
+    /// The Control Plane's space of this Host its Data Plane follows: keys derived in memory,
+    /// each under its tenant's root.
     Coordinator(Coordinator),
-    /// Keys delivered to this Host, read at start.
+    /// Keys delivered to the space, read at start.
     Delivered(Keys),
 }
 
 /// A non-displayable, purpose-bound capability over a zone's distributed keys: it MACs under the
-/// key of `(zone, scope)` and never shows a key. A tuple this Host neither coordinates nor was
-/// delivered answers no MAC, never one under another key.
+/// key of `(tenant, zone, scope)` and never shows a key. A tuple this Host neither coordinates nor
+/// was delivered answers no MAC, never one under another key, and a key of one tenant never
+/// answers for another's zone.
 pub struct ZoneHandle {
     purpose: ZonePurpose,
     version: KeyVersion,
@@ -688,7 +759,8 @@ impl fmt::Debug for ZoneHandle {
 }
 
 impl ZoneHandle {
-    /// The keys of `purpose` this Host derives as coordinator.
+    /// The keys of `purpose` a Control Plane's space of this Host derives as coordinator, for the
+    /// Data Plane of this Host that follows it (BUG-0344).
     pub fn coordinated(purpose: ZonePurpose, coordinator: Coordinator) -> Self {
         Self {
             purpose,
@@ -698,7 +770,7 @@ impl ZoneHandle {
         }
     }
 
-    /// The keys of `purpose` delivered to this Host by `authority` at `version`, read now.
+    /// The keys of `purpose` delivered to a space by `authority` at `version`, read now.
     pub fn delivered(
         purpose: ZonePurpose,
         authority: &[u8; 16],
@@ -708,7 +780,7 @@ impl ZoneHandle {
         let mut held = BTreeMap::new();
         for tuple in keys.delivered(authority, purpose, version)? {
             if let Some(key) = keys.load(&tuple)? {
-                held.insert((tuple.zone, tuple.scope), key);
+                held.insert((tuple.tenant, tuple.zone, tuple.scope), key);
             }
         }
         Ok(Self {
@@ -727,23 +799,30 @@ impl ZoneHandle {
         self.version
     }
 
-    /// HMAC-SHA256 under the key of `(zone, scope)`, over `parts` in order; `None` when this Host
-    /// holds no key for it.
-    pub fn mac(&self, zone: &[u8; 16], scope: &[u8; 16], parts: &[&[u8]]) -> Option<[u8; 32]> {
+    /// HMAC-SHA256 under the key of `(zone, scope)` of `tenant`, over `parts` in order; `None`
+    /// when this Host holds no key for it.
+    pub fn mac(
+        &self,
+        tenant: Tenant,
+        zone: &[u8; 16],
+        scope: &[u8; 16],
+        parts: &[&[u8]],
+    ) -> Option<[u8; 32]> {
         if !self.purpose.takes(zone, scope) {
             return None;
         }
+        let at = (tenant, *zone, *scope);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = match cache.get(&(*zone, *scope)) {
+        let key = match cache.get(&at) {
             Some(key) => key,
             None => {
                 let derived = match &self.source {
-                    Source::Coordinator(coordinator) => {
-                        coordinator.distributed(self.purpose, zone, scope).ok()?
-                    }
-                    Source::Delivered(held) => held.get(&(*zone, *scope))?.clone(),
+                    Source::Coordinator(coordinator) => coordinator
+                        .distributed(tenant, self.purpose, zone, scope)
+                        .ok()?,
+                    Source::Delivered(held) => held.get(&at)?.clone(),
                 };
-                cache.entry((*zone, *scope)).or_insert(derived)
+                cache.entry(at).or_insert(derived)
             }
         };
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&key[..]).ok()?;
@@ -753,23 +832,30 @@ impl ZoneHandle {
         Some(mac.finalize().into_bytes().into())
     }
 
-    /// The fingerprint of the key of `(zone, scope)`: hex of the first 16 bytes of HMAC-SHA256
-    /// under it of `permguard.key-fingerprint.v1\n` alone, which names the key without revealing
-    /// it (BUG-0344); `None` without the key.
-    pub fn fingerprint(&self, zone: &[u8; 16], scope: &[u8; 16]) -> Option<String> {
-        let tag = self.mac(zone, scope, &[digest::KEY_FINGERPRINT.as_bytes()])?;
+    /// The fingerprint of the key of `(zone, scope)` of `tenant`: hex of the first 16 bytes of
+    /// HMAC-SHA256 under it of `permguard.key-fingerprint.v1\n` alone, which names the key without
+    /// revealing it (BUG-0344); `None` without the key.
+    pub fn fingerprint(&self, tenant: Tenant, zone: &[u8; 16], scope: &[u8; 16]) -> Option<String> {
+        let tag = self.mac(tenant, zone, scope, &[digest::KEY_FINGERPRINT.as_bytes()])?;
         Some(hex(&tag[..16]))
     }
 
-    /// The zone's shared pseudonym of `identifier` of `identifier_type`; `None` without the key.
+    /// The zone's shared pseudonym of `identifier` of `identifier_type`, in `zone` of `tenant`;
+    /// `None` without the key.
     pub fn pseudonym(
         &self,
+        tenant: Tenant,
         zone: &[u8; 16],
         identifier_type: &str,
         identifier: &str,
     ) -> Option<String> {
         let message = pseudonym_message(identifier_type, identifier)?;
-        let tag = self.mac(zone, zone, &[digest::AUDIT_PSEUDONYM.as_bytes(), &message])?;
+        let tag = self.mac(
+            tenant,
+            zone,
+            zone,
+            &[digest::AUDIT_PSEUDONYM.as_bytes(), &message],
+        )?;
         Some(format!("{}:{}", self.version, hex(&tag[..16])))
     }
 }

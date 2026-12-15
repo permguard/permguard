@@ -27,7 +27,7 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
         vec![HOST_OPERATIONS, crate::keys::ring::testing::DATA_ATTEST],
         Arc::clone(&trail),
     );
-    let backups = Backups::open(&volume).expect("the backups open");
+    let backups = backup::Backups::open(&volume).expect("the backups open");
     assert!(
         backups
             .cut(permguard_core::time::unix_now())
@@ -42,8 +42,7 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     std::mem::forget(volume);
     (
         api.with_backups(
-            Arc::new(backups),
-            engine,
+            Arc::new(backup::OnVolume::new(Arc::new(backups), engine)),
             Some("kms:backups/recovery-1".to_owned()),
             Some("aes-256-gcm".to_owned()),
         ),
@@ -98,17 +97,22 @@ fn recorded(trail: &Recording) -> Vec<(String, String, Option<&'static str>)> {
         .collect()
 }
 
-/// Iteration 03, E5: on a backend with no volume every backup operation is answered the one
-/// stable refusal, after the caller is admitted, and nothing is prepared.
+/// One semantics on both backends (`req1-iam-community.md`; Storage backends: backup as on a
+/// volume): a Host serves its backups whichever backend keeps its state, so no backup route
+/// answers `storage_backend_unsupported`, and the contract lists none; a process the server
+/// composed without backups answers `unavailable`, after the caller is admitted, and records
+/// nothing.
 #[tokio::test]
-async fn a_backend_with_no_volume_refuses_every_backup_operation() {
-    let (api, _root, trail) = backed("backup-no-volume", None);
-    let api = api.with_backend(permguard_core::volume::Backend::PostgresqlS3);
+async fn no_backup_route_is_refused_for_the_backend_and_a_host_without_backups_is_unavailable() {
+    let root = scratch("backup-none");
+    let trail = Arc::new(Recording::default());
+    let (api, _engine, volume) = reopen_with(&root, vec![HOST_OPERATIONS], Arc::clone(&trail));
+    std::mem::forget(volume);
     let token = URL_SAFE_NO_PAD.encode([7u8; 32]);
     let refusals = [
         api.prepare_backup(&admin(), PrepareBackup {})
             .map(|_| ())
-            .expect_err("no volume to snapshot"),
+            .expect_err("no backups composed"),
         api.finalize_backup(
             &admin(),
             FinalizeBackup {
@@ -117,22 +121,17 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
             },
         )
         .map(|_| ())
-        .expect_err("nothing was prepared"),
+        .expect_err("no backups composed"),
         api.abort_backup(&admin(), AbortBackup { token })
             .map(|_| ())
-            .expect_err("nothing was prepared"),
+            .expect_err("no backups composed"),
         api.list_backups(&admin())
             .map(|_| ())
-            .expect_err("no volume keeps a backup"),
+            .expect_err("no backups composed"),
     ];
     for refusal in &refusals {
-        assert_eq!(code(refusal), codes::storage::BACKEND_UNSUPPORTED);
-        assert_eq!(
-            refusal.error().expect("a domain refusal").http_status(),
-            409
-        );
+        assert_eq!(code(refusal), codes::common::UNAVAILABLE);
     }
-    // BUG-0384: the contract lists the refusal for each of the four routes, by its code.
     let contract: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -147,12 +146,10 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
         ("/host/v1/backup/abort", "post"),
         ("/host/v1/backups", "get"),
     ] {
-        let conflict = contract["paths"][route][method]["responses"]["409"]["description"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{method} {route} lists no 409"));
+        let answers = contract["paths"][route][method]["responses"].to_string();
         assert!(
-            conflict.contains(codes::storage::BACKEND_UNSUPPORTED),
-            "{method} {route}: {conflict}"
+            !answers.contains(codes::storage::BACKEND_UNSUPPORTED),
+            "{method} {route}: {answers}"
         );
     }
     assert!(
@@ -163,11 +160,12 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
     );
 }
 
-/// WP-7.8: a prepare raises the barrier and answers a manifest naming the backup, the volume, the
-/// Host, the roots and the recovery labels, and the token once; while it holds, a mutation is
-/// refused `unavailable`, a second prepare `conflict`, another token `not_found`; the finalize
-/// binds the snapshot id, spends the token and lowers the barrier; the list shows it; every step
-/// is audited.
+/// WP-7.8 and SEC-042 (its volume half; `permguard-cli` `backup_shared` proves the same on
+/// `postgresql-s3`): a prepare raises the barrier and answers a manifest naming the backup, the
+/// volume, the Host, the roots and the recovery labels, and the token once; while it holds, a
+/// mutation is refused `unavailable`, a second prepare `conflict`, another token `not_found`; the
+/// finalize binds the snapshot id, spends the token and lowers the barrier; the list shows it;
+/// every step is audited.
 #[tokio::test]
 async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
     let (api, _root, trail) = backed("backup-hold", None);
@@ -333,7 +331,6 @@ async fn an_abandoned_backup_aborts_when_its_barrier_expires() {
         .backups
         .as_ref()
         .expect("backups")
-        .0
         .list()
         .expect("listed");
     assert_eq!(held[0].state, "aborted", "the timer aborted it");
@@ -406,7 +403,7 @@ async fn a_cut_off_passes_the_barrier_and_its_backup_is_not_finalized() {
         codes::common::UNAVAILABLE,
         "any other mutation waits"
     );
-    let mutations = &api.backups.as_ref().expect("backups").1;
+    let mutations = api.mutations.as_ref().expect("the engine");
     for operation in CUT_OFF_OPERATIONS {
         mutations
             .run(

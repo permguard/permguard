@@ -314,7 +314,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                  authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
                  operations:\n\
                  \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-                 \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+                 \x20 secrets: {{ provider: directory }}\n\
                  \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
                  auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
                  controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\

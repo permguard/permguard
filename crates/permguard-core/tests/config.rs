@@ -2305,11 +2305,12 @@ fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() 
     );
 }
 
-/// WP-3.3: key versions are `vN`; the old commitment key settings are refused with the new ones
-/// named. The decision log starts without a coordinator root, on the zone keys a member receives
-/// over `zone.secrets` (BUG-0344).
+/// WP-3.3: key versions are `vN`; the old commitment key settings are refused with what replaced
+/// them named. The decision log starts on the zone keys a member receives over `zone.secrets`
+/// (BUG-0344), and `operations.secrets.coordinator_root_ref` is refused at start, naming the zone
+/// roots each Control Plane's space mints per tenant: no fallback, no alias (S-001).
 #[test]
-fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
+fn test_key_versions_the_removed_coordinator_root_and_the_retired_commitment_key() {
     let base = [(SETTING_TELEMETRY_ADDR, "0.0.0.0:5443")];
     let with = |extra: &[(&str, &str)]| {
         Config::from_layers(
@@ -2332,7 +2333,7 @@ fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
     ] {
         let refused = format!("{:#}", with(&[(retired, "x")]).expect_err("refused"));
         assert!(
-            refused.contains("retired") && refused.contains("coordinator_root_ref"),
+            refused.contains("retired") && refused.contains("zone root"),
             "{refused}"
         );
     }
@@ -2343,20 +2344,23 @@ fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ];
     let member = with(&logging).expect("a member keys with what it is delivered");
-    assert!(member.log_enabled() && member.secrets_coordinator_root_ref().is_none());
-    let rooted = with(
-        &[
-            &logging[..],
-            &[(SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root")],
-        ]
-        .concat(),
-    )
-    .expect("builds with a coordinator root");
-    assert_eq!(
-        rooted
-            .secrets_coordinator_root_ref()
-            .map(|reference| reference.name()),
-        Some("coordinator-root")
+    assert!(member.log_enabled());
+    let refused = format!(
+        "{:#}",
+        with(
+            &[
+                &logging[..],
+                &[(SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root")],
+            ]
+            .concat(),
+        )
+        .expect_err("a configured coordinator root is refused")
+    );
+    assert!(
+        refused.contains(SETTING_SECRETS_COORDINATOR_ROOT_REF)
+            && refused.contains("removed")
+            && refused.contains("spaces/<plane_id>/secrets/tenants/<tenant>/zone-root"),
+        "{refused}"
     );
 }
 
@@ -2416,7 +2420,6 @@ fn permit_sampling_below_one_is_refused_under_the_required_mode() {
     let logging = [
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
     ];
     let built = |extra: &[(&'static str, &'static str)]| {
         Config::from_layers(
@@ -2454,7 +2457,6 @@ fn the_decision_log_mode_is_required_or_disabled_and_the_plane_names_no_stream()
     let logging = [
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
     ];
     let built = |extra: &[(&'static str, &'static str)]| {
         Config::from_layers(
@@ -3126,7 +3128,6 @@ fn test_a_kms_operations_ring_is_refused_where_decisions_are_recorded() {
     ];
     let recording = [
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "zone-root"),
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ];

@@ -191,7 +191,7 @@
     },
     {
       "path": "crates/permguard-host/src/secrets/files.rs",
-      "reason": "the file implementations of `secrets::WitnessStore` and `secrets::DeliveredKeys`"
+      "reason": "the file implementations of `secrets::WitnessStore` and `secrets::SpaceSecrets`"
     },
     {
       "path": "crates/permguard-host/src/session/peers/files.rs",
@@ -240,6 +240,10 @@
     {
       "path": "crates/permguard-runtime/src/storage_quota.rs",
       "reason": "the file backend's quota, measured from the volume's directories"
+    },
+    {
+      "path": "crates/permguard-s3/src/backup.rs",
+      "reason": "the Host's backups on `postgresql-s3`, the other implementation of `operations::backup::BackupStore`: it names the storage library's crash points between its transactions and reaches no file"
     },
     {
       "path": "crates/permguard-s3/src/import.rs",

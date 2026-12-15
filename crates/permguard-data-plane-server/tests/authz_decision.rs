@@ -388,7 +388,7 @@ fn uuid_of(name: &str) -> String {
 
 /// The zone's shared pseudonyms, as the Host's coordinator holds them (WP-3.3).
 fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
-    let coordinator = permguard_host::secrets::Coordinator::new(
+    let coordinator = permguard_host::secrets::Coordinator::of_root(
         permguard_host::secrets::Root::from_material(
             &[0x5a; 32],
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
@@ -1210,7 +1210,12 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
     let zone = permguard_host::secrets::parse_uuid(&uuid_of("acme")).expect("a UUID");
     let expected = subjects()
         .expect("a handle")
-        .pseudonym(&zone, "subject", "alice")
+        .pseudonym(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "subject",
+            "alice",
+        )
         .expect("a pseudonym");
     assert_eq!(decisions[0]["subject"]["id"], json!(expected));
     assert!(expected.starts_with("v1:"), "{expected}");
@@ -4552,7 +4557,7 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
     assert!(records().is_empty(), "and nothing recorded");
 
     let keyed = |material: u8| {
-        let coordinator = Coordinator::new(
+        let coordinator = Coordinator::of_root(
             Root::from_material(&[material; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
             [5; 16],
         );
@@ -4564,9 +4569,20 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
         let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator);
         (
             subjects
-                .pseudonym(&zone, "subject", "alice")
+                .pseudonym(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone,
+                    "subject",
+                    "alice",
+                )
                 .expect("a pseudonym"),
-            subjects.fingerprint(&zone, &zone).expect("a fingerprint"),
+            subjects
+                .fingerprint(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone,
+                    &zone,
+                )
+                .expect("a fingerprint"),
         )
     };
     let (first, first_key) = keyed(0x5a);

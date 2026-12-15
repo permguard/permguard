@@ -1843,7 +1843,7 @@ impl HostApi {
             return Err(invalid("`max_uses` is 1: an invitation is used once"));
         }
         let offered = tasks(&invite.tasks)?;
-        // `zone.secrets` is offered only by a Host that serves it, one holding a coordinator root:
+        // `zone.secrets` is offered only by a Host that serves it, one running a Control Plane:
         // the approval refuses it `task_unserved` otherwise, and a member would join for keys it
         // never receives (BUG-0096).
         for task in offered
@@ -3278,11 +3278,18 @@ impl HostApi {
     }
 
     /// Receives the zone keys every `zone.secrets` task of this Host's memberships as a member
-    /// grants, into `keys` (WP-4.7): the server's periodic pass. Nothing without a peer client.
-    pub async fn zone_due(&self, keys: &crate::secrets::ZoneKeys) -> usize {
-        // Each side that follows a Control Plane, through its own memberships.
+    /// grants, each side into the keys of its own space, `keys` (WP-4.7): the server's periodic
+    /// pass. Nothing without a peer client, nor for a side whose space keeps no keys.
+    pub async fn zone_due(
+        &self,
+        keys: &std::collections::BTreeMap<crate::spaces::PlaneId, Arc<crate::secrets::ZoneKeys>>,
+    ) -> usize {
+        // Each side that follows a Control Plane, through its own memberships, into its own space.
         let mut done = 0;
         for memberships in self.sides() {
+            let Some(keys) = keys.get(&memberships.space.plane_id()) else {
+                continue;
+            };
             let Ok(connector) = Self::connector_of(memberships) else {
                 continue;
             };

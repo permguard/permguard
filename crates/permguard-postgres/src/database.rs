@@ -1168,6 +1168,13 @@ impl Database {
         self.hold_within(scope, self.pool.config.scope_wait)
     }
 
+    /// [`Database::hold`], waited for `wait` at most rather than the configuration's
+    /// `scope_wait`: for a holder whose wait has a bound of its own, a backup's barrier draining
+    /// the operations in flight.
+    pub fn hold_for(&self, scope: &str, wait: Duration) -> Result<Hold, DbError> {
+        self.hold_within(scope, wait)
+    }
+
     fn hold_within(&self, scope: &str, wait: Duration) -> Result<Hold, DbError> {
         let hold = Hold {
             held: Mutex::new(self.take()?),

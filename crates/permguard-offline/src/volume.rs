@@ -65,10 +65,6 @@ pub fn recovery_key_id_from(
         ("operations.keys.kek_ref", config.keys_kek_ref()),
         ("operations.keys.kms.token_ref", config.keys_kms_token_ref()),
         (
-            "operations.secrets.coordinator_root_ref",
-            config.secrets_coordinator_root_ref(),
-        ),
-        (
             "operations.audit.pseudonym.key_ref",
             config.audit_pseudonym_key_ref(),
         ),
@@ -341,7 +337,7 @@ mod tests {
         let shared = config(&[
             (SETTING_BACKUP_RECOVERY_KEY, "recovery"),
             (
-                permguard_core::config::SETTING_SECRETS_COORDINATOR_ROOT_REF,
+                permguard_core::config::SETTING_AUDIT_PSEUDONYM_KEY_REF,
                 "recovery",
             ),
         ]);

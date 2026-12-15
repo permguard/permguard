@@ -32,6 +32,7 @@
 
 use std::collections::BTreeMap;
 
+pub mod host;
 pub mod reconcile;
 
 use permguard_objects::cbor::{self, Value};
@@ -353,6 +354,17 @@ impl Marker {
 }
 
 impl Marker {
+    /// What a coordinator's memberships re-anchor their chains on at their first revision since
+    /// this restore (BUG-0199), when it is a `dr`: its plan, the boot id the snapshot recorded and
+    /// when it ran. A `clone` keeps no membership, a `forensic` restore serves none.
+    pub fn anchor(&self) -> Option<crate::membership::record::RestoreAnchor> {
+        (self.mode == Mode::Dr).then_some(crate::membership::record::RestoreAnchor {
+            plan_id: self.plan_id,
+            previous_boot_id: self.previous_boot_id,
+            at: self.at,
+        })
+    }
+
     /// Whether the Plane of the space `plane_id` awaits `restore reconcile` before it serves: a
     /// space the restore left awaiting and reconcile has not settled.
     pub fn awaits(&self, plane_id: PlaneId) -> bool {
@@ -470,6 +482,14 @@ impl RestoreStore for VolumeRestore<'_> {
     }
 }
 
+/// The anchor every side of the Host's memberships opens with (BUG-0199; D-652): that of the
+/// `dr` the restore marker `restores` holds, on a volume or on `postgresql-s3`.
+pub fn anchor(
+    restores: &dyn RestoreStore,
+) -> Result<Option<crate::membership::record::RestoreAnchor>, String> {
+    Ok(restores.load()?.and_then(|marker| marker.anchor()))
+}
+
 /// The marker `volume` holds, if it was restored.
 pub fn marked(volume: &Volume) -> Result<Option<Marker>, StorageError> {
     write::read_view(volume.host(), MARKER, format::VIEW)?
@@ -562,18 +582,25 @@ impl Domain for Restores<'_> {
 }
 
 /// The spaces a `dr` restore of `spaces` leaves awaiting `restore reconcile`, the Authority and
-/// Control Planes', each with the last number of its `security_seq` the snapshot holds, as `last`
-/// answers it: what the snapshot knew, where reconcile starts (`req1-iam-community.md` Restore and
-/// clone). The volume's mutation journal answers it, and on `postgresql-s3` the space's row.
+/// Control Planes', and the Host's own, each with the last number of its `security_seq` the
+/// snapshot holds, as `last` answers it: what the snapshot knew, where reconcile starts
+/// (`req1-iam-community.md` Restore and clone). The volume's mutation journal answers it, and on
+/// `postgresql-s3` the space's row. Only a Plane waits on it at start: the Host's own space, no
+/// Plane, serves at once, and reconcile replays its records whenever it runs.
 pub fn awaiting(spaces: &Spaces, last: impl Fn(&PlaneId) -> Option<SecuritySeq>) -> Vec<Awaiting> {
-    spaces
+    // In plane id order, as the marker keeps them.
+    let mut awaiting: Vec<Awaiting> = spaces
         .iter()
         .filter(|space| matches!(space.kind(), Kind::AuthorityPlane | Kind::ControlPlane))
-        .map(|space| Awaiting {
-            plane_id: space.plane_id(),
-            last: last(&space.plane_id()),
+        .map(|space| space.plane_id())
+        .chain(std::iter::once(PlaneId::HOST))
+        .map(|plane_id| Awaiting {
+            plane_id,
+            last: last(&plane_id),
         })
-        .collect()
+        .collect();
+    awaiting.sort_by_key(|space| space.plane_id);
+    awaiting
 }
 
 /// What a `clone` restore does to the snapshot's spaces: none of them starts on the new Host
@@ -1068,8 +1095,8 @@ mod tests {
     }
 
     /// WP-18 (Restore and clone): the spaces a `dr` leaves awaiting reconcile are the Authority
-    /// and Control Planes', each after the last number the snapshot's mutation journal holds; a
-    /// Data Plane awaits nothing.
+    /// and Control Planes', and the Host's own, whose records reconcile replays, each after the
+    /// last number the snapshot's mutation journal holds; a Data Plane awaits nothing.
     #[test]
     fn a_dr_leaves_the_authority_and_control_planes_awaiting_reconcile() {
         let root = scratch("awaiting");
@@ -1111,6 +1138,11 @@ mod tests {
             },
             Awaiting {
                 plane_id: authority,
+                last: None,
+            },
+            // The Host's own space, from which reconcile replays its records; no Plane waits on it.
+            Awaiting {
+                plane_id: PlaneId::HOST,
                 last: None,
             },
         ];

@@ -16,7 +16,7 @@
 //! | a `plane_id` bound to one `host_id`; a key to one Host and one purpose  | `forbidden`                      |
 //! | `previous` = the registration held; the challenge issued and unused     | `registration_stale`             |
 //! | another `boot_id` beside a live session of the one held                 | `registration_clone`             |
-//! | the same boot: the same generation or higher; another: a higher one, of the same kind | `registration_stale` |
+//! | the same boot: the same generation or higher; another, its session ended: on a volume the claim held or higher, on a shared Host a higher lease, of the same kind | `registration_stale` |
 //! | a new `host_key` for a known `host_id`                                  | `forbidden`                      |
 //! | an attestation key the Authority Plane revoked                          | `forbidden`                      |
 //!
@@ -1098,8 +1098,20 @@ fn usable(registry: &Registry, challenge: &str, now: u64) -> Result<(), Refusal>
 }
 
 /// Whether a registration under `boot_id` and `generation` may replace `held`: under the same boot
-/// the same generation or a higher one; under another, once the held one's session has ended, a
-/// higher one of the same kind; never a lower one, and never a new boot beside a live session.
+/// the same generation or a higher one; never a new boot beside a live session of the held one,
+/// a clone; and once that session has ended, a generation of the same kind, never a lower one.
+///
+/// | Another boot, its session ended | Accepted when                                         |
+/// | ------------------------------- | ----------------------------------------------------- |
+/// | on a volume, `claim`            | the claim generation held, or a higher one            |
+/// | on a shared Host, `lease`       | a lease generation above the one held                 |
+///
+/// A plain restart of a volume's owner takes a new boot under the claim it already holds: only a
+/// new owner raises the claim, after fencing the old writer (`req1-iam-community.md` Restore and
+/// clone), so the same claim under a new boot is that owner starting again, and a copy of its
+/// volume shows only as one running beside it, a live session of the held boot. A lease holding is
+/// one boot's: a new boot of a shared Host holds the lease anew, at a higher generation, so the
+/// same lease generation under another boot is never a holder's.
 fn generation_follows(
     held: &HeldRegistration,
     boot_id: &[u8; 16],
@@ -1132,12 +1144,17 @@ fn generation_follows(
              at once",
         ));
     }
-    if generation.value() > held_generation.value() {
-        Ok(())
-    } else {
-        Err(stale(
-            "a new boot of the space registers only under a generation above the one held",
-        ))
+    match generation {
+        Generation::Claim(claim) if claim >= held_generation.value() => Ok(()),
+        Generation::Lease(lease) if lease > held_generation.value() => Ok(()),
+        Generation::Claim(_) => Err(stale(
+            "a new boot of the space registers only under the claim generation held or a higher \
+             one",
+        )),
+        Generation::Lease(_) => Err(stale(
+            "a new boot of a shared Host registers only under a lease generation above the one \
+             held",
+        )),
     }
 }
 

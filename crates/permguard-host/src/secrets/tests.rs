@@ -31,12 +31,29 @@ fn the_file_backends_keep_their_contracts() {
         volumes.lock().expect("lock").push(volume);
         store
     });
-    suite::run_delivered(&|| {
-        let volume = volume("delivered");
-        let store = Arc::new(files::FileDeliveredKeys::open(&volume).expect("the keys open"));
+    suite::run_space_secrets(&|| {
+        let volume = volume("space");
+        let store =
+            Arc::new(files::FileSpaceSecrets::open(&volume, SPACE).expect("the secrets open"));
         volumes.lock().expect("lock").push(volume);
         store
     });
+}
+
+/// The space the tests keep secrets in.
+const SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+    0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
+]);
+
+/// The tenant the tests' zones belong to.
+const TENANT: Tenant = Tenant::Application;
+
+/// A coordinator whose every tenant's root is `material`, at v1.
+fn known(material: u8) -> Coordinator {
+    Coordinator::of_root(
+        Root::from_material(&[material; 32], v(1)).expect("a root"),
+        [1; 16],
+    )
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -242,27 +259,36 @@ fn a_host_pseudonym_separates_the_type_from_the_identifier_and_names_its_version
 fn a_delivered_key_is_stored_once_witnessed_and_read_back() {
     let root = scratch("delivered");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let keys = ZoneKeys::open(&volume).expect("the zone keys");
-    let coordinator = Coordinator::new(
-        Root::from_material(&[9; 32], v(1)).expect("a root"),
-        [1; 16],
-    );
+    let keys = ZoneKeys::open(&volume, SPACE).expect("the zone keys");
+    let coordinator = known(9);
     let (zone, ledger) = ([2u8; 16], [3u8; 16]);
     let tuple = coordinator
-        .deliver(&keys, ZonePurpose::DecisionCommitment, &zone, &ledger)
+        .deliver(
+            &keys,
+            TENANT,
+            ZonePurpose::DecisionCommitment,
+            &zone,
+            &ledger,
+        )
         .expect("delivered");
     coordinator
-        .deliver(&keys, ZonePurpose::DecisionCommitment, &zone, &ledger)
+        .deliver(
+            &keys,
+            TENANT,
+            ZonePurpose::DecisionCommitment,
+            &zone,
+            &ledger,
+        )
         .expect("delivered again, the same key");
     let held = keys.load(&tuple).expect("readable").expect("delivered");
     assert_eq!(
         *held,
         *coordinator
-            .distributed(ZonePurpose::DecisionCommitment, &zone, &ledger)
+            .distributed(TENANT, ZonePurpose::DecisionCommitment, &zone, &ledger)
             .expect("derived")
     );
     let path = root.join(format!(
-        "host/{ZONE_USE}/{}/{}/{}/{}/v1",
+        "spaces/{SPACE}/secrets/tenants/{TENANT}/{ZONE_USE}/{}/{}/{}/{}/v1",
         uuid_text(&[1; 16]),
         uuid_text(&zone),
         ZonePurpose::DecisionCommitment.as_str(),
@@ -282,7 +308,7 @@ fn a_delivered_key_is_stored_once_witnessed_and_read_back() {
     ));
     // The witness lost, another key under the tuple is still refused by the key on disk.
     let witness = root.join(format!(
-        "host/state/witness/{ZONE_USE}/{}/{}/{}/{}/v1",
+        "host/state/witness/{ZONE_USE}/{TENANT}/{}/{}/{}/{}/v1",
         uuid_text(&[1; 16]),
         uuid_text(&zone),
         ZonePurpose::DecisionCommitment.as_str(),
@@ -315,35 +341,45 @@ fn a_delivered_key_is_stored_once_witnessed_and_read_back() {
 fn a_zone_handle_answers_no_mac_for_a_tuple_it_holds_no_key_for() {
     let root = scratch("handle");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let keys = ZoneKeys::open(&volume).expect("the zone keys");
-    let coordinator = Coordinator::new(
-        Root::from_material(&[9; 32], v(1)).expect("a root"),
-        [1; 16],
-    );
-    coordinator
-        .deliver(&keys, ZonePurpose::DecisionCommitment, &[2; 16], &[3; 16])
+    let keys = ZoneKeys::open(&volume, SPACE).expect("the zone keys");
+    known(9)
+        .deliver(
+            &keys,
+            TENANT,
+            ZonePurpose::DecisionCommitment,
+            &[2; 16],
+            &[3; 16],
+        )
         .expect("delivered");
     let handle = ZoneHandle::delivered(ZonePurpose::DecisionCommitment, &[1; 16], v(1), &keys)
         .expect("read");
-    assert!(handle.mac(&[2; 16], &[3; 16], &[b"x"]).is_some());
+    assert!(handle.mac(TENANT, &[2; 16], &[3; 16], &[b"x"]).is_some());
     assert!(
-        handle.mac(&[2; 16], &[4; 16], &[b"x"]).is_none(),
+        handle.mac(TENANT, &[2; 16], &[4; 16], &[b"x"]).is_none(),
         "another ledger"
     );
     assert!(
-        handle.mac(&[5; 16], &[3; 16], &[b"x"]).is_none(),
+        handle.mac(TENANT, &[5; 16], &[3; 16], &[b"x"]).is_none(),
         "another zone"
+    );
+    assert!(
+        handle
+            .mac(Tenant::Administration, &[2; 16], &[3; 16], &[b"x"])
+            .is_none(),
+        "another tenant"
     );
     let at_two = ZoneHandle::delivered(ZonePurpose::DecisionCommitment, &[1; 16], v(2), &keys)
         .expect("read");
     assert!(
-        at_two.mac(&[2; 16], &[3; 16], &[b"x"]).is_none(),
+        at_two.mac(TENANT, &[2; 16], &[3; 16], &[b"x"]).is_none(),
         "another version"
     );
     let pseudonyms =
         ZoneHandle::delivered(ZonePurpose::AuditPseudonym, &[1; 16], v(1), &keys).expect("read");
     assert!(
-        pseudonyms.mac(&[2; 16], &[3; 16], &[b"x"]).is_none(),
+        pseudonyms
+            .mac(TENANT, &[2; 16], &[3; 16], &[b"x"])
+            .is_none(),
         "another purpose"
     );
     assert_eq!(
@@ -403,28 +439,25 @@ fn a_role_keeps_its_version_honest_whatever_reference_names_it() {
 
 #[test]
 fn the_zones_shared_pseudonyms_take_the_zone_as_their_only_scope() {
-    let coordinator = Coordinator::new(
-        Root::from_material(&[9; 32], v(1)).expect("a root"),
-        [1; 16],
-    );
+    let coordinator = known(9);
     let (zone, ledger) = ([2u8; 16], [3u8; 16]);
     assert!(
         coordinator
-            .distributed(ZonePurpose::AuditPseudonym, &zone, &zone)
+            .distributed(TENANT, ZonePurpose::AuditPseudonym, &zone, &zone)
             .is_ok()
     );
     assert!(matches!(
-        coordinator.distributed(ZonePurpose::AuditPseudonym, &zone, &ledger),
+        coordinator.distributed(TENANT, ZonePurpose::AuditPseudonym, &zone, &ledger),
         Err(SecretsError::Scope)
     ));
     let handle = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone());
-    assert!(handle.mac(&zone, &zone, &[b"x"]).is_some());
-    assert!(handle.mac(&zone, &ledger, &[b"x"]).is_none());
+    assert!(handle.mac(TENANT, &zone, &zone, &[b"x"]).is_some());
+    assert!(handle.mac(TENANT, &zone, &ledger, &[b"x"]).is_none());
     let root = scratch("scope");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let keys = ZoneKeys::open(&volume).expect("the zone keys");
+    let keys = ZoneKeys::open(&volume, SPACE).expect("the zone keys");
     assert!(matches!(
-        coordinator.deliver(&keys, ZonePurpose::AuditPseudonym, &zone, &ledger),
+        coordinator.deliver(&keys, TENANT, ZonePurpose::AuditPseudonym, &zone, &ledger),
         Err(SecretsError::Scope)
     ));
     assert_eq!(
@@ -440,39 +473,127 @@ fn the_zones_shared_pseudonyms_take_the_zone_as_their_only_scope() {
 #[test]
 fn a_zone_key_is_named_by_a_fingerprint_that_does_not_reveal_it() {
     let zone = [2u8; 16];
-    let handle = |material: u8| {
-        ZoneHandle::coordinated(
-            ZonePurpose::AuditPseudonym,
-            Coordinator::new(
-                Root::from_material(&[material; 32], v(1)).expect("a root"),
-                [1; 16],
-            ),
-        )
-    };
-    let first = handle(9).fingerprint(&zone, &zone).expect("a fingerprint");
+    let handle =
+        |material: u8| ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, known(material));
+    let first = handle(9)
+        .fingerprint(TENANT, &zone, &zone)
+        .expect("a fingerprint");
     assert_eq!(first.len(), 32);
     assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert_eq!(
-        handle(9).fingerprint(&zone, &zone).as_deref(),
+        handle(9).fingerprint(TENANT, &zone, &zone).as_deref(),
         Some(first.as_str()),
         "the same key, the same fingerprint"
     );
     assert_ne!(
-        handle(8).fingerprint(&zone, &zone).as_deref(),
+        handle(8).fingerprint(TENANT, &zone, &zone).as_deref(),
         Some(first.as_str()),
         "another key under the same version, another fingerprint"
     );
     assert_ne!(
-        handle(9).fingerprint(&[4u8; 16], &[4u8; 16]).as_deref(),
+        handle(9)
+            .fingerprint(TENANT, &[4u8; 16], &[4u8; 16])
+            .as_deref(),
         Some(first.as_str()),
         "another zone's key, another fingerprint"
     );
     let pseudonym = handle(9)
-        .pseudonym(&zone, "user", "alice")
+        .pseudonym(TENANT, &zone, "user", "alice")
         .expect("a pseudonym");
     assert!(!pseudonym.contains(&first));
     assert!(
-        handle(9).fingerprint(&zone, &[3u8; 16]).is_none(),
+        handle(9).fingerprint(TENANT, &zone, &[3u8; 16]).is_none(),
         "no key, no fingerprint"
     );
+}
+
+/// SEC-023, the tenant part (`req1-iam-community.md` Tenants on the volume; Files on the volume,
+/// Secrets): a Control Plane's space mints one zone root per tenant, kept in that tenant's secrets
+/// alone, so a tenant's keys derive from its own bytes and open no other tenant's directory; the
+/// root is kept once and read again, a new version mints another beside it, and removing a tenant
+/// removes its root and none of another's.
+#[test]
+fn sec_023_each_tenant_keys_its_zones_under_a_root_of_its_own_kept_in_its_own_secrets() {
+    let root = scratch("sec-023-roots");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let secrets = |version| {
+        Coordinator::new(
+            Arc::new(files::FileSpaceSecrets::open(&volume, SPACE).expect("the secrets open")),
+            [1; 16],
+            v(version),
+        )
+    };
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    let (zone, ledger) = ([2u8; 16], [3u8; 16]);
+    let at = |tenant: Tenant, version: &str| {
+        root.join(format!(
+            "spaces/{SPACE}/secrets/tenants/{tenant}/{ZONE_ROOT}/{version}"
+        ))
+    };
+    let coordinator = secrets(1);
+    let mine = coordinator
+        .distributed(TENANT, ZonePurpose::DecisionCommitment, &zone, &ledger)
+        .expect("derived");
+    assert!(at(TENANT, "v1").is_file(), "minted at its first use");
+    assert!(
+        !root
+            .join(format!("spaces/{SPACE}/secrets/tenants/{other}"))
+            .exists(),
+        "no other tenant's secrets are opened or made"
+    );
+    let held = std::fs::read(at(TENANT, "v1")).expect("read");
+    assert_eq!(held.len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(at(TENANT, "v1"))
+            .expect("stat")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "owner only: {mode:o}");
+    }
+    // The vectors' derivation, over the tenant's own root.
+    let zone_root =
+        permguard_objects::crypto::kdf::derive_zone_root(&held, &[1; 16], &zone, 1).expect("root");
+    assert_eq!(
+        *mine,
+        *permguard_objects::crypto::kdf::derive_distributed_key(
+            &zone_root[..],
+            &[1; 16],
+            ZonePurpose::DecisionCommitment.as_str(),
+            &zone,
+            &ledger,
+            1
+        )
+        .expect("derived")
+    );
+    // Kept once: the same key again, from another opening of the same space.
+    assert_eq!(
+        *mine,
+        *secrets(1)
+            .distributed(TENANT, ZonePurpose::DecisionCommitment, &zone, &ledger)
+            .expect("derived again")
+    );
+    // Another tenant: another root, in its own directory, another key for the same coordinates.
+    let theirs = coordinator
+        .distributed(other, ZonePurpose::DecisionCommitment, &zone, &ledger)
+        .expect("derived");
+    assert!(at(other, "v1").is_file());
+    assert_ne!(*mine, *theirs);
+    assert_ne!(std::fs::read(at(other, "v1")).expect("read"), held);
+    // A new version mints another root beside the one before.
+    let next = secrets(2)
+        .distributed(TENANT, ZonePurpose::DecisionCommitment, &zone, &ledger)
+        .expect("derived at v2");
+    assert_ne!(*mine, *next);
+    assert!(at(TENANT, "v1").is_file() && at(TENANT, "v2").is_file());
+    // Removing a tenant removes its secrets whole, and none of another's.
+    assert!(
+        files::FileSpaceSecrets::open(&volume, SPACE)
+            .expect("opened")
+            .remove_tenant(other)
+            .expect("removed")
+    );
+    assert!(!at(other, "v1").exists());
+    assert_eq!(std::fs::read(at(TENANT, "v1")).expect("kept"), held);
 }

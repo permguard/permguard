@@ -8,9 +8,11 @@
 //!              within the task's selector
 //!   ─▶ { action: "deliver" }
 //! coordinator  the tuples the task grants for that resource: each purpose its `resource_types`
-//!              name that the resource takes, at the coordinator root's version
+//!              name that the resource takes, at the version of the zone root of the tenant the
+//!              resource names, which the coordinator's space keeps
 //!   ─▶ { keys: [{ purpose, zone, scope, version, key }] }      kept nowhere, never in the window
-//! member       stores each key (`ZoneKeys`, witnessed per tuple), then confirms
+//! member       stores each key in its own space, under the resource's tenant (`ZoneKeys`,
+//!              witnessed per tuple), then confirms
 //!   ─▶ { action: "confirm", confirmations: [{ purpose, zone, scope, version, mac }] }
 //! coordinator  verifies every MAC, keeps the receipt: the tuples and the transcript digest only
 //!   ─▶ { epoch, confirmed_at, transcript_digest, tuples }
@@ -39,6 +41,7 @@ use zeroize::Zeroizing;
 use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::domains::digest;
+use permguard_core::identifier::Tenant;
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN};
 
@@ -109,9 +112,14 @@ impl Tuple {
         Ok(Value::Map(self.fields()?))
     }
 
-    /// The tuple as the member's store keeps it, under `authority`.
-    pub fn stored(&self, authority: [u8; 16]) -> Result<ZoneTuple, MembershipError> {
+    /// The tuple as the member's store keeps it, in `tenant`'s secrets, under `authority`.
+    pub fn stored(
+        &self,
+        tenant: Tenant,
+        authority: [u8; 16],
+    ) -> Result<ZoneTuple, MembershipError> {
         Ok(ZoneTuple {
+            tenant,
             authority,
             zone: self.zone,
             purpose: self.purpose,
@@ -616,10 +624,10 @@ impl Store {
     /// added or a coordinator replaced takes effect without a restart. A keyring is left as it
     /// was when the receipts cannot be read.
     ///
-    /// A Host holding a coordinator root, `own`, keys with it every purpose no coordinator
-    /// delivered to it: the keys its coordinator delivered win, so its decision records compare
-    /// with that coordinator's (BUG-0344, DEC-0035). A purpose delivered by several coordinators
-    /// stays without a handle, as on any member.
+    /// The Control Plane's space of this Host the side's Data Plane follows, `own`, keys with its
+    /// zone roots every purpose no coordinator delivered: the keys its coordinator delivered win,
+    /// so its decision records compare with that coordinator's (BUG-0344, DEC-0035). A purpose
+    /// delivered by several coordinators stays without a handle, as on any member.
     pub fn reload_zone_keys(
         &self,
         keys: &ZoneKeys,
@@ -736,7 +744,8 @@ impl Store {
     }
 }
 
-/// The coordinator's handler of `zone.secrets`, version 1: the Host is its provider.
+/// The coordinator's handler of `zone.secrets`, version 1: the Host is its provider, each Control
+/// Plane's space with the zone roots it keeps by tenant.
 pub struct ZoneSecrets {
     pub coordinator: secrets::Coordinator,
     pub store: Arc<Store>,
@@ -769,8 +778,9 @@ fn unavailable(reason: impl Into<String>) -> Refusal {
 }
 
 impl ZoneSecrets {
-    /// The tuples the session's task grants over its resource, at the root's version.
-    fn granted(&self, context: &TaskContext) -> Result<Vec<Tuple>, Refusal> {
+    /// The tenant the session's resource names, and the tuples its task grants over it, at the
+    /// roots' version.
+    fn granted(&self, context: &TaskContext) -> Result<(Tenant, Vec<Tuple>), Refusal> {
         let held = self
             .store
             .membership(&context.membership_id)
@@ -788,15 +798,18 @@ impl ZoneSecrets {
             .ok_or_else(|| invalid("the manifest grants no such task"))?;
         let resource =
             Resource::parse(&context.resource).map_err(|error| invalid(error.to_string()))?;
-        if let Some(tenant) = resource.tenant() {
-            self.fences.serves(tenant, "zone.secrets session")?;
-        }
-        grant(&task, &resource, self.coordinator.version().get()).map_err(invalid)
+        let tenant = resource
+            .tenant()
+            .ok_or_else(|| invalid("a zone key is granted over a zone or a ledger of a tenant"))?;
+        self.fences.serves(tenant, "zone.secrets session")?;
+        let granted = grant(&task, &resource, self.coordinator.version().get()).map_err(invalid)?;
+        Ok((tenant, granted))
     }
 
-    fn key_of(&self, tuple: &Tuple) -> Result<Zeroizing<[u8; KEY_LEN]>, Refusal> {
+    /// The key of `tuple`, under the zone root of `tenant` alone.
+    fn key_of(&self, tenant: Tenant, tuple: &Tuple) -> Result<Zeroizing<[u8; KEY_LEN]>, Refusal> {
         self.coordinator
-            .distributed(tuple.purpose, &tuple.zone, &tuple.scope)
+            .distributed(tenant, tuple.purpose, &tuple.zone, &tuple.scope)
             .map_err(|error| unavailable(error.to_string()))
     }
 }
@@ -827,7 +840,7 @@ impl TaskHandler for ZoneSecrets {
 
 impl ZoneSecrets {
     fn answer(&self, context: &TaskContext, body: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let granted = self.granted(context)?;
+        let (tenant, granted) = self.granted(context)?;
         match Request::decode(body).map_err(|error| invalid(error.0))? {
             // The version a delivery is made at now: the member compares it with its receipt and
             // asks again when the root moved (BUG-0097).
@@ -839,7 +852,7 @@ impl ZoneSecrets {
             Request::Deliver => {
                 let keys = granted
                     .iter()
-                    .map(|tuple| Ok((*tuple, self.key_of(tuple)?)))
+                    .map(|tuple| Ok((*tuple, self.key_of(tenant, tuple)?)))
                     .collect::<Result<_, Refusal>>()?;
                 let delivery = Delivery { keys }
                     .encode()
@@ -865,7 +878,7 @@ impl ZoneSecrets {
                 // Every MAC checked before the answer, whichever fails.
                 let mut verified = true;
                 for confirmation in &confirmations {
-                    let key = self.key_of(&confirmation.tuple)?;
+                    let key = self.key_of(tenant, &confirmation.tuple)?;
                     verified &= confirms(&key, &session, &confirmation.tuple, &confirmation.mac)
                         .map_err(|error| unavailable(error.to_string()))?;
                 }
@@ -891,9 +904,10 @@ impl ZoneSecrets {
 }
 
 impl Member<'_> {
-    /// Receives the keys `task_id` of `id` grants over `resource`: stores each in `keys`, witnessed
-    /// per tuple, then confirms them on the same session and keeps the receipt (WP-4.7). A key
-    /// the store refuses, changed under a tuple it holds, is never confirmed.
+    /// Receives the keys `task_id` of `id` grants over `resource`: stores each in `keys`, the
+    /// space's own, under the tenant `resource` names, witnessed per tuple, then confirms them on
+    /// the same session and keeps the receipt (WP-4.7). A key the store refuses, changed under a
+    /// tuple it holds, is never confirmed.
     pub async fn receive_zone_keys(
         &self,
         initiator: Initiator,
@@ -919,6 +933,9 @@ impl Member<'_> {
         let authority = manifest.coordinator.host_id;
         let parsed = Resource::parse(resource)
             .map_err(|error| MembershipError::Invalid(error.to_string()))?;
+        let tenant = parsed.tenant().ok_or_else(|| {
+            MembershipError::Invalid("a zone key is granted over a zone or a ledger".to_owned())
+        })?;
         let mut session = self
             .open_task(initiator, id, task_id, resource, Vec::new())
             .await?;
@@ -950,7 +967,7 @@ impl Member<'_> {
         }
         // Durable first: every key stored, witnessed, before any is confirmed.
         for (tuple, key) in &delivery.keys {
-            keys.store(&tuple.stored(authority)?, key)
+            keys.store(&tuple.stored(tenant, authority)?, key)
                 .map_err(|error| MembershipError::Storage(error.to_string()))?;
         }
         let context = Session {

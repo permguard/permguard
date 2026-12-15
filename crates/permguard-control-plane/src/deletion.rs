@@ -227,11 +227,23 @@ impl TenantJob {
                         ..permguard_core::catalog::Write::default()
                     },
                 ) {
-                    Ok(kept) => Ok(Applied {
-                        revision: kept.generation,
-                        target: Some(target.clone()),
-                        value: kept,
-                    }),
+                    Ok(kept) => {
+                        // The tombstone recorded whole with its number, which reconcile replays.
+                        let initiator = format!("gc.tenant {plan_id}");
+                        crate::security::record(
+                            mutations,
+                            applying,
+                            permguard_core::Subject::System(&initiator),
+                            crate::security::TENANT_DELETED,
+                            &crate::security::Mutation::Tombstone(kept.clone()),
+                        )
+                        .map_err(|detail| Failure::Indeterminate(GcError::Failed(detail)))?;
+                        Ok(Applied {
+                            revision: kept.generation,
+                            target: Some(target.clone()),
+                            value: kept,
+                        })
+                    }
                     Err(CatalogError::TenantHoldsZones { zones, .. }) => Err(Failure::Refused(
                         incomplete(format!("the tenant still holds {zones} zone(s)")),
                     )),
@@ -428,9 +440,28 @@ mod tests {
         ];
         let kept = space_dir.join("data/tenants/application/zones");
         std::fs::create_dir_all(theirs[0].join("zones")).expect("made");
-        std::fs::create_dir_all(&theirs[1]).expect("made");
         std::fs::create_dir_all(&kept).expect("made");
-        std::fs::write(theirs[1].join("zone-root"), b"root").expect("written");
+        // The zone root the space minted for each tenant, as `zone.secrets` asks it (D-617).
+        let coordinator = permguard_host::secrets::Coordinator::new(
+            Arc::new(
+                permguard_host::secrets::files::FileSpaceSecrets::open(&volume, space.plane_id())
+                    .expect("the space's secrets"),
+            ),
+            [9; 16],
+            permguard_host::secrets::KeyVersion::new(1).expect("v1"),
+        );
+        for minted in [tenant, Tenant::Application] {
+            coordinator
+                .distributed(
+                    minted,
+                    permguard_host::secrets::ZonePurpose::AuditPseudonym,
+                    &[3; 16],
+                    &[3; 16],
+                )
+                .expect("a zone key under the tenant's root");
+        }
+        let kept_root = space_dir.join("secrets/tenants/application/zone-root/v1");
+        assert!(theirs[1].join("zone-root/v1").is_file() && kept_root.is_file());
         let job = TenantJob {
             catalog: Arc::clone(&catalog) as Arc<dyn Catalog>,
             fences: Arc::clone(&fences),
@@ -546,6 +577,7 @@ mod tests {
             assert!(!dir.exists(), "{} removed whole", dir.display());
         }
         assert!(kept.is_dir(), "another tenant's data stays");
+        assert!(kept_root.is_file(), "another tenant's zone root stays");
         let tombstone = catalog
             .tenant_tombstone(tenant)
             .expect("read")

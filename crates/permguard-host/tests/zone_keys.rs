@@ -9,14 +9,23 @@
 
 use std::path::PathBuf;
 
+use std::sync::Arc;
+
 use permguard_core::assurance::AssuranceProfile;
+use permguard_core::identifier::Tenant;
+use permguard_host::secrets::files::FileSpaceSecrets;
 use permguard_host::secrets::{
-    Coordinator, HostLocal, HostPurpose, KeyVersion, Root, ZoneHandle, ZoneKeys, ZonePurpose,
-    host_pseudonym,
+    Coordinator, HostLocal, HostPurpose, KeyVersion, Root, SpaceSecrets as _, ZoneHandle, ZoneKeys,
+    ZonePurpose, host_pseudonym,
 };
+use permguard_host::spaces::PlaneId;
 use permguard_host::storage::volume::Volume;
 
 const COORDINATOR: [u8; 16] = [0xc0; 16];
+const TENANT: Tenant = Tenant::Application;
+/// The Control Plane's space the coordinator's roots are kept in, and a member's space.
+const CONTROL: PlaneId = PlaneId::from_bytes([0xc1; 16]);
+const MEMBER: PlaneId = PlaneId::from_bytes([0xd1; 16]);
 const ZONE: [u8; 16] = [0x20; 16];
 const LEDGER: [u8; 16] = [0x30; 16];
 const OTHER_LEDGER: [u8; 16] = [0x31; 16];
@@ -35,11 +44,23 @@ fn v(n: u64) -> KeyVersion {
     KeyVersion::new(n).expect("a version")
 }
 
+/// The coordinator of a Control Plane's space on the volume at `root` whose tenant's zone root is
+/// `material` at `version`, kept there as one minted is.
+fn coordinator_at(root: &std::path::Path, material: u8, version: u64) -> Coordinator {
+    let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
+    let secrets = Arc::new(FileSpaceSecrets::open(&volume, CONTROL).expect("the secrets"));
+    secrets
+        .keep_root(TENANT, v(version), &[material; 32])
+        .expect("the tenant's zone root");
+    Coordinator::new(secrets, COORDINATOR, v(version))
+}
+
+/// The coordinator whose tenant's zone root is `0x5a`, at v1: each on a volume of its own, the
+/// keys it derives the same.
 fn coordinator() -> Coordinator {
-    Coordinator::new(
-        Root::from_material(&[0x5a; 32], v(1)).expect("the coordinator root"),
-        COORDINATOR,
-    )
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    coordinator_at(&scratch(&format!("coordinator-{made}")), 0x5a, 1)
 }
 
 /// A member Host: its volume and the keys the coordinator delivered to it.
@@ -50,13 +71,19 @@ struct Member {
 
 fn member(root: &std::path::Path) -> Member {
     let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
-    let keys = ZoneKeys::open(&volume).expect("the zone keys");
+    let keys = ZoneKeys::open(&volume, MEMBER).expect("the zone keys");
     let coordinator = coordinator();
     coordinator
-        .deliver(&keys, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
+        .deliver(&keys, TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
         .expect("the zone's pseudonym key");
     coordinator
-        .deliver(&keys, ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
+        .deliver(
+            &keys,
+            TENANT,
+            ZonePurpose::DecisionCommitment,
+            &ZONE,
+            &LEDGER,
+        )
         .expect("the ledger's commitment key");
     Member {
         _volume: volume,
@@ -78,7 +105,11 @@ fn replicas_of_a_zone_agree_without_the_zone_root_and_host_local_pseudonyms_diff
         handle(&a, ZonePurpose::AuditPseudonym),
         handle(&b, ZonePurpose::AuditPseudonym),
     );
-    let alice = |handle: &ZoneHandle| handle.pseudonym(&ZONE, "principal", "alice").expect("held");
+    let alice = |handle: &ZoneHandle| {
+        handle
+            .pseudonym(TENANT, &ZONE, "principal", "alice")
+            .expect("held")
+    };
     assert_eq!(alice(&pseudonyms.0), alice(&pseudonyms.1));
     let tags = (
         handle(&a, ZonePurpose::DecisionCommitment),
@@ -86,7 +117,12 @@ fn replicas_of_a_zone_agree_without_the_zone_root_and_host_local_pseudonyms_diff
     );
     let tag = |handle: &ZoneHandle| {
         handle
-            .mac(&ZONE, &LEDGER, &[b"permguard.input.v1\n", b"\"HR\""])
+            .mac(
+                TENANT,
+                &ZONE,
+                &LEDGER,
+                &[b"permguard.input.v1\n", b"\"HR\""],
+            )
             .expect("held")
     };
     assert_eq!(tag(&tags.0), tag(&tags.1));
@@ -97,7 +133,12 @@ fn replicas_of_a_zone_agree_without_the_zone_root_and_host_local_pseudonyms_diff
     // Neither member holds the zone root: their volumes carry only the exact delivered keys.
     for member in ["a", "b"] {
         let mut files = Vec::new();
-        collect(&root.join(member).join("host/zone-use"), &mut files);
+        collect(
+            &root
+                .join(member)
+                .join(format!("spaces/{MEMBER}/secrets/tenants/{TENANT}/zone-use")),
+            &mut files,
+        );
         assert_eq!(files.len(), 2, "{files:?}");
         for file in &files {
             let held = std::fs::read(file).expect("read");
@@ -138,42 +179,44 @@ fn a_member_cannot_derive_a_sibling_purpose_scope_or_version() {
     let root = scratch("siblings");
     let a = member(&root.join("a"));
     let tags = handle(&a, ZonePurpose::DecisionCommitment);
-    assert!(tags.mac(&ZONE, &LEDGER, &[b"x"]).is_some());
+    assert!(tags.mac(TENANT, &ZONE, &LEDGER, &[b"x"]).is_some());
     assert!(
-        tags.mac(&ZONE, &OTHER_LEDGER, &[b"x"]).is_none(),
+        tags.mac(TENANT, &ZONE, &OTHER_LEDGER, &[b"x"]).is_none(),
         "a ledger never delivered"
     );
     let at_two =
         ZoneHandle::delivered(ZonePurpose::DecisionCommitment, &COORDINATOR, v(2), &a.keys)
             .expect("read");
     assert!(
-        at_two.mac(&ZONE, &LEDGER, &[b"x"]).is_none(),
+        at_two.mac(TENANT, &ZONE, &LEDGER, &[b"x"]).is_none(),
         "a future version"
     );
     let pseudonyms = handle(&a, ZonePurpose::AuditPseudonym);
     assert!(
-        pseudonyms.mac(&ZONE, &LEDGER, &[b"x"]).is_none(),
+        pseudonyms.mac(TENANT, &ZONE, &LEDGER, &[b"x"]).is_none(),
         "the pseudonym key does not stand in for the ledger's"
     );
     // The keys themselves are unrelated: the delivered pseudonym key is not the commitment key
     // of the zone's own scope, and neither is the coordinator's for another ledger.
     let coordinator = coordinator();
     let delivered = coordinator
-        .distributed(ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
+        .distributed(TENANT, ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
         .expect("derived");
     for sibling in [
         coordinator
-            .distributed(ZonePurpose::DecisionCommitment, &ZONE, &OTHER_LEDGER)
+            .distributed(
+                TENANT,
+                ZonePurpose::DecisionCommitment,
+                &ZONE,
+                &OTHER_LEDGER,
+            )
             .expect("derived"),
         coordinator
-            .distributed(ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
+            .distributed(TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
             .expect("derived"),
-        Coordinator::new(
-            Root::from_material(&[0x5a; 32], v(2)).expect("a root"),
-            COORDINATOR,
-        )
-        .distributed(ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
-        .expect("derived"),
+        coordinator_at(&scratch("coordinator-v2"), 0x5a, 2)
+            .distributed(TENANT, ZonePurpose::DecisionCommitment, &ZONE, &LEDGER)
+            .expect("derived"),
     ] {
         assert_ne!(*sibling, *delivered);
     }

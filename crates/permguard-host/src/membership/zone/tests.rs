@@ -90,9 +90,17 @@ fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
     }
 }
 
-/// The coordinator root of `host`, at version 1.
+/// The tenant the zone belongs to.
+const TENANT: Tenant = Tenant::Application;
+
+/// The space a member keeps the keys it is delivered in.
+const MEMBER_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+    0x01, 0x98, 0xf2, 0xaa, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+]);
+
+/// A coordinator of `host` whose tenants' zone roots are one known root, at version 1.
 fn coordinator_of(host: &Host) -> Coordinator {
-    Coordinator::new(
+    Coordinator::of_root(
         Root::from_material(&[0x42; 32], KeyVersion::new(1).expect("a version")).expect("a root"),
         host.identity.host_id(),
     )
@@ -267,7 +275,7 @@ fn a_member_receives_only_the_keys_its_task_and_resource_grant() {
 async fn a_member_stores_its_keys_then_confirms_them() {
     let (c, m) = (serving("zone-c"), Side::new("zone-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM, TAGS])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     let acting = hosting(&m, &connector);
     for (resource, purpose, scope) in [
@@ -287,11 +295,15 @@ async fn a_member_stores_its_keys_then_confirms_them() {
         assert_eq!(receipt.tuples, vec![tuple]);
         assert_eq!(receipt.epoch, 1);
         let stored = keys
-            .load(&tuple.stored(c.host.identity.host_id()).expect("a tuple"))
+            .load(
+                &tuple
+                    .stored(TENANT, c.host.identity.host_id())
+                    .expect("a tuple"),
+            )
             .expect("read")
             .expect("stored");
         let derived = coordinator_of(&c.host)
-            .distributed(purpose, &ZONE, &scope)
+            .distributed(TENANT, purpose, &ZONE, &scope)
             .expect("derived");
         assert_eq!(&stored[..], &derived[..], "the coordinator's derivation");
         assert_eq!(receipt.resource, resource);
@@ -331,14 +343,14 @@ async fn a_member_stores_its_keys_then_confirms_them() {
 async fn a_delivered_key_is_kept_nowhere_at_the_coordinator() {
     let (c, m) = (serving("nowhere-c"), Side::new("nowhere-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     hosting(&m, &connector)
         .receive_zone_keys(who(), &id, TASK, &zone_resource(), &keys)
         .await
         .expect("received");
     let key = coordinator_of(&c.host)
-        .distributed(ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
+        .distributed(TENANT, ZonePurpose::AuditPseudonym, &ZONE, &ZONE)
         .expect("derived");
     let mut files = vec![c.host.volume().host().path().to_path_buf()];
     let mut seen = 0;
@@ -478,7 +490,7 @@ async fn a_wrong_confirmation_is_refused_and_nothing_kept() {
 async fn a_changed_key_under_a_held_tuple_is_refused_and_not_confirmed() {
     let (c, m) = (serving("changed-c"), Side::new("changed-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let tuple = Tuple {
         purpose: ZonePurpose::AuditPseudonym,
         zone: ZONE,
@@ -486,7 +498,9 @@ async fn a_changed_key_under_a_held_tuple_is_refused_and_not_confirmed() {
         version: 1,
     };
     keys.store(
-        &tuple.stored(c.host.identity.host_id()).expect("a tuple"),
+        &tuple
+            .stored(TENANT, c.host.identity.host_id())
+            .expect("a tuple"),
         &[0x77; KEY_LEN],
     )
     .expect("another key held");
@@ -521,7 +535,7 @@ async fn a_revoked_member_receives_no_key() {
     let (c, m) = (serving("revoked-c"), Side::new("revoked-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
     move_to(&c, &id, Status::Revoked, 61);
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     let refused = hosting(&m, &connector)
         .receive_zone_keys(who(), &id, TASK, &zone_resource(), &keys)
@@ -539,8 +553,12 @@ async fn a_revoked_member_receives_no_key() {
         version: 1,
     };
     assert_eq!(
-        keys.load(&tuple.stored(c.host.identity.host_id()).expect("a tuple"))
-            .expect("read"),
+        keys.load(
+            &tuple
+                .stored(TENANT, c.host.identity.host_id())
+                .expect("a tuple")
+        )
+        .expect("read"),
         None
     );
     assert_eq!(
@@ -558,7 +576,7 @@ async fn a_revoked_member_receives_no_key() {
 async fn the_pass_receives_once_per_epoch() {
     let (c, m) = (serving("pass-c"), Side::new("pass-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     let acting = hosting(&m, &connector);
     assert_eq!(acting.zone_due(who(), &keys).await, 1);
@@ -587,7 +605,7 @@ async fn the_pass_receives_once_per_epoch() {
 async fn the_member_view_shows_receipts_never_keys() {
     let (c, m) = (serving("view-c"), Side::new("view-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     let receipt = hosting(&m, &connector)
         .receive_zone_keys(who(), &id, TASK, &zone_resource(), &keys)
@@ -781,7 +799,7 @@ async fn a_member_refuses_an_ungranted_key_and_a_receipt_of_another_transcript()
         });
         let m = Side::new("tamper-m", false);
         let id = zoned(&c, &m, zone_task(&[PSEUDONYM, TAGS])).await;
-        let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+        let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
         let connector = loopback(&m, &c);
         let refused = hosting(&m, &connector)
             .receive_zone_keys(who(), &id, TASK, &zone_resource(), &keys)
@@ -794,7 +812,11 @@ async fn a_member_refuses_an_ungranted_key_and_a_receipt_of_another_transcript()
             version: 1,
         };
         let held = keys
-            .load(&tuple.stored(c.host.identity.host_id()).expect("a tuple"))
+            .load(
+                &tuple
+                    .stored(TENANT, c.host.identity.host_id())
+                    .expect("a tuple"),
+            )
             .expect("read");
         if mode == Tamper::ExtraKey {
             assert!(
@@ -909,7 +931,7 @@ fn a_contract_takes_one_handler() {
 async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_never_do() {
     let (c, m) = (serving("handle-c"), Side::new("handle-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     assert!(
         m.host
             .store
@@ -930,11 +952,15 @@ async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_ne
     let coordinated =
         secrets::ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator_of(&c.host));
     assert_eq!(
-        handles[0].mac(&ZONE, &ZONE, &[b"alice"]),
-        coordinated.mac(&ZONE, &ZONE, &[b"alice"]),
+        handles[0].mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
+        coordinated.mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
         "the member MACs as its coordinator"
     );
-    assert!(handles[0].mac(&LEDGER, &LEDGER, &[b"alice"]).is_none());
+    assert!(
+        handles[0]
+            .mac(TENANT, &LEDGER, &LEDGER, &[b"alice"])
+            .is_none()
+    );
     // A second coordinator, as a build before the `control` rule let it (iteration 05): the
     // membership of the lower id is in force, and the other's keys are neither asked nor used.
     m.host.store.join_as_before_the_rule();
@@ -958,8 +984,8 @@ async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_ne
         secrets::ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator_of(&other.host))
     };
     assert_eq!(
-        handles[0].mac(&ZONE, &ZONE, &[b"alice"]),
-        in_force.mac(&ZONE, &ZONE, &[b"alice"]),
+        handles[0].mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
+        in_force.mac(TENANT, &ZONE, &ZONE, &[b"alice"]),
         "the member MACs as the coordinator in force"
     );
 }
@@ -971,7 +997,7 @@ async fn the_keys_received_become_a_planes_handle_and_an_ignored_coordinators_ne
 async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivered() {
     let (c, m) = (serving("own-c"), Side::new("own-m", false));
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let own = coordinator_of(&m.host);
     let theirs = |purpose| secrets::ZoneHandle::coordinated(purpose, coordinator_of(&c.host));
     let mine = |purpose| secrets::ZoneHandle::coordinated(purpose, own.clone());
@@ -985,14 +1011,14 @@ async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivere
         .expect("loaded");
     for purpose in [ZonePurpose::AuditPseudonym, ZonePurpose::DecisionCommitment] {
         assert_eq!(
-            held(purpose).fingerprint(&ZONE, &ZONE),
-            mine(purpose).fingerprint(&ZONE, &ZONE)
+            held(purpose).fingerprint(TENANT, &ZONE, &ZONE),
+            mine(purpose).fingerprint(TENANT, &ZONE, &ZONE)
         );
     }
     assert_eq!(held(ZonePurpose::AuditPseudonym).version().get(), 1);
     assert_ne!(
-        held(ZonePurpose::AuditPseudonym).fingerprint(&ZONE, &ZONE),
-        theirs(ZonePurpose::AuditPseudonym).fingerprint(&ZONE, &ZONE),
+        held(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE),
+        theirs(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE),
         "two keys under one version label"
     );
 
@@ -1007,18 +1033,18 @@ async fn a_member_with_a_root_of_its_own_keys_with_what_its_coordinator_delivere
         .expect("reloaded");
     let pseudonyms = held(ZonePurpose::AuditPseudonym);
     assert_eq!(
-        pseudonyms.fingerprint(&ZONE, &ZONE),
-        theirs(ZonePurpose::AuditPseudonym).fingerprint(&ZONE, &ZONE),
+        pseudonyms.fingerprint(TENANT, &ZONE, &ZONE),
+        theirs(ZonePurpose::AuditPseudonym).fingerprint(TENANT, &ZONE, &ZONE),
         "the coordinator's key, named by the coordinator's fingerprint"
     );
     assert_eq!(
-        pseudonyms.pseudonym(&ZONE, "user", "alice"),
-        theirs(ZonePurpose::AuditPseudonym).pseudonym(&ZONE, "user", "alice"),
+        pseudonyms.pseudonym(TENANT, &ZONE, "user", "alice"),
+        theirs(ZonePurpose::AuditPseudonym).pseudonym(TENANT, &ZONE, "user", "alice"),
         "a pseudonym comparable with the coordinator's"
     );
     assert_eq!(
-        held(ZonePurpose::DecisionCommitment).fingerprint(&ZONE, &LEDGER),
-        mine(ZonePurpose::DecisionCommitment).fingerprint(&ZONE, &LEDGER),
+        held(ZonePurpose::DecisionCommitment).fingerprint(TENANT, &ZONE, &LEDGER),
+        mine(ZonePurpose::DecisionCommitment).fingerprint(TENANT, &ZONE, &LEDGER),
         "what was not delivered stays under its own root"
     );
 }
@@ -1049,7 +1075,7 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     };
     let (c, m) = (serving("added-c"), Side::new("added-m", false));
     let id = zoned_with(&c, &m, vec![zone_task(&[PSEUDONYM, TAGS]), added]).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     let acting = hosting(&m, &connector);
     for resource in [zone_resource(), ledger_resource()] {
@@ -1067,12 +1093,22 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
     let coordinated = |purpose| secrets::ZoneHandle::coordinated(purpose, coordinator_of(&c.host));
     let pseudonyms = || keyring.get(ZonePurpose::AuditPseudonym).expect("held");
     let tags = || keyring.get(ZonePurpose::DecisionCommitment).expect("held");
-    assert!(pseudonyms().pseudonym(&ZONE, "user", "alice").is_some());
     assert!(
-        pseudonyms().pseudonym(&ADDED, "user", "alice").is_none(),
+        pseudonyms()
+            .pseudonym(TENANT, &ZONE, "user", "alice")
+            .is_some()
+    );
+    assert!(
+        pseudonyms()
+            .pseudonym(TENANT, &ADDED, "user", "alice")
+            .is_none(),
         "not received yet"
     );
-    assert!(tags().mac(&ADDED, &ADDED_LEDGER, &[b"input"]).is_none());
+    assert!(
+        tags()
+            .mac(TENANT, &ADDED, &ADDED_LEDGER, &[b"input"])
+            .is_none()
+    );
 
     // The added zone's keys arrive; the pass reloads the same keyring, which signs and
     // pseudonymizes the added zone as its coordinator does.
@@ -1086,21 +1122,26 @@ async fn a_zone_added_after_the_start_signs_and_pseudonymizes_without_a_restart(
         .store
         .reload_zone_keys(&keys, &keyring, None)
         .expect("reloaded");
-    let pseudonym = pseudonyms().pseudonym(&ADDED, "user", "alice");
+    let pseudonym = pseudonyms().pseudonym(TENANT, &ADDED, "user", "alice");
     assert!(pseudonym.is_some(), "the added zone pseudonymizes");
     assert_eq!(
         pseudonym,
-        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&ADDED, "user", "alice")
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(TENANT, &ADDED, "user", "alice")
     );
-    let tag = tags().mac(&ADDED, &ADDED_LEDGER, &[b"input"]);
+    let tag = tags().mac(TENANT, &ADDED, &ADDED_LEDGER, &[b"input"]);
     assert!(tag.is_some(), "the added zone's ledger signs");
     assert_eq!(
         tag,
-        coordinated(ZonePurpose::DecisionCommitment).mac(&ADDED, &ADDED_LEDGER, &[b"input"])
+        coordinated(ZonePurpose::DecisionCommitment).mac(
+            TENANT,
+            &ADDED,
+            &ADDED_LEDGER,
+            &[b"input"]
+        )
     );
     assert_eq!(
-        pseudonyms().pseudonym(&ZONE, "user", "alice"),
-        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&ZONE, "user", "alice"),
+        pseudonyms().pseudonym(TENANT, &ZONE, "user", "alice"),
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(TENANT, &ZONE, "user", "alice"),
         "the first zone still"
     );
     assert!(m.host.store.zone_keys_ambiguous().is_empty());
@@ -1171,7 +1212,7 @@ impl crate::membership::task::TaskHandler for Rotating {
 }
 
 fn coordinator_at(host: &Host, version: u64) -> Coordinator {
-    Coordinator::new(
+    Coordinator::of_root(
         Root::from_material(&[0x42; 32], KeyVersion::new(version).expect("a version"))
             .expect("a root"),
         host.identity.host_id(),
@@ -1207,7 +1248,7 @@ async fn a_current_member_is_alive_and_receives_a_moved_root_within_one_pass() {
     });
     let m = Side::new("rotating-m", false);
     let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
-    let keys = ZoneKeys::open(m.host.volume()).expect("the store");
+    let keys = ZoneKeys::open(m.host.volume(), MEMBER_SPACE).expect("the store");
     let connector = loopback(&m, &c);
     let acting = hosting(&m, &connector);
     let version = |m: &Side| {

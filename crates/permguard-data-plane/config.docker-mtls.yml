@@ -195,8 +195,6 @@ operations:
     retain: 1d
   secrets:
     provider: directory
-    # The root the per-zone keys derive from: decision input tags and pseudonyms (WP-3.3).
-    coordinator_root_ref: zone-root
   audit:
     sink: file
     retention: 7d

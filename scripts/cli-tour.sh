@@ -83,7 +83,7 @@ dataPlane:
     log: { enabled: "true", mode: required, sample: { permits: "1.0" } }
 operations:
   keys: { enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }
-  secrets: { provider: directory, coordinator_root_ref: zone-root }
+  secrets: { provider: directory }
   # The decision log carries subjects pseudonymised, never raw.
   audit:
     retention: 7d
