@@ -230,7 +230,7 @@ impl Host {
             },
             listeners: Vec::new(),
             audit: None,
-            memberships: None,
+            memberships: Vec::new(),
         }));
         pki.issue_serial("server", "localhost", SERVER_SERIAL, false);
         let settings = TlsSettings::new(
@@ -762,7 +762,11 @@ async fn side_with(
         Some(Arc::clone(&host.identity)),
         rings,
     ));
-    let members = permguard_host::membership::Store::open(&host.volume).expect("the memberships");
+    let members = permguard_host::membership::Store::open(
+        &host.volume,
+        permguard_host::membership::sides::testing::SPACE,
+    )
+    .expect("the memberships");
     let ship: Arc<dyn permguard_host::membership::task::TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
             receipt: None,
@@ -881,7 +885,8 @@ async fn side_with(
         },
         listeners: Vec::new(),
         audit: Some(Arc::clone(&audit)),
-        memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
+        memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
+            space: permguard_host::membership::sides::testing::space(),
             store: Arc::clone(&members),
             capabilities,
             connector: connector.clone(),
@@ -894,8 +899,15 @@ async fn side_with(
                 .clone()
                 .map(|served| served as Arc<dyn permguard_host::composition::StreamShipping>),
             importing: None,
-        })),
+        })],
     });
+    // Every stream the Host ships, what a drain and the shipping watch judge.
+    let api = match served {
+        Some(served) => {
+            api.with_shipping(served as Arc<dyn permguard_host::composition::StreamShipping>)
+        }
+        None => api,
+    };
     let api = Arc::new(api);
     let listener = Surface::listener(
         "host-api",
@@ -3811,11 +3823,11 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
     // Retention waits: a required task exports the trail and acknowledged nothing yet.
     use permguard_host::audit::EgressFloor as _;
     let floor = permguard_host::membership::egress::ExportFloor {
-        store: Arc::clone(&member.members),
+        sides: permguard_host::membership::sides::testing::sides(Arc::clone(&member.members)),
     };
     assert_eq!(floor.acknowledged(None, Class::Security, HOST), Some(None));
     let not_exported = permguard_host::membership::egress::ExportFloor {
-        store: Arc::clone(&coordinator.members),
+        sides: permguard_host::membership::sides::testing::sides(Arc::clone(&coordinator.members)),
     };
     assert_eq!(not_exported.acknowledged(None, Class::Security, HOST), None);
 
@@ -4199,7 +4211,7 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
         "one coordinator acknowledged"
     );
     let floor = permguard_host::membership::egress::ExportFloor {
-        store: Arc::clone(&member.members),
+        sides: permguard_host::membership::sides::testing::sides(Arc::clone(&member.members)),
     };
     assert_eq!(
         floor.acknowledged(None, Class::Security, HOST),

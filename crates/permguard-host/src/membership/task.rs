@@ -127,9 +127,12 @@ pub trait SessionStore: Send + Sync {
     fn of(&self, membership_id: &[u8; 16], now: u64) -> Vec<Live>;
 }
 
-/// The store a composition hands the Host for its task sessions, as a backend's handle.
+/// What a composition hands the Host for its task sessions, as a backend's handle: the sessions of
+/// a coordinating space, made for its plane id, every instance's.
 #[derive(Clone)]
-pub struct SharedSessions(pub Arc<dyn SessionStore>);
+pub struct SharedSessions(
+    pub Arc<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn SessionStore> + Send + Sync>,
+);
 
 /// Why a session was not opened.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -148,7 +148,7 @@ impl HostApi {
         replace: ReplaceControl,
     ) -> Result<ControlReplaced, Refusal> {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let (memberships, connector) = self.member_side()?;
+        let (memberships, connector) = self.member_side_of(actor)?;
         memberships.store.catch_up();
         Mutation {
             idempotency: replace.idempotency.clone(),
@@ -330,7 +330,7 @@ impl HostApi {
         release: ReleaseControl,
     ) -> Result<ControlReleased, Refusal> {
         let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        let memberships = self.memberships_now_of(actor)?;
         Mutation {
             idempotency: release.idempotency.clone(),
             expected_revision: None,
@@ -362,7 +362,13 @@ impl HostApi {
         id: &[u8; 16],
         reason: &str,
     ) -> Result<ControlEnded, Refusal> {
-        let memberships = self.memberships_now()?;
+        let memberships = self.holding(id).ok_or_else(|| {
+            refusal_of(crate::membership::MembershipError::Unknown(format!(
+                "no membership `{}`",
+                uuid_text(id)
+            )))
+        })?;
+        memberships.store.catch_up();
         let text = uuid_text(id);
         let coordinator = memberships
             .store

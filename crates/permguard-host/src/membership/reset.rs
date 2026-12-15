@@ -294,11 +294,12 @@ impl std::fmt::Display for EmergencyError {
 impl std::error::Error for EmergencyError {}
 
 /// The emergency reset with no coordinator reached (owner decision of 2026-10-09): every live
-/// membership this Host is a member of `orphaned`, every one it coordinates ended here, then the
-/// identity reset. `rings` holds `host.operations` when a coordinated membership is live.
-/// `evidence` checkpoints the local evidence before the identity and its rings retire (WP-4.9).
+/// membership this Host is a member of `orphaned`, every one it coordinates ended here, on every
+/// side of its spaces, `stores`, then the identity reset. `rings` holds `host.operations` when a
+/// coordinated membership is live. `evidence` checkpoints the local evidence before the identity
+/// and its rings retire (WP-4.9).
 pub fn emergency(
-    store: &Store,
+    stores: &[&Store],
     mutations: &dyn crate::operations::mutation::Engine,
     identity: &crate::identity::Identity,
     rings: &[std::sync::Arc<crate::keys::ring::Ring>],
@@ -306,29 +307,44 @@ pub fn emergency(
     now: u64,
     evidence: &dyn Fn() -> Result<(), String>,
 ) -> Result<Emergency, EmergencyError> {
-    let members: Vec<[u8; 16]> = plan(store)
-        .into_iter()
-        .filter(|(_, _, step)| *step == Step::RevokeRemote)
-        .map(|(id, _, _)| id)
-        .collect();
     let coordinator = Coordinator { identity, rings };
-    // Nothing irreversible before every step is known to be possible.
-    preflight(store, &coordinator, now).map_err(EmergencyError::Membership)?;
+    // Nothing irreversible before every step is known to be possible, on every side.
+    for store in stores {
+        preflight(store, &coordinator, now).map_err(EmergencyError::Membership)?;
+    }
     // From here nothing new is taken under this identity; what was offered goes first.
-    store.fence().map_err(EmergencyError::Membership)?;
-    // Nothing irreversible once the fence every instance sees is lost (X171).
-    store.fence_holds().map_err(EmergencyError::Membership)?;
-    revoke_invites(store, mutations, initiator, now).map_err(EmergencyError::Membership)?;
-    let ended = end_coordinated(store, mutations, &coordinator, initiator, now)
-        .map_err(EmergencyError::Membership)?;
-    let orphaned =
-        orphan(store, mutations, &members, initiator, now).map_err(EmergencyError::Membership)?;
+    for store in stores {
+        store.fence().map_err(EmergencyError::Membership)?;
+    }
+    let (mut ended, mut orphaned) = (Vec::new(), Vec::new());
+    for store in stores {
+        // Nothing irreversible once the fence every instance sees is lost (X171).
+        store.fence_holds().map_err(EmergencyError::Membership)?;
+        let members: Vec<[u8; 16]> = plan(store)
+            .into_iter()
+            .filter(|(_, _, step)| *step == Step::RevokeRemote)
+            .map(|(id, _, _)| id)
+            .collect();
+        revoke_invites(store, mutations, initiator, now).map_err(EmergencyError::Membership)?;
+        ended.extend(
+            end_coordinated(store, mutations, &coordinator, initiator, now)
+                .map_err(EmergencyError::Membership)?,
+        );
+        orphaned.extend(
+            orphan(store, mutations, &members, initiator, now)
+                .map_err(EmergencyError::Membership)?,
+        );
+    }
     evidence().map_err(EmergencyError::Evidence)?;
-    store.fence_holds().map_err(EmergencyError::Membership)?;
+    for store in stores {
+        store.fence_holds().map_err(EmergencyError::Membership)?;
+    }
     let reset = crate::identity::reset::run(mutations, identity, rings, initiator.clone(), now)
         .map_err(EmergencyError::Identity)?;
     // The identity retired: the other instances take changes again, under the next one.
-    store.release_shared_fence();
+    for store in stores {
+        store.release_shared_fence();
+    }
     Ok(Emergency {
         ended,
         orphaned,

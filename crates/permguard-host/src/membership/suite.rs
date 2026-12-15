@@ -23,6 +23,10 @@
 //! | `a_checkpoint_is_published_once`  | under its place in its trail                             |
 //! | `entries_together_add_one`        | of the transitions that read one store, one is added     |
 //! | `changes_together_lose_none`      | each is given what the one before it kept                |
+//!
+//! [`apart`] takes how a backend makes the side of a space, by its plane id, two spaces of one Host
+//! on one backend: each keeps its own side, and none reads, lists or changes the other's
+//! (`req1-iam-community.md` Host Space Capabilities, Membership sides; SEC-018, SEC-042).
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -125,6 +129,60 @@ pub fn run<S: MemberStore + ?Sized>(make: &dyn Fn() -> Arc<S>) {
     a_checkpoint_is_published_once(&*make());
     entries_together_add_one(&*make());
     changes_together_lose_none(&*make());
+}
+
+/// Two spaces of one Host on one backend, `side` making each's store by its plane id: what one
+/// keeps, the other neither holds, lists nor changes, its entries counted from its own first.
+pub fn apart<S: MemberStore + ?Sized>(side: &dyn Fn(crate::spaces::PlaneId) -> Arc<S>) {
+    let billing = side(crate::spaces::PlaneId::from_bytes([0xb1; 16]));
+    let payments = side(crate::spaces::PlaneId::from_bytes([0xb2; 16]));
+    billing
+        .append(1, &item(1))
+        .expect("added to billing's side");
+    assert_eq!(entries(&*billing), vec![item(1)]);
+    assert!(
+        entries(&*payments).is_empty(),
+        "payments' side holds billing's entry"
+    );
+    // Each side's sequence is its own: payments' first entry is its 1.
+    payments
+        .append(1, &item(2))
+        .expect("added to payments' side");
+    assert_eq!(entries(&*billing), vec![item(1)]);
+    assert_eq!(entries(&*payments), vec![item(2)]);
+    let lease = Doc::Lease {
+        membership: &M,
+        task: TASK,
+    };
+    billing.keep(&lease, b"billing's lease").expect("kept");
+    assert_eq!(held(&*payments, &lease), None);
+    assert!(!payments.remove(&lease).expect("removes"));
+    assert_eq!(
+        held(&*billing, &lease).as_deref(),
+        Some(&b"billing's lease"[..])
+    );
+    let slot = Doc::ReplaySlot {
+        membership: &M,
+        task: TASK,
+        slot: 1,
+    };
+    billing.keep(&slot, b"answered").expect("kept");
+    assert!(
+        payments
+            .list(&Listing::ReplaySlots {
+                membership: &M,
+                task: TASK,
+            })
+            .expect("lists")
+            .is_empty()
+    );
+    billing
+        .publish_checkpoint(&M, TRAIL, 1, b"billing's checkpoint")
+        .expect("published");
+    assert_eq!(payments.checkpoint(&M, TRAIL, 1).expect("reads"), None);
+    payments
+        .publish_checkpoint(&M, TRAIL, 1, b"payments' checkpoint")
+        .expect("one place of each side's trail");
 }
 
 fn nothing_is_kept<S: MemberStore + ?Sized>(store: &S) {

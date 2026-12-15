@@ -975,6 +975,7 @@ fn an_undone_membership_entry_is_never_shown() {
     let store = Store::open_in(
         std::sync::Arc::new(permguard_postgres::members::PostgresMembers::new(
             Database::clone(database),
+            permguard_host::membership::sides::testing::SPACE,
         )),
         None,
     )
@@ -1065,6 +1066,7 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
         Store::open_in(
             std::sync::Arc::new(permguard_postgres::members::PostgresMembers::new(
                 Database::clone(database),
+                permguard_host::membership::sides::testing::SPACE,
             )),
             None,
         )
@@ -1264,8 +1266,11 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     let instance = || {
         Store::open_in(
             std::sync::Arc::new(
-                permguard_postgres::members::PostgresMembers::new(Database::clone(database))
-                    .with_fence_wait(std::time::Duration::from_millis(500)),
+                permguard_postgres::members::PostgresMembers::new(
+                    Database::clone(database),
+                    permguard_host::membership::sides::testing::SPACE,
+                )
+                .with_fence_wait(std::time::Duration::from_millis(500)),
             ),
             None,
         )
@@ -1407,7 +1412,11 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
                 "SELECT pg_terminate_backend(pid) FROM pg_locks
                  WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND granted
                    AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)",
-                &[&database.scope_key(permguard_postgres::members::FENCE)],
+                &[
+                    &database.scope_key(&permguard_postgres::members::fence_scope(
+                        permguard_host::membership::sides::testing::SPACE,
+                    )),
+                ],
             )
         })
         .expect("the fence's connection dropped");

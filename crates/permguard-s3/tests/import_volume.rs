@@ -158,9 +158,6 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .fill(Kind::Reference, "named", b"a KMS key's name")
         .expect("kept");
 
-    let members = FileMembers::open(&volume).expect("opens");
-    members.append(1, &item("entry", 1)).expect("kept");
-    members.replace_summary(b"summary").expect("kept");
     let mark = i64::try_from(NOW).expect("a mark");
     permguard_host::time::files::FileClockMark::open(&volume)
         .expect("opens")
@@ -193,6 +190,11 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         1_797_096_425_000,
     )
     .expect("the spaces open");
+    // The Control Plane's side of its memberships, in its space.
+    let billing = opened.spaces.of(&control).expect("its space").plane_id();
+    let members = FileMembers::open(&volume, billing).expect("opens");
+    members.append(1, &item("entry", 1)).expect("kept");
+    members.replace_summary(b"summary").expect("kept");
     let zones =
         permguard_host::spaces::state_dir(&root, opened.spaces.of(&control).expect("its space"))
             .expect("a directory")
@@ -362,7 +364,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         Some(b"a KMS key's name".to_vec())
     );
     assert_eq!(
-        shared.members.entries().expect("read"),
+        (shared.members)(billing).entries().expect("read"),
         members.entries().expect("read")
     );
     assert_eq!(shared.clock_mark.read().expect("read"), Some(mark));

@@ -217,8 +217,10 @@ pub struct Composition {
     /// Every listener of the process and what it demands of its clients, as the status route
     /// publishes them (WP-2.11).
     pub listeners: Vec<permguard_core::ListenerReport>,
-    /// The memberships (WP-4.1); without them the membership routes are `unavailable`.
-    pub memberships: Option<Arc<members::MembershipService>>,
+    /// The membership side of each space that keeps one (WP-4.1; `req1-iam-community.md` Host
+    /// Space Capabilities, Membership sides); without any the membership routes are
+    /// `unavailable`.
+    pub memberships: Vec<Arc<members::MembershipService>>,
     /// The audit engine (WP-3.7); without it the audit routes are `audit_unavailable`.
     pub audit: Option<Arc<crate::audit::Engine>>,
 }
@@ -238,7 +240,7 @@ pub struct HostApi {
     time: Arc<crate::time::TimeGuard>,
     peer_sessions: sessions::PeerSessions,
     listeners: Vec<permguard_core::ListenerReport>,
-    memberships: Option<Arc<members::MembershipService>>,
+    memberships: Vec<Arc<members::MembershipService>>,
     audit: Option<Arc<crate::audit::Engine>>,
     /// The stream engine's reads (WP-5.7a), given once the server composed the engine.
     streams: Option<Arc<dyn streams::StreamReads>>,
@@ -276,7 +278,11 @@ pub struct HostApi {
     /// does not stand (BUG-0099).
     token_standing: Option<Arc<dyn crate::authz::access_tokens::TokenStanding>>,
     /// The member's imported history, whose gaps an operator accepts (BUG-0128).
-    imports: Option<Arc<dyn crate::composition::StreamImport>>,
+    /// The history each space imports, a Data Plane's own (Host Space Capabilities, Streams).
+    imports: Vec<Arc<dyn crate::composition::StreamImport>>,
+    /// Every stream the Host ships, whatever space it lives in: what a drain, a reset and the
+    /// shipping watch judge; each side ships its own space's.
+    shipping: Option<Arc<dyn crate::composition::StreamShipping>>,
     /// The Authority Plane's trust, whose Host identity an operator confirms
     /// (`permguard host authority trust`).
     authority: Option<Arc<crate::authz::AuthorityTrust>>,
@@ -333,7 +339,8 @@ impl HostApi {
             pause: std::sync::OnceLock::new(),
             approval_ttl: plans::DEFAULT_APPROVAL_TTL,
             token_standing: None,
-            imports: None,
+            imports: Vec::new(),
+            shipping: None,
             authority: None,
             attestations: Vec::new(),
         }
@@ -349,9 +356,17 @@ impl HostApi {
         self
     }
 
-    /// This facade accepting the gaps of the history `imports` holds (BUG-0128).
+    /// This facade judging `shipping`, every stream the Host ships, for a drain, a reset and the
+    /// shipping watch (WP-5.8).
+    pub fn with_shipping(mut self, shipping: Arc<dyn crate::composition::StreamShipping>) -> Self {
+        self.shipping = Some(shipping);
+        self
+    }
+
+    /// This facade accepting the gaps of the history `imports` holds too (BUG-0128): one a space
+    /// that imports.
     pub fn with_imports(mut self, imports: Arc<dyn crate::composition::StreamImport>) -> Self {
-        self.imports = Some(imports);
+        self.imports.push(imports);
         self
     }
 
@@ -1152,7 +1167,9 @@ pub(crate) mod testing {
         mutations
             .recover(&registry)
             .expect("the key mutations recover");
-        let memberships = crate::membership::Store::open(&volume).expect("the memberships open");
+        let memberships =
+            crate::membership::Store::open(&volume, crate::membership::sides::testing::SPACE)
+                .expect("the memberships open");
         mutations
             .recover(&crate::membership::Memberships(&memberships))
             .expect("the membership mutations recover");
@@ -1199,7 +1216,8 @@ pub(crate) mod testing {
                 false,
             )],
             audit: None,
-            memberships: Some(Arc::new(members::MembershipService {
+            memberships: vec![Arc::new(members::MembershipService {
+                space: crate::membership::sides::testing::space(),
                 store: memberships,
                 // The coordinator's Planes consume shipped decisions and events and provide the
                 // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
@@ -1224,7 +1242,7 @@ pub(crate) mod testing {
                 streams: None,
                 shipping: None,
                 importing: None,
-            })),
+            })],
         });
         (api, mutations, volume)
     }

@@ -427,18 +427,20 @@ impl HostApi {
         resource: String,
     ) -> Result<AuditCheckpoints, Refusal> {
         let id = super::members::id_of(membership)?;
-        let memberships = self.memberships()?;
-        let coordinated = memberships
-            .store
-            .membership(&id)
-            .is_some_and(|held| held.role == crate::membership::record::Role::Coordinator);
-        if !coordinated {
-            return Err(Refusal::new(
-                ErrorClass::NotFound,
-                codes::common::NOT_FOUND,
-                "this Host coordinates no such membership",
-            ));
-        }
+        let memberships =
+            self.holding(&id)
+                .filter(|memberships| {
+                    memberships.store.membership(&id).is_some_and(|held| {
+                        held.role == crate::membership::record::Role::Coordinator
+                    })
+                })
+                .ok_or_else(|| {
+                    Refusal::new(
+                        ErrorClass::NotFound,
+                        codes::common::NOT_FOUND,
+                        "this Host coordinates no such membership",
+                    )
+                })?;
         let trail = format!("{}:{resource}", class.as_str());
         let kept = memberships
             .store

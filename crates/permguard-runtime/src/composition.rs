@@ -1314,82 +1314,83 @@ impl Composition {
     }
 
     /// The stream engine of this Host on `volume`, the decision log and the event journal
-    /// registered on it as producers (WP-5.1, owner decision), sealing their batches under
-    /// `data_attest` when the Host holds it (WP-5.2), each batch kept `acknowledged_retention`
-    /// after its coordinators acknowledged it (WP-7.9b).
+    /// registered on it as producers in each space of `producing` (WP-5.1, owner decision),
+    /// sealing their batches under `data_attest` when the Host holds it (WP-5.2), each batch kept
+    /// `acknowledged_retention` after its coordinators acknowledged it (WP-7.9b), and their
+    /// consumers in each space of `consuming` (Host Space Capabilities, Streams: each space its
+    /// own streams).
     #[allow(clippy::too_many_arguments)]
     fn stream_engine(
         &self,
         volume: &permguard_host::storage::volume::Volume,
-        producing: permguard_host::spaces::PlaneId,
-        consuming: permguard_host::spaces::PlaneId,
+        producing: &[permguard_host::spaces::PlaneId],
+        consuming: &[permguard_host::spaces::PlaneId],
         identity: &permguard_host::identity::Identity,
         operations: &Arc<permguard_host::keys::ring::Ring>,
         data_attest: Option<&Arc<permguard_host::keys::ring::Ring>>,
         time: &Arc<permguard_host::time::TimeGuard>,
-        members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
+        members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
         acknowledged_retention: std::time::Duration,
         ceiling: Option<permguard_core::decisions::IncludeSection>,
-    ) -> Result<StreamParts, permguard_stream::engine::StreamError> {
+    ) -> Result<HostStreams, permguard_stream::engine::StreamError> {
         let engine = permguard_stream::engine::Streams::open(
             volume,
             identity,
             Arc::clone(operations),
             Arc::clone(time),
         )?;
-        let mut decisions = engine.register_producer(
-            producing,
-            permguard_decisions::stream::descriptor(),
-            permguard_decisions::stream::Codec,
-        )?;
-        // The event log is a `history` stream: kept whole until the Data Plane registers the
-        // floor its loaded contracts read from (WP-6.2a).
-        let mut events = engine
-            .register_producer(
-                producing,
-                permguard_events::stream::descriptor(),
-                permguard_events::stream::Codec,
-            )?
-            .with_retention_floor(Arc::new(permguard_stream::engine::retention::KeepWhole));
-        if let Some(ring) = data_attest {
-            decisions = decisions.with_signer(Arc::clone(ring))?;
-            events = events.with_signer(Arc::clone(ring))?;
-        }
-        // Each batch kept after its coordinators acknowledged it, so one restored from a
-        // snapshot is resent what it lost (WP-7.9b).
-        decisions = decisions.with_acknowledged_retention(acknowledged_retention);
-        events = events.with_acknowledged_retention(acknowledged_retention);
-        let (decision_consumer, event_consumer) = configured_consumers(
-            engine.register_consumer(
-                consuming,
+        let mut streams = HostStreams::default();
+        for &space in producing {
+            let mut decisions = engine.register_producer(
+                space,
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
-            )?,
-            engine.register_consumer(
-                consuming,
-                permguard_events::stream::descriptor(),
-                permguard_events::stream::Codec,
-            )?,
-            members,
-            ceiling,
-        );
-        Ok((
-            permguard_stream::engine::Served::default()
-                .with(permguard_decisions::stream::STREAM, Arc::new(decisions))
-                .with(permguard_events::stream::STREAM, Arc::new(events))
-                // What the Control Plane's public decision reads answer from (WP-6.1b).
-                .with_consumer(
-                    permguard_decisions::stream::STREAM,
-                    Arc::clone(&decision_consumer),
-                )
-                // And its public event reads (WP-6.2b).
-                .with_consumer(
-                    permguard_events::stream::STREAM,
-                    Arc::clone(&event_consumer),
-                ),
-            decision_consumer,
-            event_consumer,
-        ))
+            )?;
+            // The event log is a `history` stream: kept whole until the Data Plane registers the
+            // floor its loaded contracts read from (WP-6.2a).
+            let mut events = engine
+                .register_producer(
+                    space,
+                    permguard_events::stream::descriptor(),
+                    permguard_events::stream::Codec,
+                )?
+                .with_retention_floor(Arc::new(permguard_stream::engine::retention::KeepWhole));
+            if let Some(ring) = data_attest {
+                decisions = decisions.with_signer(Arc::clone(ring))?;
+                events = events.with_signer(Arc::clone(ring))?;
+            }
+            // Each batch kept after its coordinators acknowledged it, so one restored from a
+            // snapshot is resent what it lost (WP-7.9b).
+            let decisions = Arc::new(decisions.with_acknowledged_retention(acknowledged_retention));
+            let events = Arc::new(events.with_acknowledged_retention(acknowledged_retention));
+            streams.all = std::mem::take(&mut streams.all)
+                .with(permguard_decisions::stream::STREAM, Arc::clone(&decisions))
+                .with(permguard_events::stream::STREAM, Arc::clone(&events));
+            streams.spaces.insert(
+                space,
+                permguard_stream::engine::Served::default()
+                    .with(permguard_decisions::stream::STREAM, decisions)
+                    .with(permguard_events::stream::STREAM, events),
+            );
+        }
+        for &space in consuming {
+            let (decision_consumer, event_consumer) = configured_consumers(
+                engine.register_consumer(
+                    space,
+                    permguard_decisions::stream::descriptor(),
+                    permguard_decisions::stream::Codec,
+                )?,
+                engine.register_consumer(
+                    space,
+                    permguard_events::stream::descriptor(),
+                    permguard_events::stream::Codec,
+                )?,
+                members,
+                ceiling.clone(),
+            );
+            streams.consume(space, decision_consumer, event_consumer);
+        }
+        Ok(streams)
     }
 
     /// The coordinator root (WP-3.3), when `operations.secrets.coordinator_root_ref` names one:
@@ -2238,21 +2239,6 @@ impl Composition {
         };
         // Each Plane under its key and in its space: several of one kind, each in its own.
         let placed = placed(&attested, &registry)?;
-        // Several Control Planes beside a Data Plane need the Data Plane to follow one of them by
-        // its own membership, which the Host routes by space with WP-24.
-        if placed
-            .iter()
-            .filter(|placed| placed.attested.plane == "control")
-            .count()
-            > 1
-            && placed.iter().any(|placed| placed.attested.plane == "data")
-        {
-            bail!(
-                "this Host runs several Control Planes and a Data Plane: a Data Plane follows one \
-                 Control Plane through a membership of its own space, which this release does not \
-                 route yet; run the Data Plane on a Host of its own"
-            );
-        }
         let spaces: Option<
             std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>,
         > = Some(
@@ -2566,12 +2552,24 @@ impl Composition {
                 catalogs.insert(placed.key, catalog);
             }
         }
-        // Which stream runs this Host keeps of what it receives: the Plane that receives them, its
+        // Which stream runs each space keeps of what it receives: the Plane that receives them, a
         // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).
-        let run_receipts = Arc::new(permguard_host::composition::RunReceipts::default());
-        // Which batches of the history this Host imports over `events.import` it keeps: the Plane
-        // that keeps it, its Data Plane, decides once it registers (Filed on receipt).
-        let import_receipts = Arc::new(permguard_host::composition::RunReceipts::default());
+        let receipts_of = |kind| {
+            placed
+                .iter()
+                .filter(|placed| placed.space.kind() == kind)
+                .map(|placed| {
+                    (
+                        placed.space.plane_id(),
+                        Arc::new(permguard_host::composition::RunReceipts::default()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let run_receipts = receipts_of(permguard_core::identifier::Kind::ControlPlane);
+        // Which batches of the history each space imports over `events.import` it keeps: the
+        // Plane that keeps it, a Data Plane, decides once it registers (Filed on receipt).
+        let import_receipts = receipts_of(permguard_core::identifier::Kind::DataPlane);
         // The Host's rings (WP-3.1): laid out under `host/keys`, a legacy `ring.json` directory
         // migrated first, every set bound by the identity and every transition recorded by the
         // audit engine; an operator's rotation or revocation a crash left open resolved now.
@@ -2695,29 +2693,35 @@ impl Composition {
         let mut prunables: Vec<Arc<dyn permguard_stream::engine::retention::Prunable>> = Vec::new();
         // What the Host API reads of the streams (WP-5.7a).
         let mut stream_reads: Option<Arc<dyn permguard_host::api::streams::StreamReads>> = None;
-        // On a volume each stream lives in a space (Files on the volume): the producers in the Data
-        // Plane's, the consumers in the Control Plane's, which receives the runs, each in the
-        // other's when the Host runs only one; a Host running neither keeps no stream.
-        let stream_spaces = spaces.as_ref().and_then(|spaces| {
-            let data = spaces
-                .get("data")
-                .map(permguard_host::spaces::Space::plane_id);
-            let control = spaces
-                .get("control")
-                .map(permguard_host::spaces::Space::plane_id);
-            Some((data.or(control)?, control.or(data)?))
-        });
+        // On a volume each stream lives in a space (Files on the volume; Host Space Capabilities,
+        // Streams: each space its own): the producers in each Data Plane's, the consumers in each
+        // Control Plane's, which receives the runs, and in each Data Plane's, which keeps the
+        // history it imports; a Host running neither keeps no stream.
+        let of_kind = |kind| -> Vec<permguard_host::spaces::PlaneId> {
+            placed
+                .iter()
+                .filter(|placed| placed.space.kind() == kind)
+                .map(|placed| placed.space.plane_id())
+                .collect()
+        };
+        let data_spaces = of_kind(permguard_core::identifier::Kind::DataPlane);
+        let control_spaces = of_kind(permguard_core::identifier::Kind::ControlPlane);
+        let producing = if data_spaces.is_empty() {
+            control_spaces.clone()
+        } else {
+            data_spaces.clone()
+        };
+        let consuming: Vec<_> = control_spaces.iter().chain(&data_spaces).copied().collect();
         // Streams live in a Plane's space, on a volume and in the shared state alike: a Host
         // running neither a Control Plane nor a Data Plane keeps none.
-        let keeps_streams = stream_spaces.is_some();
-        let (streams, ingests) = match keys.as_ref().filter(|_| keeps_streams) {
+        let host_streams = match keys.as_ref().filter(|_| !consuming.is_empty()) {
             Some(operations) => {
-                let (served, decisions, events) = match (&volume, &shared, stream_spaces) {
-                    (Some(volume), _, Some((producing, consuming))) => self
+                let built = match (&volume, &shared) {
+                    (Some(volume), _) => self
                         .stream_engine(
                             volume,
-                            producing,
-                            consuming,
+                            &producing,
+                            &consuming,
                             &host_identity,
                             operations,
                             data_signing_keys.as_ref(),
@@ -2728,69 +2732,118 @@ impl Composition {
                         )
                         .map_err(|error| anyhow::anyhow!("{error}"))
                         .context("opening the stream engine")?,
-                    (None, Some(shared), Some((_, consuming))) => shared_stream_parts(
+                    (None, Some(shared)) => shared_stream_parts(
                         shared,
-                        consuming,
+                        &consuming,
                         &time,
                         &retention_members,
                         config.decision_ceiling(),
                     )
                     .context("opening the stream consumers")?,
-                    (_, _, None) => unreachable!("streams are kept only in a space"),
-                    (None, None, _) => {
+                    (None, None) => {
                         unreachable!("a process is on a volume or on a shared backend")
                     }
                 };
                 // What the garbage collection runs (WP-5.6b): every producer and consumer.
-                prunables = served.prunables();
-                prunables.push(Arc::clone(&decisions) as _);
-                prunables.push(Arc::clone(&events) as _);
-                stream_reads = Some(Arc::new(
-                    served
-                        .reads()
-                        .with(Arc::clone(&decisions) as _)
-                        .with(Arc::clone(&events) as _),
-                ));
-                (Some(Arc::new(served)), Some((decisions, events)))
+                prunables = built.all.prunables();
+                let mut reads = built.all.reads();
+                for (decisions, events) in built.consumers.values() {
+                    prunables.push(Arc::clone(decisions) as _);
+                    prunables.push(Arc::clone(events) as _);
+                    reads = reads
+                        .with(Arc::clone(decisions) as _)
+                        .with(Arc::clone(events) as _);
+                }
+                stream_reads = Some(Arc::new(reads));
+                Some(built)
             }
-            None => (None, None),
+            None => None,
         };
-        // The memberships (WP-4.1): the store on the volume, whatever surface serves it, so a
-        // membership mutation a crash left open is resolved before anything reads it.
-        let members = match (&volume, &shared) {
-            (Some(volume), _) => {
-                permguard_host::membership::Store::open(volume).with_context(|| {
+        // Each space's streams, the consumers of each consuming space, and every producer of the
+        // Host together.
+        let (streams, space_streams, ingests) = match host_streams {
+            Some(built) => (
+                Some(Arc::new(built.all)),
+                built
+                    .spaces
+                    .into_iter()
+                    .map(|(space, served)| (space, Arc::new(served)))
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+                built.consumers,
+            ),
+            None => (
+                None,
+                std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
+            ),
+        };
+        // The memberships (WP-4.1): each space's own side, a Control Plane's the memberships it
+        // coordinates, a Data Plane's those it follows its Control Plane with
+        // (`req1-iam-community.md` Host Space Capabilities, Membership sides): its store in the
+        // space on the volume, rows keyed by its plane id on the shared backend, so a membership
+        // mutation a crash left open is resolved before anything reads it.
+        let sides = permguard_host::membership::Sides::new(
+            placed
+                .iter()
+                .filter(|placed| permguard_host::membership::keeps_a_side(placed.space.kind()))
+                .map(|placed| {
+                    let plane_id = placed.space.plane_id();
+                    let store = match (&volume, &shared) {
+                        (Some(volume), _) => permguard_host::membership::Store::open(
+                            volume, plane_id,
+                        )
+                        .with_context(|| {
+                            format!(
+                                "opening the memberships of {} on {}",
+                                placed.space.identifier(),
+                                volume.root().display()
+                            )
+                        })?,
+                        (None, Some(shared)) => permguard_host::membership::Store::open_in(
+                            (shared.members)(plane_id),
+                            None,
+                        )
+                        .with_context(|| {
+                            format!("opening the memberships of {}", placed.space.identifier())
+                        })?,
+                        (None, None) => {
+                            unreachable!("a process is on a volume or on a shared backend")
+                        }
+                    };
+                    Ok(permguard_host::membership::Side {
+                        space: placed.space.clone(),
+                        store,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+        );
+        for side in sides.iter() {
+            // A Control Plane's space follows none: it is its own `control` coordinator, so a
+            // remote one it held is ignored; every other space follows the one its configuration
+            // names, local or remote (iteration 05, decision C6; CL Memberships).
+            side.store.hold_control_plane(side.coordinates());
+            // A member's leases are written once a backup barrier lowers, as the rings' maintenance
+            // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
+            if let Some(engine) = &file_mutations {
+                side.store.set_hold(Arc::new(engine.barrier()));
+            }
+            // The root version keys are delivered at, what the member view compares a receipt with
+            // (BUG-0097).
+            if let Some(coordinator) = &coordinator {
+                side.store.hold_root_version(coordinator.version().get());
+            }
+            mutations
+                .recover(&permguard_host::membership::Memberships(&side.store))
+                .map_err(anyhow::Error::msg)
+                .with_context(|| {
                     format!(
-                        "opening the memberships on {}",
-                        volume.host().path().display()
+                        "recovering the membership mutations of {} a crash left open",
+                        side.space.identifier()
                     )
-                })?
-            }
-            (None, Some(shared)) => {
-                permguard_host::membership::Store::open_in(Arc::clone(&shared.members), None)
-                    .context("opening the memberships")?
-            }
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        };
-        // A Host running a Control Plane is its own `control` coordinator: every remote one it
-        // holds is ignored (iteration 05, decision C6).
-        members.hold_control_plane(self.runs_plane(config, "control"));
-        // A member's leases are written once a backup barrier lowers, as the rings' maintenance
-        // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
-        if let Some(engine) = &file_mutations {
-            members.set_hold(Arc::new(engine.barrier()));
+                })?;
         }
-        // The root version keys are delivered at, what the member view compares a receipt with
-        // (BUG-0097).
-        if let Some(coordinator) = &coordinator {
-            members.hold_root_version(coordinator.version().get());
-        }
-        mutations
-            .recover(&permguard_host::membership::Memberships(&members))
-            .map_err(anyhow::Error::msg)
-            .context("recovering the membership mutations a crash left open")?;
         let members_joined: Arc<dyn permguard_host::authz::bootstrap::Joined> =
-            Arc::clone(&members) as _;
+            Arc::new(sides.clone());
         // The volume's backups (WP-7.8): a prepare a restart cut short is aborted, and recorded.
         // Recovery first: an ending a crash left open is judged on its own write, then what is
         // still prepared is cut.
@@ -2821,12 +2874,12 @@ impl Composition {
             }
             _ => None,
         };
-        let _ = retention_members.set(Arc::clone(&members));
+        let _ = retention_members.set(sides.clone());
         // Retention deletes a day of an exported trail only once its seal is acknowledged
         // (WP-5.9, owner decision).
         audit_engine.gate_retention_with(Arc::new(
             permguard_host::membership::egress::ExportFloor {
-                store: Arc::clone(&members),
+                sides: sides.clone(),
             },
         ));
         let keys: Option<Arc<dyn KeyManager>> = keys.map(|ring| ring as Arc<dyn KeyManager>);
@@ -3074,13 +3127,16 @@ impl Composition {
             .map(|held| held.principal);
         // The Authority Plane this Host trusts, what each `control` relationship compares
         // (iteration 05, decision C7): held before any membership session is served.
-        members.hold_authority(Arc::clone(&trust));
-        // Where this Host is reached, as its discovery publishes it, for its coordinators
-        // (iteration 05, decisions C8 and I6).
-        members.hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
-            permguard_core::planes::discovery::host_api_base(config),
-            permguard_core::planes::discovery::host_http_base(config),
-        ));
+        for side in sides.iter() {
+            side.store.hold_authority(Arc::clone(&trust));
+            // Where this Host is reached, as its discovery publishes it, for its coordinators
+            // (iteration 05, decisions C8 and I6).
+            side.store
+                .hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
+                    permguard_core::planes::discovery::host_api_base(config),
+                    permguard_core::planes::discovery::host_http_base(config),
+                ));
+        }
 
         // The Host API facade (WP-2.5), when the deployment has a Host listener: the replay
         // journal on the volume, the grant store, every ring this process composes and the
@@ -3092,12 +3148,28 @@ impl Composition {
         // The handler of `policy.mirror` is the Control Plane's, which is composed after the task
         // sessions: they route to a slot it fills (WP-7.12). The watches' hub is shared the same
         // way, so a commit's hint reaches every watch of the ledger.
-        let mirror_slot = Arc::new(permguard_host::membership::task::Deferred::default());
-        // The same slot serves the local task of a Host running both Planes (WP-7.7).
-        let local_mirror_slot = Arc::clone(&mirror_slot);
+        // Each Control Plane's space its own slot: its side's task sessions route to it.
+        let slots_of = || {
+            sides
+                .coordinating()
+                .map(|side| {
+                    (
+                        side.space.plane_id(),
+                        Arc::new(permguard_host::membership::task::Deferred::default()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let mirror_slots = slots_of();
+        // The slot of the one Control Plane of a Host serves the local task of a Host running
+        // both Planes (WP-7.7).
+        let local_mirror_slot = match mirror_slots.values().collect::<Vec<_>>().as_slice() {
+            [only] => Some(Arc::clone(only)),
+            _ => None,
+        };
         // And `events.import`'s, which the Control Plane serves from the event consumer
         // (WP-6.2c1).
-        let import_slot = Arc::new(permguard_host::membership::task::Deferred::default());
+        let import_slots = slots_of();
         let watch_hub = Arc::new(permguard_host::membership::watch::Hub::default());
         // On a backend other instances share, a hint published here reaches the watches they
         // hold, and theirs the ones held here (WP-28.4); the listening lasts as the Host serves.
@@ -3110,28 +3182,30 @@ impl Composition {
             });
         // On a backend other instances share, a batch a consumer here acknowledges wakes the tails
         // waiting on them, and theirs the ones waiting here (iteration 04, WP-33.2).
-        let _arrivals = match (&shared, &ingests) {
-            (Some(shared), Some((decisions, events))) => shared
-                .handle::<permguard_host::composition::ArrivalsRelayed>()
-                .map(|relayed| {
+        let _arrivals: Vec<_> = match &shared {
+            Some(shared) => ingests
+                .values()
+                .filter_map(|(decisions, events)| {
+                    let relayed =
+                        shared.handle::<permguard_host::composition::ArrivalsRelayed>()?;
                     let relay = Arc::clone(&relayed.0);
                     decisions.add_relay(Arc::new(move || relay.send("decisions")));
                     let relay = Arc::clone(&relayed.0);
                     events.add_relay(Arc::new(move || relay.send("events")));
                     let (decisions, events) = (Arc::clone(decisions), Arc::clone(events));
-                    relayed.0.listen(Box::new(move |stream| match stream {
+                    Some(relayed.0.listen(Box::new(move |stream| match stream {
                         "decisions" => decisions.heard(),
                         "events" => events.heard(),
                         _ => {}
-                    }))
-                }),
-            _ => None,
+                    })))
+                })
+                .collect(),
+            None => Vec::new(),
         };
         // The coordinator side of the re-pin pass, with the Host API's member side (WP-4.5).
         let mut local_shipper: Option<Arc<permguard_host::membership::local::LocalShipping>> = None;
-        let mut repinning_coordinator: Option<
-            Arc<permguard_host::membership::service::Coordinating>,
-        > = None;
+        let mut repinning_coordinator: Vec<Arc<permguard_host::membership::service::Coordinating>> =
+            Vec::new();
         // A member opens every session, so it needs no listener to be one (`1-architecture/3`, A
         // member with no listener): a Host embedded in an application composes the same membership
         // side with no ingress, when the Host listener's TLS block names the client identity it
@@ -3198,7 +3272,7 @@ impl Composition {
                 config.host_peers(),
             ));
             peers.with_source(
-                Arc::clone(&members) as Arc<dyn permguard_host::session::peers::PinSource>
+                Arc::new(sides.clone()) as Arc<dyn permguard_host::session::peers::PinSource>
             );
             // The task contracts this Host registered: its own and those its selected Planes
             // declare (WP-4.4), so an approval names no task this Host cannot serve.
@@ -3230,120 +3304,133 @@ impl Composition {
             );
             // The open task sessions, shared by the PeerChannel and the sessions route. A contract
             // the Planes declared answers `not_served_yet` until its package registers the handler
-            // (WP-4.4, owner decision).
-            // The Host serves `zone.secrets` itself once it holds a coordinator root (WP-4.7).
-            let handlers = match coordinator.clone() {
-                Some(coordinator) => permguard_host::membership::task::TaskHandlers::default()
+            // (WP-4.4, owner decision). Each Control Plane's space its own: its handlers, its
+            // slots and its sessions, over its own side of the memberships (Host Space
+            // Capabilities, Membership sides).
+            let mut coordinating_sides = Vec::new();
+            let mut tasks_of = std::collections::BTreeMap::new();
+            for side in sides.coordinating() {
+                let plane_id = side.space.plane_id();
+                // The Host serves `zone.secrets` itself once it holds a coordinator root (WP-4.7).
+                let handlers = match coordinator.clone() {
+                    Some(coordinator) => permguard_host::membership::task::TaskHandlers::default()
+                        .register(
+                            permguard_host::membership::record::TaskType::ZoneSecrets,
+                            permguard_host::membership::zone::VERSION,
+                            Arc::new(permguard_host::membership::zone::ZoneSecrets {
+                                coordinator,
+                                store: Arc::clone(&side.store),
+                                time: Arc::clone(&time),
+                            }),
+                        )
+                        .map_err(|error| anyhow::anyhow!("{error}"))?,
+                    None => permguard_host::membership::task::TaskHandlers::default(),
+                };
+                // The Host keeps the checkpoints its members export (WP-5.9).
+                let handlers = handlers
                     .register(
-                        permguard_host::membership::record::TaskType::ZoneSecrets,
-                        permguard_host::membership::zone::VERSION,
-                        Arc::new(permguard_host::membership::zone::ZoneSecrets {
-                            coordinator,
-                            store: Arc::clone(&members),
+                        permguard_host::membership::record::TaskType::AuditCheckpoints,
+                        permguard_host::membership::egress::VERSION,
+                        Arc::new(permguard_host::membership::egress::AuditCheckpoints {
+                            store: Arc::clone(&side.store),
                             time: Arc::clone(&time),
                         }),
                     )
-                    .map_err(|error| anyhow::anyhow!("{error}"))?,
-                None => permguard_host::membership::task::TaskHandlers::default(),
-            };
-            // The Host keeps the checkpoints its members export (WP-5.9).
-            let handlers = handlers
-                .register(
-                    permguard_host::membership::record::TaskType::AuditCheckpoints,
-                    permguard_host::membership::egress::VERSION,
-                    Arc::new(permguard_host::membership::egress::AuditCheckpoints {
-                        store: Arc::clone(&members),
-                        time: Arc::clone(&time),
-                    }),
-                )
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            // The ship tasks' ingest, on the stream engine's consumers (WP-5.3).
-            let handlers = match ingests.clone() {
-                Some((decisions, events)) => handlers
-                    .register(
-                        permguard_host::membership::record::TaskType::DecisionsShip,
-                        permguard_stream::engine::ingest::VERSION,
-                        Arc::new(permguard_stream::engine::ingest::Ingest {
-                            receipt: Some(Arc::clone(&run_receipts)
-                                as Arc<dyn permguard_host::composition::RunReceipt>),
-                            consumer: decisions,
-                            pins: Arc::clone(&members)
-                                as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
-                        }),
-                    )
-                    .and_then(|handlers| {
-                        handlers.register(
-                            permguard_host::membership::record::TaskType::EventsShip,
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+                // The ship tasks' ingest, on this space's consumers (WP-5.3).
+                let handlers = match (ingests.get(&plane_id), run_receipts.get(&plane_id)) {
+                    (Some((decisions, events)), Some(receipts)) => handlers
+                        .register(
+                            permguard_host::membership::record::TaskType::DecisionsShip,
                             permguard_stream::engine::ingest::VERSION,
                             Arc::new(permguard_stream::engine::ingest::Ingest {
-                                receipt: Some(Arc::clone(&run_receipts)
+                                receipt: Some(Arc::clone(receipts)
                                     as Arc<dyn permguard_host::composition::RunReceipt>),
-                                consumer: events,
-                                pins: Arc::clone(&members)
+                                consumer: Arc::clone(decisions),
+                                pins: Arc::clone(&side.store)
                                     as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
                             }),
                         )
+                        .and_then(|handlers| {
+                            handlers.register(
+                                permguard_host::membership::record::TaskType::EventsShip,
+                                permguard_stream::engine::ingest::VERSION,
+                                Arc::new(permguard_stream::engine::ingest::Ingest {
+                                    receipt: Some(Arc::clone(receipts)
+                                        as Arc<dyn permguard_host::composition::RunReceipt>),
+                                    consumer: Arc::clone(events),
+                                    pins: Arc::clone(&side.store)
+                                        as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+                                }),
+                            )
+                        })
+                        .map_err(|error| anyhow::anyhow!("{error}"))?,
+                    _ => handlers,
+                };
+                let handlers = match (mirror_slots.get(&plane_id), import_slots.get(&plane_id)) {
+                    (Some(mirror), Some(import)) => handlers
+                        .register(
+                            permguard_host::membership::record::TaskType::PolicyMirror,
+                            1,
+                            Arc::clone(mirror)
+                                as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                        )
+                        .and_then(|handlers| {
+                            handlers.register(
+                                permguard_host::membership::record::TaskType::EventsImport,
+                                permguard_host::membership::import::VERSION,
+                                Arc::clone(import)
+                                    as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                            )
+                        })
+                        .map_err(|error| anyhow::anyhow!("{error}"))?,
+                    _ => handlers,
+                };
+                // On a backend other instances share, the open sessions are every instance's: the
+                // clone alarm meets an incarnation another instance holds (WP-28.4).
+                let live = shared
+                    .as_ref()
+                    .and_then(|shared| {
+                        shared.handle::<permguard_host::membership::task::SharedSessions>()
                     })
-                    .map_err(|error| anyhow::anyhow!("{error}"))?,
-                None => handlers,
-            };
-            let handlers = handlers
-                .register(
-                    permguard_host::membership::record::TaskType::PolicyMirror,
-                    1,
-                    Arc::clone(&mirror_slot)
-                        as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                )
-                .and_then(|handlers| {
-                    handlers.register(
-                        permguard_host::membership::record::TaskType::EventsImport,
-                        permguard_host::membership::import::VERSION,
-                        Arc::clone(&import_slot)
-                            as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                    )
-                })
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            // On a backend other instances share, the open sessions are every instance's: the clone
-            // alarm meets an incarnation another instance holds (WP-28.4).
-            let live = shared
-                .as_ref()
-                .and_then(|shared| {
-                    shared.handle::<permguard_host::membership::task::SharedSessions>()
-                })
-                .map_or_else(Arc::default, |sessions| {
-                    Arc::new(permguard_host::membership::task::LiveSessions::shared(
-                        Arc::clone(&sessions.0),
-                    ))
+                    .map_or_else(Arc::default, |sessions| {
+                        Arc::new(permguard_host::membership::task::LiveSessions::shared(
+                            (sessions.0)(plane_id),
+                        ))
+                    });
+                let tasks = Arc::new(permguard_host::membership::task::Tasks {
+                    live,
+                    appraisal: Arc::new(appraisal.clone()),
+                    handlers,
+                    hub: Arc::clone(&watch_hub),
+                    // A member restarted while a cut path kept its old sessions open is refused
+                    // until the Host listener drops them, not taken for a clone (BUG-0411).
+                    clone_grace: config.limits().dead_peer_noticed_within(),
+                    ..permguard_host::membership::task::Tasks::default()
                 });
-            let tasks = Arc::new(permguard_host::membership::task::Tasks {
-                live,
-                appraisal: Arc::new(appraisal.clone()),
-                handlers,
-                hub: Arc::clone(&watch_hub),
-                // A member restarted while a cut path kept its old sessions open is refused until
-                // the Host listener drops them, not taken for a clone (BUG-0411).
-                clone_grace: config.limits().dead_peer_noticed_within(),
-                ..permguard_host::membership::task::Tasks::default()
-            });
-            // What a coordinator serves on a proven session: an enrollment, a manifest fetch, a
-            // revocation asked by its member, and its task sessions.
-            let coordinating = Arc::new(permguard_host::membership::service::Coordinating {
-                store: Arc::clone(&members),
-                mutations: Arc::clone(&mutations),
-                identity: Arc::clone(&host_identity),
-                keys: Arc::clone(&key_registry),
-                capabilities: capabilities.clone(),
-                time: Arc::clone(&time),
-                tasks: Arc::clone(&tasks),
-            });
+                tasks_of.insert(plane_id, Arc::clone(&tasks));
+                // What a coordinator serves on a proven session: an enrollment, a manifest fetch,
+                // a revocation asked by its member, and its task sessions.
+                coordinating_sides.push(Arc::new(
+                    permguard_host::membership::service::Coordinating {
+                        store: Arc::clone(&side.store),
+                        mutations: Arc::clone(&mutations),
+                        identity: Arc::clone(&host_identity),
+                        keys: Arc::clone(&key_registry),
+                        capabilities: capabilities.clone(),
+                        time: Arc::clone(&time),
+                        tasks,
+                    },
+                ));
+            }
             // No ring of this Host activates a prepublished key before every membership pins its
             // epoch (WP-4.5).
             for ring in key_registry.rings() {
                 ring.set_gate(Arc::new(permguard_host::membership::repin::PinGate {
-                    store: Arc::clone(&members),
+                    sides: sides.clone(),
                 }));
             }
-            repinning_coordinator = Some(Arc::clone(&coordinating));
+            repinning_coordinator.clone_from(&coordinating_sides);
             let session_context = permguard_host::session::Context {
                 identity: Arc::clone(&host_identity),
                 peers,
@@ -3351,7 +3438,12 @@ impl Composition {
                 declared_assurance: config.assurance().profile(),
                 audit: Some(Arc::clone(&audit_engine)),
                 metrics: context.metrics().clone(),
-                service: Some(coordinating as Arc<dyn permguard_host::session::Service>),
+                // Each session reaches the Control Plane's space that coordinates what it names.
+                service: Some(
+                    Arc::new(permguard_host::membership::sides::CoordinatingSides(
+                        coordinating_sides,
+                    )) as Arc<dyn permguard_host::session::Service>,
+                ),
             };
             // How this Host, as a member, reaches its coordinators: over the Host listener's own
             // certificate, proving its key on theirs; without `client_auth: attestation`, a join
@@ -3411,46 +3503,74 @@ impl Composition {
                     None => Vec::new(),
                 },
                 audit: Some(Arc::clone(&audit_engine)),
-                memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
-                    store: Arc::clone(&members),
-                    capabilities: capabilities.clone(),
-                    connector,
-                    appraisal,
-                    live: Arc::clone(&tasks.live),
-                    // The streams a re-pin cuts over (WP-5.2).
-                    streams: streams.clone().map(|engine| {
-                        engine as Arc<dyn permguard_host::composition::StreamCutovers>
-                    }),
-                    // The batches its ship tasks deliver (WP-5.4).
-                    shipping: streams.clone().map(|engine| {
-                        engine as Arc<dyn permguard_host::composition::StreamShipping>
-                    }),
-                    // The origins' history its `events.import` tasks deliver, into the event
-                    // consumer, for the ledgers a shared consistency mode names (WP-6.2c2a).
-                    importing: ingests.as_ref().and_then(|(_, events)| {
-                        import_ledgers(config).map(|ledgers| {
-                            Arc::new(permguard_host::membership::member::import::Importing {
-                                engine: Arc::clone(events)
-                                    as Arc<dyn permguard_host::composition::StreamImport>,
-                                ledgers,
-                                receipt: Arc::clone(&import_receipts)
-                                    as Arc<dyn permguard_host::composition::RunReceipt>,
-                            })
+                // The membership side of each space: a Control Plane's coordinates, a Data
+                // Plane's follows its Control Plane (Host Space Capabilities, Membership sides).
+                memberships: sides
+                    .iter()
+                    .map(|side| {
+                        let plane_id = side.space.plane_id();
+                        let served = space_streams.get(&plane_id);
+                        Arc::new(permguard_host::api::members::MembershipService {
+                            space: side.space.clone(),
+                            store: Arc::clone(&side.store),
+                            capabilities: capabilities.clone(),
+                            connector: connector.clone(),
+                            appraisal: appraisal.clone(),
+                            live: tasks_of
+                                .get(&plane_id)
+                                .map_or_else(Arc::default, |tasks| Arc::clone(&tasks.live)),
+                            // The streams of this space a re-pin cuts over (WP-5.2).
+                            streams: served.map(|engine| {
+                                Arc::clone(engine)
+                                    as Arc<dyn permguard_host::composition::StreamCutovers>
+                            }),
+                            // The batches its ship tasks deliver (WP-5.4).
+                            shipping: served.map(|engine| {
+                                Arc::clone(engine)
+                                    as Arc<dyn permguard_host::composition::StreamShipping>
+                            }),
+                            // The origins' history its `events.import` tasks deliver, into this
+                            // space's event consumer, for the ledgers a shared consistency mode
+                            // names (WP-6.2c2a).
+                            importing: ingests
+                                .get(&plane_id)
+                                .zip(import_receipts.get(&plane_id))
+                                .and_then(|((_, events), receipts)| {
+                                    import_ledgers(config).map(|ledgers| {
+                                        Arc::new(
+                                            permguard_host::membership::member::import::Importing {
+                                                engine: Arc::clone(events)
+                                                    as Arc<
+                                                        dyn permguard_host::composition::StreamImport,
+                                                    >,
+                                                ledgers,
+                                                receipt: Arc::clone(receipts)
+                                                    as Arc<dyn permguard_host::composition::RunReceipt>,
+                                            },
+                                        )
+                                    })
+                                }),
                         })
-                    }),
-                })),
+                    })
+                    .collect(),
             });
             let api = match stream_reads.clone() {
                 Some(reads) => api.with_streams(reads),
                 None => api,
             };
-            // The gaps of the history this Host imports, which an operator accepts (BUG-0128).
-            let api = match ingests.as_ref() {
-                Some((_, events)) => api.with_imports(
-                    Arc::clone(events) as Arc<dyn permguard_host::composition::StreamImport>
+            // Every stream the Host ships, judged by a drain, a reset and the shipping watch.
+            let api = match &streams {
+                Some(streams) => api.with_shipping(
+                    Arc::clone(streams) as Arc<dyn permguard_host::composition::StreamShipping>
                 ),
                 None => api,
             };
+            // The gaps of the history each space imports, which an operator accepts (BUG-0128).
+            let api = ingests.values().fold(api, |api, (_, events)| {
+                api.with_imports(
+                    Arc::clone(events) as Arc<dyn permguard_host::composition::StreamImport>
+                )
+            });
             // The volume a drain receipt names (TD-2).
             let api = match &volume {
                 Some(volume) => api.with_volume(volume.id(), volume.generation()),
@@ -3488,35 +3608,51 @@ impl Composition {
                     .collect();
                 selected.contains(&"control") && selected.contains(&"data")
             };
-            let local_shipping = match (both_planes, &streams, &ingests, &data_signing_keys) {
-                (true, Some(engine), Some((decisions, events)), Some(data_attest)) => {
-                    let pins = Arc::new(permguard_stream::engine::ingest::LocalPins {
-                        ring: Arc::clone(data_attest),
-                    });
-                    Some(Arc::new(
-                        permguard_host::membership::local::LocalShipping::new(
-                            Arc::clone(engine)
-                                as Arc<dyn permguard_host::composition::StreamShipping>,
-                            Arc::clone(engine)
-                                as Arc<dyn permguard_host::composition::StreamCutovers>,
-                            Arc::new(permguard_stream::engine::ingest::Ingest {
-                                receipt: Some(Arc::clone(&run_receipts)
-                                    as Arc<dyn permguard_host::composition::RunReceipt>),
-                                consumer: Arc::clone(decisions),
-                                pins: Arc::clone(&pins)
-                                    as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
-                            }),
-                            Arc::new(permguard_stream::engine::ingest::Ingest {
-                                receipt: Some(Arc::clone(&run_receipts)
-                                    as Arc<dyn permguard_host::composition::RunReceipt>),
-                                consumer: Arc::clone(events),
-                                pins: pins as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
-                            }),
-                            host_identity.host_id(),
-                            Arc::clone(data_attest),
-                        ),
-                    ))
-                }
+            // A Host running one of each: a Data Plane beside several Control Planes follows one
+            // of them through a membership of its own space, never a local task.
+            let local_shipping = match (
+                both_planes,
+                control_spaces.as_slice(),
+                data_spaces.as_slice(),
+                &data_signing_keys,
+            ) {
+                (true, [control], [data], Some(data_attest)) => match (
+                    space_streams.get(data),
+                    ingests.get(control),
+                    run_receipts.get(control),
+                ) {
+                    (Some(engine), Some((decisions, events)), Some(receipts)) => {
+                        let pins = Arc::new(permguard_stream::engine::ingest::LocalPins {
+                            ring: Arc::clone(data_attest),
+                        });
+                        Some(Arc::new(
+                            permguard_host::membership::local::LocalShipping::new(
+                                Arc::clone(engine)
+                                    as Arc<dyn permguard_host::composition::StreamShipping>,
+                                Arc::clone(engine)
+                                    as Arc<dyn permguard_host::composition::StreamCutovers>,
+                                Arc::new(permguard_stream::engine::ingest::Ingest {
+                                    receipt: Some(Arc::clone(receipts)
+                                        as Arc<dyn permguard_host::composition::RunReceipt>),
+                                    consumer: Arc::clone(decisions),
+                                    pins: Arc::clone(&pins)
+                                        as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+                                }),
+                                Arc::new(permguard_stream::engine::ingest::Ingest {
+                                    receipt: Some(Arc::clone(receipts)
+                                        as Arc<dyn permguard_host::composition::RunReceipt>),
+                                    consumer: Arc::clone(events),
+                                    pins: pins as Arc<
+                                        dyn permguard_stream::engine::ingest::StreamPins,
+                                    >,
+                                }),
+                                host_identity.host_id(),
+                                Arc::clone(data_attest),
+                            ),
+                        ))
+                    }
+                    _ => None,
+                },
                 _ => None,
             };
             let api = match local_shipping.clone() {
@@ -3696,9 +3832,8 @@ impl Composition {
             )?
         };
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
-        let _dormancy = repinning_coordinator
-            .as_ref()
-            .map(|coordinating| crate::dormancy::drive(Arc::clone(coordinating), jobs.clone()));
+        let _dormancy = (!repinning_coordinator.is_empty())
+            .then(|| crate::dormancy::drive(repinning_coordinator.clone(), jobs.clone()));
         // The zone keys this Host's memberships as a member grant, received and confirmed (WP-4.7).
         let zone_keys = Arc::new(match (&volume, &shared) {
             (Some(volume), _) => permguard_host::secrets::ZoneKeys::open(volume)
@@ -3719,12 +3854,14 @@ impl Composition {
         // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): those
         // delivered to it as a member, reloaded at every zone pass, and for every purpose none
         // delivered those its coordinator root derives (BUG-0344).
-        let zone_keyring = Arc::new(permguard_host::secrets::ZoneKeyring::default());
+        // Each space its own keyring (Host Space Capabilities, Secrets).
+        let zone_keyrings = crate::zone::Keyrings::of(&sides);
         let _receiving = serving.as_ref().map(|api| {
             crate::zone::drive(
                 Arc::clone(api),
+                sides.clone(),
                 Arc::clone(&zone_keys),
-                Arc::clone(&zone_keyring),
+                zone_keyrings.clone(),
                 coordinator.clone(),
             )
         });
@@ -3774,9 +3911,9 @@ impl Composition {
             .as_ref()
             .filter(|_| shared_bounded)
             .map(|api| crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()));
-        let _repinning = match (repinning_coordinator, serving.as_ref()) {
-            (Some(coordinating), Some(api)) => Some(crate::repin::drive(
-                coordinating,
+        let _repinning = serving.as_ref().map(|api| {
+            crate::repin::drive(
+                repinning_coordinator,
                 Arc::clone(api),
                 crate::repin::Egress {
                     enforce: config
@@ -3786,9 +3923,8 @@ impl Composition {
                 },
                 !shared_bounded,
                 jobs.clone(),
-            )),
-            _ => None,
-        };
+            )
+        });
         // Where the profile requires the checkpoints to leave the volume and nothing here can
         // send them, the Host says so from the start (WP-5.9, after the review).
         if _repinning.is_none()
@@ -3826,39 +3962,25 @@ impl Composition {
                 },
                 Arc::clone(&audit_engine) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
             )))
-            .task_slot(
-                permguard_host::membership::record::TaskType::PolicyMirror,
-                1,
-                mirror_slot,
-            )
-            .task_slot(
-                permguard_host::membership::record::TaskType::EventsImport,
-                permguard_host::membership::import::VERSION,
-                import_slot,
-            )
             .watch_hub(watch_hub);
         // On a volume each stream lives in its space (Host Space Capabilities, Streams): the
-        // producers in the Data Plane's, the consumers in the Control Plane's, and only the Plane
-        // of that space reaches them; on a shared backend the one engine serves every Plane.
-        match (streams, stream_spaces) {
-            (Some(streams), Some((producing, consuming))) => {
-                let streams: Arc<dyn permguard_host::composition::StreamEngine> = streams;
-                host = host
-                    .space_streams(producing, Arc::clone(&streams))
-                    .space_streams(consuming, streams);
-            }
-            (Some(streams), None) => host = host.streams(streams),
-            (None, _) => {}
+        // producers in each Data Plane's, the consumers in each Control Plane's, and only the
+        // Plane of that space reaches them; on a shared backend each Control Plane's consumers in
+        // its space alike.
+        for (space, served) in &space_streams {
+            host = host.space_streams(
+                *space,
+                Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
+            );
         }
-        // The zone keys this Host received as a member as its receipts stand now, and those its
+        // The zone keys each side received as a member as its receipts stand now, and those its
         // coordinator root derives for every purpose none delivered: a Data Plane keys with its
         // coordinator's keys, so its records compare with that coordinator's (BUG-0344, DEC-0035).
         // The zone pass reloads them at every change (iteration 05, decision C11), so a key
         // received later serves at once.
-        members
-            .reload_zone_keys(&zone_keys, &zone_keyring, coordinator.as_ref())
+        crate::zone::reload(&sides, &zone_keys, &zone_keyrings, coordinator.as_ref())
             .context("reading the delivered zone keys")?;
-        host = host.zone_keyring(Arc::clone(&zone_keyring));
+        host = host.zone_keyring(Arc::clone(&zone_keyrings.host));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
         // export manifest (WP-7.10): the composition refuses any other.
         if let Some(keys) = operations_ring {
@@ -3921,35 +4043,74 @@ impl Composition {
             context = context.with_maintained_ring("data-signing", Arc::clone(&keys));
             host = host.ring(permguard_host::composition::DATA_ATTEST, keys);
         }
-        // The member side of `policy.mirror` too (WP-7.2a): the Data Plane's mirror round opens
-        // its task sessions through it, and the local task's beside them (WP-7.7).
-        let members = serving
-            .as_ref()
-            .map(|api| Arc::clone(api) as Arc<dyn permguard_host::composition::MirrorTasks>);
-        let mirror_tasks = match local_mirror {
-            Some(control_attest) => Some(Arc::new(
-                permguard_host::membership::local::LocalMirrors::new(
-                    members,
-                    host_identity.host_id(),
-                    local_mirror_slot as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                    control_attest,
-                ),
-            )
-                as Arc<dyn permguard_host::composition::MirrorTasks>),
-            None => members,
-        };
-        if let Some(tasks) = mirror_tasks {
-            host = host.mirror_tasks(tasks);
+        // Each space its own side of the memberships (Host Space Capabilities, Membership sides):
+        // a Control Plane's space serves its members through its own slots, its own receipts and
+        // the members it coordinates; a Data Plane's space mirrors through the tasks of its own
+        // memberships, and the local task's beside them when the Host runs one Control Plane
+        // (WP-7.2a, WP-7.7), and keys with what its side received.
+        for side in sides.iter() {
+            let plane_id = side.space.plane_id();
+            let own = serving.as_ref().map(|api| {
+                Arc::new(permguard_host::composition::SpaceSide {
+                    api: Arc::clone(api),
+                    space: plane_id,
+                })
+            });
+            let mut members = permguard_host::composition::SpaceMembers {
+                zone_keys: zone_keyrings
+                    .spaces
+                    .iter()
+                    .find(|(space, _)| *space == plane_id)
+                    .map(|(_, keyring)| Arc::clone(keyring)),
+                ..permguard_host::composition::SpaceMembers::default()
+            };
+            if side.coordinates() {
+                if let Some(slot) = mirror_slots.get(&plane_id) {
+                    members.task_slots.insert(
+                        (
+                            permguard_host::membership::record::TaskType::PolicyMirror,
+                            1,
+                        ),
+                        Arc::clone(slot),
+                    );
+                }
+                if let Some(slot) = import_slots.get(&plane_id) {
+                    members.task_slots.insert(
+                        (
+                            permguard_host::membership::record::TaskType::EventsImport,
+                            permguard_host::membership::import::VERSION,
+                        ),
+                        Arc::clone(slot),
+                    );
+                }
+                members.serving =
+                    own.map(|own| own as Arc<dyn permguard_host::composition::ServingMembers>);
+                members.run_receipts = run_receipts.get(&plane_id).cloned();
+            } else {
+                let tasks = own.map(|own| own as Arc<dyn permguard_host::composition::MirrorTasks>);
+                members.mirror_tasks = match (&local_mirror, &local_mirror_slot) {
+                    (Some(control_attest), Some(slot)) => Some(Arc::new(
+                        permguard_host::membership::local::LocalMirrors::new(
+                            tasks,
+                            host_identity.host_id(),
+                            Arc::clone(slot)
+                                as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                            Arc::clone(control_attest),
+                        ),
+                    )
+                        as Arc<dyn permguard_host::composition::MirrorTasks>),
+                    _ => tasks,
+                };
+                members.import_receipts = import_receipts.get(&plane_id).cloned();
+            }
+            host = host.space_members(plane_id, members);
         }
-        host = host.run_receipts(Arc::clone(&run_receipts));
-        host = host.import_receipts(Arc::clone(&import_receipts));
         if let Some(api) = serving {
             host = host
                 // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).
                 .gc_jobs(api.gc_jobs())
                 // The presentation and ring statements a pinning caller reads (iteration 06, D9).
-                .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>)
-                .memberships(api);
+                .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>);
         } else {
             // No Host API listener: the Host is still presented, from the identity and the rings
             // the key registry holds, or no workspace pinning it could pull from this Server.
@@ -4580,7 +4741,7 @@ fn host_identity_shared(
 fn configured_consumers(
     decision_consumer: permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>,
     event_consumer: permguard_stream::engine::Consumer<permguard_events::stream::Codec>,
-    members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
+    members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
     ceiling: Option<permguard_core::decisions::IncludeSection>,
 ) -> (
     Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
@@ -4629,51 +4790,84 @@ fn configured_consumers(
     (decision_consumer, event_consumer)
 }
 
-/// The consumers of a coordinator on a backend that is not a volume (iteration 03, WP-28.1):
-/// their runs where the backend keeps them, under the plane id of the space that consumes them,
-/// the Control Plane's. No producer: a Data Plane, the only producer, keeps its state on files
-/// (E6).
+/// The consumers of each space of `consuming` on a backend that is not a volume (iteration 03,
+/// WP-28.1): their runs where the backend keeps them, under the plane id of the space that
+/// consumes them. No producer: a Data Plane, the only producer, keeps its state on files (E6).
 fn shared_stream_parts(
     shared: &permguard_host::backend::Shared,
-    space: permguard_host::spaces::PlaneId,
+    consuming: &[permguard_host::spaces::PlaneId],
     time: &Arc<permguard_host::time::TimeGuard>,
-    members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
+    members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
     ceiling: Option<permguard_core::decisions::IncludeSection>,
-) -> Result<StreamParts> {
+) -> Result<HostStreams> {
     let runs = shared
         .handle::<permguard_stream::engine::consumer::store::ConsumerRuns>()
         .context("the shared backend keeps no stream consumer's runs")?;
     let decisions = permguard_decisions::stream::descriptor();
     let events = permguard_events::stream::descriptor();
-    let (decision_consumer, event_consumer) = configured_consumers(
-        permguard_stream::engine::Consumer::over(
-            (runs.0)(space, &decisions),
-            decisions,
-            permguard_decisions::stream::Codec,
-            Arc::clone(time),
-        )?,
-        permguard_stream::engine::Consumer::over(
-            (runs.0)(space, &events),
-            events,
-            permguard_events::stream::Codec,
-            Arc::clone(time),
-        )?,
-        members,
-        ceiling,
-    );
-    Ok((
-        permguard_stream::engine::Served::default()
-            .with_consumer(
-                permguard_decisions::stream::STREAM,
-                Arc::clone(&decision_consumer),
-            )
-            .with_consumer(
-                permguard_events::stream::STREAM,
-                Arc::clone(&event_consumer),
-            ),
-        decision_consumer,
-        event_consumer,
-    ))
+    let mut streams = HostStreams::default();
+    for &space in consuming {
+        let (decision_consumer, event_consumer) = configured_consumers(
+            permguard_stream::engine::Consumer::over(
+                (runs.0)(space, &decisions),
+                decisions.clone(),
+                permguard_decisions::stream::Codec,
+                Arc::clone(time),
+            )?,
+            permguard_stream::engine::Consumer::over(
+                (runs.0)(space, &events),
+                events.clone(),
+                permguard_events::stream::Codec,
+                Arc::clone(time),
+            )?,
+            members,
+            ceiling.clone(),
+        );
+        streams.consume(space, decision_consumer, event_consumer);
+    }
+    Ok(streams)
+}
+
+/// A space's decision and event consumers.
+type Consumers = (
+    Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
+    Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
+);
+
+/// The streams of a Host (Host Space Capabilities, Streams): each space's own, served to the Plane
+/// of that space alone, and every producer together, what the Host ships, cuts over and reads.
+#[derive(Default)]
+struct HostStreams {
+    /// Every producer of the Host, whatever space it lives in.
+    all: permguard_stream::engine::Served,
+    /// Each space's producers and consumers.
+    spaces: std::collections::BTreeMap<
+        permguard_host::spaces::PlaneId,
+        permguard_stream::engine::Served,
+    >,
+    /// Each consuming space's consumers.
+    consumers: std::collections::BTreeMap<permguard_host::spaces::PlaneId, Consumers>,
+}
+
+impl HostStreams {
+    /// Serves `decisions` and `events` as the consumers of `space`.
+    fn consume(
+        &mut self,
+        space: permguard_host::spaces::PlaneId,
+        decisions: Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
+        events: Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
+    ) {
+        let served = self.spaces.remove(&space).unwrap_or_default();
+        self.spaces.insert(
+            space,
+            served
+                // What the Control Plane's public decision reads answer from (WP-6.1b).
+                .with_consumer(permguard_decisions::stream::STREAM, Arc::clone(&decisions))
+                // And its public event reads (WP-6.2b).
+                .with_consumer(permguard_events::stream::STREAM, Arc::clone(&events)),
+        );
+        self.consumers.insert(space, (decisions, events));
+    }
 }
 
 /// The stores the Host's authorization reads: the recovery principal's commitment, what it
@@ -4844,14 +5038,6 @@ fn identity_witness_checked(
     }
     Ok(witness)
 }
-
-/// The stream engine as the server composes it: the producers it serves, and the decision and
-/// event consumers the ship tasks' ingest keeps (WP-5.3).
-type StreamParts = (
-    permguard_stream::engine::Served,
-    Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
-    Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
-);
 
 /// The ledgers the member side imports (WP-6.2c2a, owner decision of 2026-10-19): `ledgers[]` of
 /// the pull configuration, under a shared consistency mode; `None` when there are none. A ledger

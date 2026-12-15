@@ -3,7 +3,8 @@
 
 //! Memberships (WP-4.1): direct, bilateral grants between two Host identities (owner decisions
 //! of 2026-10-09), kept by a [`store::MemberStore`] (`1-architecture/3` Stores): [`files`], the
-//! default, is `host/members/` on the volume.
+//! default, is `spaces/<plane_id>/members/` on the volume, each space its own side
+//! ([`sides`]).
 //!
 //! | Transition                            | Who                     | Journal entry | Manifest               |
 //! | ------------------------------------- | ----------------------- | ------------- | ---------------------- |
@@ -37,6 +38,7 @@ pub mod replay;
 pub mod reset;
 pub mod service;
 pub mod shipping;
+pub mod sides;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
@@ -80,6 +82,8 @@ use record::{
     EnrollRequest, Entry, HostRef, Invitation, Kind, LeasePolicy, Manifest, OperatorApproval,
     Pending, RingPin, RingStatement, Role, Status, Task, TaskType, chain, manifest_digest,
 };
+
+pub use sides::{Side, Sides, keeps_a_side};
 
 pub use files::{
     CURRENT, DIRECTORY, FORMAT, HISTORY, INVITES, JOURNAL, LAYOUT_VERSION, LEASES, MANIFESTS,

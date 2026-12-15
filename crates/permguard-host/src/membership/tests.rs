@@ -77,7 +77,8 @@ impl Host {
                 ring
             })
             .collect();
-        let store = Store::open(&volume).expect("the store opens");
+        let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
+            .expect("the store opens");
         Self {
             root,
             _volume: volume,
@@ -139,7 +140,8 @@ impl Host {
                 )
             })
             .collect();
-        let store = Store::open(&volume).expect("the store opens");
+        let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
+            .expect("the store opens");
         Self {
             root,
             _volume: volume,
@@ -521,7 +523,11 @@ fn a_coordinator_verification_schedule_survives_reopen_replays_and_only_the_prov
         "the member side proves immediately instead of scheduling a coordinator challenge"
     );
 
-    let reopened = Store::open(coordinator.volume()).expect("the store reopens");
+    let reopened = Store::open(
+        coordinator.volume(),
+        crate::membership::sides::testing::SPACE,
+    )
+    .expect("the store reopens");
     assert_eq!(
         reopened.verification_scheduled(&id).expect("readable"),
         Some(scheduled_at)
@@ -798,7 +804,10 @@ fn the_lifecycle_between_two_hosts() {
     ));
 
     // The files the blueprint lays out, and a reopened store rebuilt from the journal.
-    let members = c.root.join("host/members");
+    let members = c.root.join(format!(
+        "spaces/{}/members",
+        crate::membership::sides::testing::SPACE
+    ));
     for file in [FORMAT, JOURNAL, SNAPSHOT] {
         assert!(members.join(file).is_file(), "{file}");
     }
@@ -810,9 +819,11 @@ fn the_lifecycle_between_two_hosts() {
             .count(),
         5
     );
-    let reopened = Store::open(&c._volume).expect("reopens");
+    let reopened =
+        Store::open(&c._volume, crate::membership::sides::testing::SPACE).expect("reopens");
     assert_eq!(reopened.membership(&id), c.store.membership(&id));
-    let reopened = Store::open(&m._volume).expect("reopens");
+    let reopened =
+        Store::open(&m._volume, crate::membership::sides::testing::SPACE).expect("reopens");
     assert_eq!(reopened.membership(&id), m.store.membership(&id));
 }
 
@@ -890,7 +901,8 @@ fn a_token_enrolls_once_and_its_proof_binds_the_connection() {
     assert!(
         c.root
             .join(format!(
-                "host/members/invites/{}.cbor",
+                "spaces/{}/members/invites/{}.cbor",
+                crate::membership::sides::testing::SPACE,
                 hex(&invitation.invite_id)
             ))
             .is_file()
@@ -1358,13 +1370,19 @@ fn a_coordinator_restored_from_an_older_snapshot_re_anchors_the_chain_its_member
 fn a_tampered_journal_does_not_open() {
     let (c, m) = (Host::new("tamper-c"), Host::new("tamper-m"));
     enroll(&c, &m);
-    let journal = c.root.join("host/members").join(JOURNAL);
+    let journal = c
+        .root
+        .join(format!(
+            "spaces/{}/members",
+            crate::membership::sides::testing::SPACE
+        ))
+        .join(JOURNAL);
     // An earlier entry changed: the next one's chain no longer names it. (The last entry has no
     // successor to name it; its bytes still have to decode as an entry the history allows.)
     let mut bytes = std::fs::read(&journal).expect("reads");
     bytes[40] ^= 1;
     std::fs::write(&journal, bytes).expect("written");
-    assert!(Store::open(&c._volume).is_err());
+    assert!(Store::open(&c._volume, crate::membership::sides::testing::SPACE).is_err());
 }
 
 #[test]
@@ -2826,7 +2844,8 @@ fn recovery_sees_the_operation_that_wrote_a_membership_and_no_other() {
             .is_none()
     );
     // After a reopen, from the journal alone.
-    let reopened = Store::open(&c._volume).expect("reopens");
+    let reopened =
+        Store::open(&c._volume, crate::membership::sides::testing::SPACE).expect("reopens");
     assert!(
         Memberships(&reopened)
             .observe(&written, None)
@@ -2884,7 +2903,8 @@ fn two_enrollments_racing_for_one_invitation_leave_one_and_a_store_that_opens() 
     ));
     assert_eq!(c.store.memberships().len(), 1);
     // Nothing refused reached the journal: the store opens as it was.
-    let reopened = Store::open(&c._volume).expect("reopens");
+    let reopened =
+        Store::open(&c._volume, crate::membership::sides::testing::SPACE).expect("reopens");
     assert_eq!(reopened.memberships().len(), 1);
 }
 
@@ -2907,7 +2927,7 @@ fn an_invitation_naming_a_task_twice_is_refused_before_anything_is_written() {
     );
     assert!(matches!(refused, Err(MembershipError::Invalid(_))));
     assert!(
-        Store::open(&c._volume)
+        Store::open(&c._volume, crate::membership::sides::testing::SPACE)
             .expect("reopens")
             .invitations(permguard_core::time::unix_now())
             .is_empty()
@@ -3144,7 +3164,7 @@ fn an_enrollment_too_large_to_keep_is_refused_before_anything_is_written() {
     ));
     assert!(c.store.memberships().is_empty());
     assert!(
-        Store::open(&c._volume)
+        Store::open(&c._volume, crate::membership::sides::testing::SPACE)
             .expect("reopens")
             .memberships()
             .is_empty()
@@ -4132,6 +4152,36 @@ fn store_scratch(tag: &str) -> std::path::PathBuf {
     path
 }
 
+/// `req1-iam-community.md` Host Space Capabilities (Membership sides), Files on the volume
+/// (Memberships): two spaces of one Host keep their sides apart on a volume, each under
+/// `spaces/<plane_id>/members/`, and nothing under `host/members/`.
+#[test]
+fn sec_018_each_space_keeps_its_own_side_of_its_memberships_on_a_volume() {
+    let root = store_scratch("apart");
+    let volume = Volume::claim(
+        &root,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("a volume");
+    suite::apart(&|plane_id| {
+        Arc::new(files::FileMembers::open(&volume, plane_id).expect("the side opens"))
+    });
+    for plane in [[0xb1; 16], [0xb2; 16]] {
+        let side = root
+            .join("spaces")
+            .join(crate::spaces::PlaneId::from_bytes(plane).to_string())
+            .join("members");
+        assert!(side.join(JOURNAL).is_file(), "{}", side.display());
+        assert!(files::FileMembers::held(
+            &volume,
+            crate::spaces::PlaneId::from_bytes(plane)
+        ));
+    }
+    assert!(!root.join("host").join("members").exists());
+    drop(volume);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The file backend passes the contract's suite, each case on a volume of its own.
 #[test]
 fn the_file_backend_keeps_the_contract() {
@@ -4144,7 +4194,10 @@ fn the_file_backend_keeps_the_contract() {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("a volume");
-        let store = Arc::new(files::FileMembers::open(&volume).expect("the store opens"));
+        let store = Arc::new(
+            files::FileMembers::open(&volume, crate::membership::sides::testing::SPACE)
+                .expect("the store opens"),
+        );
         volumes.lock().expect("lock").push(volume);
         store
     });
@@ -4164,12 +4217,16 @@ fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("a volume");
-    let members = root.join("host/members");
+    let members = root.join(format!(
+        "spaces/{}/members",
+        crate::membership::sides::testing::SPACE
+    ));
     let id = [0x0a; 16];
     let m = hex(&id);
     let trail = hex(&Sha256::digest(b"security:host"));
     let receipt = hex(&Sha256::digest(b"zone/a"));
-    let store = files::FileMembers::open(&volume).expect("opens");
+    let store =
+        files::FileMembers::open(&volume, crate::membership::sides::testing::SPACE).expect("opens");
     let task = "decisions.ship";
     let kept: Vec<(Doc<'_>, String)> = vec![
         (
@@ -4298,7 +4355,8 @@ fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
         .expect("opens")
         .write_all(&[0x82, 0x01])
         .expect("half an entry");
-    let reopened = files::FileMembers::open(&volume).expect("reopens");
+    let reopened = files::FileMembers::open(&volume, crate::membership::sides::testing::SPACE)
+        .expect("reopens");
     assert_eq!(
         std::fs::metadata(&journal).expect("the journal").len(),
         before
@@ -4389,7 +4447,8 @@ fn an_enrollment_finds_an_invitation_another_instance_just_issued() {
     let m = Host::new("shared-enroll-m");
     let other = Store::open_in(
         Arc::new(SharedView(
-            files::FileMembers::open(c.volume()).expect("the volume's store"),
+            files::FileMembers::open(c.volume(), crate::membership::sides::testing::SPACE)
+                .expect("the volume's store"),
         )),
         None,
     )
@@ -4426,7 +4485,8 @@ fn a_membership_another_instance_just_made_is_found_at_once() {
     let m = Host::new("shared-found-m");
     let other = Store::open_in(
         Arc::new(SharedView(
-            files::FileMembers::open(c.volume()).expect("the volume's store"),
+            files::FileMembers::open(c.volume(), crate::membership::sides::testing::SPACE)
+                .expect("the volume's store"),
         )),
         None,
     )

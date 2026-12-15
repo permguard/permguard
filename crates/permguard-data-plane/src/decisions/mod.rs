@@ -37,7 +37,7 @@ pub use host::{HostKeys, HostLog, RecordKeys};
 pub use record::{Decided, Epoch, Written};
 pub use service::DecisionService;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use permguard_core::PlaneContext;
 
@@ -64,9 +64,9 @@ pub trait DecisionRecorder: Send + Sync {
     }
 }
 
-/// The log this plane records to, when it keeps one: a singleton, so one process marks each run
-/// once and measures each stream once.
-static HOST_LOG: OnceLock<Option<Arc<HostLog>>> = OnceLock::new();
+/// The log each Data Plane records to, when it keeps one: one per Data Plane, on its own space's
+/// producer, so one process marks each run once and measures each stream once.
+static HOST_LOG: crate::spaced::PerSpace<Option<Arc<HostLog>>> = crate::spaced::PerSpace::new();
 
 /// The file naming every zone key version this plane has tagged a tenant's decisions under, with
 /// the witness of that version's key (WP-3.3): one per tenant, in the tenant's data in the Plane's
@@ -214,78 +214,76 @@ fn epoch_of(config: &permguard_core::Config) -> Epoch {
 /// plane configured to record and unable to is a plane whose operator must hear about it, and
 /// [`DecisionService`] refuses to start.
 pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
-    HOST_LOG
-        .get_or_init(|| {
-            let config = context.config();
-            if !config.log_enabled() {
-                return None;
-            }
-            let unavailable = |error: &str| {
-                tracing::error!(
-                    event.name = "decisions.unavailable",
-                    component = "data-plane",
-                    error = error,
-                    "the decision log is configured and this plane cannot write it"
-                );
-            };
-            let Some(producer) = crate::handles::decision_producer(context) else {
-                unavailable("the Host composes no stream engine producing `data/decisions`");
-                return None;
-            };
-            // How the engine rewrites a decision record it carries into the run the first
-            // membership fences (BUG-0115).
-            producer.carry_with(Arc::new(host::rebase_decision));
-            let Some(host_id) = crate::handles::host_id(context) else {
-                unavailable("the Host composes no identity to name the decision stream with");
-                return None;
-            };
-            let Some(held) = crate::handles::zone_keys(context) else {
-                unavailable("the Host composes no zone keys for this plane");
-                return None;
-            };
-            let Some(data) = crate::handles::data_dir(context) else {
-                unavailable("the Host gives this plane no space to witness its zone keys in");
-                return None;
-            };
-            // The zone key version must never name two keys under this plane's decision log
-            // (WP-3.3, owner decision of 2026-10-08), witnessed in each tenant's `ZONE_KEYS` in the
-            // Plane's space the first time each version is used for the tenant.
-            let scope = permguard_host::identity::witness::HostScope::new(
-                &host_id,
-                permguard_host::identity::files::was_reset_at(config.working_dir()),
+    HOST_LOG.get_or_init(context, || {
+        let config = context.config();
+        if !config.log_enabled() {
+            return None;
+        }
+        let unavailable = |error: &str| {
+            tracing::error!(
+                event.name = "decisions.unavailable",
+                component = "data-plane",
+                error = error,
+                "the decision log is configured and this plane cannot write it"
             );
-            let witnessed = data.clone();
-            let witness = move |tenant, keys: &permguard_host::secrets::ZoneHandle| {
-                check_zone_key_version(&data, tenant, keys, Some(&scope))
-                    .map_err(|error| format!("{error:#}"))
-            };
-            // The keys are the Host's at each use (iteration 05, decision C11): a member that
-            // holds none yet starts, records nothing and is not ready until its coordinator
-            // delivered them over `zone.secrets` (BUG-0344).
-            let log = HostLog::following(
-                producer,
-                host_id,
-                epoch_of(config),
-                HostKeys {
-                    held,
-                    witness: Box::new(witness),
-                    tenants: Box::new(move || witnessed_tenants(&witnessed)),
-                },
-                host::Bounds {
-                    max_bytes: config.log_spool_bytes(),
-                    max_age_secs: config.log_spool_age().as_secs(),
-                },
-                context.metrics().clone(),
-            );
-            log.refresh_keys();
-            // A version naming another key than the one this spool recorded refuses the start.
-            if let Some(refused) = log.key_refusal() {
-                unavailable(&refused);
-                return None;
-            }
-            Some(Arc::new(log))
-        })
-        .clone()
+        };
+        let Some(producer) = crate::handles::decision_producer(context) else {
+            unavailable("the Host composes no stream engine producing `data/decisions`");
+            return None;
+        };
+        // How the engine rewrites a decision record it carries into the run the first
+        // membership fences (BUG-0115).
+        producer.carry_with(Arc::new(host::rebase_decision));
+        let Some(host_id) = crate::handles::host_id(context) else {
+            unavailable("the Host composes no identity to name the decision stream with");
+            return None;
+        };
+        let Some(held) = crate::handles::zone_keys(context) else {
+            unavailable("the Host composes no zone keys for this plane");
+            return None;
+        };
+        let Some(data) = crate::handles::data_dir(context) else {
+            unavailable("the Host gives this plane no space to witness its zone keys in");
+            return None;
+        };
+        // The zone key version must never name two keys under this plane's decision log
+        // (WP-3.3, owner decision of 2026-10-08), witnessed in each tenant's `ZONE_KEYS` in the
+        // Plane's space the first time each version is used for the tenant.
+        let scope = permguard_host::identity::witness::HostScope::new(
+            &host_id,
+            permguard_host::identity::files::was_reset_at(config.working_dir()),
+        );
+        let witnessed = data.clone();
+        let witness = move |tenant, keys: &permguard_host::secrets::ZoneHandle| {
+            check_zone_key_version(&data, tenant, keys, Some(&scope))
+                .map_err(|error| format!("{error:#}"))
+        };
+        // The keys are the Host's at each use (iteration 05, decision C11): a member that
+        // holds none yet starts, records nothing and is not ready until its coordinator
+        // delivered them over `zone.secrets` (BUG-0344).
+        let log = HostLog::following(
+            producer,
+            host_id,
+            epoch_of(config),
+            HostKeys {
+                held,
+                witness: Box::new(witness),
+                tenants: Box::new(move || witnessed_tenants(&witnessed)),
+            },
+            host::Bounds {
+                max_bytes: config.log_spool_bytes(),
+                max_age_secs: config.log_spool_age().as_secs(),
+            },
+            context.metrics().clone(),
+        );
+        log.refresh_keys();
+        // A version naming another key than the one this spool recorded refuses the start.
+        if let Some(refused) = log.key_refusal() {
+            unavailable(&refused);
+            return None;
+        }
+        Some(Arc::new(log))
+    })
 }
 
 /// What the decision path records with: the [`host_log`].

@@ -237,9 +237,9 @@ impl HostApi {
         {
             return Err(invalid("`reason` is printable text of 1 to 256 bytes"));
         }
-        // The memberships as the store holds them: on a store other instances share, every one
-        // they made (WP-29.1).
-        let memberships = self.memberships_now()?;
+        // The memberships as each side's store holds them: on a store other instances share,
+        // every one they made (WP-29.1). A reset is the Host's, so it settles every space's side.
+        let sides = self.sides_now();
         let now = self.time.now_secs();
         let mutation = Mutation {
             idempotency: plan.idempotency.clone(),
@@ -256,7 +256,7 @@ impl HostApi {
             target.clone(),
             || Ok(()),
             |applying| {
-                let planned = settle::plan(&memberships.store);
+                let planned = planned_in(&sides);
                 let bound = settle::digest_target(&planned);
                 let held = format!("{}\n{bound}", mode.as_str());
                 let revision = identity.epoch();
@@ -332,15 +332,19 @@ impl HostApi {
         if !identity.can_reset() {
             return Err(unprovisioned());
         }
-        // The memberships as the store holds them: on a store other instances share, every one
-        // they made (WP-29.1).
-        let memberships = self.memberships_now()?;
+        // The memberships as each side's store holds them: on a store other instances share,
+        // every one they made (WP-29.1). A reset is the Host's, so it settles every space's side.
+        let sides = self.sides_now();
         // The checkpoint the reset requires must be possible before anything is taken or changed.
         self.sealing_audit()?;
         // From here nothing new is taken under this identity, a task session included, before the
         // memberships are enumerated (WP-4.9): what the plan bound is all there is. The fence is
         // lifted when the run ends before anything irreversible, held once it revokes or ends.
-        let mut fence = Fence::take(&memberships.store).map_err(refusal_of)?;
+        let mut fences = sides
+            .iter()
+            .map(|side| Fence::take(&side.store))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(refusal_of)?;
         let now = self.time.now_secs();
         let plan = self.presented_plan(&admitted.principal, &run.receipt, now)?;
         if plan.operation != RESET {
@@ -355,7 +359,7 @@ impl HostApi {
             .split_once('\n')
             .and_then(|(mode, bound)| Some((Mode::parse(mode)?, bound)))
             .ok_or_else(|| unreachable_reconciliation(RESET_RUN))?;
-        let planned = settle::plan(&memberships.store);
+        let planned = planned_in(&sides);
         if plan.revision != identity.epoch() || settle::digest_target(&planned) != bound {
             return Err(Refusal::new(
                 ErrorClass::Conflict,
@@ -366,11 +370,13 @@ impl HostApi {
         let initiator = Initiator::of(&admitted.principal);
         // Nothing irreversible before every local step is known to be possible.
         let coordinator = self.coordinator()?;
-        settle::preflight(&memberships.store, &coordinator, now).map_err(refusal_of)?;
+        for side in &sides {
+            settle::preflight(&side.store, &coordinator, now).map_err(refusal_of)?;
+        }
         let mutations = self.mutations()?;
 
         // Nothing irreversible once the fence every instance sees is lost (X171).
-        memberships.store.fence_holds().map_err(refusal_of)?;
+        fences_hold(&sides)?;
         // Each coordinator asked to revoke; its revoked manifest is the receipt.
         let mut ended = Vec::new();
         let mut unreached = Vec::new();
@@ -378,6 +384,12 @@ impl HostApi {
             if *step != Step::RevokeRemote {
                 continue;
             }
+            let Some(memberships) = sides
+                .iter()
+                .find(|side| side.store.membership(id).is_some())
+            else {
+                continue;
+            };
             let answered = match memberships.connector.as_deref() {
                 Some(connector) => {
                     self.acting_member(memberships, connector)?
@@ -429,19 +441,29 @@ impl HostApi {
             ));
         }
         // From here the run is irreversible: the fence stays; what was offered goes first.
-        memberships.store.fence_holds().map_err(refusal_of)?;
-        fence.hold();
-        settle::revoke_invites(&memberships.store, mutations, &initiator, now)
-            .map_err(refusal_of)?;
-        for held in
-            settle::end_coordinated(&memberships.store, mutations, &coordinator, &initiator, now)
-                .map_err(refusal_of)?
-        {
-            ended.push(ResetEnded::of(&held));
+        fences_hold(&sides)?;
+        for fence in &mut fences {
+            fence.hold();
         }
-        let ids: Vec<[u8; 16]> = unreached.iter().map(|(id, _)| *id).collect();
-        let orphaned = settle::orphan(&memberships.store, mutations, &ids, &initiator, now)
-            .map_err(refusal_of)?;
+        let mut orphaned = Vec::new();
+        for side in &sides {
+            settle::revoke_invites(&side.store, mutations, &initiator, now).map_err(refusal_of)?;
+            for held in
+                settle::end_coordinated(&side.store, mutations, &coordinator, &initiator, now)
+                    .map_err(refusal_of)?
+            {
+                ended.push(ResetEnded::of(&held));
+            }
+            let ids: Vec<[u8; 16]> = unreached
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| side.store.membership(id).is_some())
+                .collect();
+            orphaned.extend(
+                settle::orphan(&side.store, mutations, &ids, &initiator, now)
+                    .map_err(refusal_of)?,
+            );
+        }
         let orphaned: Vec<ResetOrphaned> = orphaned
             .iter()
             .map(|held| ResetOrphaned {
@@ -455,7 +477,7 @@ impl HostApi {
         self.checkpoint_evidence()?;
 
         // The identity itself, last: retired here, its evidence kept, the next provisioned.
-        memberships.store.fence_holds().map_err(refusal_of)?;
+        fences_hold(&sides)?;
         let old = identity.host_id_text();
         let suite = identity.suite();
         let done = self.transact(
@@ -534,7 +556,9 @@ impl HostApi {
         );
         // The identity retired: the other instances take changes again, under the next one;
         // this process stays fenced until it restarts.
-        memberships.store.release_shared_fence();
+        for side in &sides {
+            side.store.release_shared_fence();
+        }
         Ok(done)
     }
 }
@@ -613,6 +637,24 @@ impl HostApi {
         }
         Ok(())
     }
+}
+
+/// What every side of the Host would settle, one after the other in the order of their spaces.
+fn planned_in(
+    sides: &[&super::members::MembershipService],
+) -> Vec<([u8; 16], crate::membership::Held, Step)> {
+    sides
+        .iter()
+        .flat_map(|side| settle::plan(&side.store))
+        .collect()
+}
+
+/// Whether the fence of every side still holds, every instance seeing it (X171).
+fn fences_hold(sides: &[&super::members::MembershipService]) -> Result<(), Refusal> {
+    for side in sides {
+        side.store.fence_holds().map_err(refusal_of)?;
+    }
+    Ok(())
 }
 
 /// The fence a reset run takes before it asks its coordinators: lifted when the run ends before

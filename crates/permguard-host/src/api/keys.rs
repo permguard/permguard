@@ -487,10 +487,11 @@ impl HostApi {
         let source = Source {
             identity,
             rings: self.keys.rings(),
+            // The side that coordinates the memberships covering the resource: a zone is one
+            // Control Plane's, so one side at most.
             memberships: self
-                .memberships
-                .as_deref()
-                .map(|memberships| memberships.store.as_ref()),
+                .coordinating_for(resource)
+                .map(|side| side.store.as_ref()),
         };
         let resource = resource.to_string();
         let (built, manifest) = match (&query.frontier, &query.cursor) {

@@ -553,6 +553,7 @@ pub struct Host {
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     spaces: BTreeMap<String, crate::spaces::Space>,
+    space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
     claimed: std::sync::Mutex<Claims>,
 }
 
@@ -568,6 +569,27 @@ struct Claims {
     /// What each kind claimed by name: the Planes of one kind share their schemas, rings and
     /// names, each in its own space, and no other kind claims them.
     by_kind: BTreeMap<(&'static str, String), String>,
+}
+
+/// The membership handles of one space (`req1-iam-community.md` Host Space Capabilities,
+/// Membership sides): what its Plane is given of its own side, and of no other space's.
+#[derive(Default, Clone)]
+pub struct SpaceMembers {
+    /// The slots of the handlers its Plane provides, which its side's task sessions route to.
+    pub task_slots: BTreeMap<
+        (crate::membership::record::TaskType, u64),
+        Arc<crate::membership::task::Deferred>,
+    >,
+    /// Who serves a resource under the memberships the space coordinates.
+    pub serving: Option<Arc<dyn ServingMembers>>,
+    /// The `policy.mirror` tasks of the memberships the space follows its Control Plane with.
+    pub mirror_tasks: Option<Arc<dyn MirrorTasks>>,
+    /// The receipt check of the stream runs the space receives.
+    pub run_receipts: Option<Arc<RunReceipts>>,
+    /// The receipt check of the history the space imports.
+    pub import_receipts: Option<Arc<RunReceipts>>,
+    /// The zone keys of the space: those its side received from its Control Plane.
+    pub zone_keys: Option<Arc<crate::secrets::ZoneKeyring>>,
 }
 
 /// Builds the [`Host`] from the collaborators composition resolved.
@@ -597,6 +619,7 @@ pub struct HostBuilder {
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     spaces: BTreeMap<String, crate::spaces::Space>,
+    space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
 }
 
 impl HostBuilder {
@@ -766,6 +789,17 @@ impl HostBuilder {
         self
     }
 
+    /// The membership handles of the space `plane_id`: its Plane is given these, and none of the
+    /// Host's, whatever Planes of its kind run beside it.
+    pub fn space_members(
+        mut self,
+        plane_id: crate::spaces::PlaneId,
+        members: SpaceMembers,
+    ) -> Self {
+        self.space_members.insert(plane_id, members);
+        self
+    }
+
     pub fn build(self) -> Host {
         Host {
             mutations: self.mutations,
@@ -793,6 +827,7 @@ impl HostBuilder {
             authority_trust: self.authority_trust,
             volume: self.volume,
             spaces: self.spaces,
+            space_members: self.space_members,
             claimed: std::sync::Mutex::new(Claims::default()),
         }
     }
@@ -1098,9 +1133,9 @@ impl Host {
             }
         }
         let space = self.spaces.get(key).cloned();
-        // The membership sides of a Host's tasks are one per Host today: the Plane a Host runs
-        // alone of its kind serves them; beside others of its kind, none does until the Host
-        // routes each membership to its space (WP-24).
+        // Each space's membership handles are its own side's (Host Space Capabilities, Membership
+        // sides). A composition that gives a space none hands the Host's to the Plane it runs
+        // alone of its kind, and none to Planes of a kind it runs several of.
         let alone = space.as_ref().is_none_or(|space| {
             self.spaces
                 .values()
@@ -1108,6 +1143,24 @@ impl Host {
                 .count()
                 == 1
         });
+        let own = space
+            .as_ref()
+            .and_then(|space| self.space_members.get(&space.plane_id()));
+        let fallback = SpaceMembers {
+            task_slots: if alone {
+                self.task_slots.clone()
+            } else {
+                BTreeMap::new()
+            },
+            serving: self.memberships.clone().filter(|_| alone),
+            mirror_tasks: self.mirror_tasks.clone().filter(|_| alone),
+            run_receipts: self.run_receipts.clone().filter(|_| alone),
+            import_receipts: self.import_receipts.clone().filter(|_| alone),
+            zone_keys: None,
+        };
+        let members = own.unwrap_or(&fallback);
+        // The hub carries hints by resource, a zone being one Control Plane's: it is the Host's.
+        let hinted = own.is_some() || alone;
         let streams = space
             .as_ref()
             .and_then(|space| self.space_streams.get(&space.plane_id()))
@@ -1147,14 +1200,14 @@ impl Host {
         Ok(Registration {
             task_slots: provided
                 .iter()
-                .filter(|_| alone)
                 .filter_map(|key| {
-                    self.task_slots
+                    members
+                        .task_slots
                         .get(key)
                         .map(|slot| (*key, Arc::clone(slot)))
                 })
                 .collect(),
-            hints: self.hub.as_ref().filter(|_| alone).map(|hub| Hints {
+            hints: self.hub.as_ref().filter(|_| hinted).map(|hub| Hints {
                 hub: Arc::clone(hub),
                 tasks: provided.iter().map(|(task, _)| *task).collect(),
             }),
@@ -1193,7 +1246,10 @@ impl Host {
                 Some(space) => recorder.in_space(*space.plane_id().as_bytes()),
                 None => recorder,
             }),
-            zone_keys: Arc::clone(&self.zone_keys),
+            zone_keys: members
+                .zone_keys
+                .clone()
+                .unwrap_or_else(|| Arc::clone(&self.zone_keys)),
             declared_zone_keys: declaration.zone_keys.clone(),
             producers,
             declared_streams: declaration.streams.clone(),
@@ -1215,9 +1271,8 @@ impl Host {
                             | crate::membership::record::TaskType::EventsImport
                     ) && contract.role == crate::membership::record::ContractRole::Provider
                 })
-                .then(|| self.memberships.clone())
-                .flatten()
-                .filter(|_| alone),
+                .then(|| members.serving.clone())
+                .flatten(),
             mirror_tasks: declaration
                 .tasks
                 .iter()
@@ -1225,9 +1280,8 @@ impl Host {
                     contract.task_type == crate::membership::record::TaskType::PolicyMirror
                         && contract.role == crate::membership::record::ContractRole::Consumer
                 })
-                .then(|| self.mirror_tasks.clone())
-                .flatten()
-                .filter(|_| alone),
+                .then(|| members.mirror_tasks.clone())
+                .flatten(),
             presenter: (!declaration.presented.is_empty())
                 .then(|| self.presenter.clone())
                 .flatten(),
@@ -1242,14 +1296,12 @@ impl Host {
             declared_gc_jobs: declaration.gc_jobs.clone(),
             run_receipts: declaration
                 .receives_runs
-                .then(|| self.run_receipts.clone())
-                .flatten()
-                .filter(|_| alone),
+                .then(|| members.run_receipts.clone())
+                .flatten(),
             import_receipts: declaration
                 .receives_imports
-                .then(|| self.import_receipts.clone())
-                .flatten()
-                .filter(|_| alone),
+                .then(|| members.import_receipts.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1598,6 +1650,98 @@ impl ServingMembers for crate::api::HostApi {
 
     fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
         crate::api::HostApi::member_named(self, host_id)
+    }
+}
+
+/// One space's side of the Host's memberships, as the Plane of that space is handed it
+/// (`req1-iam-community.md` Host Space Capabilities, Membership sides): what the Host API answers
+/// of that side alone, so two Data Planes of one Host each mirror from their own Control Plane and
+/// two Control Planes each serve their own members.
+pub struct SpaceSide {
+    pub api: Arc<crate::api::HostApi>,
+    pub space: crate::spaces::PlaneId,
+}
+
+impl MirrorTasks for SpaceSide {
+    fn mirror_tasks(&self) -> Vec<MirrorTask> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.mirror_tasks_in(side))
+            .unwrap_or_default()
+    }
+
+    fn ended_memberships(&self) -> Vec<String> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.ended_memberships_in(side))
+            .unwrap_or_default()
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        self.api
+            .side(self.space)
+            .map(|side| {
+                side.store
+                    .ignored()
+                    .keys()
+                    .map(crate::identity::record::uuid_text)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.lapsed_tasks_in(side))
+            .unwrap_or_default()
+    }
+
+    fn open_mirror<'a>(
+        &'a self,
+        task: &'a MirrorTask,
+    ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+        Box::pin(crate::api::HostApi::open_mirror(&self.api, task))
+    }
+
+    fn watch_mirror<'a>(
+        &'a self,
+        task: &'a MirrorTask,
+        positions: Vec<(String, u64)>,
+    ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+        Box::pin(crate::api::HostApi::watch_mirror(
+            &self.api, task, positions,
+        ))
+    }
+}
+
+impl ServingMembers for SpaceSide {
+    fn serving_members(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Vec<crate::api::members::ServingMemberView> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.serving_members_in(side, resource))
+            .unwrap_or_default()
+    }
+
+    fn import_origins(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<crate::membership::import::OriginSet, String> {
+        self.api.side(self.space).map_or_else(
+            || Ok(crate::membership::import::OriginSet::default()),
+            |side| self.api.import_origins_in(side, resource),
+        )
+    }
+
+    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+        let record = self.api.side(self.space)?.store.live_member(host_id)?;
+        Some(MemberName {
+            member_id: crate::identity::record::uuid_text(&record.member_id),
+            name: record.name,
+        })
     }
 }
 
@@ -4447,6 +4591,151 @@ mod tests {
             permguard_core::identifier::Identifier::parse(identifier).expect("an identifier"),
         )
         .expect("a Plane's space")
+    }
+
+    /// `req1-iam-community.md` Host Space Capabilities (Membership sides), Host (one Host may run
+    /// Data Planes of different clusters): two Data Planes and two Control Planes of one Host are
+    /// each given their own side's handles, a Data Plane the mirror tasks and the zone keys of its
+    /// own memberships, a Control Plane the slots its own side's sessions route to, and none the
+    /// Host's or another space's.
+    #[test]
+    fn sec_018_each_space_is_given_its_own_side_of_its_memberships() {
+        use crate::membership::record::TaskType;
+
+        struct Tasks;
+
+        impl MirrorTasks for Tasks {
+            fn mirror_tasks(&self) -> Vec<MirrorTask> {
+                Vec::new()
+            }
+
+            fn open_mirror<'a>(
+                &'a self,
+                _task: &'a MirrorTask,
+            ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+                Box::pin(std::future::ready(Err(MirrorRefusal {
+                    code: "unavailable".to_owned(),
+                    reason: "none".to_owned(),
+                })))
+            }
+
+            fn watch_mirror<'a>(
+                &'a self,
+                _task: &'a MirrorTask,
+                _positions: Vec<(String, u64)>,
+            ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+                Box::pin(std::future::ready(Err(MirrorRefusal {
+                    code: "unavailable".to_owned(),
+                    reason: "none".to_owned(),
+                })))
+            }
+        }
+
+        let same = |held: &Arc<dyn MirrorTasks>, own: &Arc<dyn MirrorTasks>| {
+            std::ptr::addr_eq(Arc::as_ptr(held), Arc::as_ptr(own))
+        };
+        let (billing_dp, payments_dp) = (
+            space_of(
+                1,
+                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+            ),
+            space_of(
+                2,
+                "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01",
+            ),
+        );
+        let (billing, payments) = (
+            space_of(
+                3,
+                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            ),
+            space_of(
+                4,
+                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+            ),
+        );
+        let key = |kind: &str, space: &crate::spaces::Space| {
+            crate::spaces::qualified(kind, space.plane_id())
+        };
+        let tasks: [Arc<dyn MirrorTasks>; 3] = [Arc::new(Tasks), Arc::new(Tasks), Arc::new(Tasks)];
+        let slot = || SpaceMembers {
+            task_slots: [(
+                (TaskType::PolicyMirror, 1),
+                Arc::new(crate::membership::task::Deferred::default()),
+            )]
+            .into_iter()
+            .collect(),
+            ..SpaceMembers::default()
+        };
+        let host = Host::builder()
+            // The Host's own handles, which no space of a kind it runs several of is given.
+            .mirror_tasks(Arc::clone(&tasks[2]))
+            .space(key("data", &billing_dp), billing_dp.clone())
+            .space(key("data", &payments_dp), payments_dp.clone())
+            .space(key("control", &billing), billing.clone())
+            .space(key("control", &payments), payments.clone())
+            .space_members(
+                billing_dp.plane_id(),
+                SpaceMembers {
+                    mirror_tasks: Some(Arc::clone(&tasks[0])),
+                    ..SpaceMembers::default()
+                },
+            )
+            .space_members(
+                payments_dp.plane_id(),
+                SpaceMembers {
+                    mirror_tasks: Some(Arc::clone(&tasks[1])),
+                    ..SpaceMembers::default()
+                },
+            )
+            .space_members(billing.plane_id(), slot())
+            .space_members(payments.plane_id(), slot())
+            .build();
+
+        let data = || Declaration::new("data").uses_task(TaskType::PolicyMirror, 1);
+        let first = host
+            .register_in(key("data", &billing_dp), data())
+            .expect("billing's Data Plane");
+        let second = host
+            .register_in(key("data", &payments_dp), data())
+            .expect("payments' Data Plane");
+        let (first, second) = (
+            first.mirror_tasks().expect("billing's side"),
+            second.mirror_tasks().expect("payments' side"),
+        );
+        assert!(
+            same(&first, &tasks[0]),
+            "billing mirrors through its own side"
+        );
+        assert!(
+            same(&second, &tasks[1]),
+            "payments mirrors through its own side"
+        );
+        assert!(!same(&first, &tasks[2]) && !same(&second, &tasks[2]));
+
+        // Each Control Plane fills its own space's slot, once; the other's stays its own.
+        let control = || Declaration::new("control").handles_task(TaskType::PolicyMirror, 1);
+        let billing = host
+            .register_in(key("control", &billing), control())
+            .expect("billing's Control Plane");
+        let payments = host
+            .register_in(key("control", &payments), control())
+            .expect("payments' Control Plane");
+        assert_eq!(
+            billing.serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo)),
+            Ok(true)
+        );
+        assert!(
+            billing
+                .serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo))
+                .is_err(),
+            "billing's slot is filled once"
+        );
+        assert_eq!(
+            payments.serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo)),
+            Ok(true),
+            "payments' slot is its own"
+        );
     }
 
     /// Host Space Capabilities, Today and target (`req1-iam-community.md`): several Planes of one

@@ -583,8 +583,9 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
         .find(|root| root.name == "spaces")
         .expect("the spaces are a root");
     assert_eq!(
-        planes.files, 4,
-        "the accounts, the tokens, the key and the lists' signing marks"
+        planes.files, 5,
+        "the accounts, the tokens, the key, the lists' signing marks and the layout of the \
+         membership side of a space"
     );
     let (bundle_manifest, items, pin) = bundle(&api);
     let verify = |at: &std::path::Path| {

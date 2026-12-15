@@ -2285,7 +2285,8 @@ mod membering {
     #[ignore = "started by its parent, with a crash point"]
     fn child_invite() {
         let volume = claim_volume(&root());
-        let store = Store::open(&volume).expect("the memberships open");
+        let store = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
+            .expect("the memberships open");
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
         mutations
             .run(
@@ -2358,7 +2359,8 @@ mod membering {
                 "{point}: the child died of the abort there"
             );
             let volume = claim_volume(&path);
-            let store = Store::open(&volume).expect("the memberships open again");
+            let store = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
+                .expect("the memberships open again");
             let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
             let recovered = mutations.recover(&Memberships(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");

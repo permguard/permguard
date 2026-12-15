@@ -13,7 +13,7 @@
 //! | the clock's high-water mark   | [`ClockMark`]                                    |
 //! | the identity, its key slots   | [`IdentityStore`], [`SlotStore`]                 |
 //! | the rings                     | [`Home`]                                         |
-//! | the memberships               | [`MemberStore`]                                  |
+//! | the memberships, by space     | [`MemberStore`]                                  |
 //! | the peers' epochs             | [`SeenStore`]                                    |
 //! | the witnesses, delivered keys | [`WitnessStore`], [`DeliveredKeys`], sealed      |
 //! | the version witnesses         | [`VersionWitnesses`]                             |
@@ -49,6 +49,10 @@ use crate::time::ClockMark;
 /// The space registry of a backend, opened for one start: the lease it takes to add a space is
 /// held until the store is dropped.
 pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
+
+/// A space's side of its memberships on a backend, made for that space: every row it keeps names
+/// its plane id (`req1-iam-community.md` Host Space Capabilities, Membership sides).
+pub type Members = Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
 
 /// The catalog of a backend, made for the Control Plane's space it is of: every row it keeps names
 /// that space's plane id.
@@ -116,7 +120,8 @@ pub struct Shared {
     pub identity: Arc<dyn IdentityStore>,
     pub identity_slots: Arc<dyn SlotStore>,
     pub rings: Arc<dyn Home + Send + Sync>,
-    pub members: Arc<dyn MemberStore>,
+    /// Each space's side of its memberships, made for its plane id.
+    pub members: Members,
     pub seen: Arc<dyn SeenStore>,
     pub witnesses: Arc<dyn WitnessStore>,
     pub delivered: Delivered,

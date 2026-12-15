@@ -84,7 +84,7 @@ async fn revise(coordinating: &Arc<Coordinating>, jobs: &permguard_host::jobs::J
 /// Runs the pass now and every [`PASS`] until the handle is dropped; the memberships also as soon
 /// as a revocation commits. With `imports`, the pass also imports the origins' history.
 pub fn drive(
-    coordinating: Arc<Coordinating>,
+    coordinating: Vec<Arc<Coordinating>>,
     api: Arc<HostApi>,
     egress: Egress,
     imports: bool,
@@ -108,11 +108,16 @@ pub fn drive(
                 _ = interval.tick() => {}
                 () = moved.notified() => {
                     // A revocation committed: the memberships now, the rest at the pass.
-                    revise(&coordinating, &jobs).await;
+                    for side in &coordinating {
+                        revise(side, &jobs).await;
+                    }
                     continue;
                 }
             }
-            revise(&coordinating, &jobs).await;
+            // Each Control Plane's space revises the memberships it coordinates.
+            for side in &coordinating {
+                revise(side, &jobs).await;
+            }
             // What the coordinators decided since the last pass, adopted before anything is
             // shipped under a membership they may have suspended or revoked (BUG-0152).
             let _ = api.sync_due().await;

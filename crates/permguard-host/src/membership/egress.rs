@@ -761,7 +761,8 @@ pub fn pending_from(
 /// and resource: it is never exported, so while a required task takes its resource retention
 /// deletes none of its days, none being acknowledged.
 pub struct ExportFloor {
-    pub store: Arc<Store>,
+    /// Every side of the Host's memberships.
+    pub sides: super::Sides,
 }
 
 impl EgressFloor for ExportFloor {
@@ -773,9 +774,14 @@ impl EgressFloor for ExportFloor {
     ) -> Option<Option<String>> {
         let trail = format!("{}:{resource}", class.as_str());
         let required: Vec<_> = self
-            .store
-            .exporting(resource)
-            .into_iter()
+            .sides
+            .iter()
+            .flat_map(|side| {
+                side.store
+                    .exporting(resource)
+                    .into_iter()
+                    .map(|(id, task_id, required)| (Arc::clone(&side.store), id, task_id, required))
+            })
             .filter(|(.., required)| *required)
             .collect();
         if required.is_empty() {
@@ -787,9 +793,8 @@ impl EgressFloor for ExportFloor {
         // The least acknowledged of the required tasks; nothing while one acknowledged nothing,
         // or its acknowledgements cannot be read.
         let mut least: Option<String> = None;
-        for (id, task_id, _) in &required {
-            let acked = self
-                .store
+        for (store, id, task_id, _) in &required {
+            let acked = store
                 .egress_acks(id, task_id)
                 .ok()
                 .and_then(|acks| acks.of(&trail).map(|acked| acked.name.clone()));
@@ -970,7 +975,8 @@ mod tests {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
-        let store = Store::open(&volume).expect("the store");
+        let store =
+            Store::open(&volume, crate::membership::sides::testing::SPACE).expect("the store");
         let member = [9; 16];
         let trail = "security:host";
         let first = b"first".to_vec();
@@ -1028,7 +1034,8 @@ mod tests {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
-        let store = Store::open(&volume).expect("the store");
+        let store =
+            Store::open(&volume, crate::membership::sides::testing::SPACE).expect("the store");
         let member = [9; 16];
         let trail = "security:host";
         let first = b"first".to_vec();
@@ -1085,7 +1092,8 @@ mod tests {
         );
         // BUG-0155: the file holds the envelope itself, what `audit verify --checkpoint` reads.
         let kept_dir = root
-            .join("host")
+            .join("spaces")
+            .join(crate::membership::sides::testing::SPACE.to_string())
             .join("members")
             .join("audit")
             .join(hex(&member))

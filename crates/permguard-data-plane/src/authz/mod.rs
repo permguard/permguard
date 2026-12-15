@@ -59,14 +59,15 @@ use permguard_core::PlaneContext;
 use cache::Cache;
 use decide::Decider;
 
-/// The one decider this process has.
+/// The one decider each Data Plane of this process has, in its own space.
 ///
-/// Deliberately a singleton, and the reason is the cache: this plane hosts an
+/// Deliberately one per Data Plane, and the reason is the cache: a plane hosts an
 /// HTTP surface, a gRPC surface and a synchronization loop, and all three must
 /// share one set of compiled partitions. Three caches inside one memory bound
 /// would mean three times the bound — a plane that respects its container
-/// limit only until the second transport is used.
-static DECIDER: OnceLock<Arc<Decider>> = OnceLock::new();
+/// limit only until the second transport is used. Two Data Planes of one Host
+/// each decide from their own mirrors, so each has its own.
+static DECIDER: crate::spaced::PerSpace<Arc<Decider>> = crate::spaced::PerSpace::new();
 
 /// The executable this process's supervised workers start from, when it is not the process's
 /// own: the dedicated worker an embedding application named. Set before the decider is built.
@@ -90,7 +91,7 @@ pub fn name_worker(executable: &std::path::Path) -> anyhow::Result<()> {
         return Ok(());
     }
     anyhow::ensure!(
-        DECIDER.get().is_none(),
+        DECIDER.is_empty(),
         "the decision path of this process is already built: its evaluation workers start from \
          the process's own executable"
     );
@@ -170,7 +171,7 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
                 .collect(),
         );
     }
-    Arc::clone(DECIDER.get_or_init(|| {
+    DECIDER.get_or_init(context, || {
         // Where the decision path's refused network calls are counted (TS-4): published at zero,
         // read by the serving gate off the release candidate.
         permguard_core::egress::install(context.metrics().clone());
@@ -256,7 +257,7 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
         );
 
         Arc::new(decider)
-    }))
+    })
 }
 
 /// What this deployment serves: the experimental runtimes it opted into, and from `production` up

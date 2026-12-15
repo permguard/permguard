@@ -22,7 +22,6 @@
 //! activates the new key only once each member received that revision, by a lease or a sync.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use super::record::{
     Acknowledgement, Cutover, Delivered, Kind, Manifest, RingPin, RingStatement, Role, Status,
@@ -809,39 +808,43 @@ impl super::service::Coordinating {
 /// prepublished key only once every active membership pins the ring's epoch; on a membership this
 /// Host coordinates, once its member also received that manifest.
 pub struct PinGate {
-    pub store: Arc<Store>,
+    /// Every side of the Host's memberships: a ring's key is the Host's, whatever space pins it.
+    pub sides: super::Sides,
 }
 
 impl crate::keys::ring::ActivationGate for PinGate {
     fn waiting_for(&self, ring: &str, epoch: u64) -> Vec<String> {
-        self.store
-            .memberships()
+        self.sides
             .iter()
-            .filter(|(id, held)| {
-                let Some((manifest, ..)) = &held.manifest else {
-                    return false;
-                };
-                if held.status != Status::Active {
-                    return false;
-                }
-                let Some(pin) = current(manifest, held.role, ring) else {
-                    return false;
-                };
-                let pinned = match held.role {
-                    Role::Member => pin.epoch >= epoch,
-                    Role::Coordinator => {
-                        pin.epoch >= epoch
-                            && self
-                                .store
-                                .delivered(id)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|delivered| delivered.epoch >= manifest.epoch)
-                    }
-                };
-                !pinned
+            .flat_map(|side| {
+                side.store
+                    .memberships()
+                    .into_iter()
+                    .filter(|(id, held)| {
+                        let Some((manifest, ..)) = &held.manifest else {
+                            return false;
+                        };
+                        if held.status != Status::Active {
+                            return false;
+                        }
+                        let Some(pin) = current(manifest, held.role, ring) else {
+                            return false;
+                        };
+                        let pinned =
+                            match held.role {
+                                Role::Member => pin.epoch >= epoch,
+                                Role::Coordinator => {
+                                    pin.epoch >= epoch
+                                        && side.store.delivered(id).ok().flatten().is_some_and(
+                                            |delivered| delivered.epoch >= manifest.epoch,
+                                        )
+                                }
+                            };
+                        !pinned
+                    })
+                    .map(|(id, _)| crate::identity::record::uuid_text(&id))
+                    .collect::<Vec<_>>()
             })
-            .map(|(id, _)| crate::identity::record::uuid_text(id))
             .collect()
     }
 }

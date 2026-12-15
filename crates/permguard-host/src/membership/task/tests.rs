@@ -323,7 +323,9 @@ async fn an_unknown_epoch_holds_the_membership_until_it_is_revoked() {
         Status::Revoked
     );
     // The hold survives a reopening of the store: it is in the journal.
-    let reopened = crate::membership::Store::open(c.host.volume()).expect("reopens");
+    let reopened =
+        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopens");
     assert_eq!(reopened.membership(&id).expect("held").held_epoch, Some(7));
 }
 
@@ -722,7 +724,7 @@ async fn a_lease_granted_under_a_backup_barrier_is_written_once_it_lowers() {
     let id = active(&c, &m, None).await;
     let connector = loopback(&m, &c);
     let on_volume = || {
-        crate::membership::Store::open(m.host.volume())
+        crate::membership::Store::open(m.host.volume(), crate::membership::sides::testing::SPACE)
             .expect("reopens")
             .lease(&id, "decisions")
             .expect("read")
@@ -806,7 +808,9 @@ async fn the_member_keeps_its_lease_and_reads_it_back_after_a_restart() {
         .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
         .await
         .expect("leased");
-    let reopened = crate::membership::Store::open(m.host.volume()).expect("reopens");
+    let reopened =
+        crate::membership::Store::open(m.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopens");
     let kept = reopened
         .lease(&id, "decisions")
         .expect("read")
@@ -1626,7 +1630,9 @@ async fn an_identical_repeat_is_answered_its_stored_answer_across_a_restart() {
     }
     .encode()
     .expect("encodes");
-    let reopened = crate::membership::Store::open(c.host.volume()).expect("reopened");
+    let reopened =
+        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopened");
     let Gate::Replay(stored) = reopened
         .gate(&id, "decisions", "r-1", &message_digest(&message, RESOURCE))
         .expect("read")
@@ -1656,7 +1662,9 @@ fn the_replay_window_forgets_what_is_older_than_it() {
     for at in 0..=WINDOW {
         remembered(&host.store, &id, &format!("r-{at}"), [0; 32]);
     }
-    let reopened = crate::membership::Store::open(host.volume()).expect("reopened");
+    let reopened =
+        crate::membership::Store::open(host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopened");
     assert!(
         matches!(
             reopened.gate(&id, "t", "r-0", &[0; 32]).expect("read"),
@@ -1715,14 +1723,17 @@ fn a_leftover_temporary_or_a_bad_slot_does_not_close_the_task() {
     remembered(&host.store, &id, "r-1", [0; 32]);
     let dir = host
         .volume()
-        .host()
-        .path()
+        .root()
+        .join("spaces")
+        .join(crate::membership::sides::testing::SPACE.to_string())
         .join("members/replay")
         .join("44".repeat(16))
         .join("t");
     std::fs::write(dir.join(".tmp-0002.cbor"), b"half a write").expect("a temporary");
     std::fs::write(dir.join("0000.cbor"), b"not a slot").expect("corrupted");
-    let reopened = crate::membership::Store::open(host.volume()).expect("reopened");
+    let reopened =
+        crate::membership::Store::open(host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopened");
     assert!(
         matches!(
             reopened.gate(&id, "t", "r-1", &[0; 32]).expect("read"),

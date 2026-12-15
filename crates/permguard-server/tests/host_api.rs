@@ -255,7 +255,11 @@ fn facade(tag: &str) -> Arc<HostApi> {
         Some(Arc::clone(&identity)),
         vec![Arc::clone(&ring)],
     ));
-    let members = permguard_host::membership::Store::open(&volume).expect("the memberships open");
+    let members = permguard_host::membership::Store::open(
+        &volume,
+        permguard_host::membership::sides::testing::SPACE,
+    )
+    .expect("the memberships open");
     // Two `operations` records of the Host in the trail the audit routes read (WP-3.7): the
     // offline mutation journal writes `security:host` through an engine of its own.
     let audit = Arc::new(
@@ -340,7 +344,8 @@ fn facade(tag: &str) -> Arc<HostApi> {
                 ),
             ],
             audit: Some(audit),
-            memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
+            memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
+                space: permguard_host::membership::sides::testing::space(),
                 store: members,
                 capabilities: permguard_host::membership::Capabilities::default(),
                 connector: None,
@@ -349,7 +354,7 @@ fn facade(tag: &str) -> Arc<HostApi> {
                 streams: None,
                 shipping: None,
                 importing: None,
-            })),
+            })],
         })
         .with_streams(Arc::new(FixedStreams))
         .with_backups(Arc::new(backups), mutations, None, None),

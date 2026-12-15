@@ -64,7 +64,7 @@ pub mod submit;
 #[doc(hidden)]
 pub mod testing;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use permguard_core::PlaneContext;
 use permguard_events::journal::Bounds;
@@ -83,154 +83,152 @@ pub const TEMPORAL_DIRECTORY: &str = "temporal";
 /// A singleton for the same reason the decider is, and one more: a second `Streams` would be a
 /// second writer of every ledger this plane has open, two sequences and two group commits of one
 /// stream.
-static SUBMITTER: OnceLock<Option<Arc<Submitter>>> = OnceLock::new();
+static SUBMITTER: crate::spaced::PerSpace<Option<Arc<Submitter>>> = crate::spaced::PerSpace::new();
 
 /// The temporal path, built from the plane's configuration on first use.
 ///
 /// `None` when the deployment did not turn the interface on, which is the ordinary case: a plane
 /// that keeps a durable history should be a plane somebody chose to run.
 pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
-    SUBMITTER
-        .get_or_init(|| {
-            let config = context.config();
-            if !served(config) {
-                return None;
-            }
-            let unavailable = |why: &str| {
-                tracing::error!(
-                    event.name = "temporal.log_unavailable",
-                    component = "temporal",
-                    "the temporal interface cannot record its events: {why}"
-                );
-            };
-            // The producer is the Host's (WP-6.2a, owner decisions of 2026-10-18): its stream
-            // engine, its id and its run; no configured producer id is read.
-            let Some(producer) = crate::handles::event_producer(context) else {
-                unavailable("the Host composes no stream engine producing `data/events`");
-                return None;
-            };
-            let Some(host_id) = crate::handles::host_id(context) else {
-                unavailable("the Host composes no identity to name the event stream with");
-                return None;
-            };
-            let Some(directory) =
-                crate::handles::data_dir(context).map(|data| data.join(TEMPORAL_DIRECTORY))
-            else {
-                unavailable("the Host gives this plane no space on a volume to keep its index in");
-                return None;
-            };
-            // What a bound does not do, said where an operator sets it (BUG-0215).
-            for (key, _, _) in config.supplied_settings() {
-                if let Some(note) = permguard_host::api::config::note_of(key) {
-                    tracing::warn!(
-                        event.name = "config.setting_limited",
-                        setting = key,
-                        "{note}"
-                    );
-                }
-            }
-            let submitter = Submitter::new(
-                crate::authz::decider(context),
-                Arc::new(
-                    match Streams::with_group_commit(
-                        directory.clone(),
-                        streams::HostSide { producer, host_id },
-                        bounds_of(config),
-                        config.events_group_commit_delay(),
-                    ) {
-                        Ok(streams) => streams.with_metrics(context.metrics().clone()),
-                        Err(error) => {
-                            unavailable(&error.to_string());
-                            return None;
-                        }
-                    },
-                ),
-                crate::blocking::shared(context),
-                context.metrics().clone(),
+    SUBMITTER.get_or_init(context, || {
+        let config = context.config();
+        if !served(config) {
+            return None;
+        }
+        let unavailable = |why: &str| {
+            tracing::error!(
+                event.name = "temporal.log_unavailable",
+                component = "temporal",
+                "the temporal interface cannot record its events: {why}"
             );
-            // A shared mode reads history other planes recorded. Off unless a deployment said so:
-            // turning it on changes what the policies mean, and that is a decision rather than a
-            // default that shifts when a second plane appears.
-            let consistency = config.events_pull_mode();
-            let submitter = if consistency.is_shared() {
-                submitter.with_shared_mode(consistency, config.events_pull_max_staleness())
-            } else {
-                submitter
-            };
-            // The origins the member Host imports over `events.import`, from its consumer
-            // (WP-6.2c2b1): what a shared mode decides on and measures its freshness from.
-            let submitter = match (
-                consistency.is_shared(),
-                crate::handles::event_consumer(context),
-            ) {
-                (true, Some(consumer)) => {
-                    match imported::Imported::new(consumer, host_id, directory) {
-                        Ok(imported) => {
-                            // The local half of the logical index reads this plane's own stream
-                            // (WP-6.4b).
-                            let local = Arc::clone(submitter.streams()) as Arc<dyn imported::Local>;
-                            submitter.with_imported(Arc::new(imported.with_local(local)))
-                        }
-                        Err(error) => {
-                            unavailable(&error.to_string());
-                            return None;
-                        }
+        };
+        // The producer is the Host's (WP-6.2a, owner decisions of 2026-10-18): its stream
+        // engine, its id and its run; no configured producer id is read.
+        let Some(producer) = crate::handles::event_producer(context) else {
+            unavailable("the Host composes no stream engine producing `data/events`");
+            return None;
+        };
+        let Some(host_id) = crate::handles::host_id(context) else {
+            unavailable("the Host composes no identity to name the event stream with");
+            return None;
+        };
+        let Some(directory) =
+            crate::handles::data_dir(context).map(|data| data.join(TEMPORAL_DIRECTORY))
+        else {
+            unavailable("the Host gives this plane no space on a volume to keep its index in");
+            return None;
+        };
+        // What a bound does not do, said where an operator sets it (BUG-0215).
+        for (key, _, _) in config.supplied_settings() {
+            if let Some(note) = permguard_host::api::config::note_of(key) {
+                tracing::warn!(
+                    event.name = "config.setting_limited",
+                    setting = key,
+                    "{note}"
+                );
+            }
+        }
+        let submitter = Submitter::new(
+            crate::authz::decider(context),
+            Arc::new(
+                match Streams::with_group_commit(
+                    directory.clone(),
+                    streams::HostSide { producer, host_id },
+                    bounds_of(config),
+                    config.events_group_commit_delay(),
+                ) {
+                    Ok(streams) => streams.with_metrics(context.metrics().clone()),
+                    Err(error) => {
+                        unavailable(&error.to_string());
+                        return None;
+                    }
+                },
+            ),
+            crate::blocking::shared(context),
+            context.metrics().clone(),
+        );
+        // A shared mode reads history other planes recorded. Off unless a deployment said so:
+        // turning it on changes what the policies mean, and that is a decision rather than a
+        // default that shifts when a second plane appears.
+        let consistency = config.events_pull_mode();
+        let submitter = if consistency.is_shared() {
+            submitter.with_shared_mode(consistency, config.events_pull_max_staleness())
+        } else {
+            submitter
+        };
+        // The origins the member Host imports over `events.import`, from its consumer
+        // (WP-6.2c2b1): what a shared mode decides on and measures its freshness from.
+        let submitter = match (
+            consistency.is_shared(),
+            crate::handles::event_consumer(context),
+        ) {
+            (true, Some(consumer)) => {
+                match imported::Imported::new(consumer, host_id, directory) {
+                    Ok(imported) => {
+                        // The local half of the logical index reads this plane's own stream
+                        // (WP-6.4b).
+                        let local = Arc::clone(submitter.streams()) as Arc<dyn imported::Local>;
+                        submitter.with_imported(Arc::new(imported.with_local(local)))
+                    }
+                    Err(error) => {
+                        unavailable(&error.to_string());
+                        return None;
                     }
                 }
-                (true, None) => {
-                    // Said once: no history is imported, so none is ever fresh.
-                    tracing::warn!(
-                        event.name = "temporal.import_unavailable",
-                        component = "temporal",
-                        "a shared mode with no Host consumer of `data/events`: no import reaches \
+            }
+            (true, None) => {
+                // Said once: no history is imported, so none is ever fresh.
+                tracing::warn!(
+                    event.name = "temporal.import_unavailable",
+                    component = "temporal",
+                    "a shared mode with no Host consumer of `data/events`: no import reaches \
                          this plane, so `shared-bounded` refuses every decision and \
                          `shared-eventual` decides on its own history alone"
-                    );
-                    submitter
-                }
-                _ => submitter,
-            };
-            // The warm-state budget and the replay plan the deployment states (TL-5).
-            let submitter = submitter
-                .with_warm(permguard_languages::warm::Budget::new(
-                    permguard_languages::warm::Limits {
-                        host: config.events_warm_bytes(),
-                        zone: config.events_warm_zone_bytes(),
-                        partition: config.events_warm_partition_bytes(),
-                    },
-                ))
-                .with_replay(submit::ReplayPlan::of(config))
-                // No submission waits for its turn past the request's own bound (BUG-0407).
-                .with_turn_wait(config.limits().request_timeout());
-            let submitter = Arc::new(submitter);
-            // Prewarm, in the background and claiming nothing: readiness is untouched, and a
-            // submission that arrives first replays its own history (DOGWOOD-03).
-            let prewarm = config.events_replay_prewarm();
-            if prewarm > 0 {
-                let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-                    tracing::warn!(
-                        event.name = "temporal.prewarm_skipped",
-                        component = "temporal",
-                        "`events.replay.prewarm` is set and no runtime is running to replay in: \
-                         histories are replayed by the submissions that need them"
-                    );
-                    return Some(submitter);
-                };
-                let warming = Arc::clone(&submitter);
-                runtime.spawn(async move {
-                    let warmed = warming.prewarm(prewarm).await;
-                    tracing::info!(
-                        event.name = "temporal.prewarmed",
-                        component = "temporal",
-                        warmed,
-                        "recently used histories replayed after load"
-                    );
-                });
+                );
+                submitter
             }
+            _ => submitter,
+        };
+        // The warm-state budget and the replay plan the deployment states (TL-5).
+        let submitter = submitter
+            .with_warm(permguard_languages::warm::Budget::new(
+                permguard_languages::warm::Limits {
+                    host: config.events_warm_bytes(),
+                    zone: config.events_warm_zone_bytes(),
+                    partition: config.events_warm_partition_bytes(),
+                },
+            ))
+            .with_replay(submit::ReplayPlan::of(config))
+            // No submission waits for its turn past the request's own bound (BUG-0407).
+            .with_turn_wait(config.limits().request_timeout());
+        let submitter = Arc::new(submitter);
+        // Prewarm, in the background and claiming nothing: readiness is untouched, and a
+        // submission that arrives first replays its own history (DOGWOOD-03).
+        let prewarm = config.events_replay_prewarm();
+        if prewarm > 0 {
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                tracing::warn!(
+                    event.name = "temporal.prewarm_skipped",
+                    component = "temporal",
+                    "`events.replay.prewarm` is set and no runtime is running to replay in: \
+                         histories are replayed by the submissions that need them"
+                );
+                return Some(submitter);
+            };
+            let warming = Arc::clone(&submitter);
+            runtime.spawn(async move {
+                let warmed = warming.prewarm(prewarm).await;
+                tracing::info!(
+                    event.name = "temporal.prewarmed",
+                    component = "temporal",
+                    warmed,
+                    "recently used histories replayed after load"
+                );
+            });
+        }
 
-            Some(submitter)
-        })
-        .clone()
+        Some(submitter)
+    })
 }
 
 /// The bounds this plane holds its event history to, from `config`: the stream's byte and record

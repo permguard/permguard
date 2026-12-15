@@ -137,7 +137,7 @@ pub fn drive(
 /// membership's member is the producer and whose selector holds the resource (WP-5.6b). The
 /// memberships are bound once the server opened them; before, and with no such task, nothing.
 pub struct ShipRetention {
-    pub members: Arc<OnceLock<Arc<permguard_host::membership::Store>>>,
+    pub members: Arc<OnceLock<permguard_host::membership::Sides>>,
     pub task: TaskType,
 }
 

@@ -10,9 +10,9 @@
 //! grants and what a document is worth are [`Store`](super::Store)'s, the same on every backend.
 //! Nothing read here is trusted before it is decoded and checked.
 //!
-//! | Backend                          | Keeps them in    |
-//! | -------------------------------- | ---------------- |
-//! | [`files`](super::files), default | `host/members/`  |
+//! | Backend                          | Keeps them in                                |
+//! | -------------------------------- | -------------------------------------------- |
+//! | [`files`](super::files), default | `spaces/<plane_id>/members/`, one per space  |
 
 use permguard_objects::cbor::Value;
 

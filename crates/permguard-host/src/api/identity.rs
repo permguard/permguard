@@ -202,10 +202,11 @@ impl HostApi {
     ) -> Result<IdentityVerified, Refusal> {
         let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
         let host_id = host_id(&request.host_id)?;
+        // The Host's one peer client, which every side of its memberships is given.
         let connector = self
             .memberships
-            .as_ref()
-            .and_then(|memberships| memberships.connector.as_deref())
+            .iter()
+            .find_map(|memberships| memberships.connector.as_deref())
             .ok_or_else(|| {
                 Refusal::new(
                     ErrorClass::Unavailable,
@@ -542,7 +543,7 @@ mod tests {
         let before = api.members(&admin(), None).expect("members before proof");
 
         let install = |api: &mut HostApi, peer| {
-            std::sync::Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+            std::sync::Arc::get_mut(api.memberships.first_mut().expect("memberships"))
                 .expect("the facade owns its membership service")
                 .connector = Some(std::sync::Arc::new(Proof(peer)));
         };

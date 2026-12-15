@@ -184,12 +184,40 @@ fn host(
     imported.carried("key rings", rings);
     imported.carried("key ring slots", ring_slots);
 
-    let members = permguard_host::membership::files::FileMembers::open(volume)
-        .map_err(said)
-        .context("opening the memberships")?
-        .copy_into(&pg::members::PostgresMembers::new(database.clone()))
-        .map_err(said)
-        .context("importing the memberships")?;
+    // Each space's side of its memberships, under its plane id there as under
+    // `spaces/<plane_id>/members/` here: a space that never kept one is laid out by nothing.
+    let members = {
+        use permguard_host::spaces::SpaceStore as _;
+        let mut carried = 0;
+        let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+            .load()
+            .map_err(anyhow::Error::msg)
+            .context("reading the space registry")?
+            .unwrap_or_default();
+        for space in spaces.iter().filter(|space| {
+            permguard_host::membership::keeps_a_side(space.kind())
+                && permguard_host::membership::files::FileMembers::held(volume, space.plane_id())
+        }) {
+            carried +=
+                permguard_host::membership::files::FileMembers::open(volume, space.plane_id())
+                    .map_err(said)
+                    .with_context(|| {
+                        format!("opening the memberships of the space {}", space.plane_id())
+                    })?
+                    .copy_into(&pg::members::PostgresMembers::new(
+                        database.clone(),
+                        space.plane_id(),
+                    ))
+                    .map_err(said)
+                    .with_context(|| {
+                        format!(
+                            "importing the memberships of the space {}",
+                            space.plane_id()
+                        )
+                    })?;
+        }
+        carried
+    };
     imported.carried("memberships", members);
     let seen = pg::peers::PostgresSeen::new(database.clone())
         .import(

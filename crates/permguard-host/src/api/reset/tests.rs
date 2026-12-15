@@ -42,7 +42,8 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
     membership_id[8] = 0x80 | (membership_id[8] & 0x3F);
     let _: TaskView = task_view();
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .join(
@@ -131,7 +132,8 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
     assert_eq!(code(&refused), codes::host::IDENTITY_RESET_INCOMPLETE);
     assert!(
         !api.memberships
-            .as_deref()
+            .first()
+            .map(AsRef::as_ref)
             .expect("memberships")
             .store
             .is_fenced(),
@@ -435,7 +437,8 @@ async fn a_checkpoint_that_fails_refuses_the_reset_and_leaves_the_identity() {
     assert!(!api.identity.as_deref().expect("an identity").is_retired());
     assert!(
         api.memberships
-            .as_deref()
+            .first()
+            .map(AsRef::as_ref)
             .expect("memberships")
             .store
             .is_fenced(),
@@ -457,7 +460,8 @@ async fn a_checkpoint_that_fails_refuses_the_reset_and_leaves_the_identity() {
     assert_ne!(code(&early), codes::host::AUDIT_UNAVAILABLE);
     assert!(
         api.memberships
-            .as_deref()
+            .first()
+            .map(AsRef::as_ref)
             .expect("memberships")
             .store
             .is_fenced(),
@@ -516,7 +520,8 @@ async fn a_process_that_seals_no_trail_refuses_the_reset_before_anything_changes
         );
         assert!(
             !api.memberships
-                .as_deref()
+                .first()
+                .map(AsRef::as_ref)
                 .expect("memberships")
                 .store
                 .is_fenced(),
@@ -580,9 +585,11 @@ impl crate::composition::StreamShipping for Closing {
 }
 
 fn with_streams(api: &mut HostApi, engine: &Arc<Closing>) {
-    let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service");
     service.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
+    // Every stream the Host ships, what a reset seals and closes.
+    api.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
 }
 
 /// BUG-0163: an online reset seals and closes the streams before the rings that sign them retire,

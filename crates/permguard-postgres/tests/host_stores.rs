@@ -154,13 +154,35 @@ fn the_rings_of_one_database_are_apart_on_postgresql() {
     assert!(one.public("thumb").expect("reads").is_some());
 }
 
+/// `req1-iam-community.md` Host Space Capabilities (Membership sides), CL Storage backends
+/// (`plane_id` in every key of a membership): two spaces of one Host keep their sides apart on
+/// PostgreSQL, as on a volume (SEC-042).
+#[test]
+fn sec_018_each_space_keeps_its_own_side_of_its_memberships_on_postgresql() {
+    let Some(server) =
+        server("sec_018_each_space_keeps_its_own_side_of_its_memberships_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    permguard_host::membership::suite::apart(&|plane_id| {
+        Arc::new(PostgresMembers::new(database.clone(), plane_id))
+    });
+}
+
 #[test]
 fn the_memberships_keep_their_contract_on_postgresql() {
     let Some(server) = server("the_memberships_keep_their_contract_on_postgresql") else {
         return;
     };
     let cases = Cases::new(server);
-    permguard_host::membership::suite::run(&|| Arc::new(PostgresMembers::new(cases.next())));
+    permguard_host::membership::suite::run(&|| {
+        Arc::new(PostgresMembers::new(
+            cases.next(),
+            permguard_host::membership::sides::testing::SPACE,
+        ))
+    });
 }
 
 #[test]

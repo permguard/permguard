@@ -618,7 +618,15 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             permguard_host::keys::ring::HOST_IDENTITY,
         )),
         rings: Arc::new(PostgresRings::new(database.clone())),
-        members: Arc::new(pg::members::PostgresMembers::new(database.clone())),
+        members: {
+            let database = database.clone();
+            Box::new(move |plane_id| {
+                Arc::new(pg::members::PostgresMembers::new(
+                    database.clone(),
+                    plane_id,
+                ))
+            })
+        },
         seen: Arc::new(pg::peers::PostgresSeen::new(database.clone())),
         witnesses: Arc::new(pg::witnesses::PostgresWitnesses::new(database.clone())),
         delivered: Box::new(move |sealer| {
@@ -706,7 +714,15 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             Arc::new(connected.clone()),
             // The task sessions every instance holds, for the clone alarm (WP-28.4).
             Arc::new(permguard_host::membership::task::SharedSessions(Arc::new(
-                pg::sessions::PostgresSessions::new(database.clone()),
+                {
+                    let database = database.clone();
+                    move |plane_id| {
+                        Arc::new(pg::sessions::PostgresSessions::new(
+                            database.clone(),
+                            plane_id,
+                        )) as _
+                    }
+                },
             ))),
             // The hints this instance publishes reach the watches the others hold (WP-28.4).
             Arc::new(permguard_host::membership::watch::Relayed(Arc::new(

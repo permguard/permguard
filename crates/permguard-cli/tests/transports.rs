@@ -1721,7 +1721,7 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             false,
         )],
         audit: None,
-        memberships: None,
+        memberships: Vec::new(),
     }));
     std::mem::forget(volume);
     let settings = TlsSettings::new(&pki.certificate, &pki.key);

@@ -9,7 +9,7 @@
 //! reported and the decision still answered. This worker keeps that contract
 //! honest under load: bounded, observable, and drained after listeners stop.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use permguard_core::metrics::labels;
@@ -24,7 +24,9 @@ const COMPONENT: &str = "data-plane";
 const MIN_CAPACITY: usize = 256;
 const MAX_CAPACITY: usize = 16_384;
 
-static DECISION_AUDIT: OnceLock<Option<Arc<DecisionAudit>>> = OnceLock::new();
+/// The decision audit of each Data Plane of this process, recording in its own space.
+static DECISION_AUDIT: crate::spaced::PerSpace<Option<Arc<DecisionAudit>>> =
+    crate::spaced::PerSpace::new();
 
 #[derive(Debug)]
 struct Entry {
@@ -188,8 +190,8 @@ impl PlaneTask for DecisionAuditService {
         })
     }
 
-    fn stop<'a>(&'a self, _context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
-        let audit = DECISION_AUDIT.get().and_then(Clone::clone);
+    fn stop<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
+        let audit = DECISION_AUDIT.get(context).flatten();
         let Some(audit) = audit else {
             return ready(Ok(()));
         };
@@ -204,24 +206,22 @@ impl PlaneTask for DecisionAuditService {
 
 /// Returns the decision-audit worker for this process, when audit is composed.
 pub fn decision_audit(context: &PlaneContext<'_>) -> Option<Arc<DecisionAudit>> {
-    DECISION_AUDIT
-        .get_or_init(|| {
-            let recorder = crate::handles::audit(context)?;
-            let capacity = capacity(context);
-            info!(
-                event.name = "authz.audit_worker",
-                component = COMPONENT,
-                capacity,
-                "decision audit records are queued off the request path"
-            );
+    DECISION_AUDIT.get_or_init(context, || {
+        let recorder = crate::handles::audit(context)?;
+        let capacity = capacity(context);
+        info!(
+            event.name = "authz.audit_worker",
+            component = COMPONENT,
+            capacity,
+            "decision audit records are queued off the request path"
+        );
 
-            Some(DecisionAudit::start(
-                recorder,
-                context.metrics().clone(),
-                capacity,
-            ))
-        })
-        .clone()
+        Some(DecisionAudit::start(
+            recorder,
+            context.metrics().clone(),
+            capacity,
+        ))
+    })
 }
 
 fn capacity(context: &PlaneContext<'_>) -> usize {

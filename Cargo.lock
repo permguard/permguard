@@ -2504,7 +2504,10 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "permguard-all-in-one"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "base64 0.23.1",
+ "futures-core",
+ "http",
  "permguard-audit-plane-server",
  "permguard-authority-plane",
  "permguard-authority-plane-server",
@@ -2526,6 +2529,9 @@ dependencies = [
  "serde_json",
  "tikv-jemallocator",
  "tokio",
+ "tonic",
+ "tonic-prost",
+ "tower",
  "x509-parser",
  "zeroize",
 ]

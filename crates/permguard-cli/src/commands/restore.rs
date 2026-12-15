@@ -556,11 +556,18 @@ fn run(
         Arc::clone(&time),
     )
     .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))?;
-    let store = permguard_host::membership::Store::open(&held)
+    // Each space's side of its memberships, as the snapshot holds them.
+    let store = permguard_host::membership::Sides::open(&held)
         .map_err(|error| Failure::unavailable(format!("opening the memberships: {error}")))?;
     mutations
         .recover(&permguard_host::identity::Identities(&opened))
-        .and_then(|_| mutations.recover(&permguard_host::membership::Memberships(&store)))
+        .and_then(|_| {
+            store.stores().into_iter().try_for_each(|side| {
+                mutations
+                    .recover(&permguard_host::membership::Memberships(side))
+                    .map(|_| ())
+            })
+        })
         .and_then(|_| mutations.recover(&restore::Restores(&VolumeRestore(&held))))
         .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
 

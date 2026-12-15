@@ -276,7 +276,8 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                 Some(Arc::clone(&identity)),
                 rings,
             ));
-            let members = Store::open(&volume).expect("the membership store opens");
+            let members = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
+                .expect("the membership store opens");
             let capabilities = Capabilities::default().declare(TaskType::DecisionsShip, role);
             let tasks = Arc::new(permguard_host::membership::task::Tasks {
                 handlers: permguard_host::membership::task::TaskHandlers::default()
@@ -362,7 +363,8 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                     },
                     listeners: Vec::new(),
                     audit: Some(audit),
-                    memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
+                    memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
+                        space: permguard_host::membership::sides::testing::space(),
                         store: members,
                         capabilities,
                         connector,
@@ -371,7 +373,7 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                         streams: None,
                         shipping: None,
                         importing: None,
-                    })),
+                    })],
                 })
                 .with_streams(Arc::new(FixedStreams))
                 // The Host's own attestation (`host attestation show`): its listener's certificate.

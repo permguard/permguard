@@ -12,7 +12,9 @@
 //! one listener, shows each space's attestation by the server name asked. On the volume no
 //! directory names a resource profile. The same Host on `postgresql-s3` keeps each Control Plane's
 //! catalog and trails under its own plane id in the shared state; that test needs both servers,
-//! as `permguard_postgres::testing` and `permguard_s3::testing` say.
+//! as `permguard_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
+//! Control Planes, one attested by an X.509-SVID, each keep their own side of their memberships
+//! in their own space.
 
 #![allow(clippy::expect_used)]
 
@@ -28,6 +30,8 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
 const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
 const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
+const BILLING_DP: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
+const PAYMENTS_DP: &str = "permguard://localhost/global/local/data-plane/payments-dp-01";
 const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
 
 fn binary() -> Command {
@@ -92,6 +96,8 @@ struct Ports {
     billing: u16,
     payments: u16,
     peer: u16,
+    billing_dp: u16,
+    payments_dp: u16,
 }
 
 /// A listener over HTTP and gRPC on `port`, serving `cert`.
@@ -105,19 +111,36 @@ fn public(port: u16, cert: &str, client_auth: &str) -> String {
     )
 }
 
-/// Writes the configuration: the Platform and Authority Planes, and the Control Planes `control`
-/// names, a list with one entry per space; none on the first start, which provisions the volume.
-/// `storage` is the backend's section: none on a volume.
-fn configure(dir: &Path, ports: Ports, control: bool, storage: &str) {
+/// Writes the configuration: the Platform and Authority Planes, the Control Planes `control`
+/// names, a list with one entry per space, and with `data` two Data Planes beside them, a list
+/// too; none on the first start, which provisions the volume. `storage` is the backend's section:
+/// none on a volume.
+fn configure(dir: &Path, ports: Ports, control: bool, data: Option<&str>, storage: &str) {
     // The Peer API serves the spaces that coordinate memberships: none before the Control Planes.
-    let (planes, peer) = if control {
-        (
+    let (planes, peer) = match (control, data.is_some()) {
+        (true, true) => (
+            "[platform, authority, control, data]",
+            format!("peer:\n  addr: 127.0.0.1:{}\n", ports.peer),
+        ),
+        (true, false) => (
             "[platform, authority, control]",
             format!("peer:\n  addr: 127.0.0.1:{}\n", ports.peer),
-        )
-    } else {
-        ("[platform, authority]", String::new())
+        ),
+        (false, _) => ("[platform, authority]", String::new()),
     };
+    // Each Data Plane its own attestation: billing's the attestation `data` gives, payments' a
+    // certificate its listener shows.
+    let data = data.map_or_else(String::new, |billing| {
+        format!(
+            "dataPlane:\n\
+             \x20 - attestation: {billing}\n\
+             \x20   public:\n      {}\n\
+             \x20 - attestation: {{ cert: tls/payments-dp-01.pem, key: tls/payments-dp-01.key }}\n\
+             \x20   public:\n      {}\n",
+            public(ports.billing_dp, "server", "attestation"),
+            public(ports.payments_dp, "payments-dp-01", "attestation"),
+        )
+    });
     let control = if control {
         format!(
             "controlPlane:\n\
@@ -143,7 +166,7 @@ fn configure(dir: &Path, ports: Ports, control: bool, storage: &str) {
              {storage}\
              {platform}\
              authorityPlane:\n  public:\n    {authority}\n\
-             {control}",
+             {control}{data}",
             host = free_port(),
             platform = support::platform(
                 ports.platform,
@@ -425,14 +448,16 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
         billing: free_port(),
         payments: free_port(),
         peer: free_port(),
+        billing_dp: free_port(),
+        payments_dp: free_port(),
     };
     // The first start provisions the volume and its local authority; each Control Plane is then
     // given an attestation of its own under it, as an operator gives each space its certificate.
-    configure(dir, ports, false, storage);
+    configure(dir, ports, false, None, storage);
     start(dir).stop();
     attest(dir, "billing", BILLING);
     attest(dir, "payments", PAYMENTS);
-    configure(dir, ports, true, storage);
+    configure(dir, ports, true, None, storage);
     let running = start(dir);
     // One Peer API listener, every space: the attestation shown is the space the name asks.
     assert_eq!(
@@ -751,19 +776,10 @@ fn refused(tag: &str, body: &str) -> String {
 }
 
 /// Configure (`req1-iam-community.md`): a kind's section is a mapping, or a list of mappings for a
-/// kind a Host runs several of, the Control Plane; the Data Plane, whose decider and decision log
-/// are one per process in this release, and the Authority Plane, one per partition, take one
-/// mapping; an empty list runs no Plane; several Control Planes beside a Data Plane wait for the
-/// memberships routed by space.
+/// kind a Host runs several of, the Control Plane and the Data Plane; the Authority Plane, one per
+/// partition, takes one mapping; an empty list runs no Plane.
 #[test]
 fn sec_018_a_list_is_refused_where_a_host_runs_one_plane_of_the_kind() {
-    let said = refused(
-        "data",
-        "runtime:\n  planes: [platform, data]\n\
-         dataPlane:\n  - public:\n      http: { enabled: true, addr: 127.0.0.1:0 }\n",
-    );
-    assert!(said.contains("`dataPlane` is one mapping"), "{said}");
-
     let said = refused(
         "authority",
         "runtime:\n  planes: [platform, authority]\n\
@@ -778,5 +794,232 @@ fn sec_018_a_list_is_refused_where_a_host_runs_one_plane_of_the_kind() {
     assert!(
         said.contains("is an empty list, which runs no Plane"),
         "{said}"
+    );
+}
+
+/// A SPIFFE Workload API answering `svids`, counting the requests it was asked.
+#[derive(Clone)]
+struct Workload {
+    svids: Vec<permguard_client::workload_api::X509Svid>,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl tonic::server::NamedService for Workload {
+    const NAME: &'static str = "SpiffeWorkloadAPI";
+}
+
+type Answers = std::pin::Pin<
+    Box<
+        dyn futures_core::Stream<
+                Item = Result<permguard_client::workload_api::X509SvidResponse, tonic::Status>,
+            > + Send,
+    >,
+>;
+
+struct Fetch(Vec<permguard_client::workload_api::X509Svid>);
+
+impl tonic::server::ServerStreamingService<permguard_client::workload_api::X509SvidRequest>
+    for Fetch
+{
+    type Response = permguard_client::workload_api::X509SvidResponse;
+    type ResponseStream = Answers;
+    type Future = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<tonic::Response<Answers>, tonic::Status>>
+                + Send,
+        >,
+    >;
+
+    fn call(
+        &mut self,
+        _: tonic::Request<permguard_client::workload_api::X509SvidRequest>,
+    ) -> Self::Future {
+        let svids = self.0.clone();
+        Box::pin(async move {
+            let answers: Answers = Box::pin(async_stream::stream! {
+                yield Ok(permguard_client::workload_api::X509SvidResponse { svids });
+            });
+            Ok(tonic::Response::new(answers))
+        })
+    }
+}
+
+impl tower::Service<http::Request<tonic::body::Body>> for Workload {
+    type Response = http::Response<tonic::body::Body>;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let fetch = Fetch(self.svids.clone());
+        Box::pin(async move {
+            let codec = tonic_prost::ProstCodec::<
+                permguard_client::workload_api::X509SvidResponse,
+                permguard_client::workload_api::X509SvidRequest,
+            >::default();
+            Ok(tonic::server::Grpc::new(codec)
+                .server_streaming(fetch, request)
+                .await)
+        })
+    }
+}
+
+/// Serves the SVID of `id`, signed by `ca`, on a loopback port: the `tcp://` address of the
+/// Workload API, and how many times it was asked.
+fn workload_api(
+    ca: &permguard_host::x509::testing::Ca,
+    id: &str,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let (der, key) = ca.attest(id);
+    let service = Workload {
+        svids: vec![permguard_client::workload_api::X509Svid {
+            spiffe_id: id.to_owned(),
+            x509_svid: [der, ca.der()].concat(),
+            x509_svid_key: key.serialize_der(),
+            bundle: ca.der(),
+            hint: String::new(),
+        }],
+        asked: Arc::default(),
+    };
+    let asked = Arc::clone(&service.asked);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("bound");
+    listener.set_nonblocking(true).expect("nonblocking");
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).expect("a listener");
+                let incoming = async_stream::stream! {
+                    loop {
+                        yield listener.accept().await.map(|(stream, _)| stream);
+                    }
+                };
+                tonic::transport::Server::builder()
+                    .add_service(service)
+                    .serve_with_incoming(incoming)
+                    .await
+                    .expect("served");
+            });
+    });
+    (format!("tcp://{address}"), asked)
+}
+
+/// `req1-iam-community.md` Host (one Host may run Data Planes of different clusters, each in its
+/// own membership with its own Control Plane), Host Space Capabilities (Membership sides),
+/// Files on the volume (Memberships), Authority Plane and SPIFFE (One SVID per space,
+/// Example step 2); SEC-018: two Data Planes beside two Control Planes on one Host, each in its own
+/// space, one of them attested by an X.509-SVID its Workload API gives. The Host starts, the SVID's
+/// space taking the identifier the Authority Plane's published mapping gives; each Plane keeps its
+/// own side of its memberships under `spaces/<plane_id>/members/`, none at the Host's root.
+#[cfg(unix)]
+#[test]
+fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() {
+    const SVID: &str = "spiffe://localhost/billing-dp-01";
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-several-data-planes-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let ports = Ports {
+        platform: free_port(),
+        authority: free_port(),
+        billing: free_port(),
+        payments: free_port(),
+        peer: free_port(),
+        billing_dp: free_port(),
+        payments_dp: free_port(),
+    };
+    configure(&dir, ports, false, None, "");
+    start(&dir).stop();
+
+    // The SPIFFE trust domain that attests billing's Data Plane, a fixed root, mapped at the
+    // Authority Plane to its identifier, which the Host holds once published.
+    let spire = permguard_host::x509::testing::Ca::new("localhost SPIRE", None);
+    std::fs::write(dir.join("spire.pem"), spire.pem()).expect("written");
+    std::fs::write(
+        dir.join("spire.yml"),
+        format!(
+            "id: spire\nformat: spiffe\ntrust_domain: localhost\nanchor: {{ file: spire.pem }}\n\
+             prefixes:\n  - {BILLING_DP}\n\
+             map:\n  - spiffe: \"spiffe://localhost/{{name}}\"\n    \
+             permguard: \"permguard://localhost/global/local/data-plane/{{name}}\"\n"
+        ),
+    )
+    .expect("written");
+    let running = start(&dir);
+    let file = dir.join("spire.yml").display().to_string();
+    let set = cli(
+        &dir,
+        ports,
+        &["authority", "attestations", "set", "--file", &file],
+    );
+    assert_eq!(set.status, 0, "{}", set.said);
+    running.stop();
+
+    attest(&dir, "billing", BILLING);
+    attest(&dir, "payments", PAYMENTS);
+    attest(&dir, "payments-dp-01", PAYMENTS_DP);
+    let (socket, asked) = workload_api(&spire, SVID);
+    configure(
+        &dir,
+        ports,
+        true,
+        Some(&format!(
+            "{{ spiffe: {{ socket: \"{socket}\", id: \"{SVID}\" }} }}"
+        )),
+        "",
+    );
+    let running = start(&dir);
+    assert!(
+        asked.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the Host read billing's SVID from its Workload API"
+    );
+    // Payments' Data Plane on its own listener, proving its own identifier.
+    assert_eq!(
+        shown(&dir, ports.payments_dp, "payments-dp-01.localhost").as_deref(),
+        Some(PAYMENTS_DP)
+    );
+    running.stop();
+
+    let spaces: Vec<_> = [BILLING, PAYMENTS, BILLING_DP, PAYMENTS_DP]
+        .into_iter()
+        .map(|identifier| {
+            permguard_host::spaces::testing::registered(&dir, identifier)
+                .unwrap_or_else(|error| panic!("{identifier}: {error}"))
+                .0
+        })
+        .collect();
+    let mut plane_ids: Vec<_> = spaces
+        .iter()
+        .map(permguard_host::spaces::Space::plane_id)
+        .collect();
+    plane_ids.sort_unstable();
+    plane_ids.dedup();
+    assert_eq!(plane_ids.len(), 4, "four spaces, each its own");
+    for space in &spaces {
+        assert!(
+            dir.join(space.directory()).join("members/FORMAT").is_file(),
+            "{}: its own side of its memberships, laid out by its start",
+            space.identifier()
+        );
+    }
+    assert!(
+        !dir.join("host").join("members").exists(),
+        "no side of the memberships at the Host's root"
     );
 }

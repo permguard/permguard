@@ -403,7 +403,9 @@ async fn a_cutover_is_durable_before_it_is_acknowledged() {
         .expect("the same again");
     let moved = task.cutover(&cutover(epoch, 11)).await.expect_err("fixed");
     assert_eq!(code_of(&moved), codes::host::MANIFEST_EQUIVOCATION);
-    let reopened = crate::membership::Store::open(c.host.volume()).expect("reopened");
+    let reopened =
+        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopened");
     let state = reopened.cutover(&id, DATA_ATTEST).expect("kept");
     assert_eq!(state.epoch, epoch);
     assert_eq!(state.streams.get("decisions-stream"), Some(&10));
@@ -474,7 +476,9 @@ async fn the_old_set_verifies_only_below_each_streams_cutover_and_retires_once_a
         vec![(epoch, false)],
         "the retiring pin dropped"
     );
-    let reopened = crate::membership::Store::open(c.host.volume()).expect("reopened");
+    let reopened =
+        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopened");
     assert!(reopened.cutover(&id, DATA_ATTEST).expect("kept").complete());
 }
 
@@ -603,7 +607,7 @@ async fn a_member_ring_does_not_activate_before_its_repin_is_persisted() {
     let (c, m) = (Side::new("gate-c", true), Side::new("gate-m", false));
     let id = active(&c, &m, None).await;
     let gate = PinGate {
-        store: Arc::clone(&m.host.store),
+        sides: crate::membership::sides::testing::sides(Arc::clone(&m.host.store)),
     };
     let epoch = rotate(&m.host, DATA_ATTEST, 99);
     assert!(
@@ -632,7 +636,7 @@ async fn a_coordinator_ring_activates_only_once_every_member_holds_its_new_pin()
     let (c, m) = (Side::new("reverse-c", true), Side::new("reverse-m", false));
     let id = active(&c, &m, None).await;
     let gate = PinGate {
-        store: Arc::clone(&c.host.store),
+        sides: crate::membership::sides::testing::sides(Arc::clone(&c.host.store)),
     };
     let service = coordinating(&c);
     let epoch = rotate(&c.host, HOST_OPERATIONS, 100);
@@ -1078,7 +1082,7 @@ async fn the_coordinators_gate_waits_for_every_member() {
     let first = active(&c, &m1, None).await;
     let second = active(&c, &m2, None).await;
     let gate = PinGate {
-        store: Arc::clone(&c.host.store),
+        sides: crate::membership::sides::testing::sides(Arc::clone(&c.host.store)),
     };
     let epoch = rotate(&c.host, HOST_OPERATIONS, 105);
     assert_eq!(coordinating(&c).revise_coordinated().expect("revised"), 2);

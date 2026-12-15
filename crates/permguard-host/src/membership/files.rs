@@ -1,10 +1,12 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The file backend of [`MemberStore`]: `host/members/` on the volume.
+//! The file backend of [`MemberStore`]: a space's side of its memberships, `members/` in the
+//! space on the volume (`req1-iam-community.md` Files on the volume, Host Space Capabilities:
+//! Membership sides): each Plane its own side, none at the Host's root.
 //!
 //! ```text
-//! host/members/
+//! spaces/<plane_id>/members/
 //! ├── FORMAT                             the layout version, 1
 //! ├── journal.cborseq                    authoritative, hash-chained transitions
 //! ├── snapshot.cbor                      rebuildable summary, replaced atomically
@@ -22,9 +24,10 @@
 //! ├── verifications/<membership_id>      a coordinator's pending proof request
 //! │   └── results/<operation_id>         immutable exact answers for recovery and replay
 //! ├── egress/<membership_id>-<task_id>.cbor   the member's acknowledgements
-//! └── audit/<membership_id>/<sha256(trail)>/
-//!     ├── META, LAST, ANCHOR, FORKED
-//!     └── <count, 20 digits>.cose        a kept checkpoint, the envelope itself
+//! ├── audit/<membership_id>/<sha256(trail)>/
+//! │   ├── META, LAST, ANCHOR, FORKED
+//! │   └── <count, 20 digits>.cose        a kept checkpoint, the envelope itself
+//! └── registrations                      a coordinator's registry: the registrations' own store
 //! ```
 //!
 //! Every document is a view of the storage library, replaced whole; a kept checkpoint is the
@@ -37,14 +40,15 @@ use permguard_objects::cbor::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::store::{Change, Doc, Listed, Listing, MemberStore};
-use super::{MembershipError, Store, record};
+use super::{MembershipError, Sides, Store, record};
+use crate::spaces::PlaneId;
 use crate::storage::dir::TEMP_PREFIX;
 use crate::storage::volume::Volume;
 use crate::storage::write::{Published, publish_immutable, read_view, replace_view};
 use crate::storage::{Dir, StorageError, crash, format, sequence, tombstone};
 
-/// The directory below `host/`.
-pub const DIRECTORY: &str = "members";
+/// The directory of a space's membership side, below `spaces/<plane_id>/`.
+pub const DIRECTORY: &str = super::registration::store::MEMBERS;
 pub const FORMAT: &str = "FORMAT";
 pub const JOURNAL: &str = "journal.cborseq";
 pub const SNAPSHOT: &str = "snapshot.cbor";
@@ -203,10 +207,14 @@ fn place(doc: &Doc<'_>) -> Place {
 }
 
 impl FileMembers {
-    /// `host/members/` of `volume`, laid out when absent: a layout this build does not read
-    /// refuses the open, and an entry a process that stopped left half written is cut.
-    pub fn open(volume: &Volume) -> Result<Self, MembershipError> {
-        let dir = volume.host().subdir(DIRECTORY, true)?;
+    /// The membership side of the space `plane_id` on `volume`, `spaces/<plane_id>/members/`,
+    /// laid out when absent: a layout this build does not read refuses the open, and an entry a
+    /// process that stopped left half written is cut.
+    pub fn open(volume: &Volume, plane_id: PlaneId) -> Result<Self, MembershipError> {
+        let dir = Dir::open(volume.root())?
+            .subdir(crate::spaces::DIRECTORY, true)?
+            .subdir(&plane_id.to_string(), true)?
+            .subdir(DIRECTORY, true)?;
         match read_view(&dir, FORMAT, format::VIEW)? {
             None => replace_view(&dir, FORMAT, format::VIEW, &LAYOUT_VERSION.to_be_bytes())?,
             Some(bytes) if bytes == LAYOUT_VERSION.to_be_bytes() => {}
@@ -227,6 +235,18 @@ impl FileMembers {
             held: Mutex::new(held),
             changing: Mutex::new(()),
         })
+    }
+
+    /// Whether the space `plane_id` on `volume` keeps a membership side: its layout laid out. A
+    /// read that lays nothing out, for what carries a volume elsewhere.
+    pub fn held(volume: &Volume, plane_id: PlaneId) -> bool {
+        volume
+            .root()
+            .join(crate::spaces::DIRECTORY)
+            .join(plane_id.to_string())
+            .join(DIRECTORY)
+            .join(FORMAT)
+            .is_file()
     }
 
     /// The directory `path` names below the store's, each part made when absent and `create`;
@@ -330,7 +350,8 @@ impl FileMembers {
         }
         for name in names(&self.dir)? {
             match name.as_str() {
-                FORMAT | JOURNAL => {}
+                // The registry is the registrations' store, carried by theirs.
+                FORMAT | JOURNAL | super::registration::store::REGISTRY => {}
                 SNAPSHOT => {
                     to.replace_summary(&view(&self.dir, SNAPSHOT)?)?;
                     carried += 1;
@@ -783,9 +804,10 @@ impl MemberStore for FileMembers {
 }
 
 impl Store {
-    /// Opens the memberships of `volume`, laying `host/members/` out when absent, and replays
-    /// its entries, checking their chain: the file backend's way in.
-    pub fn open(volume: &Volume) -> Result<Arc<Self>, MembershipError> {
+    /// Opens the membership side of the space `plane_id` on `volume`, laying
+    /// `spaces/<plane_id>/members/` out when absent, and replays its entries, checking their
+    /// chain: the file backend's way in.
+    pub fn open(volume: &Volume, plane_id: PlaneId) -> Result<Arc<Self>, MembershipError> {
         // A coordinator restored for disaster recovery re-anchors each membership's chain at its
         // first revision since (BUG-0199).
         let restored = crate::restore::marked(volume)?
@@ -795,6 +817,28 @@ impl Store {
                 previous_boot_id: marker.previous_boot_id,
                 at: marker.at,
             });
-        Self::open_in(Arc::new(FileMembers::open(volume)?), restored)
+        Self::open_in(Arc::new(FileMembers::open(volume, plane_id)?), restored)
+    }
+}
+
+impl Sides {
+    /// The sides the spaces of `volume`'s registry keep, each opened as a start opens it: what an
+    /// offline command settles or recovers. A space that never kept one is laid out by nothing.
+    pub fn open(volume: &Volume) -> Result<Self, MembershipError> {
+        use crate::spaces::SpaceStore as _;
+        let registry = crate::spaces::VolumeSpaces::new(volume)
+            .load()
+            .map_err(MembershipError::Storage)?
+            .unwrap_or_default();
+        let mut sides = Vec::new();
+        for space in registry.iter().filter(|space| {
+            super::keeps_a_side(space.kind()) && FileMembers::held(volume, space.plane_id())
+        }) {
+            sides.push(super::Side {
+                space: space.clone(),
+                store: Store::open(volume, space.plane_id())?,
+            });
+        }
+        Ok(Self::new(sides))
     }
 }

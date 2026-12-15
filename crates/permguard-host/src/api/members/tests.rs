@@ -109,12 +109,12 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
         .expect("joined twice");
     let down = Arc::new(DownConnector::default());
     {
-        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service");
         service.store = Arc::clone(&member.store);
         service.connector = Some(down.clone());
     }
-    let memberships = Arc::clone(api.memberships.as_ref().expect("memberships"));
+    let memberships = Arc::clone(api.memberships.first().expect("memberships"));
 
     let verify = VerifyMember {
         idempotency: permguard_core::idempotency::Idempotency::keyed("member-verify-1".to_owned()),
@@ -197,7 +197,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
     assert_eq!(first.receipt.revision, first.member.revision);
     assert!(
         api.memberships
-            .as_ref()
+            .first()
             .expect("memberships")
             .store
             .satisfy_verification(&id_of(&id).expect("an id"), &member.identity.host_id(),)
@@ -297,7 +297,12 @@ async fn enrolled_asking(
         name: None,
         authority: None,
     };
-    let store = &api.memberships.as_deref().expect("memberships").store;
+    let store = &api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships")
+        .store;
     let pending = store
         .check_enroll(
             &coordinator,
@@ -354,7 +359,8 @@ async fn every_invitation_names_the_authority_plane_the_host_trusts() {
     assert_eq!(json["authority"], serde_json::Value::Null, "named null");
 
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
@@ -762,7 +768,8 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
     let membership_id = id_of(&id).expect("an id");
     let answer = api
         .memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .answer(
@@ -1810,7 +1817,11 @@ async fn the_live_sessions_of_a_membership_name_their_boot_ids() {
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("sessions-api-m");
     let (id, pending) = enrolled(&api, &member, "enrol-1").await;
-    let memberships = api.memberships.as_deref().expect("memberships");
+    let memberships = api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships");
     assert!(
         api.member_sessions(&admin(), &id)
             .expect("listed")
@@ -1914,7 +1925,8 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
     .expect("approved");
     assert_eq!(api.member(&admin(), &id).expect("read").held_epoch, None);
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .hold(
@@ -1955,7 +1967,11 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
         .expect("invited");
     let token = URL_SAFE_NO_PAD.decode(&created.token).expect("base64url");
     let identity = api.identity.as_deref().expect("an identity");
-    let memberships = api.memberships.as_deref().expect("memberships");
+    let memberships = api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships");
     let pending = memberships
         .store
         .check_enroll(
@@ -2176,7 +2192,12 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
         .expect("invited");
     let token = URL_SAFE_NO_PAD.decode(&created.token).expect("base64url");
     let identity = api.identity.as_deref().expect("an identity");
-    let store = &api.memberships.as_deref().expect("memberships").store;
+    let store = &api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships")
+        .store;
     let pending = store
         .check_enroll(
             &Coordinator {
@@ -2316,7 +2337,8 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
     approved(&api, &uuid_text(&first.membership_id), "held-2").await;
     assert_eq!(api.import_origins(&ledger).expect("read").origins.len(), 1);
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .hold(
@@ -2392,10 +2414,11 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let engine = Arc::new(Refusing::default());
     {
-        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service");
         service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     }
+    api.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     let degraded = |api: &HostApi| {
         api.status(&admin())
             .expect("the status")
@@ -2461,11 +2484,12 @@ async fn a_membership_whose_coordinator_answers_as_another_host_is_named_on_heal
         )
         .expect("joined");
     {
-        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service");
         service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
         service.store = Arc::clone(&member.store);
     }
+    api.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     let degraded = |api: &HostApi| {
         api.status(&admin())
             .expect("the status")
@@ -2526,7 +2550,7 @@ async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
             .expect("joined");
     }
     let set_store = |api: &mut HostApi, store: &Arc<crate::membership::Store>| {
-        Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service")
             .store = Arc::clone(store);
     };
@@ -2573,7 +2597,7 @@ async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
     let root = scratch("members-zone-ambiguous");
     let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("members-zone-ambiguous-m");
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
     let degraded = |api: &HostApi| {
@@ -2648,7 +2672,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
             permguard_core::time::unix_now(),
         )
         .expect("joined");
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
     let degraded = |api: &HostApi| {
@@ -2698,7 +2722,13 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
         None,
     );
     let raw = id_of(&id).expect("an id");
-    let store = Arc::clone(&api.memberships.as_deref().expect("memberships").store);
+    let store = Arc::clone(
+        &api.memberships
+            .first()
+            .map(AsRef::as_ref)
+            .expect("memberships")
+            .store,
+    );
     store.note_endpoints(&raw, Some(&reported), 1_800_000_000);
     let view = api.member(&admin(), &id).expect("the view");
     assert_eq!(view.kind.as_deref(), Some("control"));
@@ -2757,7 +2787,7 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
             "permguard",
         )),
     );
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
     let views = api.members(&admin(), None).expect("listed").members;
@@ -2961,7 +2991,7 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
             .keep_lease(&raw, &task.task_id, &envelope)
             .expect("kept");
     };
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&m.host.store);
     let standing = |api: &HostApi| {
@@ -3162,7 +3192,7 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
 
     // The join: refused before the coordinator is reached.
     let down = Arc::new(DownConnector::default());
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .connector = Some(down.clone());
     let join = JoinMembership {

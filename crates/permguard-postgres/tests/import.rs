@@ -433,7 +433,8 @@ fn the_memberships_are_imported_as_they_were() {
         return;
     };
     let (root, volume) = claimed("members");
-    let files = FileMembers::open(&volume).expect("opens");
+    let files = FileMembers::open(&volume, permguard_host::membership::sides::testing::SPACE)
+        .expect("opens");
     const M: [u8; 16] = [0x21; 16];
     const OP: [u8; 16] = [0x31; 16];
     let task = "events.ship";
@@ -556,7 +557,10 @@ fn the_memberships_are_imported_as_they_were() {
         .expect("kept");
 
     let cases = Cases::new(server);
-    let target = PostgresMembers::new(cases.next());
+    let target = PostgresMembers::new(
+        cases.next(),
+        permguard_host::membership::sides::testing::SPACE,
+    );
     let carried = files.copy_into(&target).expect("imported");
     // Two entries, the summary, two manifests, an invitation, the documents, two checkpoints.
     assert_eq!(carried, 2 + 1 + 2 + 1 + docs.len() + 2);

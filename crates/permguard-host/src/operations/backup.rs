@@ -99,13 +99,10 @@ pub const ROOTS: [&str; 3] = ["host", "operations", "spaces"];
 
 /// The stores the barrier holds: their journals never grow outside the mutation transaction, so a
 /// snapshot must hold them exactly as inventoried, never a prefix with frames past it (BUG-0184).
-const HELD_BY_THE_BARRIER: [&str; 5] = [
-    "host/authz/",
-    "host/keys/",
-    "host/identity/",
-    "host/holds/",
-    "host/members/journal.cborseq",
-];
+const HELD_BY_THE_BARRIER: [&str; 4] =
+    ["host/authz/", "host/keys/", "host/identity/", "host/holds/"];
+/// The same, below `spaces/<plane_id>/`: each space's side of its memberships.
+const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["members/journal.cborseq"];
 
 /// The stores of a tenant the barrier does not hold, below
 /// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the
@@ -158,6 +155,7 @@ fn grows_outside_the_barrier(path: &str) -> bool {
             .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
     };
     !held_in(path, &HELD_BY_THE_BARRIER)
+        && in_a_space(path).is_none_or(|rest| !held_in(rest, &HELD_BY_THE_BARRIER_IN_A_SPACE))
         && in_a_tenant(path)
             .is_none_or(|rest| held_in(rest, &ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT))
 }

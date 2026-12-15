@@ -120,13 +120,20 @@ impl HostApi {
             })?;
         let origin = host_id(&accept.origin)?;
         let run = id16(&accept.run, "run")?;
-        let imports = self.imports.as_ref().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                "this Host imports no history: it has no gap to accept",
-            )
-        })?;
+        // The space that imports the ledger: a ledger is one Control Plane's, followed by the
+        // spaces of one cluster.
+        let imports = self
+            .imports
+            .iter()
+            .find(|imports| matches!(imports.import_state(&resource), Ok(Some(_))))
+            .or_else(|| self.imports.first())
+            .ok_or_else(|| {
+                Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::common::UNAVAILABLE,
+                    "this Host imports no history: it has no gap to accept",
+                )
+            })?;
         let open = || -> Result<u64, Refusal> {
             let state = imports
                 .import_state(&resource)

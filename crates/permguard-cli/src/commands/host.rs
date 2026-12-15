@@ -1772,11 +1772,12 @@ fn retired_ids(rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>]) -> Ve
 /// binds them, `<id>:<revision>` in id order. The receipt's fields are the plan step's to fill.
 fn reset_plan(
     identity: &permguard_host::identity::Identity,
-    store: &permguard_host::membership::Store,
+    sides: &permguard_host::membership::Sides,
     reason: String,
 ) -> (ResetPlan, String) {
     use permguard_host::membership::reset::{self as settle, Step};
-    let planned = settle::plan(store);
+    // A reset is the Host's: every space's side of its memberships, one after the other.
+    let planned: Vec<_> = sides.stores().into_iter().flat_map(settle::plan).collect();
     let plan = ResetPlan {
         mode: RESET_MODE.to_owned(),
         host_id: identity.host_id_text(),
@@ -1820,12 +1821,20 @@ fn reset(
     super::shared::on_volume(server_config, "`host identity reset` on a volume")?;
     let volume = volume_of(globals)?;
     use permguard_host::identity;
-    use permguard_host::membership::Store;
 
     let now = permguard_core::time::unix_now();
     let open_members = |held: &Volume| {
-        Store::open(held)
+        permguard_host::membership::Sides::open(held)
             .map_err(|error| Failure::unavailable(format!("opening the memberships: {error}")))
+    };
+    // Each side's membership mutations a crash left open, resolved before anything reads them.
+    let recover_members = |mutations: &Mutations,
+                           sides: &permguard_host::membership::Sides|
+     -> Result<(), permguard_host::storage::StorageError> {
+        for store in sides.stores() {
+            mutations.recover(&permguard_host::membership::Memberships(store))?;
+        }
+        Ok(())
     };
     match action {
         ResetAction::Plan { reason, out } => {
@@ -1850,7 +1859,7 @@ fn reset(
             let store = open_members(&held)?;
             mutations
                 .recover(&identity::Identities(&opened))
-                .and_then(|_| mutations.recover(&permguard_host::membership::Memberships(&store)))
+                .and_then(|_| recover_members(&mutations, &store))
                 .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
             let (mut plan, bound) = reset_plan(&opened, &store, reason);
 
@@ -2031,7 +2040,7 @@ fn reset(
             let store = open_members(&held)?;
             mutations
                 .recover(&identity::Identities(&opened))
-                .and_then(|_| mutations.recover(&permguard_host::membership::Memberships(&store)))
+                .and_then(|_| recover_members(&mutations, &store))
                 .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
 
             // The receipt the plan step wrote, held in the plans store, neither run nor expired,
@@ -2106,7 +2115,7 @@ fn reset(
 /// `host.operations` first, then a new identity, every membership ended or orphaned. What
 /// `reset run` and a `clone` restore run (WP-7.9).
 pub(super) fn emergency(
-    store: &permguard_host::membership::Store,
+    sides: &permguard_host::membership::Sides,
     mutations: &Mutations,
     opened: &permguard_host::identity::Identity,
     rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
@@ -2137,7 +2146,7 @@ pub(super) fn emergency(
         Ok(())
     };
     permguard_host::membership::reset::emergency(
-        store,
+        &sides.stores(),
         mutations,
         opened,
         rings,

@@ -452,7 +452,9 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
     let (clocks, c) = timed_coordinator("restart-c");
     let id = active(&c, &m, Some(policy())).await;
     let approved_at = c.host.store.active_since(&id).expect("active");
-    let reopened = crate::membership::Store::open(c.host.volume()).expect("reopens");
+    let reopened =
+        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopens");
     assert_eq!(reopened.active_since(&id), Some(approved_at));
     assert_eq!(
         reopened.dormant_since(&id).expect("read"),
@@ -466,7 +468,9 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
         .await
         .expect("leased");
     let leased_at = task.lease.issued_at;
-    let reopened = crate::membership::Store::open(c.host.volume()).expect("reopens");
+    let reopened =
+        crate::membership::Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+            .expect("reopens");
     assert_eq!(reopened.dormant_since(&id).expect("read"), Some(leased_at));
     assert_eq!(
         reopened

@@ -72,7 +72,9 @@ fn instances_that_add_one_entry_together_add_it_once_on_postgresql() {
     let rings = instances(&server, &scratch.schema, |database| {
         PostgresRing::new(database, "host-signing")
     });
-    let members = instances(&server, &scratch.schema, PostgresMembers::new);
+    let members = instances(&server, &scratch.schema, |database| {
+        PostgresMembers::new(database, permguard_host::membership::sides::testing::SPACE)
+    });
     for seq in 1..=ROUNDS {
         // A CBOR unsigned integer below 24 is its own byte: each instance adds another entry.
         let added = together(&rings, |instance, ring| ring.append(seq, &[instance as u8]));
@@ -110,7 +112,9 @@ fn instances_that_publish_together_keep_one_record_on_postgresql() {
     let rings = instances(&server, &scratch.schema, |database| {
         PostgresRing::new(database, "host-signing")
     });
-    let members = instances(&server, &scratch.schema, PostgresMembers::new);
+    let members = instances(&server, &scratch.schema, |database| {
+        PostgresMembers::new(database, permguard_host::membership::sides::testing::SPACE)
+    });
     let membership = [7u8; 16];
     for round in 1..=ROUNDS {
         let published = together(&identities, |instance, identity| {
@@ -154,7 +158,9 @@ fn instances_that_change_one_document_together_lose_no_change_on_postgresql() {
         return;
     };
     let scratch = scratch(&server);
-    let members = instances(&server, &scratch.schema, PostgresMembers::new);
+    let members = instances(&server, &scratch.schema, |database| {
+        PostgresMembers::new(database, permguard_host::membership::sides::testing::SPACE)
+    });
     const EACH: u64 = 10;
     let membership = [7u8; 16];
     let doc = Doc::Acks {
@@ -328,10 +334,19 @@ fn a_change_alone_sees_the_one_an_operation_made_on_postgresql() {
     let unit = inside.begin().expect("a unit of work");
     let first = {
         let _entered = inside.enter(&unit);
-        schedule(&PostgresMembers::new(inside.clone()), 100)
+        schedule(
+            &PostgresMembers::new(
+                inside.clone(),
+                permguard_host::membership::sides::testing::SPACE,
+            ),
+            100,
+        )
     };
     assert_eq!(first, 100);
-    let alone = PostgresMembers::new(databases[1].clone());
+    let alone = PostgresMembers::new(
+        databases[1].clone(),
+        permguard_host::membership::sides::testing::SPACE,
+    );
     let second = std::thread::scope(|scope| {
         let asked = scope.spawn(|| schedule(&alone, 200));
         // Long enough for the change made alone to reach the row the operation holds.

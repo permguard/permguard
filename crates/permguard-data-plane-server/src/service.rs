@@ -161,6 +161,14 @@ impl PlaneModule for DataPlaneModule {
         "data plane"
     }
 
+    /// Another Data Plane, for another space of this Host: each decides from its own mirrors,
+    /// records its own decisions and follows its own Control Plane through the memberships of its
+    /// own space (`req1-iam-community.md` Host, Kinds: one Host may run Data Planes of different
+    /// clusters, each in its own membership with its own Control Plane).
+    fn another(&self) -> Option<Box<dyn PlaneModule>> {
+        Some(module())
+    }
+
     fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
         Some(permguard_server::plane::PlaneSection {
             name: "dataPlane",

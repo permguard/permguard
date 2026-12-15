@@ -71,3 +71,11 @@ ring.workspace = true
 # A handshake with the Peer API, and the attestation it shows (`tests/peer_api.rs`).
 rustls.workspace = true
 x509-parser.workspace = true
+# A SPIFFE Workload API of the test's own, serving a Data Plane's X.509-SVID
+# (`tests/several_control_planes.rs`).
+async-stream.workspace = true
+futures-core.workspace = true
+http.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+tower.workspace = true
