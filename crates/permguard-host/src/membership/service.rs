@@ -73,6 +73,7 @@ pub fn code_of(error: &MembershipError) -> &'static str {
         MembershipError::TaskUnserved(_) => codes::host::TASK_UNSERVED,
         MembershipError::Fenced(_) => codes::iam::TENANT_FENCED,
         MembershipError::Unavailable(_) => codes::common::UNAVAILABLE,
+        MembershipError::HostRevoked(_) => codes::host::MEMBERSHIP_TRANSITION_REFUSED,
         _ => codes::common::INVALID_ARGUMENT,
     }
 }

@@ -623,6 +623,9 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation_with_reason("host.membership.suspended", HOST),
     // Dormancy (WP-4.6): a membership silent past its `dormant_after`, suspended by the system.
     mutation("host.membership.dormant", HOST),
+    // A Host the Authority Plane revoked, recorded by its coordinator (Revocation, Host
+    // compromised).
+    mutation("host.membership.host_revoked", HOST),
     mutation_with_reason("host.membership.resumed", HOST),
     mutation_with_reason("host.membership.fenced", HOST),
     // A member renamed or regrouped (iteration 02, WP-10.3).

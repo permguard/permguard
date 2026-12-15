@@ -131,6 +131,47 @@ pub fn run<S: MemberStore + ?Sized>(make: &dyn Fn() -> Arc<S>) {
     changes_together_lose_none(&*make());
 }
 
+/// How a backend runs one operation of the membership domain, each store call `work` makes inside
+/// it.
+pub type Operate<'a> = &'a dyn Fn(&mut dyn FnMut(&crate::operations::mutation::Applying<'_>));
+
+/// A coordinator's record of a Host the Authority Plane revoked survives its restart on every
+/// backend (`req1-iam-community.md` Revocation, Host compromised; SEC-003, SEC-042): `open` opens
+/// the side's store as a start does, over what the backend keeps, and `operate` runs one operation
+/// of the membership domain. Recorded once, the Host is revoked in the side opened again, before
+/// any reading of the revocations, and recording it again adds nothing.
+pub fn revoked_hosts_survive_a_restart(
+    open: &dyn Fn() -> Arc<dyn MemberStore>,
+    operate: Operate<'_>,
+) {
+    const REVOKED: [u8; 16] = [0x0c; 16];
+    let side = super::Store::open_in(open(), None).expect("the side opens");
+    assert!(!side.host_revoked(&REVOKED));
+    let mut recorded = Vec::new();
+    operate(&mut |applying| {
+        recorded.push(
+            side.record_revoked_host(applying, &REVOKED, 1_797_000_000)
+                .expect("recorded"),
+        );
+    });
+    assert_eq!(recorded.last(), Some(&true));
+    let restarted = super::Store::open_in(open(), None).expect("the side opens again");
+    assert!(
+        restarted.host_revoked(&REVOKED),
+        "revoked from what the backend keeps, before any reading"
+    );
+    assert!(!restarted.host_revoked(&OTHER));
+    let mut again = Vec::new();
+    operate(&mut |applying| {
+        again.push(
+            restarted
+                .record_revoked_host(applying, &REVOKED, 1_797_000_001)
+                .expect("read"),
+        );
+    });
+    assert_eq!(again.last(), Some(&false), "recorded once");
+}
+
 /// Two spaces of one Host on one backend, `side` making each's store by its plane id: what one
 /// keeps, the other neither holds, lists nor changes, its entries counted from its own first.
 pub fn apart<S: MemberStore + ?Sized>(side: &dyn Fn(crate::spaces::PlaneId) -> Arc<S>) {

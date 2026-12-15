@@ -44,11 +44,11 @@ data:
     {{- /* The Authority Plane beside the control plane, under the public listener's TLS. */ -}}
     {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.publicTls" $plane.tls | fromYaml) "publicUrl" (include "permguard.authorityUrl" $)) | fromYaml }}
     {{- $_ := set $config "authorityPlane" $authority }}
-    {{- $_ := set $config "authority" (dict "url" (include "permguard.authorityUrl" $)) }}
     {{- $_ := set $config "runtime" (dict "planes" (list "authority" "control")) }}
     {{- else }}
     {{- $_ := set $config "runtime" (dict "planes" (list "control")) }}
     {{- end }}
+    {{- $config = mergeOverwrite $config (include "permguard.platformConfig" $ | fromYaml) }}
     {{- with (include "permguard.storageConfig" $plane.storage | fromYaml) }}
     {{- $config = mergeOverwrite $config . }}
     {{- end }}
@@ -93,7 +93,7 @@ data:
     {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
     {{- end }}
     {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" .Values.allInOne.ports.authority "tls" $tls "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml) }}
-    {{- $_ := set $config "authority" (dict "url" (include "permguard.authorityUrl" .)) }}
+    {{- $config = mergeOverwrite $config (include "permguard.platformConfig" . | fromYaml) }}
     {{- $merged := mergeOverwrite $config (.Values.allInOne.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" . | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" .Values.allInOne | fromJson) | fromYaml) }}

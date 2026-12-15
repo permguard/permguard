@@ -2023,6 +2023,9 @@ pub enum Kind {
     /// A stream's spans under a retiring set acknowledged; the detail is the
     /// [`Acknowledgement`] (WP-4.5).
     Acknowledged,
+    /// The coordinator learnt that the Authority Plane revoked the Host its subject names, by
+    /// `host_id`: held revoked from then on, across restarts (Revocation, Host compromised).
+    HostRevoked,
 }
 
 impl Kind {
@@ -2037,6 +2040,7 @@ impl Kind {
             Self::Held => "held",
             Self::Cutover => "cutover",
             Self::Acknowledged => "acknowledged",
+            Self::HostRevoked => "host_revoked",
         }
     }
 }
@@ -2055,6 +2059,7 @@ impl FromStr for Kind {
             Self::Held,
             Self::Cutover,
             Self::Acknowledged,
+            Self::HostRevoked,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == text)

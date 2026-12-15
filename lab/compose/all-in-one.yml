@@ -1,9 +1,10 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's all-in-one (TD-3, `all-in-one`): one Server with the Authority, Control and Data Planes,
-# the development baseline. What varies per container comes from the environment
-# `permguard-lab serve` sets — the listeners' certificates, issued by the lab's own authority.
+# The Compose lab's all-in-one (TD-3, `all-in-one`): one Server with the Platform, Authority, Audit,
+# Inventory, Control and Data Planes, the development baseline. What varies per container comes from
+# the environment `permguard-lab serve` sets — the listeners' certificates, issued by the lab's own
+# authority.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
 # deployment.
@@ -14,19 +15,67 @@ autogenerate: true
 assurance: { profile: development }
 log: { level: info, format: json }
 
-runtime: { planes: [authority, control, data] }
+runtime: { planes: [platform, authority, audit, control, data, inventory] }
 
 host:
   addr: 0.0.0.0:5443
 admin: { addr: 0.0.0.0:5444 }
+# The Peer API: the Audit and Inventory Planes of this process take the Host's registrations here.
+peer: { addr: 0.0.0.0:5445 }
+
+# The partition's Platform Plane, which this process runs: every Host reads from it which Authority,
+# Audit and Inventory Plane the partition uses, proving its attestation under the lab's authority
+# (`PERMGUARD_PLATFORM_ANCHOR`, which `permguard-lab serve` sets), never from this file.
+platform:
+  url: "https://all-in-one:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+platformPlane:
+  public:
+    http: { addr: 0.0.0.0:11443, public_url: "https://all-in-one:11443" }
+  # Its attestation, issued by the lab's authority to `…/platform-plane`, which every Host proves.
+  attestation: { cert: /lab/pki/platform-plane.crt, key: /lab/pki/platform-plane.key }
+  authority:
+    identifier: "permguard://localhost/global/local/authority-plane"
+    url: "https://all-in-one:8443"
+  audit:
+    identifier: "permguard://localhost/global/local/audit-plane"
+    peer: "https://all-in-one:5445"
+    url: "https://all-in-one:9443"
+    history: []
+  inventory:
+    identifier: "permguard://localhost/global/local/inventory-plane"
+    peer: "https://all-in-one:5445"
+    url: "https://all-in-one:10443"
+    history: []
 
 # The Authority Plane beside the others: its keys and lists reach the Planes in-process. Its first
-# start makes `admin`, whose key the lab's operator acts with.
-authority: { url: "https://all-in-one:8443" }
+# start makes `admin`, whose key the lab's operator acts with, and, in development, the member rows
+# of the Rights table, which the lab grants again (`permguard-lab grant`).
 authorityPlane:
   public:
     http: { addr: 0.0.0.0:8443 }
     grpc: { addr: 0.0.0.0:8443 }
+
+# The Audit and Inventory Planes the Platform Plane names, where this Host ships its trails and
+# reports what it runs.
+auditPlane:
+  public:
+    http:
+      addr: 0.0.0.0:9443
+      public_url: "https://all-in-one:9443"
+      tls: { cert: /lab/pki/audit-plane.crt, key: /lab/pki/audit-plane.key }
+    grpc:
+      addr: 0.0.0.0:9443
+      tls: { cert: /lab/pki/audit-plane.crt, key: /lab/pki/audit-plane.key }
+inventoryPlane:
+  public:
+    http:
+      addr: 0.0.0.0:10443
+      public_url: "https://all-in-one:10443"
+      tls: { cert: /lab/pki/inventory-plane.crt, key: /lab/pki/inventory-plane.key }
+    grpc:
+      addr: 0.0.0.0:10443
+      tls: { cert: /lab/pki/inventory-plane.crt, key: /lab/pki/inventory-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }

@@ -64,6 +64,20 @@ cli:
   # The image's digest, `sha256:<hex>`, when the Hosts are pinned by digest.
   digest: ""
 
+# The partition's Platform Plane (`req1-iam-community.md` Platform Plane, Configure): the one value
+# every workload names, where each Host reads which Authority, Audit and Inventory Plane the
+# partition uses, never from this file. Required: a Host without it does not start.
+#   url: where the Platform Plane answers, `https://…:11443`.
+#   identifier: what it proves by its attestation, `permguard://<org>/<partition>/<region>/platform-plane`.
+#   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
+#     Plane's attestation chains to, mounted read-only at /etc/permguard-platform.
+platform:
+  url: ""
+  identifier: ""
+  anchor:
+    secretName: ""
+    key: ca.crt
+
 controlPlane:
   enabled: true
   repository: control-plane
@@ -130,7 +144,8 @@ controlPlane:
     authority: 8443
   # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts
   # and the token endpoint, whose keys and status lists every data plane fetches. Its first start
-  # makes `admin`, its access key and secret key in `planes/authority/admin.key` on the volume.
+  # makes `admin`, its access key and secret key in `spaces/<plane_id>/data/admin.key` on the
+  # volume.
   authority:
     enabled: true
   # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
@@ -373,12 +388,6 @@ dataPlane:
     grpc: 7443
     # Pods have independent network namespaces, so every Server Host uses the canonical port.
     telemetry: 5443
-  # Where every group verifies the access tokens it decides by (`2-security/8`): the Authority
-  # Plane's URL, which every token names as its issuer. Empty, this release's control plane Service
-  # on its authority port; its keys and status lists are fetched from there, checked against the
-  # public listener Secret's `ca.crt` when `tls.secretName` names one.
-  authority:
-    url: ""
   # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
   # loopback serves TLS, or the deployment says an ingress or a mesh sidecar terminates TLS in front
   # of it; `templates/checks.yaml` refuses a values file that says neither, or both.
@@ -418,9 +427,9 @@ dataPlane:
   #     scoped `membership.read` and `streams.read` on `host`, as `permguard authority keys create
   #     --secret-out` writes it (`access_key: pgak_…` and `secret_key: pgsk_…`); mounted read-only,
   #     root's and readable by the pod's group alone. Its tokens are obtained at the Authority
-  #     Plane (`dataPlane.authority.url`, or this release's), which is reached over https only.
-  #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener and the
-  #     Authority Plane (a bundle when two authorities sign them).
+  #     Plane the Platform Plane names (`platform`).
+  #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
+  #     Platform and Authority Planes are proved under `platform.anchor`.
   # A record no required subscription acknowledges keeps the claim: decisions recorded before the
   # replica enrolled, and events of a group whose memberships have no `events.ship` task, whose
   # temporal history is then kept on the claim rather than reclaimed.

@@ -3275,3 +3275,89 @@ fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
         }
     }
 }
+
+/// APIs (`req1-iam-community.md`: "A call to the Operations API carries a token for what it is
+/// about: the space, for its memberships and grants"; D-600): with two sides on one Host, a
+/// membership call is served by the side whose space is its token's audience and by no other; a
+/// token for a space this Host does not run is answered `not_found`; a token for the Host, which
+/// names no side, is refused `invalid_argument` naming the spaces, and nothing is written.
+#[tokio::test]
+async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
+    use crate::api::testing::{DATA_PLANE, admin_toward};
+    const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
+    const ELSEWHERE: &str = "permguard://localhost/global/local/control-plane/elsewhere";
+
+    let root = scratch("members-by-space");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let billing_space = crate::spaces::Space::new(
+        crate::spaces::PlaneId::from_bytes([0x25; 16]),
+        permguard_core::identifier::Identifier::parse(BILLING).expect("an identifier"),
+    )
+    .expect("a space");
+    let billing_store = crate::membership::Store::open(&volume, billing_space.plane_id())
+        .expect("billing's side opens");
+    let data = Arc::clone(&api.memberships[0]);
+    api.memberships.push(Arc::new(MembershipService {
+        space: billing_space,
+        store: Arc::clone(&billing_store),
+        capabilities: data.capabilities.clone(),
+        connector: None,
+        appraisal: crate::membership::appraisal::tests::appraisal(),
+        live: Arc::default(),
+        streams: None,
+        shipping: None,
+        importing: None,
+    }));
+
+    // The Host's token names no side of two: refused, naming both, nothing written.
+    let several = api
+        .create_invite(&admin(), create("by-space-host", None))
+        .await
+        .expect_err("which side?");
+    assert_eq!(code(&several), codes::common::INVALID_ARGUMENT);
+    let said = format!("{several:?}");
+    assert!(
+        said.contains(BILLING) && said.contains(DATA_PLANE),
+        "{said}"
+    );
+    assert_eq!(
+        code(&api.invites(&admin()).expect_err("which side?")),
+        codes::common::INVALID_ARGUMENT
+    );
+
+    // A token for billing's space acts on billing's side alone.
+    api.create_invite(&admin_toward(BILLING), create("by-space-billing", None))
+        .await
+        .expect("billing's invitation");
+    assert_eq!(
+        api.invites(&admin_toward(BILLING))
+            .expect("listed")
+            .invites
+            .len(),
+        1
+    );
+    assert!(
+        api.invites(&admin_toward(DATA_PLANE))
+            .expect("listed")
+            .invites
+            .is_empty(),
+        "the other side holds none"
+    );
+    let now = permguard_core::time::unix_now();
+    assert!(data.store.invitations(now).is_empty());
+    assert_eq!(billing_store.invitations(now).len(), 1);
+
+    // A token for a space this Host does not run reaches no side.
+    let elsewhere = api
+        .invites(&admin_toward(ELSEWHERE))
+        .expect_err("no such space here");
+    assert_eq!(code(&elsewhere), codes::common::NOT_FOUND);
+    assert_eq!(
+        code(
+            &api.members(&admin_toward(ELSEWHERE), None)
+                .expect_err("no such space here")
+        ),
+        codes::common::NOT_FOUND
+    );
+    drop(volume);
+}

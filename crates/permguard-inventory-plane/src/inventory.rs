@@ -213,7 +213,7 @@ impl Inventory {
         registrar: Registrar,
         max_staleness: Duration,
     ) -> Self {
-        let revocations = Freshness::new(max_staleness, time.now_secs());
+        let revocations = Freshness::new(max_staleness);
         Self {
             own,
             hosts,

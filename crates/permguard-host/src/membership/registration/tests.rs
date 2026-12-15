@@ -1674,19 +1674,18 @@ fn a_caller_holds_at_most_its_share_of_challenges_and_drops_none_of_another() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Revocation (`revocation.max_staleness`): a coordinator is degraded past
-/// `revocation.max_staleness` with no successful read of the Authority Plane's revocations since
-/// its start, or since its last read, refusing `unavailable`; each read makes it fresh again.
+/// Revocation (`revocation.max_staleness`; D-WP84-1): a coordinator admits nothing until its first
+/// successful read of the Authority Plane's revocations since its start, and is degraded again past
+/// `revocation.max_staleness` without one, refusing `unavailable`; each read makes it fresh again.
 #[test]
-fn a_coordinator_is_degraded_past_max_staleness_without_a_read_of_the_revocations() {
+fn sec_008_a_coordinator_admits_nothing_before_its_first_read_or_past_max_staleness() {
     use super::revocations::Freshness;
-    let freshness = Freshness::new(Duration::from_secs(300), NOW - 400);
+    let freshness = Freshness::new(Duration::from_secs(300));
     assert!(freshness.degraded(NOW), "nothing read since start");
     assert_eq!(
         freshness.stands(NOW).expect_err("degraded").code,
         codes::common::UNAVAILABLE
     );
-    assert!(!Freshness::new(Duration::from_secs(300), NOW).degraded(NOW + 300));
     freshness.read(NOW);
     assert!(!freshness.degraded(NOW + 300));
     freshness.stands(NOW + 300).expect("fresh");
@@ -1695,7 +1694,7 @@ fn a_coordinator_is_degraded_past_max_staleness_without_a_read_of_the_revocation
         "past revocation.max_staleness"
     );
     freshness.read(NOW - 10);
-    assert_eq!(freshness.read_at(), NOW, "a read never goes back");
+    assert_eq!(freshness.read_at(), Some(NOW), "a read never goes back");
 }
 
 /// One SVID per space; Key registration (G-6): a space attested by an X.509-SVID signs its key

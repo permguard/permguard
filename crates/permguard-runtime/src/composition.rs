@@ -2872,11 +2872,11 @@ impl Composition {
                 })
                 .collect::<Result<Vec<_>>>()?,
         );
+        // A Control Plane's space follows none: it is its own `control` coordinator, so a remote
+        // one it held is ignored; every other space follows the one its configuration names, local
+        // or remote (iteration 05, decision C6; CL Memberships).
+        sides.hold_control_planes();
         for side in sides.iter() {
-            // A Control Plane's space follows none: it is its own `control` coordinator, so a
-            // remote one it held is ignored; every other space follows the one its configuration
-            // names, local or remote (iteration 05, decision C6; CL Memberships).
-            side.store.hold_control_plane(side.coordinates());
             // A member's leases are written once a backup barrier lowers, as the rings' maintenance
             // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
             if let Some(engine) = &file_mutations {
@@ -2902,14 +2902,13 @@ impl Composition {
                 side.store.hold_fences(Arc::clone(gate));
             }
             // The Control Plane reads the Authority Plane's revocations for the memberships it
-            // coordinates: past `revocation.max_staleness` with no successful read, since the last
-            // one or since this start, nothing is admitted (the one rule of
-            // `membership::registration::revocations`).
+            // coordinates: until its first successful read since this start, and past
+            // `revocation.max_staleness` with none since the last, nothing is admitted (the one
+            // rule of `membership::registration::revocations`).
             if side.coordinates() {
                 side.store.require_revocations(Arc::new(
                     permguard_host::membership::registration::revocations::Freshness::new(
                         config.revocation_max_staleness(),
-                        time.now_secs(),
                     ),
                 ));
             }

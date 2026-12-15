@@ -137,12 +137,11 @@ impl AuditPlane {
         settings: Settings,
         registrar: Registrar,
     ) -> Self {
-        // Degraded past `revocation.max_staleness` from its start without a read of the
-        // revocations.
-        let revocations = Freshness::new(
-            std::time::Duration::from_secs(settings.revocation_max_staleness),
-            time.now_secs(),
-        );
+        // Degraded until its first read of the revocations, then past `revocation.max_staleness`
+        // from its last one.
+        let revocations = Freshness::new(std::time::Duration::from_secs(
+            settings.revocation_max_staleness,
+        ));
         Self {
             own,
             own_host,

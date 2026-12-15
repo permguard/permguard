@@ -22,6 +22,22 @@ This file renders nothing; it exists to be able to say no.
 {{- end }}
 
 {{- /*
+The platform record (`req1-iam-community.md` Platform Plane, Configure): every Host reads which
+Authority, Audit and Inventory Plane the partition uses from its Platform Plane, and refuses to start
+without it. `platform` is the one value every workload names; no workload names an Authority Plane
+of its own.
+*/ -}}
+{{- if not (and .Values.platform.url .Values.platform.identifier .Values.platform.anchor.secretName .Values.platform.anchor.key) }}
+{{- fail "platform names no Platform Plane: set platform.url, platform.identifier and platform.anchor.secretName, the Secret whose ca.crt its attestation chains to. Every Host reads the partition's Authority, Audit and Inventory Plane from it, and does not start without it." }}
+{{- end }}
+{{- if not (hasPrefix "https://" .Values.platform.url) }}
+{{- fail (printf "platform.url is %q: the Platform Plane is reached over https only." .Values.platform.url) }}
+{{- end }}
+{{- if not (hasPrefix "permguard://" .Values.platform.identifier) }}
+{{- fail (printf "platform.identifier is %q: a Platform Plane's identifier is permguard://<org>/<partition>/<region>/platform-plane." .Values.platform.identifier) }}
+{{- end }}
+
+{{- /*
 Replicas of something that holds authority.
 
 A control plane's catalog, its refs and its key ring are guarded by mutexes local to a process.
@@ -675,10 +691,7 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as a service account, by the key file in the Secret's secret.key." }}
 {{- end }}
 {{- if not $dc.tls.secretName }}
-{{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Host listener and the Authority Plane against the Secret's ca.crt." }}
-{{- end }}
-{{- if not (hasPrefix "https://" (include "permguard.authorityUrl" $)) }}
-{{- fail (printf "dataPlane.drainController obtains its tokens at %q: a secret key is sent over https only, so the Authority Plane must serve TLS (controlPlane.tls.secretName, or dataPlane.authority.url)." (include "permguard.authorityUrl" $)) }}
+{{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Host listener against the Secret's ca.crt." }}
 {{- end }}
 {{- if and (not $dc.coordinator) (not (and .Values.controlPlane.enabled .Values.controlPlane.hostListener.enabled)) }}
 {{- fail "dataPlane.drainController names no coordinator and this release's control plane serves no Host listener: set dataPlane.drainController.coordinator to the coordinator's Host listener, or enable controlPlane.hostListener." }}

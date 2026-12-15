@@ -954,10 +954,10 @@ fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and
     );
 }
 
-/// SEC-003 and SEC-008 at the Inventory Plane (`revocation.max_staleness`): one that has read no
-/// revocation of the Authority Plane for longer than `revocation.max_staleness`, since it started,
-/// is degraded and takes no report and no enrollment, `unavailable`, retryably; once they are
-/// read, it takes them.
+/// SEC-003 and SEC-008 at the Inventory Plane (`revocation.max_staleness`; D-WP84-1): one that
+/// has not read the Authority Plane's revocations since it started, or not within
+/// `revocation.max_staleness` of its last read, is degraded and takes no report and no enrollment,
+/// `unavailable`, retryably; once they are read, it takes them.
 #[test]
 fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report() {
     let bench = Bench::new("inventory-plane", "inventory-plane");
@@ -976,11 +976,9 @@ fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_n
         registrar_on(&bench.coordinator, SPACE),
     );
     assert!(
-        !unread.degraded(),
-        "within revocation.max_staleness of its start"
+        unread.degraded(),
+        "its start is no read: a revocation made while it was stopped is not known yet"
     );
-    clock.jump(301);
-    assert!(unread.degraded());
     assert_eq!(
         unread
             .report(&bench.host(), &billing(1, 10))
@@ -1006,6 +1004,15 @@ fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_n
     unread
         .report(&bench.host(), &billing(1, 10))
         .expect("taken once read");
+    clock.jump(301);
+    assert!(unread.degraded(), "past revocation.max_staleness");
+    assert_eq!(
+        unread
+            .report(&bench.host(), &billing(2, 20))
+            .expect_err("refused")
+            .code(),
+        codes::common::UNAVAILABLE
+    );
 }
 
 /// Security (the Inventory Plane answers whether it is named only to a caller it authorized): a
@@ -1056,6 +1063,9 @@ fn the_inventory_planes_reports_hold_with_the_backup_barrier() {
         Arc::new(TimeGuard::fixed(now)),
         registrar,
     );
+    inventory
+        .learn(&Revoked::default(), &initiator())
+        .expect("read");
     barrier
         .quiesce(
             std::time::Instant::now() + Duration::from_secs(60),

@@ -1519,6 +1519,7 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
             return Refusal::revision_mismatch(*expected, *current);
         }
         MembershipError::Transition { .. }
+        | MembershipError::HostRevoked(_)
         | MembershipError::Equivocation(_)
         | MembershipError::NotSuccessor(_)
         | MembershipError::Held(_)

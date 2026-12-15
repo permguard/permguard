@@ -10,13 +10,17 @@
 //!   a Host revoked there, enrolled here      ─▶ revoked here: enrollments, registrations, calls refused
 //!   a key revoked there, a registration's here ─▶ that registration revoked: its calls refused
 //!   read                                      ─▶ fresh until revocation.max_staleness from now
-//! no read for longer, since the last or since start ─▶ degraded: every write it cannot prove is
-//!                                                 not a revoked Host's or key's is refused, `unavailable`
+//! not read yet since start                    ─▶ degraded until the first read: a revocation made
+//!                                                while it was stopped is not known yet
+//! no read for longer than max_staleness       ─▶ degraded: every write it cannot prove is not a
+//!                                                revoked Host's or key's is refused, `unavailable`
 //! ```
 //!
 //! The rule is one, here, for every coordinator that reads the list: the Audit Plane, the Inventory
-//! Plane, and a Control Plane (the rule WP-24a states for it, D-WP24a-6). A degraded coordinator refuses retryably: the write is sent again,
-//! and goes through once a read succeeds.
+//! Plane, and a Control Plane. A coordinator's start is not a read: until its first successful
+//! read it admits nothing a revocation would refuse (D-WP84-1, revising D-586), and the first read
+//! comes at once, then within one `revocation.refresh`. A degraded coordinator refuses
+//! retryably: the write is sent again, and goes through once a read succeeds.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -44,39 +48,40 @@ pub struct Learnt {
     pub keys: usize,
 }
 
-/// When the revocations were last read, against `revocation.max_staleness`: the coordinator's
-/// start until the first read.
+/// When the revocations were last read, against `revocation.max_staleness`: `None` until the
+/// coordinator's first read since its start.
 #[derive(Debug)]
 pub struct Freshness {
     max_staleness: u64,
-    read_at: Mutex<u64>,
+    read_at: Mutex<Option<u64>>,
 }
 
 impl Freshness {
-    /// A coordinator started at `started_at`: degraded past `max_staleness` from then without a
-    /// read.
-    pub fn new(max_staleness: Duration, started_at: u64) -> Self {
+    /// A coordinator that has not read the revocations yet: degraded until its first read, then
+    /// past `max_staleness` from its last one.
+    pub fn new(max_staleness: Duration) -> Self {
         Self {
             max_staleness: max_staleness.as_secs(),
-            read_at: Mutex::new(started_at),
+            read_at: Mutex::new(None),
         }
     }
 
     /// The revocations were read whole, and applied, at `at`.
     pub fn read(&self, at: u64) {
         let mut read_at = self.read_at.lock().unwrap_or_else(PoisonError::into_inner);
-        *read_at = (*read_at).max(at);
+        *read_at = Some(read_at.map_or(at, |held| held.max(at)));
     }
 
-    /// When they were last read, or the coordinator started.
-    pub fn read_at(&self) -> u64 {
+    /// When they were last read; `None` before the first read since start.
+    pub fn read_at(&self) -> Option<u64> {
         *self.read_at.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the coordinator runs degraded at `now`: no read for longer than
-    /// `revocation.max_staleness`, since its last one or since its start.
+    /// Whether the coordinator runs degraded at `now`: no read since its start, or none for longer
+    /// than `revocation.max_staleness`.
     pub fn degraded(&self, now: u64) -> bool {
-        now.saturating_sub(self.read_at()) > self.max_staleness
+        self.read_at()
+            .is_none_or(|read_at| now.saturating_sub(read_at) > self.max_staleness)
     }
 
     /// Refuses a write while degraded, `unavailable`: a revocation may be unknown here, so nothing
@@ -85,14 +90,21 @@ impl Freshness {
         if !self.degraded(now) {
             return Ok(());
         }
-        Err(Refusal {
-            code: codes::common::UNAVAILABLE,
-            reason: format!(
+        let reason = match self.read_at() {
+            None => "degraded: the Authority Plane's revocations have not been read since this \
+                     coordinator started, so it cannot prove the caller is not revoked: send it \
+                     again"
+                .to_owned(),
+            Some(_) => format!(
                 "degraded: the Authority Plane's revocations have not been read within \
                  revocation.max_staleness ({}s), so this coordinator cannot prove the caller is \
                  not revoked: send it again",
                 self.max_staleness
             ),
+        };
+        Err(Refusal {
+            code: codes::common::UNAVAILABLE,
+            reason,
         })
     }
 }

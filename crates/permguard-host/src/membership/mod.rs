@@ -119,6 +119,9 @@ pub const REVOKE_DORMANT: &str = "members.revoke.dormant";
 /// A membership of a Host the Authority Plane revoked, suspended by the coordinator
 /// (`req1-iam-community.md`, Revocation: Host compromised).
 pub const SUSPEND_REVOKED_HOST: &str = "members.suspend.revoked_host";
+/// A Host the Authority Plane revoked, recorded by the coordinator so it stays revoked across a
+/// restart (`req1-iam-community.md`, Revocation: Host compromised).
+pub const RECORD_REVOKED_HOST: &str = "members.host_revoked";
 /// A member renamed, or its groups changed: a successor for each of its live memberships
 /// (iteration 02, WP-10.3).
 pub const MEMBER_RECORD: &str = "members.record";
@@ -130,6 +133,8 @@ pub const AUDIT_ENROLLED: &str = "host.membership.enrolled";
 pub const AUDIT_APPROVED: &str = "host.membership.approved";
 pub const AUDIT_REJECTED: &str = "host.membership.rejected";
 pub const AUDIT_SUSPENDED: &str = "host.membership.suspended";
+/// A Host the Authority Plane revoked, recorded by the coordinator.
+pub const AUDIT_HOST_REVOKED: &str = "host.membership.host_revoked";
 /// A suspension for dormancy (WP-4.6, owner decision): the blueprint's `membership.dormant`.
 pub const AUDIT_DORMANT: &str = "host.membership.dormant";
 pub const AUDIT_RESUMED: &str = "host.membership.resumed";
@@ -250,6 +255,8 @@ pub enum MembershipError {
     /// What the change is held to could not be read now, the tenant fences or the Authority
     /// Plane's revocations: nothing is taken unchecked.
     Unavailable(String),
+    /// The member's Host is revoked at the Authority Plane: no membership of it becomes active.
+    HostRevoked(String),
 }
 
 impl fmt::Display for MembershipError {
@@ -282,7 +289,9 @@ impl fmt::Display for MembershipError {
             Self::RecordConflict(detail) => write!(f, "member record conflict: {detail}"),
             Self::MembershipConflict(detail) => write!(f, "membership conflict: {detail}"),
             Self::AuthorityMismatch(detail) => write!(f, "authority mismatch: {detail}"),
-            Self::Fenced(detail) | Self::Unavailable(detail) => write!(f, "{detail}"),
+            Self::Fenced(detail) | Self::Unavailable(detail) | Self::HostRevoked(detail) => {
+                write!(f, "{detail}")
+            }
             Self::NameTaken(name) => write!(
                 f,
                 "the member name `{name}` is held by another member Host: revoke its memberships \
@@ -492,6 +501,9 @@ struct State {
     /// When each membership last entered `active`, its approval or a resume: where its dormancy
     /// clock starts when no lease came since (WP-4.6).
     active_since: BTreeMap<[u8; 16], u64>,
+    /// The Hosts the Authority Plane revoked, by `host_id`, as this coordinator recorded them
+    /// (Revocation, Host compromised): kept across restarts, never undone.
+    revoked_hosts: BTreeSet<[u8; 16]>,
 }
 
 /// The `control` memberships this Host ignores, each with its coordinator (iteration 05, decision
@@ -625,8 +637,9 @@ pub struct Store {
     /// The tenant fences a new invitation, enrollment or approval is held to (Tenants): those of
     /// the Control Plane whose side this is; none on a side that coordinates nothing.
     fences: RwLock<Option<Arc<crate::composition::FenceGate>>>,
-    /// The Hosts the Authority Plane revoked, as the last reading of its revocations found them
-    /// (Revocation, Host compromised): no enrollment of theirs is taken.
+    /// The Hosts the Authority Plane revoked, as this process's readings of its revocations found
+    /// them (Revocation, Host compromised): held at once, before each is recorded in the journal,
+    /// which keeps them across a restart.
     revoked_hosts: RwLock<BTreeSet<[u8; 16]>>,
     /// When the revocations this side's memberships are held to were last read, against
     /// `revocation.max_staleness`: `None` on a side no Plane reads them for.
@@ -1461,12 +1474,58 @@ impl Store {
         }
     }
 
-    /// Whether the Authority Plane revoked the Host `host_id`, as this Host last read it.
+    /// Whether the Authority Plane revoked the Host `host_id`, as this coordinator learnt it: in
+    /// this process, or recorded before a restart.
     pub fn host_revoked(&self, host_id: &[u8; 16]) -> bool {
-        self.revoked_hosts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(host_id)
+        self.host_recorded_revoked(host_id)
+            || self
+                .revoked_hosts
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(host_id)
+    }
+
+    /// Whether the journal records the Host `host_id` revoked.
+    pub fn host_recorded_revoked(&self, host_id: &[u8; 16]) -> bool {
+        self.read().revoked_hosts.contains(host_id)
+    }
+
+    /// Records the Host `host_id` revoked, one journal entry, so the coordinator holds it revoked
+    /// across a restart; answers whether it was not recorded before.
+    pub fn record_revoked_host(
+        &self,
+        applying: &Applying<'_>,
+        host_id: &[u8; 16],
+        now: u64,
+    ) -> Result<bool, MembershipError> {
+        let writing = self.begin();
+        if self.read().revoked_hosts.contains(host_id) {
+            return Ok(false);
+        }
+        self.commit(
+            &writing,
+            applying,
+            Kind::HostRevoked,
+            *host_id,
+            None,
+            now,
+            None,
+        )?;
+        Ok(true)
+    }
+
+    /// Refused unless the Host `host_id` may be admitted now: this side's revocations read within
+    /// their bound, `unavailable` otherwise, and the Host not revoked (Revocation, Host
+    /// compromised).
+    fn admits_host(&self, host_id: &[u8; 16], now: u64) -> Result<(), MembershipError> {
+        self.revocations_stand(now)?;
+        if self.host_revoked(host_id) {
+            return Err(MembershipError::HostRevoked(format!(
+                "the Authority Plane revoked the Host {}: none of its memberships is active again",
+                uuid_text(host_id)
+            )));
+        }
+        Ok(())
     }
 
     /// Holds every new invitation, enrollment and approval to `gate`, the tenant fences the Control
@@ -2994,6 +3053,7 @@ impl Store {
                 to: Status::Active,
             });
         }
+        self.admits_host(&held.request.member.host_id, now)?;
         let (selector, tasks) = match narrow {
             Some(narrow) => {
                 check_tasks(
@@ -3235,6 +3295,11 @@ impl Store {
                 from: held.status,
                 to,
             });
+        }
+        // Nothing of a revoked Host becomes active again, a resume included (Revocation, Host
+        // compromised), nor while this side cannot say whether it is revoked.
+        if to == Status::Active {
+            self.admits_host(&held.request.member.host_id, now)?;
         }
         // Held for review: the manifests the member holds past this coordinator's are lost here,
         // so only a revocation ends it (owner decision of 2026-10-10) — or, on a coordinator
@@ -4099,6 +4164,12 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
             held.revision += 1;
             held.updated_at = entry.at;
             revision = held.revision;
+        }
+        Kind::HostRevoked => {
+            if !state.revoked_hosts.insert(entry.subject) {
+                return Err(corrupt("a Host recorded revoked twice".to_owned()));
+            }
+            revision = 1;
         }
         Kind::Orphaned => {
             let held = state

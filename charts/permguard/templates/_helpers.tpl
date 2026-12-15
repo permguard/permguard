@@ -351,6 +351,7 @@ is verified first, by its own `verify-cli` (TD-4).
       mountPath: /etc/permguard-host-tls
       readOnly: true
     {{- end }}
+    {{- include "permguard.platformAnchorMount" .root | nindent 4 }}
     {{- with .extraVolumeMounts }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -372,14 +373,11 @@ the Service rather than to the pod's `0.0.0.0`.
 {{- end -}}
 
 {{/*
-Where the cluster's Authority Plane is reached, and what every token names as its issuer: the
-control plane's, or the all-in-one's, Service on its authority port; `dataPlane.authority.url` when
-the Authority Plane runs elsewhere.
+What every token of the Authority Plane this release runs names as its issuer: the control plane's,
+or the all-in-one's, Service on its authority port, the URL the Platform Plane publishes for it.
 */}}
 {{- define "permguard.authorityUrl" -}}
-{{- if and .Values.dataPlane.authority.url (not .Values.allInOne.enabled) -}}
-{{ .Values.dataPlane.authority.url | trimSuffix "/" }}
-{{- else if .Values.allInOne.enabled -}}
+{{- if .Values.allInOne.enabled -}}
 {{- $scheme := ternary "https" "http" (not (empty .Values.allInOne.tls.secretName)) -}}
 {{ $scheme }}://{{ include "permguard.fullname" . }}-all-in-one:{{ .Values.allInOne.ports.authority }}
 {{- else -}}
@@ -388,3 +386,36 @@ the Authority Plane runs elsewhere.
 {{- end -}}
 {{- end -}}
 
+
+{{/*
+Where the Platform Plane's anchor is mounted, in every Pod that reads the platform record.
+*/}}
+{{- define "permguard.platformAnchorPath" -}}
+/etc/permguard-platform/{{ .Values.platform.anchor.key }}
+{{- end -}}
+
+{{/*
+The `platform` section of every workload's configuration (`req1-iam-community.md` Platform Plane,
+Configure): the one value naming the partition's Platform Plane, its identifier and the anchor its
+attestation is proved under. No workload names its Authority, Audit or Inventory Plane.
+*/}}
+{{- define "permguard.platformConfig" -}}
+{{- toYaml (dict "platform" (dict "url" .Values.platform.url "identifier" .Values.platform.identifier "anchor" (include "permguard.platformAnchorPath" .))) }}
+{{- end -}}
+
+{{/*
+The Platform Plane's anchor, as a Pod's volume and as its server container's mount.
+*/}}
+{{- define "permguard.platformAnchorVolume" -}}
+- name: platform-anchor
+  secret:
+    secretName: {{ .Values.platform.anchor.secretName }}
+    # Readable by the server's group only (fsGroup): 0440, in decimal.
+    defaultMode: 288
+{{- end -}}
+
+{{- define "permguard.platformAnchorMount" -}}
+- name: platform-anchor
+  mountPath: /etc/permguard-platform
+  readOnly: true
+{{- end -}}

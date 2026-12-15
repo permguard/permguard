@@ -55,34 +55,43 @@ pub fn read(authority: &Authority) -> Result<Revoked, String> {
                 answer.status, answer.body
             ));
         }
-        let page: serde_json::Value = serde_json::from_str(&answer.body)
-            .map_err(|error| format!("the revocations do not read: {error}"))?;
-        for revocation in page["revocations"].as_array().into_iter().flatten() {
-            match revocation["revoked"].as_str() {
-                Some("host") => {
-                    let identifier = revocation["identifier"]
-                        .as_str()
-                        .ok_or("a Host revoked names no identifier")?;
-                    revoked
-                        .hosts
-                        .push(Identifier::parse(identifier).map_err(|error| {
-                            format!("a Host revoked, `{identifier}`, does not read: {error}")
-                        })?);
-                }
-                Some("key") => revoked.keys.push(
-                    revocation["thumbprint"]
-                        .as_str()
-                        .ok_or("a key revoked names no thumbprint")?
-                        .to_owned(),
-                ),
-                other => return Err(format!("a revocation of no kind read here: {other:?}")),
-            }
-        }
-        match page["next_page_token"].as_str() {
-            Some(next) if !next.is_empty() && next != page_token => page_token = next.to_owned(),
+        match absorb(&answer.body, &mut revoked)? {
+            Some(next) if next != page_token => page_token = next,
             _ => return Ok(revoked),
         }
     }
+}
+
+/// Adds the revocations of one page, `body`, to `revoked`, and answers the next page's token,
+/// `None` on the last page. An item that does not read fails the page, and with it the whole read.
+fn absorb(body: &str, revoked: &mut Revoked) -> Result<Option<String>, String> {
+    let page: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| format!("the revocations do not read: {error}"))?;
+    for revocation in page["revocations"].as_array().into_iter().flatten() {
+        match revocation["revoked"].as_str() {
+            Some("host") => {
+                let identifier = revocation["identifier"]
+                    .as_str()
+                    .ok_or("a Host revoked names no identifier")?;
+                revoked
+                    .hosts
+                    .push(Identifier::parse(identifier).map_err(|error| {
+                        format!("a Host revoked, `{identifier}`, does not read: {error}")
+                    })?);
+            }
+            Some("key") => revoked.keys.push(
+                revocation["thumbprint"]
+                    .as_str()
+                    .ok_or("a key revoked names no thumbprint")?
+                    .to_owned(),
+            ),
+            other => return Err(format!("a revocation of no kind read here: {other:?}")),
+        }
+    }
+    Ok(page["next_page_token"]
+        .as_str()
+        .filter(|next| !next.is_empty())
+        .map(str::to_owned))
 }
 
 /// What a coordinating Plane does with the revocations it read.
@@ -173,7 +182,7 @@ pub fn watch(
                     event.name = "revocations.degraded",
                     component,
                     error = %error,
-                    "the Authority Plane's revocations have not been read within \
+                    "the Authority Plane's revocations have not been read since start, or within \
                      revocation.max_staleness: degraded, every write refused until a read succeeds"
                 ),
                 Ok((Err(error), false)) => tracing::warn!(
@@ -192,4 +201,101 @@ pub fn watch(
             }
         }
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    const HOST: &str =
+        "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+
+    /// An Authority Plane that answers each request with the next of `pages`, in order, over plain
+    /// HTTP on the loopback: the path the reader asks names the page token it was given.
+    fn authority_answering(pages: Vec<String>) -> Authority {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            for body in pages {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().expect("the stream"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    line.clear();
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Authority {
+            identifier: Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
+                .expect("an identifier"),
+            client: permguard_client::http::Client::new(
+                Duration::from_secs(5),
+                permguard_client::tls::TlsOptions::default(),
+                false,
+            )
+            .expect("a client"),
+            endpoint: permguard_client::Endpoint::parse(&format!("http://127.0.0.1:{port}"))
+                .expect("an endpoint"),
+        }
+    }
+
+    fn page(items: &str, next: &str) -> String {
+        format!(r#"{{"revocations":[{items}],"next_page_token":"{next}"}}"#)
+    }
+
+    /// Every page is read, the Hosts and the keys of each taken.
+    #[test]
+    fn the_revocations_are_read_page_by_page_hosts_and_keys() {
+        let authority = authority_answering(vec![
+            page(
+                &format!(r#"{{"revoked":"host","identifier":"{HOST}"}}"#),
+                "2",
+            ),
+            page(r#"{"revoked":"key","thumbprint":"pjWakjxuKS"}"#, ""),
+        ]);
+        let revoked = read(&authority).expect("read whole");
+        assert_eq!(
+            revoked,
+            Revoked {
+                hosts: vec![Identifier::parse(HOST).expect("an identifier")],
+                keys: vec!["pjWakjxuKS".to_owned()],
+            }
+        );
+    }
+
+    /// D-587: an item that does not read fails the whole read, even after pages that did, so the
+    /// coordinator never takes a partial list as the revocations and degrades instead of skipping
+    /// a revocation (Revocation, Host compromised: "At the next call").
+    #[test]
+    fn an_item_that_does_not_read_fails_the_whole_read() {
+        let good = page(
+            &format!(r#"{{"revoked":"host","identifier":"{HOST}"}}"#),
+            "2",
+        );
+        for bad in [
+            r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/host/not-a-uuid!"}"#,
+            r#"{"revoked":"host"}"#,
+            r#"{"revoked":"key"}"#,
+            r#"{"revoked":"certificate","thumbprint":"x"}"#,
+            r#"{"identifier":"x"}"#,
+        ] {
+            let authority = authority_answering(vec![good.clone(), page(bad, "")]);
+            let error = read(&authority).expect_err(bad);
+            assert!(!error.is_empty(), "{bad}");
+        }
+        let authority = authority_answering(vec![good, "not json".to_owned()]);
+        read(&authority).expect_err("a page that does not read");
+    }
 }

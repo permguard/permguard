@@ -121,10 +121,12 @@ services:
     healthcheck: *healthcheck
     depends_on: *after-pki
 
+  # The coordinator runs the Platform, Authority, Audit and Inventory Planes beside its Control Plane
+  # (`control-plane.yml`): the all-in-one binary, which composes them all.
   control-plane:
     <<: *lab
     profiles: [split-plane, multi-data-plane, multi-group, temporal-replicas]
-    command: ["serve", "permguard-control-plane", "/opt/permguard/lab/control-plane.yml"]
+    command: ["serve", "permguard-all-in-one", "/opt/permguard/lab/control-plane.yml"]
     environment: { LAB_HOST: control-plane }
     volumes: [*lab-volume-ro, *lab-scripts, "control-plane-state:/var/lib/permguard"]
     # The Authority Plane's 8443 too: a client on the host takes its tokens there (BUG-0341).

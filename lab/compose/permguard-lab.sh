@@ -12,6 +12,8 @@
 #                                           backend its configuration names
 #   permguard-lab offline <binary> <config> the offline commands on that backend, the Host stopped:
 #                                           its trails copied and verified, a cursor root rotated
+#   permguard-lab grant <profile>           the member rows of the Rights table the coordinator's
+#                                           Planes read the revocations under
 #   permguard-lab catalog <profile>         the zones, ledgers and policies a profile serves
 #   permguard-lab enroll <profile>          every data plane of a profile, enrolled with exact
 #                                           fingerprints over one-time invitations
@@ -37,6 +39,16 @@ volume=/var/lib/permguard/volume
 examples="${LAB_EXAMPLES:-/opt/permguard/examples}"
 templates="${LAB_TEMPLATES:-/opt/permguard/lab}"
 trust_domain=spiffe://permguard-lab
+
+# The partition's Platform Plane, which the coordinator runs and every Host reads its Authority,
+# Audit and Inventory Plane from, and the identifiers of the Planes it names (`localhost/global/
+# local`, the development partition whose member rows the Authority Plane seeds).
+partition=permguard://localhost/global/local
+platform_plane="${partition}/platform-plane"
+
+# The partition's shared Planes, each served with an attestation of the lab's authority naming its
+# identifier, under the names of the two Hosts that may run them.
+planes=(platform-plane authority-plane audit-plane inventory-plane)
 
 # Every Host a profile may run, by service name: each gets its certificate whatever the profile.
 hosts=(control-plane all-in-one data-plane data-plane-a data-plane-b data-plane-acme data-plane-beta
@@ -77,8 +89,9 @@ coordinators="${LAB_COORDINATORS:-/coordinators}"
 admin_key() {
     local instance key
     for instance in all-in-one control-plane control-plane-2; do
-        key="${coordinators}/${instance}/volume/planes/authority/admin.key"
-        if [ -s "${key}" ]; then
+        key="$(find "${coordinators}/${instance}/volume/spaces" -path '*/data/admin.key' \
+            2>/dev/null | head -n 1)"
+        if [ -n "${key}" ] && [ -s "${key}" ]; then
             printf '%s %s\n' "${instance%-2}" "${key}"
             return 0
         fi
@@ -94,14 +107,15 @@ authority_endpoint() {
 }
 
 # The CLI as the lab's operator: the connection its certificate's, every call the Authority Plane's
-# `admin`'s, by the key its first start wrote, once the coordinator wrote it. The Authority Plane's
-# endpoint is the environment's, so a call naming `--authority-endpoint` (gRPC) states its own.
+# `admin`'s, by the key its first start wrote, once the coordinator wrote it. The Authority Plane is
+# the one the coordinator's Platform Plane names, proved under the lab's authority.
 pg() {
     local held key
     if held="$(admin_key)"; then
         key="${held#* }"
-        local -x PERMGUARD_AUTHORITY_ENDPOINT="https://${held%% *}:8443"
-        pg_cert --access-key "$(access_key_of "${key}")" --secret-key-file "${key}" "$@"
+        pg_cert --platform-endpoint "https://${held%% *}:11443" --platform-anchor "${pki}/ca.crt" \
+            --platform "${platform_plane}" \
+            --access-key "$(access_key_of "${key}")" --secret-key-file "${key}" "$@"
     else
         pg_cert "$@"
     fi
@@ -165,6 +179,11 @@ cmd_pki() {
             fi
             issue "${host}" "${names},URI:${trust_domain}/${host}" "serverAuth,clientAuth"
         done
+        # The partition's shared Planes: each proves its identifier, under both coordinators' names.
+        for plane in "${planes[@]}"; do
+            issue "${plane}" "DNS:all-in-one,DNS:control-plane,URI:${partition}/${plane}" \
+                "serverAuth,clientAuth"
+        done
         issue operator "URI:${trust_domain}/operator" "clientAuth"
         # Each certificate's principal on a Host: the fingerprint of its certificate.
         for name in "${hosts[@]}" operator; do
@@ -202,27 +221,29 @@ cmd_pki() {
 # certificate the lab's authority issued to the service's name. What the server reads its
 # configuration with, and so what an offline command reading that configuration needs too.
 listener_env() {
-    local host="$1" binary="$2"
+    local host="$1"
     local listeners=(ADMIN)
-    case "${binary}" in
-    *control-plane) listeners+=(CONTROL_HTTP CONTROL_GRPC) ;;
-    *data-plane) listeners+=(DATA_HTTP DATA_GRPC) ;;
-    *all-in-one) listeners+=(CONTROL_HTTP CONTROL_GRPC DATA_HTTP DATA_GRPC) ;;
+    # The coordinator runs the all-in-one binary with a Control Plane, the all-in-one a Data Plane
+    # beside it; every other Host a Data Plane.
+    case "${host}" in
+    control-plane) listeners+=(CONTROL_HTTP CONTROL_GRPC) ;;
+    all-in-one) listeners+=(CONTROL_HTTP CONTROL_GRPC DATA_HTTP DATA_GRPC) ;;
+    *) listeners+=(DATA_HTTP DATA_GRPC) ;;
     esac
-    # The coordinator runs the Authority Plane: TLS under the lab's authority, no client
-    # certificate asked, a client proving itself by its access key or its token.
+    # The coordinator runs the Authority Plane: TLS under its attestation of the lab's authority,
+    # no client certificate asked, a client proving itself by its access key or its token.
     case "${host}" in
     control-plane | all-in-one)
         export "PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL=https://${host}:8443"
-        export "PERMGUARD_AUTHORITY_HTTP_TLS_CERT=${pki}/${host}.crt"
-        export "PERMGUARD_AUTHORITY_HTTP_TLS_KEY=${pki}/${host}.key"
-        export "PERMGUARD_AUTHORITY_GRPC_TLS_CERT=${pki}/${host}.crt"
-        export "PERMGUARD_AUTHORITY_GRPC_TLS_KEY=${pki}/${host}.key"
+        export "PERMGUARD_AUTHORITY_HTTP_TLS_CERT=${pki}/authority-plane.crt"
+        export "PERMGUARD_AUTHORITY_HTTP_TLS_KEY=${pki}/authority-plane.key"
+        export "PERMGUARD_AUTHORITY_GRPC_TLS_CERT=${pki}/authority-plane.crt"
+        export "PERMGUARD_AUTHORITY_GRPC_TLS_KEY=${pki}/authority-plane.key"
         ;;
     esac
-    # Every Host fetches the Authority Plane's keys and lists, if it does not run it, under the
-    # lab's authority.
-    export "PERMGUARD_AUTHORITY_TLS_CA=${pki}/ca.crt"
+    # Every Host reads the partition's Planes from the Platform Plane, proving its attestation
+    # under the lab's authority.
+    export "PERMGUARD_PLATFORM_ANCHOR=${pki}/ca.crt"
     # Where clients reach each listener: the service's name, the name its certificate carries.
     export "PERMGUARD_ADMIN_PUBLIC_URL=https://${host}:5444"
     case "${listeners[*]}" in *CONTROL_HTTP*) export "PERMGUARD_CONTROL_HTTP_PUBLIC_URL=https://${host}:6443" ;; esac
@@ -255,7 +276,7 @@ cmd_import() {
     local binary="$1" config="$2" host="${LAB_HOST:?the service name, LAB_HOST}" imported
     [ "${PERMGUARD_STORAGE_BACKEND:-files}" = postgresql-s3 ] ||
         fail "the import's configuration names no postgresql-s3 backend"
-    listener_env "${host}" "${binary}"
+    listener_env "${host}"
     imported="$(permguard -o json migrate import --volume "${volume}" --server-config "${config}")" ||
         fail "${host}: the import of its volume failed"
     jq -e '.stores | length > 0' >/dev/null <<<"${imported}" || fail "${host}: the import said nothing"
@@ -270,7 +291,7 @@ cmd_offline() {
     local binary="$1" config="$2" host="${LAB_HOST:?the service name, LAB_HOST}" copy copied rotated
     [ "${PERMGUARD_STORAGE_BACKEND:-files}" = postgresql-s3 ] ||
         fail "the offline commands' configuration names no postgresql-s3 backend"
-    listener_env "${host}" "${binary}"
+    listener_env "${host}"
     copy="$(mktemp -d)/audit"
     copied="$(permguard -o json host audit copy --server-config "${config}" --out "${copy}")" ||
         fail "${host}: its trails were not copied"
@@ -290,7 +311,7 @@ cmd_offline() {
 cmd_serve() {
     local binary="$1" config="$2" host="${LAB_HOST:?the service name, LAB_HOST}"
     [ -f "${pki}/${host}.crt" ] || fail "the lab authority issued no certificate to ${host}"
-    listener_env "${host}" "${binary}"
+    listener_env "${host}"
     if [ "${PERMGUARD_STORAGE_BACKEND:-files}" = postgresql-s3 ]; then
         # No volume: the Host's state is the database's and the bucket's. Its secrets are files of
         # this instance, beside its configuration, and the bootstrap is the database's.
@@ -395,6 +416,34 @@ wait_admin() {
     done
 }
 
+# The member rows of the specification's Rights table that the coordinator's Planes read the
+# Authority Plane's revocations under (D-659, D-660): every Control Plane and the Inventory Plane
+# report keys and read the revoked Hosts, `key-reporter` toward the Authority Plane, beside their
+# rows toward the Audit Plane. A development Authority Plane seeds them at its first start; the lab
+# states them again, as an administrator of any other lab would, and a set replaces them whole.
+grant() {
+    local authority="${partition}/authority-plane" audit="${partition}/audit-plane" identifier
+    for identifier in "${partition}/control-plane/" "${partition}/inventory-plane"; do
+        pg authority rights set "${identifier}" --resource "${authority}" \
+            --scope "key-reporter@plane/authority" >/dev/null ||
+            fail "the rights of ${identifier} toward the Authority Plane were not set"
+        pg authority rights set "${identifier}" --resource "${audit}" \
+            --scope "audit-member@plane/audit/*" >/dev/null ||
+            fail "the rights of ${identifier} toward the Audit Plane were not set"
+        log "${identifier}: key-reporter toward the Authority Plane, audit-member toward the Audit Plane"
+    done
+}
+
+cmd_grant() {
+    local profile coordinator
+    profile="$(profile_of "${1:-}")"
+    coordinator="$(coordinator_of "${profile}")"
+    mkdir -p "${state}"
+    wait_up "${coordinator}"
+    wait_admin
+    once grant grant
+}
+
 # The lab's service account (TA-5): what its samples and checks decide as, by tokens the command
 # line obtains with its access key (TC-7).
 lab_client() {
@@ -487,6 +536,7 @@ cmd_catalog() {
     mkdir -p "${state}"
     wait_up "${coordinator}"
     wait_admin
+    once grant grant
     once lab-client lab_client
     case "${profile}" in
     temporal-replicas)
@@ -1739,7 +1789,7 @@ drill_restore() {
 
         step "restore drill: the lost Host fenced, the snapshot restored in dr mode"
         permguard-data-plane volume claim --volume "${volume}" --next >/dev/null
-        listener_env data-plane permguard-data-plane
+        listener_env data-plane
         local config=/opt/permguard/lab/data-plane.yml restored
         # TS-5: the snapshot is bound to the recovery key it was taken under, and another key never
         # restores it: refused before anything is written, no plan issued.
@@ -2193,11 +2243,12 @@ pki) cmd_pki "$@" ;;
 serve) cmd_serve "$@" ;;
 import) cmd_import "$@" ;;
 offline) cmd_offline "$@" ;;
+grant) cmd_grant "$@" ;;
 catalog) cmd_catalog "$@" ;;
 enroll) cmd_enroll "$@" ;;
 assert) cmd_assert "$@" ;;
 *)
-    sed -n '5,13p' "$0" >&2
+    sed -n '5,15p' "$0" >&2
     exit 64
     ;;
 esac

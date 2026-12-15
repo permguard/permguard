@@ -26,6 +26,10 @@ use serde_json::{Value, json};
 
 /// What every render states so the public listeners pass the TLS check (WP-2.11).
 const BASE: &str = "\
+platform:
+  url: https://platform.example:11443
+  identifier: permguard://acme.com/global/eu-west-1/platform-plane
+  anchor: { secretName: platform-anchor }
 controlPlane:
   tls: { secretName: control-plane-tls }
 dataPlane:
@@ -1624,7 +1628,6 @@ controlPlane:
   hostListener: {{ enabled: true, tls: {{ secretName: control-plane-host }} }}
 dataPlane:
   digest: \"{DIGEST}\"
-  authority: {{ url: \"https://authority.example:8443\" }}
   hostListener: {{ enabled: true, tls: {{ secretName: data-plane-host }} }}
   drainController: {{ enabled: true, digest: \"{DIGEST}\", credential: {{ secretName: reclaim-key }}, tls: {{ secretName: reclaim-ca }} }}
   groups:
@@ -2117,13 +2120,13 @@ dataPlane:
     assert!(people[0].get("from").is_none() && people[1].get("from").is_none());
 }
 
-/// The values the drain controller needs (TD-2): the Host listeners, the Authority Plane over
-/// https, the controller's key file and the authority it verifies them against.
+/// The values the drain controller needs (TD-2): the Host listeners, the controller's key file and
+/// the authority it verifies the coordinator's Host listener against; the Authority Plane is the one
+/// the Platform Plane names (`platform`, in the base values).
 const CONTROLLER: &str = "\
 controlPlane:
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
 dataPlane:
-  authority: { url: \"https://authority.example:8443\" }
   hostListener: { enabled: true, tls: { secretName: data-plane-host } }
   drainController: { enabled: true, credential: { secretName: reclaim-key }, tls: { secretName: reclaim-ca } }
 ";
@@ -2327,12 +2330,19 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
         "app.kubernetes.io/instance=permguard,app.kubernetes.io/component=data-plane,permguard.com/group=billing"
     );
     assert!(args.windows(2).any(|pair| pair == ["reclaim", "run"]));
-    // A service account on the coordinator: its key file, its tokens from the Authority Plane, and
-    // no client certificate, which grants nothing there.
+    // A service account on the coordinator: its key file, its tokens from the Authority Plane the
+    // Platform Plane names, proved under the platform's anchor, and no client certificate, which
+    // grants nothing there.
     assert_eq!(
-        after("--authority-endpoint"),
-        "https://authority.example:8443"
+        after("--platform-endpoint"),
+        "https://platform.example:11443"
     );
+    assert_eq!(
+        after("--platform"),
+        "permguard://acme.com/global/eu-west-1/platform-plane"
+    );
+    assert_eq!(after("--platform-anchor"), "/etc/permguard-platform/ca.crt");
+    assert!(!args.contains(&"--authority-endpoint"));
     assert_eq!(
         after("--secret-key-file"),
         "/etc/permguard-reclaim-key/secret.key"
@@ -2398,14 +2408,6 @@ fn the_drain_controller_prerequisites_are_refused() {
         &with_controller(groups).replace(" credential: { secretName: reclaim-key },", ""),
         "credential.secretName names no Secret",
     );
-    // A secret key is never sent in the clear: the Authority Plane must serve TLS.
-    refused(
-        &with_controller(groups).replace(
-            "url: \"https://authority.example:8443\"",
-            "url: \"http://authority.example:8443\"",
-        ),
-        "a secret key is sent over https only",
-    );
     refused(
         &with_controller(groups).replace(
             "controlPlane:\n  hostListener: { enabled: true, tls: { secretName: control-plane-host } }\n",
@@ -2453,11 +2455,11 @@ fn the_host_listener_serves_tls_from_its_secret_and_admits_tokens() {
         rendered.config("permguard-control-plane")["admin"]["public_url"],
         "https://permguard-control-plane-host:5444"
     );
-    // The Authority Plane is published as the URL its tokens name as their issuer, never as the
-    // address the pod binds.
+    // The Authority Plane is published as the URL its tokens name as their issuer, its Service,
+    // never as the address the pod binds.
     assert_eq!(
         rendered.config("permguard-control-plane")["authorityPlane"]["public"]["http"]["public_url"],
-        "https://authority.example:8443"
+        "https://permguard-control-plane:8443"
     );
     let service = rendered.get("Service", "permguard-control-plane-host");
     assert_eq!(service["spec"]["ports"][0]["port"], 5444);
@@ -3119,4 +3121,64 @@ fn an_upstream_termination_names_its_trusted_proxies() {
     );
     let control = rendered.config("permguard-control-plane");
     assert!(control.get("public").is_none(), "{control}");
+}
+
+/// CL Configuration, chart (`req1-iam-community.md`: "one `platform` value for every workload, no
+/// Authority, Audit or Inventory address of its own"; D-365, D-660): every Host the chart renders
+/// names the Platform Plane, its identifier and the anchor mounted from its Secret, and none writes
+/// an `authority` section, which a Host refuses at start. A values file naming no Platform Plane, or
+/// one in the clear, is refused at template time.
+#[test]
+fn every_workload_starts_with_the_platform_record_and_names_no_authority() {
+    let rendered = render(&with_controller(
+        "  groups:\n    - name: billing\n      selector: plane/data/*\n",
+    ));
+    for config in ["permguard-control-plane", "permguard-data-plane-billing"] {
+        let config = rendered.config(config);
+        assert_eq!(
+            config["platform"],
+            json!({
+                "url": "https://platform.example:11443",
+                "identifier": "permguard://acme.com/global/eu-west-1/platform-plane",
+                "anchor": "/etc/permguard-platform/ca.crt"
+            })
+        );
+        assert!(config.get("authority").is_none(), "{config:#}");
+    }
+    let all_in_one = render(
+        "controlPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, tls: { secretName: all-in-one-tls } }\n",
+    );
+    let config = all_in_one.config("permguard-all-in-one");
+    assert_eq!(
+        config["platform"]["identifier"],
+        "permguard://acme.com/global/eu-west-1/platform-plane"
+    );
+    assert!(config.get("authority").is_none(), "{config:#}");
+    let pod = &rendered.get("Deployment", "permguard-control-plane")["spec"]["template"]["spec"];
+    let anchor = pod["volumes"]
+        .as_array()
+        .expect("volumes")
+        .iter()
+        .find(|volume| volume["name"] == "platform-anchor")
+        .expect("the anchor's volume");
+    assert_eq!(anchor["secret"]["secretName"], "platform-anchor");
+    assert!(
+        pod["containers"][0]["volumeMounts"]
+            .as_array()
+            .expect("mounts")
+            .iter()
+            .any(|mount| mount["name"] == "platform-anchor"
+                && mount["mountPath"] == "/etc/permguard-platform")
+    );
+
+    let unnamed = |line: &str| {
+        format!(
+            "platform: {{ url: \"\", identifier: \"\", anchor: {{ secretName: \"\" }} }}\n{line}"
+        )
+    };
+    refused(&unnamed(""), "platform names no Platform Plane");
+    refused(
+        "platform: { url: \"http://platform.example:11443\" }\n",
+        "the Platform Plane is reached over https only",
+    );
 }

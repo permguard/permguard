@@ -24,7 +24,7 @@ services:
   control-plane-2:
     <<: *lab
     profiles: [split-plane]
-    command: ["serve", "permguard-control-plane", "/opt/permguard/lab/control-plane.yml"]
+    command: ["serve", "permguard-all-in-one", "/opt/permguard/lab/control-plane.yml"]
     networks:
       default: { aliases: [control-plane] }
     environment:

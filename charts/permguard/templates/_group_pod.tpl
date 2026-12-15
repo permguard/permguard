@@ -150,6 +150,7 @@ containers:
         mountPath: /etc/permguard-host-tls
         readOnly: true
       {{- end }}
+      {{- include "permguard.platformAnchorMount" $root | nindent 6 }}
       {{- if and $g.join (not .recover) }}
       - name: join
         mountPath: /var/run/permguard/join
@@ -188,6 +189,7 @@ volumes:
     secret:
       secretName: {{ $dp.hostListener.tls.secretName }}
   {{- end }}
+  {{- include "permguard.platformAnchorVolume" $root | nindent 2 }}
   {{- if and $g.join (not .recover) }}
   # The invitations, readable by the server's group only (fsGroup), never by every user: 0440,
   # written in decimal so every YAML reader reads the same mode.

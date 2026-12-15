@@ -52,6 +52,17 @@ impl Side {
 pub struct Sides(Vec<Side>);
 
 impl Sides {
+    /// Holds each side to the rule of its space (CL Memberships: "a Control Plane's space follows
+    /// none, and no longer stops the other spaces of its Host from following a remote one";
+    /// D-606): a Control Plane's side is its own `control` coordinator, so every remote one it
+    /// holds is ignored; every other side keeps the `control` memberships it follows, local or
+    /// remote, even beside a Control Plane of its Host.
+    pub fn hold_control_planes(&self) {
+        for side in &self.0 {
+            side.store.hold_control_plane(side.coordinates());
+        }
+    }
+
     /// The sides given, one per space: a space named twice keeps its first.
     pub fn new(mut sides: Vec<Side>) -> Self {
         sides.sort_by_key(|side| side.space.plane_id());

@@ -439,6 +439,28 @@ fn a_ring_that_is_not_the_named_set_is_refused() {
     assert!(error.contains("not the `control.attest` set"), "{error}");
 }
 
+/// D-612 (Keys: a key set is bound to the Host identity, naming the space): one `control.attest`
+/// set is one Control Plane's space. A ring that serves, beside the honest key, a key of another
+/// space of the same kind is no set at all: it digests to nothing, and a statement verified against
+/// it is refused, whatever set it names.
+#[test]
+fn a_set_mixing_two_spaces_keys_is_refused() {
+    let key = keypair();
+    let other = keypair();
+    let other_space = jwk(&other).replace(
+        "0198f2aa-0000-7000-8000-000000000001.control.attest:",
+        "0198f2aa-0000-7000-8000-000000000002.control.attest:",
+    );
+    let mixed = format!(r#"{{"keys":[{},{other_space}]}}"#, jwk(&key));
+
+    let error = permguard_client::verify::key_set_digest_of(mixed.as_bytes(), 1)
+        .expect_err("two spaces in one set");
+    assert!(error.contains("mixes two spaces' keys"), "{error}");
+    let envelope = signed(&statement(1, b"x"), kid(&key).as_bytes(), &key);
+    let error = refused(mixed.as_bytes(), &envelope, None);
+    assert!(error.contains("mixes two spaces' keys"), "{error}");
+}
+
 /// D7: a ring key published under another name than its thumbprint is no key of the set.
 #[test]
 fn a_key_not_published_under_its_thumbprint_is_refused() {

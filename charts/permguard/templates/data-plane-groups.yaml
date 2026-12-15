@@ -62,12 +62,8 @@ spec:
 {{- with $dp.tls.trustedProxies }}
 {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
 {{- end }}
-{{- /* The cluster's Authority Plane, whose keys and status lists the group fetches itself. */ -}}
-{{- $authority := dict "url" (include "permguard.authorityUrl" $) }}
-{{- if $dp.tls.secretName }}
-{{- $_ := set $authority "tls" (dict "ca" "/etc/permguard-tls/ca.crt") }}
-{{- end }}
-{{- $_ := set $config "authority" $authority }}
+{{- /* The partition's Platform Plane, which names the Authority Plane the group's tokens come from. */ -}}
+{{- $config = mergeOverwrite $config (include "permguard.platformConfig" $ | fromYaml) }}
 {{- /* A group that joins by itself (TD-5) mirrors what its memberships grant, unless told not to. */ -}}
 {{- if $g.join }}
 {{- $_ := set $config.dataPlane "mirrors" (dict "enabled" "true" "interval" "30s") }}

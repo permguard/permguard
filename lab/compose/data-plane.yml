@@ -22,9 +22,12 @@ host: { addr: 0.0.0.0:5443 }
 # The Host listener: membership, keys and streams, mutual TLS under the lab's authority.
 admin: { addr: 0.0.0.0:5444 }
 
-# Where the tokens this Data Plane decides by come from: the coordinator's Authority Plane, whose
-# keys and status lists it fetches under the lab's authority.
-authority: { url: "https://control-plane:8443" }
+# The partition's Platform Plane, on the coordinator: where this Host reads which Authority, Audit
+# and Inventory Plane the partition uses, proving its attestation under the lab's authority
+# (`PERMGUARD_PLATFORM_ANCHOR`, which `permguard-lab serve` sets).
+platform:
+  url: "https://control-plane:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }

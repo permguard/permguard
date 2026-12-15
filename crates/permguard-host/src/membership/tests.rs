@@ -4192,6 +4192,54 @@ fn sec_018_each_space_keeps_its_own_side_of_its_memberships_on_a_volume() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// SEC-003 and SEC-042 (Revocation, Host compromised): a Host a coordinator recorded revoked stays
+/// revoked across its restart on a volume, in its side's journal.
+#[test]
+fn sec_003_a_revoked_host_stays_recorded_across_a_restart_on_a_volume() {
+    let root = store_scratch("revoked-hosts");
+    let volume = Volume::claim(
+        &root,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("a volume");
+    let mutations = crate::operations::mutation::Mutations::open_offline(&volume, "revoked-hosts")
+        .expect("the mutation engine opens");
+    suite::revoked_hosts_survive_a_restart(
+        &|| {
+            Arc::new(
+                files::FileMembers::open(&volume, crate::membership::sides::testing::SPACE)
+                    .expect("the side opens"),
+            )
+        },
+        &|work| {
+            crate::operations::mutation::run_checked_on::<(), String>(
+                &mutations,
+                crate::operations::mutation::Begin {
+                    domain: DOMAIN,
+                    operation: RECORD_REVOKED_HOST,
+                    action: AUDIT_HOST_REVOKED,
+                    initiator: crate::operations::journal::Initiator::System("test".to_owned()),
+                    request: None,
+                    target: None,
+                },
+                || Ok(()),
+                |applying| {
+                    work(applying);
+                    Ok(crate::operations::mutation::Applied {
+                        revision: 0,
+                        target: None,
+                        value: (),
+                    })
+                },
+            )
+            .expect("the operation ran");
+        },
+    );
+    drop(mutations);
+    drop(volume);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The file backend passes the contract's suite, each case on a volume of its own.
 #[test]
 fn the_file_backend_keeps_the_contract() {

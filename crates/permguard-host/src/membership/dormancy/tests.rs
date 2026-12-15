@@ -616,21 +616,26 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
     lease().await.expect_err("suspended: no task session");
 }
 
-/// The rule of the coordinator's revocation reading (Revocation, bounds; D-WP24a-6, D-WP88-1):
-/// past `revocation.max_staleness` with no successful reading of the Authority Plane's
-/// revocations, since the last one or since start, no enrollment and no lease is admitted,
-/// `unavailable`; a reading admits them again.
+/// The rule of the coordinator's revocation reading (Revocation, bounds; D-WP24a-6, D-WP88-1,
+/// D-WP84-1): until its first successful reading of the Authority Plane's revocations since start,
+/// and past `revocation.max_staleness` with none since the last, no enrollment and no lease is
+/// admitted, `unavailable`; a reading admits them again.
 #[tokio::test]
 async fn sec_003_revocations_older_than_max_staleness_admit_no_lease() {
     let m = Side::new("stale-m", false);
     let (clocks, c) = timed_coordinator("stale-c");
     let (id, _) = leased_once(&clocks, &c, &m).await;
     c.host.store.require_revocations(Arc::new(
-        crate::membership::registration::revocations::Freshness::new(
-            Duration::ZERO,
-            c.context.time.now_secs(),
-        ),
+        crate::membership::registration::revocations::Freshness::new(Duration::ZERO),
     ));
+    assert!(
+        matches!(
+            c.host.store.revocations_stand(c.context.time.now_secs()),
+            Err(MembershipError::Unavailable(_))
+        ),
+        "nothing admitted before the first read since start"
+    );
+    coordinating(&c).revoked_hosts(&BTreeSet::new());
     assert!(
         c.host
             .store
@@ -662,4 +667,85 @@ async fn sec_003_revocations_older_than_max_staleness_admit_no_lease() {
         &c
     )));
     lease().await.expect("read again: leased");
+}
+
+/// SEC-003 (Revocation, Host compromised; D-WP84-2): a coordinator records each Host the Authority
+/// Plane revoked in its side's journal, so after a restart, before any reading, the Host is still
+/// revoked: no lease, and no resumption of its suspended membership, which an operator's `resume`
+/// would otherwise make active again. Until the side's first reading since that start, nothing of
+/// any Host is resumed either.
+#[tokio::test]
+async fn sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resumed() {
+    let m = Side::new("revoked-restart-m", false);
+    let (clocks, c) = timed_coordinator("revoked-restart-c");
+    let (id, _) = leased_once(&clocks, &c, &m).await;
+    let host_id = m.host.identity.host_id();
+    let revoked = BTreeSet::from([host_id]);
+    let pass = coordinating(&c);
+    assert_eq!(
+        pass.revoked_hosts(&revoked),
+        crate::composition::HostsRevoked {
+            hosts: 1,
+            memberships: 1
+        }
+    );
+    assert_eq!(status(&c, &id), Status::Suspended);
+    assert!(c.host.store.host_recorded_revoked(&host_id));
+    let recorded = || {
+        c.trail
+            .events
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|(recorded, subject, target, _)| {
+                recorded == AUDIT_HOST_REVOKED
+                    && subject == &format!("system:{REVOCATION}")
+                    && target.as_deref() == Some(uuid_text(&host_id).as_str())
+            })
+            .count()
+    };
+    assert_eq!(recorded(), 2, "intent and outcome");
+    pass.revoked_hosts(&revoked);
+    assert_eq!(recorded(), 2, "recorded once");
+
+    // An operator's resume is refused, before and after a restart.
+    let now = c.context.time.now_secs();
+    let resumed =
+        c.host
+            .store
+            .check_successor(&c.host.coordinator(), &id, Status::Active, None, now);
+    assert!(
+        matches!(resumed, Err(MembershipError::HostRevoked(_))),
+        "{resumed:?}"
+    );
+    assert_eq!(
+        crate::membership::service::code_of(&resumed.expect_err("refused")),
+        codes::host::MEMBERSHIP_TRANSITION_REFUSED
+    );
+    let restarted = Store::open(c.host.volume(), crate::membership::sides::testing::SPACE)
+        .expect("the side opens again");
+    assert!(
+        restarted.host_revoked(&host_id),
+        "revoked from the journal, before any reading"
+    );
+    assert!(matches!(
+        restarted.check_successor(&c.host.coordinator(), &id, Status::Active, None, now),
+        Err(MembershipError::HostRevoked(_))
+    ));
+
+    // A restart that has not read the revocations yet resumes nothing, whoever's Host.
+    restarted.require_revocations(Arc::new(
+        crate::membership::registration::revocations::Freshness::new(Duration::from_secs(300)),
+    ));
+    restarted
+        .revocations_stand(now)
+        .expect_err("not read since start");
+    assert!(matches!(
+        restarted.admits_host(&[0xCD; 16], now),
+        Err(MembershipError::Unavailable(_))
+    ));
+    restarted.hold_revoked_hosts(&BTreeSet::new(), now);
+    restarted
+        .admits_host(&[0xCD; 16], now)
+        .expect("read: another Host is admitted");
 }

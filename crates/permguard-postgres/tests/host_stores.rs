@@ -171,6 +171,28 @@ fn sec_018_each_space_keeps_its_own_side_of_its_memberships_on_postgresql() {
     });
 }
 
+/// SEC-003 and SEC-042 (Revocation, Host compromised): a Host a coordinator recorded revoked stays
+/// revoked across its restart on PostgreSQL, as on a volume.
+#[test]
+fn sec_003_a_revoked_host_stays_recorded_across_a_restart_on_postgresql() {
+    let Some(server) =
+        server("sec_003_a_revoked_host_stays_recorded_across_a_restart_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    permguard_host::membership::suite::revoked_hosts_survive_a_restart(
+        &|| {
+            Arc::new(PostgresMembers::new(
+                database.clone(),
+                permguard_host::membership::sides::testing::SPACE,
+            ))
+        },
+        &|work| cases.operate(permguard_host::membership::DOMAIN, work),
+    );
+}
+
 #[test]
 fn the_memberships_keep_their_contract_on_postgresql() {
     let Some(server) = server("the_memberships_keep_their_contract_on_postgresql") else {

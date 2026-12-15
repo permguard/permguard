@@ -202,8 +202,8 @@
       "keys": "int",
       "fields": [
         { "label": 1, "name": "seq", "type": "uint", "occurs": "required", "note": "from 1" },
-        { "label": 2, "name": "kind", "type": "text", "occurs": "required", "note": "invited, invite_revoked, enrolled, manifest, joined, orphaned, held, cutover or acknowledged" },
-        { "label": 3, "name": "subject", "type": "bytes", "occurs": "required", "note": "the invitation's or the membership's id" },
+        { "label": 2, "name": "kind", "type": "text", "occurs": "required", "note": "invited, invite_revoked, enrolled, manifest, joined, orphaned, held, cutover, acknowledged or host_revoked" },
+        { "label": 3, "name": "subject", "type": "bytes", "occurs": "required", "note": "the invitation's or the membership's id; for `host_revoked`, the `host_id` revoked" },
         { "label": 4, "name": "epoch", "type": "uint", "occurs": "optional", "note": "a manifest's epoch; for `held`, the epoch the peer named" },
         { "label": 5, "name": "at", "type": "uint", "occurs": "required" },
         { "label": 6, "name": "operation_id", "type": "bytes", "occurs": "optional", "note": "the mutation that wrote it" },

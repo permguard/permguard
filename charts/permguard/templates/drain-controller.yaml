@@ -16,14 +16,13 @@ acknowledges every stream it names. A Job that fails, or that its deadline ends,
 Its ServiceAccount may do exactly that, in this namespace: read the group workloads, list and
 delete claims, create, read and delete Jobs, read Pods and their logs. On the coordinator it acts as
 a Permguard service account, its key file mounted from `credential.secretName`, by the tokens it
-obtains at the Authority Plane.
+obtains at the Authority Plane the Platform Plane names (`platform`).
 */}}
 {{- if and .Values.dataPlane.enabled .Values.dataPlane.drainController.enabled }}
 {{- $dp := .Values.dataPlane }}
 {{- $dc := $dp.drainController }}
 {{- $account := printf "%s-reclaim" (include "permguard.fullname" .) }}
 {{- $coordinator := $dc.coordinator | default (printf "https://%s-control-plane-host:%d" (include "permguard.fullname" .) (int .Values.controlPlane.hostListener.port)) }}
-{{- $authority := include "permguard.authorityUrl" . }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -168,8 +167,12 @@ spec:
                 - {{ $coordinator | quote }}
                 - "--tls-ca-file"
                 - "/etc/permguard-reclaim-tls/ca.crt"
-                - "--authority-endpoint"
-                - {{ $authority | quote }}
+                - "--platform-endpoint"
+                - {{ $.Values.platform.url | quote }}
+                - "--platform-anchor"
+                - {{ include "permguard.platformAnchorPath" $ | quote }}
+                - "--platform"
+                - {{ $.Values.platform.identifier | quote }}
                 - "--secret-key-file"
                 - "/etc/permguard-reclaim-key/secret.key"
                 - "reclaim"
@@ -193,6 +196,7 @@ spec:
                 - name: credential
                   mountPath: /etc/permguard-reclaim-key
                   readOnly: true
+                {{- include "permguard.platformAnchorMount" $ | nindent 16 }}
                 - name: tmp
                   mountPath: /tmp
           volumes:
@@ -215,6 +219,7 @@ spec:
                 items:
                   - key: secret.key
                     path: secret.key
+            {{- include "permguard.platformAnchorVolume" $ | nindent 12 }}
             - name: tmp
               emptyDir: {}
 ---

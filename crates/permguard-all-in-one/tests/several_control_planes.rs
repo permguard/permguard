@@ -14,7 +14,8 @@
 //! catalog and trails under its own plane id in the shared state; that test needs both servers,
 //! as `permguard_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
 //! Control Planes, one attested by an X.509-SVID, each keep their own side of their memberships
-//! in their own space.
+//! in their own space. The Authority Plane beside them groups its root stores under
+//! `data/{rights, lists, trust}`.
 
 #![allow(clippy::expect_used)]
 
@@ -32,6 +33,7 @@ const BILLING: &str = "permguard://localhost/global/local/control-plane/billing"
 const PAYMENTS: &str = "permguard://localhost/global/local/control-plane/payments";
 const BILLING_DP: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
 const PAYMENTS_DP: &str = "permguard://localhost/global/local/data-plane/payments-dp-01";
+const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
 const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
 
 fn binary() -> Command {
@@ -576,6 +578,40 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
             space.identifier()
         );
     }
+    // Files on the volume (Authority Plane: `spaces/<plane_id>/data/{rights, lists, trust}`;
+    // D-613): its root stores are grouped by the decision they record, none at the data's root.
+    let (_, authority_data) = permguard_host::spaces::testing::registered(&dir, AUTHORITY)
+        .expect("the Authority Plane's space");
+    for grouped in [
+        "rights",
+        "rights/moves",
+        "lists",
+        "trust/authorities",
+        "trust/published",
+        "trust/plans",
+        "trust/revocations",
+        "trust/successions",
+    ] {
+        assert!(
+            authority_data.join(grouped).is_dir(),
+            "{grouped} in {}",
+            authority_data.display()
+        );
+    }
+    for loose in [
+        "authorities",
+        "published",
+        "plans",
+        "revocations",
+        "successions",
+        "moves",
+    ] {
+        assert!(
+            !authority_data.join(loose).exists(),
+            "{loose} at the root of {}",
+            authority_data.display()
+        );
+    }
     // Every Plane's files are under its space: the volume keeps no `data/`, no stream layout
     // marker of a Plane kind beside the spaces (Files on the volume).
     assert!(!dir.join("data").exists(), "the volume keeps no data/");
@@ -1022,4 +1058,214 @@ fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() 
         !dir.join("host").join("members").exists(),
         "no side of the memberships at the Host's root"
     );
+}
+
+/// The development Control Plane, the one a single `controlPlane` mapping runs.
+const LOCAL_CONTROL: &str = "permguard://localhost/global/local/control-plane/local";
+const DEVELOPER: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer";
+
+/// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote,
+/// sending `token` when given.
+fn presenting(dir: &Path, stem: &str, token: Option<&str>) -> permguard_client::tls::TlsOptions {
+    let tls = dir.join("tls");
+    permguard_client::tls::TlsOptions {
+        ca_file: Some(tls.join("ca.pem")),
+        cert_file: Some(tls.join(format!("{stem}.pem"))),
+        key_file: Some(tls.join(format!("{stem}.key"))),
+        token: token.map(|token| permguard_client::tls::Credential::new(token.as_bytes().to_vec())),
+        ..permguard_client::tls::TlsOptions::default()
+    }
+}
+
+/// The developer's token for `resource`, asked with its certificate at the Authority Plane.
+fn developer_toward(dir: &Path, ports: Ports, resource: &str) -> String {
+    permguard_client::authority::client(
+        &format!("https://localhost:{}", ports.authority),
+        &presenting(dir, "developer", None),
+        Box::new(permguard_client::narrate::Silent),
+    )
+    .expect("the Authority Plane's client")
+    .issue_token(&permguard_client::authority::TokenAsk {
+        client_id: DEVELOPER.to_owned(),
+        resource: Some(resource.to_owned()),
+        ..permguard_client::authority::TokenAsk::default()
+    })
+    .unwrap_or_else(|failure| panic!("the developer's token for {resource}: {}", failure.detail))
+    .access_token
+}
+
+/// What the Data Plane at `port` answers the developer sending `token`, asking a decision in
+/// `zone`/`ledger`: the answer, or the refusal's code and detail.
+fn decided(
+    dir: &Path,
+    port: u16,
+    token: &str,
+    zone: &str,
+    ledger: &str,
+) -> Result<serde_json::Value, String> {
+    permguard_client::pdp::client(
+        &format!("https://localhost:{port}"),
+        &presenting(dir, "developer", Some(token)),
+        Box::new(permguard_client::narrate::Silent),
+    )
+    .expect("the Data Plane's client")
+    .evaluate(&serde_json::json!({
+        "zone": zone,
+        "ledger": ledger,
+        "subject": { "type": "user", "id": "u" },
+        "resource": { "type": "doc", "id": "d" },
+        "action": { "name": "read" },
+    }))
+    .map_err(|failure| format!("{} {}", failure.reason, failure.detail))
+}
+
+/// `req1-iam-community.md` Host (one Host runs several Data Planes), Host Space Capabilities
+/// ("Two Planes never share keys, signatures, streams or audit trails, even two of the same
+/// kind"), SEC-018; D-604, D-WP84-6: one Host runs a Control Plane and two Data Planes,
+/// `billing-dp-01` and `payments-dp-01`, each with its own attestation, listener and space. Each
+/// decides on its own listener, from its own mirrors, for a token toward itself, which the other
+/// refuses before deciding anything.
+#[cfg(unix)]
+#[test]
+fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-two-data-planes-serving-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let ports = Ports {
+        platform: free_port(),
+        authority: free_port(),
+        billing: free_port(),
+        payments: free_port(),
+        peer: free_port(),
+        billing_dp: free_port(),
+        payments_dp: free_port(),
+    };
+    configure(&dir, ports, false, None, "");
+    start(&dir).stop();
+    attest(&dir, "billing-dp-01", BILLING_DP);
+    attest(&dir, "payments-dp-01", PAYMENTS_DP);
+    let data_plane = |stem: &str, port: u16| {
+        format!(
+            "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+             \x20   public:\n      {}\n\
+             \x20   mirrors: {{ enabled: \"true\", interval: 1s }}\n\
+             \x20   decisions: {{ log: {{ enabled: \"true\" }} }}\n",
+            public(port, "server", "attestation"),
+        )
+    };
+    std::fs::write(
+        dir.join("config.yml"),
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             host:\n  addr: 127.0.0.1:{host}\n\
+             public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
+             runtime:\n  planes: [platform, authority, control, data]\n\
+             {platform}\
+             authorityPlane:\n  public:\n    {authority}\n\
+             operations:\n\
+             \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
+             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
+             controlPlane:\n  public:\n    {control}\n\
+             dataPlane:\n{billing}{payments}",
+            host = free_port(),
+            platform = support::platform(
+                ports.platform,
+                &format!("https://localhost:{}", ports.authority)
+            ),
+            authority =
+                public(ports.authority, "authority-plane", "none").replace("\n      ", "\n    "),
+            control = public(ports.billing, "server", "attestation").replace("\n      ", "\n    "),
+            billing = data_plane("billing-dp-01", ports.billing_dp),
+            payments = data_plane("payments-dp-01", ports.payments_dp),
+        ),
+    )
+    .expect("the config writes");
+    let running = start(&dir);
+
+    // A zone and a ledger on the Control Plane, made by the administrator.
+    let line = [
+        "authority",
+        "rights",
+        "set",
+        ADMINISTRATOR,
+        "--resource",
+        LOCAL_CONTROL,
+        "--scope",
+        "zone-manager@plane/control/*",
+        "--scope",
+        "ledger-manager@plane/control/tenant/application/profile/native/*",
+    ];
+    let mut set = cli(&dir, ports, &line);
+    if set.status != 0 && set.code == "unauthenticated" {
+        set = cli(&dir, ports, &line);
+    }
+    assert_eq!(set.status, 0, "{}", set.said);
+    let created = toward(
+        &dir,
+        ports,
+        LOCAL_CONTROL,
+        ports.billing,
+        &["zones", "create", "invoices"],
+    );
+    assert_eq!(created.status, 0, "{}", created.said);
+    let zone = created.report["zone"]["id"]
+        .as_str()
+        .or_else(|| created.report["id"].as_str())
+        .expect("the zone's id")
+        .to_owned();
+    let created = toward(
+        &dir,
+        ports,
+        LOCAL_CONTROL,
+        ports.billing,
+        &["ledgers", "create", "main", "--zone", "invoices"],
+    );
+    assert_eq!(created.status, 0, "{}", created.said);
+    let ledger = created.report["ledger"]["id"]
+        .as_str()
+        .or_else(|| created.report["id"].as_str())
+        .expect("the ledger's id")
+        .to_owned();
+
+    // Each decides on its own listener, for a token toward itself, from its own mirrors, which
+    // hold no head of a ledger just created: answered as any ledger out of scope. The other refuses
+    // that token before any decision.
+    let for_billing = developer_toward(&dir, ports, BILLING_DP);
+    let answered = decided(&dir, ports.billing_dp, &for_billing, &zone, &ledger)
+        .expect_err("no mirror of a ledger with no head");
+    assert!(answered.starts_with("forbidden"), "{answered}");
+    let crossed = decided(&dir, ports.payments_dp, &for_billing, &zone, &ledger)
+        .expect_err("a token for billing's Data Plane");
+    assert!(crossed.starts_with("unauthenticated"), "{crossed}");
+    let for_payments = developer_toward(&dir, ports, PAYMENTS_DP);
+    let answered = decided(&dir, ports.payments_dp, &for_payments, &zone, &ledger)
+        .expect_err("no mirror of a ledger with no head");
+    assert!(answered.starts_with("forbidden"), "{answered}");
+    let crossed = decided(&dir, ports.billing_dp, &for_payments, &zone, &ledger)
+        .expect_err("a token for payments' Data Plane");
+    assert!(crossed.starts_with("unauthenticated"), "{crossed}");
+    running.stop();
+
+    // Two spaces, each with its own side, its own data and its own streams.
+    let (billing, _) =
+        permguard_host::spaces::testing::registered(&dir, BILLING_DP).expect("billing's space");
+    let (payments, _) =
+        permguard_host::spaces::testing::registered(&dir, PAYMENTS_DP).expect("payments' space");
+    assert_ne!(billing.plane_id(), payments.plane_id());
+    for space in [&billing, &payments] {
+        let root = dir.join(space.directory());
+        assert!(
+            root.join("members/FORMAT").is_file() && root.join("streams").is_dir(),
+            "{}: its own side and streams: {:?}",
+            space.identifier(),
+            directories(&root)
+        );
+    }
 }

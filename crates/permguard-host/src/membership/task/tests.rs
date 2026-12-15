@@ -2630,3 +2630,59 @@ async fn a_deferral_backs_off_and_an_ended_membership_drops_its_subscriptions() 
         vec![Vec::<String>::new()]
     );
 }
+
+/// D-606, CL Memberships ("a Control Plane's space follows none, and no longer stops the other
+/// spaces of its Host from following a remote one"): on one Host a Data Plane's side keeps the
+/// `control` membership it follows beside a Control Plane's side, which ignores the remote one it
+/// holds, each held to the rule of its own space.
+#[tokio::test]
+async fn a_data_planes_side_follows_its_control_plane_beside_a_control_planes_side() {
+    let coordinator = Side::new("per-side-c", true);
+    let (data, control) = (
+        Side::new("per-side-data", false),
+        Side::new("per-side-control", false),
+    );
+    let followed = active(&coordinator, &data, None).await;
+    let held = active(&coordinator, &control, None).await;
+    let control_space = crate::spaces::Space::new(
+        crate::spaces::PlaneId::from_bytes([0x26; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/billing",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a space");
+    let sides = crate::membership::Sides::new(vec![
+        crate::membership::sides::Side {
+            space: crate::membership::sides::testing::space(),
+            store: Arc::clone(&data.host.store),
+        },
+        crate::membership::sides::Side {
+            space: control_space,
+            store: Arc::clone(&control.host.store),
+        },
+    ]);
+    sides.hold_control_planes();
+    assert!(
+        data.host.store.ignored().is_empty(),
+        "the Data Plane's side follows its Control Plane"
+    );
+    assert!(
+        data.host
+            .store
+            .memberships_in_force()
+            .into_iter()
+            .any(|(id, _)| id == followed)
+    );
+    assert_eq!(
+        control
+            .host
+            .store
+            .ignored()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![held],
+        "the Control Plane's side follows none"
+    );
+}

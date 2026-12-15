@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The Compose lab's Control Plane Host (TD-3): the coordinator every data plane of a profile enrolls
-# with. One static file; what varies per container comes from the environment `permguard-lab serve`
+# with, and the Host of the partition's Platform, Authority, Audit and Inventory Planes. One static file; what varies per container comes from the environment `permguard-lab serve`
 # sets — the listeners' certificates, issued by the lab's own authority to the service's DNS name.
 #
 # A lab, on its own network: the development profile, material the Host generates for itself, and
@@ -17,19 +17,73 @@ log: { level: info, format: json }
 # The `temporal-replicas` profile's ledger is Dogwood, whose temporal interface is `v1alpha1`.
 experimental: { dogwood: { enabled: "true" } }
 
+# The coordinator's Planes: the Platform Plane first, then those it names, then the Control Plane.
+runtime: { planes: [platform, authority, audit, control, inventory] }
+
 # The Server Host: discovery, health and metrics, in the clear, for the lab's health checks.
 host: { addr: 0.0.0.0:5443 }
 
 # The Host listener: membership, keys and streams, mutual TLS under the lab's authority.
 admin: { addr: 0.0.0.0:5444 }
 
+# The Peer API: the Audit and Inventory Planes of this coordinator take the Hosts' registrations
+# here.
+peer: { addr: 0.0.0.0:5445 }
+
+# The partition's Platform Plane, which this coordinator runs: every Host of the lab reads from it
+# which Authority, Audit and Inventory Plane the partition uses, proving its attestation under the
+# lab's authority (`PERMGUARD_PLATFORM_ANCHOR`, which `permguard-lab serve` sets).
+platform:
+  url: "https://control-plane:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+platformPlane:
+  public:
+    http: { addr: 0.0.0.0:11443, public_url: "https://control-plane:11443" }
+  # Its attestation, issued by the lab's authority to `…/platform-plane`, which every Host proves.
+  attestation: { cert: /lab/pki/platform-plane.crt, key: /lab/pki/platform-plane.key }
+  authority:
+    identifier: "permguard://localhost/global/local/authority-plane"
+    url: "https://control-plane:8443"
+  audit:
+    identifier: "permguard://localhost/global/local/audit-plane"
+    peer: "https://control-plane:5445"
+    url: "https://control-plane:9443"
+    history: []
+  inventory:
+    identifier: "permguard://localhost/global/local/inventory-plane"
+    peer: "https://control-plane:5445"
+    url: "https://control-plane:10443"
+    history: []
+
 # The Authority Plane, on the coordinator: the lab's service accounts and the tokens every Plane
-# verifies. Its first start makes `admin`, whose key the lab's operator acts with.
-authority: { url: "https://control-plane:8443" }
+# verifies. Its first start makes `admin`, whose key the lab's operator acts with, and, in
+# development, the member rows of the Rights table, which the lab grants again
+# (`permguard-lab grant`).
 authorityPlane:
   public:
     http: { addr: 0.0.0.0:8443 }
     grpc: { addr: 0.0.0.0:8443 }
+
+# The Audit and Inventory Planes the Platform Plane names, on the coordinator: where every Host of
+# the lab ships its trails and reports what it runs.
+auditPlane:
+  public:
+    http:
+      addr: 0.0.0.0:9443
+      public_url: "https://control-plane:9443"
+      tls: { cert: /lab/pki/audit-plane.crt, key: /lab/pki/audit-plane.key }
+    grpc:
+      addr: 0.0.0.0:9443
+      tls: { cert: /lab/pki/audit-plane.crt, key: /lab/pki/audit-plane.key }
+inventoryPlane:
+  public:
+    http:
+      addr: 0.0.0.0:10443
+      public_url: "https://control-plane:10443"
+      tls: { cert: /lab/pki/inventory-plane.crt, key: /lab/pki/inventory-plane.key }
+    grpc:
+      addr: 0.0.0.0:10443
+      tls: { cert: /lab/pki/inventory-plane.crt, key: /lab/pki/inventory-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
