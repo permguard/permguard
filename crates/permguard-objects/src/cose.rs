@@ -218,6 +218,272 @@ impl Sign1 {
     }
 }
 
+/// The most signatures one [`Sign`] carries: a Host's identity, an attestation and the keys one
+/// space registers stay far below it.
+pub const MAX_SIGNATURES: usize = 64;
+
+/// A COSE_Sign (RFC 9052 §4.1) in the same profile, for an artifact several keys sign together, a
+/// Host's key registration (`req1-iam-community.md` Key registration): one body, one signature a
+/// key, each over the same bytes.
+///
+/// | Part        | Profile                                                                         |
+/// | ----------- | ------------------------------------------------------------------------------- |
+/// | envelope    | untagged canonical CBOR array `[protected, unprotected, payload, signatures]`   |
+/// | protected   | a closed map: `3` content type (text), so no signature is valid as anything else |
+/// | signatures  | one to [`MAX_SIGNATURES`] `[protected, unprotected, signature]`, each protected a closed map: `1` alg, `4` kid, one kid once |
+/// | unprotected | empty, at every level                                                           |
+/// | payload     | embedded                                                                        |
+/// | AAD         | empty                                                                           |
+///
+/// The algorithm of a signature is checked by its verifier against the key it names, never
+/// trusted from the envelope alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sign {
+    protected: Vec<u8>,
+    payload: Vec<u8>,
+    signatures: Vec<CoseSignature>,
+}
+
+/// One signature of a [`Sign`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CoseSignature {
+    protected: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+/// The protected header of one signature of a [`Sign`], as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signer {
+    pub alg: i64,
+    pub kid: Vec<u8>,
+}
+
+impl Sign {
+    /// An envelope of `payload` as `content_type`, signed by no one yet.
+    pub fn new(content_type: &str, payload: Vec<u8>) -> Result<Self, CoseError> {
+        let protected = cbor::encode(&Value::Map(vec![(
+            Value::Int(CONTENT_TYPE),
+            Value::Text(content_type.to_owned()),
+        )]))?;
+        Ok(Self {
+            protected,
+            payload,
+            signatures: Vec::new(),
+        })
+    }
+
+    /// Adds the signature of the key `kid` with the algorithm `alg`: `signer` receives the
+    /// Sig_structure and answers the raw signature over it. A kid already signed is refused.
+    pub fn add(
+        &mut self,
+        alg: i64,
+        kid: &[u8],
+        signer: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<(), CoseError> {
+        if self.signatures.len() >= MAX_SIGNATURES {
+            return Err(CoseError::Schema(
+                "an envelope carries at most 64 signatures",
+            ));
+        }
+        if self.signers()?.iter().any(|held| held.kid == kid) {
+            return Err(CoseError::Schema("a key signs an envelope once"));
+        }
+        let protected = cbor::encode(&Value::Map(vec![
+            (Value::Int(ALG), Value::Int(alg)),
+            (Value::Int(KID), Value::Bytes(kid.to_vec())),
+        ]))?;
+        let to_sign = signature_structure(&self.protected, &protected, &self.payload)?;
+        let signature = signer(&to_sign).map_err(CoseError::Signer)?;
+        self.signatures.push(CoseSignature {
+            protected,
+            signature,
+        });
+        Ok(())
+    }
+
+    /// The content type the body's protected header names.
+    pub fn content_type(&self) -> Result<String, CoseError> {
+        body_content_type(&self.protected)
+    }
+
+    /// Every signature's header, in the envelope's order.
+    pub fn signers(&self) -> Result<Vec<Signer>, CoseError> {
+        self.signatures
+            .iter()
+            .map(|signature| signer_header(&signature.protected))
+            .collect()
+    }
+
+    /// Verifies the signature of `kid` as `content_type`: `verify` receives its algorithm, the
+    /// Sig_structure and the signature, and answers whether it holds under the key the caller
+    /// knows `kid` by. Answers the payload.
+    pub fn verify(
+        &self,
+        content_type: &str,
+        kid: &[u8],
+        verify: impl FnOnce(i64, &[u8], &[u8]) -> bool,
+    ) -> Result<&[u8], CoseError> {
+        let declared = self.content_type()?;
+        if declared != content_type {
+            return Err(CoseError::ContentType {
+                expected: content_type.to_owned(),
+                declared,
+            });
+        }
+        for signature in &self.signatures {
+            let header = signer_header(&signature.protected)?;
+            if header.kid != kid {
+                continue;
+            }
+            let to_verify =
+                signature_structure(&self.protected, &signature.protected, &self.payload)?;
+            return if verify(header.alg, &to_verify, &signature.signature) {
+                Ok(&self.payload)
+            } else {
+                Err(CoseError::Schema(
+                    "a signature does not verify under its key",
+                ))
+            };
+        }
+        Err(CoseError::Schema(
+            "the envelope carries no signature of that key",
+        ))
+    }
+
+    /// The payload, **without verifying** any signature: for reading what a document names
+    /// before checking it, never for trusting what it says.
+    pub fn payload_unverified(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// The wire form.
+    pub fn encode(&self) -> Result<Vec<u8>, CoseError> {
+        Ok(cbor::encode(&Value::Array(vec![
+            Value::Bytes(self.protected.clone()),
+            Value::Map(vec![]),
+            Value::Bytes(self.payload.clone()),
+            Value::Array(
+                self.signatures
+                    .iter()
+                    .map(|signature| {
+                        Value::Array(vec![
+                            Value::Bytes(signature.protected.clone()),
+                            Value::Map(vec![]),
+                            Value::Bytes(signature.signature.clone()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ]))?)
+    }
+
+    /// Reads the wire form: every header closed, at least one signature, each kid once.
+    pub fn decode(bytes: &[u8]) -> Result<Self, CoseError> {
+        let Value::Array(items) = cbor::decode_canonical(bytes)? else {
+            return Err(CoseError::Schema("the envelope is an array"));
+        };
+        let [
+            Value::Bytes(protected),
+            Value::Map(unprotected),
+            Value::Bytes(payload),
+            Value::Array(signatures),
+        ] = items.as_slice()
+        else {
+            return Err(CoseError::Schema(
+                "the envelope is [bstr, map, bstr, [signatures]]",
+            ));
+        };
+        if !unprotected.is_empty() {
+            return Err(CoseError::Schema("the unprotected header is empty"));
+        }
+        body_content_type(protected)?;
+        if signatures.is_empty() || signatures.len() > MAX_SIGNATURES {
+            return Err(CoseError::Schema(
+                "the envelope carries one to 64 signatures",
+            ));
+        }
+        let mut read = Vec::with_capacity(signatures.len());
+        let mut kids = std::collections::BTreeSet::new();
+        for signature in signatures {
+            let Value::Array(parts) = signature else {
+                return Err(CoseError::Schema("a signature is an array"));
+            };
+            let [
+                Value::Bytes(protected),
+                Value::Map(unprotected),
+                Value::Bytes(signature),
+            ] = parts.as_slice()
+            else {
+                return Err(CoseError::Schema("a signature is [bstr, map, bstr]"));
+            };
+            if !unprotected.is_empty() {
+                return Err(CoseError::Schema(
+                    "a signature's unprotected header is empty",
+                ));
+            }
+            if !kids.insert(signer_header(protected)?.kid) {
+                return Err(CoseError::Schema("a key signs an envelope once"));
+            }
+            read.push(CoseSignature {
+                protected: protected.clone(),
+                signature: signature.clone(),
+            });
+        }
+        Ok(Self {
+            protected: protected.clone(),
+            payload: payload.clone(),
+            signatures: read,
+        })
+    }
+}
+
+/// The content type of a [`Sign`]'s body protected header, closed to that one label.
+fn body_content_type(protected: &[u8]) -> Result<String, CoseError> {
+    match cbor::decode_canonical(protected)? {
+        Value::Map(pairs) => match pairs.as_slice() {
+            [(Value::Int(CONTENT_TYPE), Value::Text(content_type))] => Ok(content_type.clone()),
+            _ => Err(CoseError::Schema(
+                "the body's protected header names its content type alone",
+            )),
+        },
+        _ => Err(CoseError::Schema("the protected header is a map")),
+    }
+}
+
+/// The header of one signature of a [`Sign`], closed to alg and kid.
+fn signer_header(protected: &[u8]) -> Result<Signer, CoseError> {
+    match cbor::decode_canonical(protected)? {
+        Value::Map(pairs) => match pairs.as_slice() {
+            [
+                (Value::Int(ALG), Value::Int(alg)),
+                (Value::Int(KID), Value::Bytes(kid)),
+            ] => Ok(Signer {
+                alg: *alg,
+                kid: kid.clone(),
+            }),
+            _ => Err(CoseError::Schema(
+                "a signature's protected header names alg and kid alone",
+            )),
+        },
+        _ => Err(CoseError::Schema("a signature's protected header is a map")),
+    }
+}
+
+/// The Sig_structure of one signature of a COSE_Sign (RFC 9052 §4.4), external AAD empty.
+fn signature_structure(
+    body_protected: &[u8],
+    sign_protected: &[u8],
+    payload: &[u8],
+) -> Result<Vec<u8>, CoseError> {
+    Ok(cbor::encode(&Value::Array(vec![
+        Value::Text("Signature".into()),
+        Value::Bytes(body_protected.to_vec()),
+        Value::Bytes(sign_protected.to_vec()),
+        Value::Bytes(Vec::new()),
+        Value::Bytes(payload.to_vec()),
+    ]))?)
+}
+
 /// The Sig_structure of Signature1 (RFC 9052 §4.4), external AAD empty.
 fn sig_structure(protected: &[u8], payload: &[u8]) -> Result<Vec<u8>, CoseError> {
     Ok(cbor::encode(&Value::Array(vec![
@@ -283,6 +549,101 @@ mod tests {
                 Err(CoseError::Signature(_))
             ));
         }
+    }
+
+    #[test]
+    fn a_sign_verifies_each_signature_under_its_own_key_and_content_type() {
+        let first = SigningKey::from_pkcs8(
+            Suite::Ed25519Sha256V1,
+            &SigningKey::generate_pkcs8(Suite::Ed25519Sha256V1).expect("generated"),
+        )
+        .expect("loaded");
+        let second = SigningKey::from_pkcs8(
+            Suite::P256Sha256V1,
+            &SigningKey::generate_pkcs8(Suite::P256Sha256V1).expect("generated"),
+        )
+        .expect("loaded");
+        let mut envelope = Sign::new("permguard.test.v1", b"body".to_vec()).expect("an envelope");
+        for (key, kid) in [(&first, b"one".as_slice()), (&second, b"two".as_slice())] {
+            envelope
+                .add(key.suite().cose_alg(), kid, |bytes| {
+                    key.sign(bytes)
+                        .map(|signature| signature.to_vec())
+                        .map_err(|error| format!("{error:?}"))
+                })
+                .expect("signed");
+        }
+        let decoded = Sign::decode(&envelope.encode().expect("encodes")).expect("decodes");
+        assert_eq!(decoded, envelope);
+        fn under(key: &SigningKey) -> impl FnOnce(i64, &[u8], &[u8]) -> bool + '_ {
+            move |alg, bytes, signature| {
+                alg == key.suite().cose_alg()
+                    && key
+                        .suite()
+                        .verify(key.public_key(), bytes, signature)
+                        .is_ok()
+            }
+        }
+        assert_eq!(
+            decoded
+                .verify("permguard.test.v1", b"one", under(&first))
+                .expect("the first verifies"),
+            b"body"
+        );
+        decoded
+            .verify("permguard.test.v1", b"two", under(&second))
+            .expect("the second verifies");
+        // Another key, another content type or a kid not there is refused.
+        assert!(
+            decoded
+                .verify("permguard.test.v1", b"one", under(&second))
+                .is_err()
+        );
+        assert!(matches!(
+            decoded.verify("permguard.other.v1", b"one", under(&first)),
+            Err(CoseError::ContentType { .. })
+        ));
+        assert!(
+            decoded
+                .verify("permguard.test.v1", b"three", under(&first))
+                .is_err()
+        );
+        // A key signs once.
+        assert!(envelope.add(-8, b"one", |_| Ok(vec![0; 64])).is_err());
+    }
+
+    #[test]
+    fn a_sign_with_no_signature_a_kid_twice_or_an_open_header_is_refused() {
+        let protected =
+            |pairs: Vec<(Value, Value)>| cbor::encode(&Value::Map(pairs)).expect("encodes");
+        let body = protected(vec![(Value::Int(CONTENT_TYPE), Value::Text("x".into()))]);
+        let signer = |kid: &[u8]| {
+            Value::Array(vec![
+                Value::Bytes(protected(vec![
+                    (Value::Int(ALG), Value::Int(-8)),
+                    (Value::Int(KID), Value::Bytes(kid.to_vec())),
+                ])),
+                Value::Map(vec![]),
+                Value::Bytes(vec![0; 64]),
+            ])
+        };
+        let envelope = |protected: Vec<u8>, signatures: Vec<Value>| {
+            cbor::encode(&Value::Array(vec![
+                Value::Bytes(protected),
+                Value::Map(vec![]),
+                Value::Bytes(vec![]),
+                Value::Array(signatures),
+            ]))
+            .expect("encodes")
+        };
+        assert!(Sign::decode(&envelope(body.clone(), vec![signer(b"a")])).is_ok());
+        assert!(Sign::decode(&envelope(body.clone(), vec![])).is_err());
+        assert!(Sign::decode(&envelope(body.clone(), vec![signer(b"a"), signer(b"a")])).is_err());
+        let open = protected(vec![
+            (Value::Int(ALG), Value::Int(-8)),
+            (Value::Int(CONTENT_TYPE), Value::Text("x".into())),
+        ]);
+        assert!(Sign::decode(&envelope(open, vec![signer(b"a")])).is_err());
     }
 
     #[test]

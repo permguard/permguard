@@ -31,6 +31,7 @@ pub mod local;
 pub mod member;
 pub mod progress;
 pub mod record;
+pub mod registration;
 pub mod repin;
 pub mod replay;
 pub mod reset;

@@ -7,6 +7,7 @@
 //! | -------------------- | -------------------------------------------------------------------------- |
 //! | A Host revoked       | `POST /authority/v1/revocations/hosts`, under `tokens.revoke` on `plane/authority`: its tokens marked revoked, and no token for it again |
 //! | A key denied         | by its authority's CRL, in the change that brings the CRL: no token for it in any certificate or proof |
+//! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's attestation keys, each proved the Host's by a registration its identity key and the key itself signed |
 //! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority` |
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
@@ -25,6 +26,9 @@ use crate::accounts::AccountsError;
 use crate::revocations::{self, Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::{IssuedToken, status};
+use permguard_host::membership::registration::report::{
+    self as key_report, KeyReport, ReportedRegistration,
+};
 
 /// `POST /authority/v1/revocations/hosts`: the Host to revoke, by its identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +40,30 @@ pub struct RevokeHost {
     pub idempotency: Idempotency,
     /// `…/host/<host_id>`, of this Authority Plane's trust domain and partition.
     pub identifier: String,
+}
+
+/// `POST /authority/v1/revocations/keys`: the keys of a Host this Authority Plane revoked, as a
+/// coordinator that held its registrations reports them (`keys.report`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportKeys {
+    /// The request's idempotency key and what it is bound to.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
+    /// `…/host/<host_id>`: the Host revoked.
+    pub host: String,
+    /// The Host's enrollment at the coordinator, base64url.
+    pub enrollment: String,
+    /// Each registration the coordinator accepted from it, with the attestation key its call
+    /// proved.
+    pub registrations: Vec<ReportedRegistration>,
+}
+
+/// What a report of keys answers: the keys it denied now, none when all were denied before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeysReported {
+    pub answer: ManagementAnswer,
+    pub denied: Vec<RevocationView>,
 }
 
 /// The most revocations one page holds, and how many when the caller names none (Management
@@ -86,6 +114,18 @@ impl RevocationView {
                 thumbprint: Some(thumbprint),
                 authority: Some(authority),
                 serial: Some(serial),
+                revoked_at: super::rfc3339(at),
+            },
+            Revoked::Reported {
+                thumbprint,
+                host,
+                at,
+            } => Self {
+                revoked: "key".to_owned(),
+                identifier: Some(host.to_string()),
+                thumbprint: Some(thumbprint),
+                authority: None,
+                serial: None,
                 revoked_at: super::rfc3339(at),
             },
         }
@@ -304,6 +344,142 @@ impl Authority {
                         false,
                     ),
                     revocation: RevocationView::of(held),
+                })
+            },
+        )?;
+        Ok(answer)
+    }
+
+    /// `POST /authority/v1/revocations/keys`: a revoked Host's attestation keys, reported by a
+    /// coordinator that held its registrations (Revocation, Host compromised). Denied only for a
+    /// Host this Authority Plane revoked itself, each proved the Host's by a registration its
+    /// identity key and the key itself signed; its tokens are marked revoked, and it gets no token
+    /// again. A key denied before is acknowledged again, so the coordinator's retry ends.
+    pub fn report_keys(&self, actor: &Actor, report: ReportKeys) -> Result<KeysReported, Refusal> {
+        let principal = self.admit_on(actor, operations::KEYS_REPORT, &resource())?;
+        self.admitted(actor, None, operations::KEYS_REPORT)?;
+        let (host, keys) = key_report::verify(&KeyReport {
+            host: report.host.clone(),
+            enrollment: report.enrollment.clone(),
+            registrations: report.registrations.clone(),
+        })
+        .map_err(invalid)?;
+        if host.org() != self.own.org() || host.partition() != self.own.partition() {
+            return Err(invalid(format!(
+                "`{host}` is not a Host of this Authority Plane's trust domain and partition"
+            )));
+        }
+        let now = self.now();
+        let host_key = revocations::host_term(&host);
+        let target = format!("keys/{host}");
+        let (answer, _) = self.transact(
+            &principal,
+            revocations::DOMAIN,
+            "authority.revocations.keys",
+            actions::KEYS_REPORTED,
+            &report.idempotency,
+            &report,
+            &target,
+            || match self
+                .revocations
+                .get(&host_key)
+                .map_err(|error| AccountsError::Unavailable(error.to_string()))?
+            {
+                Some(Revoked::Host { .. }) => Ok(()),
+                _ => Err(AccountsError::Refused(permguard_core::ApiError::new(
+                    ErrorClass::Conflict,
+                    codes::common::CONFLICT,
+                    format!(
+                        "the Host `{host}` is not revoked here: an Authority Plane denies the \
+                             keys of a Host it revoked itself"
+                    ),
+                ))),
+            },
+            |applying| {
+                let mut written = Vec::new();
+                for thumbprint in &keys {
+                    if self
+                        .revocations
+                        .get(&revocations::key_term(thumbprint))
+                        .map_err(state_failure)?
+                        .is_none()
+                    {
+                        written.push(Revoked::Reported {
+                            thumbprint: thumbprint.clone(),
+                            host: host.clone(),
+                            at: now,
+                        });
+                    }
+                }
+                let parts = u64::try_from(written.len()).unwrap_or(u64::MAX);
+                if !written.is_empty() {
+                    let taken = self.counter.next(applying).map_err(state_failure)?;
+                    for (part, item) in (1..).zip(&written) {
+                        self.record_revocation(
+                            applying,
+                            &principal,
+                            Tenant::Administration,
+                            &Revocation::from(item),
+                            taken,
+                            part,
+                            parts,
+                        )?;
+                    }
+                }
+                let revision = if written.is_empty() {
+                    self.revocations.revision().map_err(state_failure)?
+                } else {
+                    self.revocations
+                        .change(
+                            Some(applying),
+                            written.iter().cloned().map(Written::put).collect(),
+                            &principal,
+                            now,
+                        )
+                        .map_err(state_failure)?
+                        .revision
+                };
+                let denied: std::collections::BTreeSet<String> = written
+                    .iter()
+                    .map(|item| match item {
+                        Revoked::Reported { thumbprint, .. } => thumbprint.clone(),
+                        _ => String::new(),
+                    })
+                    .collect();
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| {
+                        token.key.as_ref().is_some_and(|key| denied.contains(key))
+                    },
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
+                Ok(Applied {
+                    revision,
+                    target: Some(target.clone()),
+                    value: KeysReported {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
+                        denied: written.into_iter().map(RevocationView::of).collect(),
+                    },
+                })
+            },
+            |operation_id: String| {
+                Ok(KeysReported {
+                    answer: self.answer(
+                        operation_id,
+                        self.revocations.revision().map_err(unavailable)?,
+                        RevokedTokens::default(),
+                        now,
+                        false,
+                    ),
+                    denied: Vec::new(),
                 })
             },
         )?;

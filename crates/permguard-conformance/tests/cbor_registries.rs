@@ -58,6 +58,7 @@ const REGISTRIES: [&str; 23] = [
     "notp.json",
     "objects.json",
     "operation-plan.json",
+    "registration.json",
     "restore.json",
     "sealed-key.json",
     "session.json",
@@ -950,6 +951,78 @@ fn drain_receipt_samples() -> Vec<Sample> {
         )
     })
     .collect()
+}
+
+fn registration_samples() -> Vec<Sample> {
+    use permguard_core::identifier::Identifier;
+    use permguard_host::membership::registration::record::{
+        Body, EnrollmentBody, Generation, RegisteredKey,
+    };
+    use permguard_objects::crypto::suite::Suite;
+    use permguard_objects::digest::Digest;
+
+    const CHALLENGE: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    let key = RegisteredKey {
+        set: "attest".to_owned(),
+        purpose: "data.attest".to_owned(),
+        epoch: 3,
+        suite: Suite::Ed25519Sha256V1,
+        public: vec![7; 32],
+    };
+    let body = |generation: Generation, previous: Option<Digest>| Body {
+        identifier: Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        )
+        .expect("an identifier"),
+        host_id: HOST_ID,
+        host_key: Digest::compute(b"identity").to_string(),
+        plane_id: ZONE_ID,
+        boot_id: SCOPE_ID,
+        generation,
+        attestation: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
+        keys: vec![key.clone()],
+        previous,
+        challenge: CHALLENGE.to_owned(),
+        issued_at: 1_797_096_425,
+        expires_at: 1_797_182_825,
+    };
+    vec![
+        sample(
+            "key_registration_body",
+            body(Generation::Claim(4), Some(Digest::compute(b"previous")))
+                .encode()
+                .expect("encodes"),
+            &[
+                "key_registration_body.claim_generation",
+                "key_registration_body.previous",
+            ],
+            Some(Box::new(|bytes: &[u8]| verdict(Body::decode(bytes)))),
+        ),
+        sample(
+            "key_registration_body",
+            body(Generation::Lease(9), None).encode().expect("encodes"),
+            &["key_registration_body.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Body::decode(bytes)))),
+        ),
+        sample(
+            "host_enrollment_body",
+            EnrollmentBody {
+                host_id: HOST_ID,
+                document: vec![1, 2, 3],
+                successions: vec![vec![4, 5]],
+                first_public_key: vec![7; 32],
+                challenge: CHALLENGE.to_owned(),
+                issued_at: 1_797_096_425,
+                expires_at: 1_797_182_825,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(EnrollmentBody::decode(bytes))
+            })),
+        ),
+    ]
 }
 
 fn restore_samples() -> Vec<Sample> {
@@ -3559,6 +3632,7 @@ fn samples(file: &str) -> Vec<Sample> {
         "mutation.json" => mutation_samples(),
         "identity.json" => identity_samples(),
         "restore.json" => restore_samples(),
+        "registration.json" => registration_samples(),
         "drain-receipt.json" => drain_receipt_samples(),
         "ledger-export.json" => ledger_export_samples(),
         "session.json" => session_samples(),

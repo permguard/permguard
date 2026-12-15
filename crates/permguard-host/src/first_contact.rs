@@ -277,6 +277,61 @@ impl Attesting {
     }
 }
 
+impl Attesting {
+    /// The end entity of the attestation as it is now, in DER, and the key that signs for it.
+    fn leaf_and_signer(&self) -> Result<(Vec<u8>, Signer), String> {
+        let chain = std::fs::read(&self.certificate)
+            .map_err(|error| format!("reading {}: {error}", self.certificate.display()))?;
+        let leaf = crate::x509::pem_certificates(
+            std::str::from_utf8(&chain)
+                .map_err(|_| "the attestation is not PEM text".to_owned())?,
+        )?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
+        let signer = match &self.key {
+            KeyAt::File(path) => {
+                let key = zeroize::Zeroizing::new(
+                    std::fs::read(path)
+                        .map_err(|error| format!("reading {}: {error}", path.display()))?,
+                );
+                Signer::of(&leaf, &key)?
+            }
+            KeyAt::Held(key) => Signer::held(&leaf, key)?,
+        };
+        Ok((leaf, signer))
+    }
+
+    /// The RFC 7638 thumbprint of the attestation's key as it is now: what a key registration's
+    /// `attestation` names (`req1-iam-community.md` Key registration).
+    pub fn thumbprint(&self) -> Result<String, String> {
+        let (leaf, _) = self.leaf_and_signer()?;
+        crate::x509::key_of(&leaf)
+            .ok_or_else(|| "the attestation's key has no RFC 7638 thumbprint".to_owned())
+    }
+
+    /// Adds the attestation key's signature to `envelope` under `kid`, when the key is still the
+    /// one of `thumbprint`: a certificate replaced meanwhile signs nothing the body does not name.
+    pub fn countersign(
+        &self,
+        envelope: &mut permguard_objects::cose::Sign,
+        kid: &[u8],
+        thumbprint: &str,
+    ) -> Result<(), String> {
+        let (leaf, signer) = self.leaf_and_signer()?;
+        if crate::x509::key_of(&leaf).as_deref() != Some(thumbprint) {
+            return Err("the attestation's key changed since the registration named it".to_owned());
+        }
+        let alg =
+            crate::membership::registration::keys::Alg::of_jose(signer.alg()).ok_or_else(|| {
+                "the attestation's key signs with no algorithm a registration reads".to_owned()
+            })?;
+        envelope
+            .add(alg.cose(), kid, |bytes| signer.sign(bytes))
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// The key a proof is signed with: the attestation's, checked against its certificate.
 enum Signer {
     Ecdsa(EcdsaKeyPair, &'static str),

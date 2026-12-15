@@ -75,6 +75,7 @@ authority,tokens,GET,/authority/v1/authorities,no,,
 authority,tokens,GET,/authority/v1/keys,no,,
 authority,tokens,GET,/authority/v1/revocations,access token,tokens.read,plane/authority
 authority,tokens,POST,/authority/v1/revocations/hosts,access token,tokens.revoke,plane/authority
+authority,tokens,POST,/authority/v1/revocations/keys,access token,keys.report,plane/authority
 authority,tokens,GET,/authority/v1/status-lists,no,,
 authority,tokens,GET,/authority/v1/status-lists/{id},no,,
 authority,tokens,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/tokens,access token,tokens.read,plane/authority/tenant/<tenant>

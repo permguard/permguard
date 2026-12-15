@@ -165,7 +165,8 @@ service AttestationService {
 
 // The Authority Plane's own revocations (`req1-iam-community.md` Revocation): the Hosts revoked and
 // the keys denied, which get no token, whatever certificate or proof carries them. A key is denied
-// by its authority's CRL, in the change that brings it. Under `tokens.read` and `tokens.revoke` on
+// by its authority's CRL, in the change that brings it, or reported by a coordinator that held a
+// revoked Host's registrations. Under `tokens.read`, `tokens.revoke` and `keys.report` on
 // `plane/authority`; every revocation a security mutation with the space's `security_seq`.
 service RevocationService {
   // `GET /authority/v1/revocations?page_size=…&page_token=…`.
@@ -173,6 +174,11 @@ service RevocationService {
   // `POST /authority/v1/revocations/hosts`, body `identifier`: a compromised Host revoked, its
   // tokens marked revoked, and no token for it again.
   rpc RevokeHost(RevokeHostRequest) returns (RevokeHostResponse);
+  // `POST /authority/v1/revocations/keys`, body `host`, `enrollment`, `registrations`, under
+  // `keys.report`: a revoked Host's attestation keys, reported by a coordinator that held its
+  // registrations, each proved the Host's by a registration its identity key and the key itself
+  // signed; denied, and no token for them again.
+  rpc ReportKeys(ReportKeysRequest) returns (ReportKeysResponse);
 }
 
 message GetInfoRequest {}
@@ -921,11 +927,13 @@ message ListRevocationsResponse {
 message Revocation {
   // `host` or `key`.
   string revoked = 1;
-  // The Host's identifier.
+  // The Host's identifier: the Host revoked, or the revoked Host whose registration named a key
+  // reported.
   optional string identifier = 2;
   // The key's RFC 7638 thumbprint.
   optional string thumbprint = 3;
-  // The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.
+  // The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key; absent for a key
+  // reported.
   optional string authority = 4;
   // That certificate's serial number, hex.
   optional string serial = 5;
@@ -942,4 +950,29 @@ message RevokeHostRequest {
 message RevokeHostResponse {
   ManagementAnswer answer = 1;
   Revocation revocation = 2;
+}
+
+// One registration a coordinator accepted from a revoked Host.
+message ReportedRegistration {
+  // The key registration as it travelled, a COSE_Sign `permguard.host.key-registration.v1`,
+  // base64url.
+  string registration = 1;
+  // The attestation key the call that carried it proved: a JWK of its RFC 7638 members, as JSON.
+  string attestation = 2;
+}
+
+message ReportKeysRequest {
+  // `…/host/<host_id>`: a Host this Authority Plane revoked.
+  string host = 1;
+  // The Host's enrollment at the coordinator, a COSE_Sign1 `permguard.host.enrollment.v1`,
+  // base64url: its identity key bound to its `host_id`.
+  string enrollment = 2;
+  repeated ReportedRegistration registrations = 3;
+  string idempotency_key = 4;
+}
+
+message ReportKeysResponse {
+  ManagementAnswer answer = 1;
+  // The keys denied now; none when every one was denied before.
+  repeated Revocation denied = 2;
 }

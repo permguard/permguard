@@ -844,20 +844,14 @@
     "iam.REGISTRATION_CLONE": {
       "code": "registration_clone",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.REGISTRATION_STALE": {
       "code": "registration_stale",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "conflict"
-      }
+      "kind": "refusal",
+      "class": "conflict"
     },
     "iam.RESTORE_NOT_RECONCILED": {
       "code": "restore_not_reconciled",

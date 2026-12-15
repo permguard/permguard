@@ -1,0 +1,956 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The coordinator's side of Key registration (`req1-iam-community.md`): the Hosts enrolled at one
+//! space that coordinates, the registration each space holds there, every key ever registered, and
+//! the Hosts revoked whose keys are reported to the Authority Plane. The Plane that coordinates,
+//! a Control Plane or the Audit Plane, composes one for its space; the Inventory Plane takes only
+//! the enrollments.
+//!
+//! | The coordinator checks                                                 | Refuses, with                    |
+//! | ---------------------------------------------------------------------- | -------------------------------- |
+//! | the enrollment by the Host itself, its token's `sub` its `…/host/<host_id>` | `forbidden`                 |
+//! | a space of a Host enrolled, not revoked, the `host_key` it enrolled with | `forbidden`                     |
+//! | `identifier` = the token's `sub`; `attestation` = the key the call proves | `forbidden`                     |
+//! | the signatures of the identity, the attestation and every key registered | `forbidden`                     |
+//! | a `plane_id` bound to one `host_id`; a key to one Host and one purpose  | `forbidden`                      |
+//! | `previous` = the registration held; the challenge issued and unused     | `registration_stale`             |
+//! | another `boot_id` beside a live session of the one held                 | `registration_clone`             |
+//! | the same boot: the same generation or higher; another: a higher one, of the same kind | `registration_stale` |
+//! | a new `host_key` for a known `host_id`                                  | `forbidden`                      |
+//!
+//! Every accepted enrollment, registration and revocation of a Host is one operation of the
+//! mutation transaction, a security mutation of the coordinator's space: it takes the next number
+//! of its `security_seq` and its record carries the whole change (Restore and clone). The same
+//! registration sent again is answered as held, so a Host that lost the answer learns it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::authz::Principal;
+use permguard_core::codes;
+use permguard_core::identifier::{Identifier, Kind};
+use permguard_core::security::SecuritySeq;
+use permguard_objects::crypto::suite::Suite;
+use serde::{Deserialize, Serialize};
+
+use super::keys::AttestationKey;
+use super::record::{Enrollment, Generation, Registration};
+use super::report::{KeyReport, ReportedRegistration};
+use crate::composition::MutationHandle;
+use crate::identity::record::uuid_text;
+use crate::operations::journal::{Initiator, OperationId};
+use crate::operations::mutation::{
+    Applied, Begin, Domain, Failure, MutationError, Observed, Outcome,
+};
+use crate::session::Refusal;
+use crate::spaces::PlaneId;
+
+/// The mutation domain.
+pub const DOMAIN: &str = "registrations";
+/// The operations.
+pub const ENROLL: &str = "registrations.enroll";
+pub const REGISTER: &str = "registrations.register";
+pub const REVOKE_HOST: &str = "registrations.revoke_host";
+pub const REPORTED: &str = "registrations.reported";
+/// The audit actions of the phases.
+pub const AUDIT_ENROLLED: &str = "host.registration.enrolled";
+pub const AUDIT_REGISTERED: &str = "host.registration.registered";
+pub const AUDIT_HOST_REVOKED: &str = "host.registration.host_revoked";
+pub const AUDIT_REPORTED: &str = "host.registration.reported";
+/// The record of each change, whole, with the space's `security_seq`: what `restore reconcile`
+/// replays.
+pub const AUDIT_RECORDED: &str = "host.registration.recorded";
+/// How long a challenge stays usable once issued.
+pub const CHALLENGE_LIFETIME: u64 = 300;
+/// The most challenges outstanding at once: a caller that asks more has the oldest dropped.
+pub const MAX_CHALLENGES: usize = 4096;
+/// How far a body's `issued_at` may be ahead of the coordinator's clock.
+const CLOCK_SKEW: u64 = 60;
+
+/// A Host enrolled at this coordinator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrolledHost {
+    /// Its identifier, `…/host/<host_id>`, as its token named it.
+    pub identifier: String,
+    /// The fingerprint of its identity's first key.
+    pub host_key: String,
+    /// The suite and the public key of the identity's epoch it enrolled at, base64url.
+    pub suite: String,
+    pub epoch: u64,
+    pub public_key: String,
+    /// The enrollment, base64url: what a key report carries of the Host's identity.
+    pub enrollment: String,
+    /// When the coordinator learnt it was revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<u64>,
+    /// Whether the Authority Plane acknowledged the report of its keys.
+    #[serde(default)]
+    pub reported: bool,
+}
+
+/// The registration a space holds here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRegistration {
+    pub host_id: String,
+    pub identifier: String,
+    pub boot_id: String,
+    /// `claim` or `lease`, and its value.
+    pub generation_kind: String,
+    pub generation: u64,
+    pub digest: String,
+    /// The registration, base64url, and the attestation key the call proved, as a JWK: what a key
+    /// report carries.
+    pub registration: String,
+    pub attestation: serde_json::Value,
+    pub at: u64,
+}
+
+impl HeldRegistration {
+    fn generation(&self) -> Generation {
+        if self.generation_kind == "lease" {
+            Generation::Lease(self.generation)
+        } else {
+            Generation::Claim(self.generation)
+        }
+    }
+
+    /// The registration as it travelled.
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        URL_SAFE_NO_PAD
+            .decode(&self.registration)
+            .map_err(|_| "a registration held does not read".to_owned())
+    }
+}
+
+/// A key registered here: by which Host, for what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyHolder {
+    pub host_id: String,
+    pub plane_id: String,
+    pub purpose: String,
+}
+
+/// What a coordinator keeps of its registrations: one document, its revision raised by every
+/// change, the operation that made it named in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// By `host_id`.
+    #[serde(default)]
+    pub hosts: BTreeMap<String, EnrolledHost>,
+    /// By `plane_id`.
+    #[serde(default)]
+    pub spaces: BTreeMap<String, HeldRegistration>,
+    /// Every key ever registered, by the digest of its public bytes: never another Host's, never
+    /// another purpose.
+    #[serde(default)]
+    pub keys: BTreeMap<String, KeyHolder>,
+    /// The challenges issued and not used, with when each expires.
+    #[serde(default)]
+    pub challenges: BTreeMap<String, u64>,
+    /// Every attestation key a registration proved here, by its thumbprint, with the last
+    /// registration that named it: what a key report carries once its Host is revoked, a key a
+    /// renewed certificate replaced included.
+    #[serde(default)]
+    pub attestations: BTreeMap<String, Attested>,
+}
+
+/// An attestation key a registration proved, and that registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attested {
+    pub host_id: String,
+    pub registration: String,
+    pub attestation: serde_json::Value,
+}
+
+/// Where a coordinator keeps its [`Registry`]: on a volume [`super::store::VolumeRegistrations`].
+pub trait RegistrationStore: Send + Sync {
+    /// The registry held, the empty one before the first change.
+    fn load(&self) -> Result<Registry, String>;
+    /// Replaces it, durably, before the call returns: refused when the one held is no longer at
+    /// `expected`, the revision it was read at.
+    fn store(&self, expected: u64, registry: &Registry) -> Result<(), String>;
+}
+
+/// Whether a space's registration held has a live session at this coordinator: what tells two
+/// copies of one volume running at once from a new boot that replaced the last.
+pub trait Sessions: Send + Sync {
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool;
+}
+
+/// Who calls, as its token and its connection prove it.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller<'a> {
+    /// The token's principal: its `sub`.
+    pub principal: &'a Principal,
+    /// The attestation key the call proved; none for an enrollment, which needs none.
+    pub attestation: Option<&'a AttestationKey>,
+}
+
+impl Caller<'_> {
+    fn subject(&self) -> Result<&Identifier, Refusal> {
+        match self.principal {
+            Principal::Identifier { identifier, .. } => Ok(identifier),
+            _ => Err(forbidden(
+                "a registration is made only with a workload's token",
+            )),
+        }
+    }
+}
+
+/// What an accepted registration answers: the digest a successor names as its `previous`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registered {
+    pub plane_id: String,
+    pub digest: String,
+    pub revision: u64,
+}
+
+/// One change of the registry, whole, as its record carries it and `restore reconcile` replays it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    Enrolled {
+        host_id: String,
+        host: EnrolledHost,
+    },
+    Registered {
+        plane_id: String,
+        held: HeldRegistration,
+    },
+    HostRevoked {
+        host_id: String,
+        at: u64,
+    },
+    Reported {
+        host_id: String,
+    },
+}
+
+impl Change {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Enrolled { .. } => "enrolled",
+            Self::Registered { .. } => "registered",
+            Self::HostRevoked { .. } => "host_revoked",
+            Self::Reported { .. } => "reported",
+        }
+    }
+
+    /// Applies the change to `registry`, as the coordinator did and as a replay does.
+    pub fn apply(&self, registry: &mut Registry) -> Result<(), String> {
+        match self.clone() {
+            Self::Enrolled { host_id, host } => {
+                registry.hosts.insert(host_id, host);
+            }
+            Self::Registered { plane_id, held } => {
+                let registration =
+                    Registration::decode(&held.bytes()?).map_err(|error| error.to_string())?;
+                for key in &registration.body().keys {
+                    registry.keys.insert(
+                        key.digest(),
+                        KeyHolder {
+                            host_id: held.host_id.clone(),
+                            plane_id: plane_id.clone(),
+                            purpose: key.purpose.clone(),
+                        },
+                    );
+                }
+                registry.attestations.insert(
+                    registration.body().attestation.clone(),
+                    Attested {
+                        host_id: held.host_id.clone(),
+                        registration: held.registration.clone(),
+                        attestation: held.attestation.clone(),
+                    },
+                );
+                registry.spaces.insert(plane_id, held);
+            }
+            Self::HostRevoked { host_id, at } => {
+                let host = registry
+                    .hosts
+                    .get_mut(&host_id)
+                    .ok_or_else(|| format!("the Host {host_id} is not enrolled"))?;
+                host.revoked_at.get_or_insert(at);
+            }
+            Self::Reported { host_id } => {
+                if let Some(host) = registry.hosts.get_mut(&host_id) {
+                    host.reported = true;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a `host.registration.recorded` record replays: the change, whole.
+pub fn decode_change(record: &[u8]) -> Result<Change, String> {
+    serde_json::from_slice(record).map_err(|error| format!("a registration change: {error}"))
+}
+
+/// Registers the registrations' security mutation type in `registry`.
+pub fn register(
+    registry: &mut permguard_core::security::MutationRegistry<Change>,
+) -> Result<(), permguard_core::security::RegistryError> {
+    registry.register(permguard_core::security::MutationType {
+        name: AUDIT_RECORDED,
+        version: 1,
+        decode: decode_change,
+    })
+}
+
+fn refusal(code: &'static str, reason: impl Into<String>) -> Refusal {
+    Refusal {
+        code,
+        reason: reason.into(),
+    }
+}
+
+fn forbidden(reason: impl Into<String>) -> Refusal {
+    refusal(codes::common::FORBIDDEN, reason)
+}
+
+fn stale(reason: impl Into<String>) -> Refusal {
+    refusal(codes::iam::REGISTRATION_STALE, reason)
+}
+
+fn invalid(reason: impl Into<String>) -> Refusal {
+    refusal(codes::common::INVALID_ARGUMENT, reason)
+}
+
+fn unavailable(reason: impl Into<String>) -> Refusal {
+    refusal(codes::common::UNAVAILABLE, reason)
+}
+
+/// A space's identifier as the Host names it: `…/host/<host_id>`, of the host's own kind.
+fn host_of(identifier: &Identifier) -> Option<String> {
+    (identifier.kind() == Kind::Host)
+        .then(|| identifier.name().map(ToString::to_string))
+        .flatten()
+}
+
+/// The registrations of one coordinating space.
+pub struct Registrar {
+    space: PlaneId,
+    store: Arc<dyn RegistrationStore>,
+    mutations: MutationHandle,
+    /// Serializes this process's changes; the store's revision fences other instances'.
+    serial: Mutex<()>,
+}
+
+impl std::fmt::Debug for Registrar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Registrar({})", self.space)
+    }
+}
+
+impl Registrar {
+    /// The registrations of `space` kept by `store`, changed through `mutations`, the domain
+    /// [`DOMAIN`] numbered by the space's `security_seq`; the changes a crash left open resolved
+    /// first.
+    pub fn open(
+        space: PlaneId,
+        store: Arc<dyn RegistrationStore>,
+        mutations: MutationHandle,
+    ) -> Result<Self, String> {
+        mutations
+            .recover(&RegistryDomain {
+                store: Arc::clone(&store),
+            })
+            .map_err(|error| format!("the registrations' open changes: {error}"))?;
+        Ok(Self {
+            space,
+            store,
+            mutations,
+            serial: Mutex::new(()),
+        })
+    }
+
+    /// The registry as it is.
+    pub fn registry(&self) -> Result<Registry, Refusal> {
+        self.store.load().map_err(unavailable)
+    }
+
+    /// Issues a single-use challenge, usable until `now` + [`CHALLENGE_LIFETIME`]: what an
+    /// enrollment or a registration signs.
+    pub fn challenge(&self, now: u64) -> Result<String, Refusal> {
+        let challenge = crate::first_contact::challenge().map_err(unavailable)?;
+        let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut registry = self.registry()?;
+        let expected = registry.revision;
+        registry.challenges.retain(|_, expires| *expires > now);
+        while registry.challenges.len() >= MAX_CHALLENGES {
+            let oldest = registry
+                .challenges
+                .iter()
+                .min_by_key(|(_, expires)| **expires)
+                .map(|(held, _)| held.clone());
+            if let Some(oldest) = oldest {
+                registry.challenges.remove(&oldest);
+            }
+        }
+        registry
+            .challenges
+            .insert(challenge.clone(), now.saturating_add(CHALLENGE_LIFETIME));
+        registry.revision += 1;
+        self.store.store(expected, &registry).map_err(unavailable)?;
+        Ok(challenge)
+    }
+
+    /// Step 1, Host enrollment: the Host's identity key bound to its `host_id`, by the Host itself
+    /// with its own token, on the challenge this coordinator issued.
+    pub fn enroll(&self, caller: Caller<'_>, enrollment: &[u8], now: u64) -> Result<u64, Refusal> {
+        let subject = caller.subject()?.clone();
+        let enrollment = Enrollment::decode(enrollment).map_err(|error| invalid(error.0))?;
+        let host_id = uuid_text(&enrollment.body().host_id);
+        if host_of(&subject).as_deref() != Some(host_id.as_str()) {
+            return Err(forbidden(
+                "a Host enrolls itself, with its own token: the token's `sub` is not the Host the \
+                 enrollment names",
+            ));
+        }
+        let host = EnrolledHost {
+            identifier: subject.to_string(),
+            host_key: enrollment.host_key().to_owned(),
+            suite: enrollment.identity().suite.name().to_owned(),
+            epoch: enrollment.identity().epoch,
+            public_key: URL_SAFE_NO_PAD.encode(&enrollment.identity().public_key),
+            enrollment: URL_SAFE_NO_PAD.encode(enrollment.bytes()),
+            revoked_at: None,
+            reported: false,
+        };
+        let challenge = enrollment.body().challenge.clone();
+        let (host_key, epoch) = (host.host_key.clone(), host.epoch);
+        let check = |registry: &Registry| -> Result<(), Refusal> {
+            usable(registry, &challenge, now)?;
+            if enrollment.body().issued_at > now.saturating_add(CLOCK_SKEW)
+                || enrollment.body().expires_at <= now
+            {
+                return Err(stale("the enrollment is not valid now"));
+            }
+            if let Some(held) = registry.hosts.get(&host_id) {
+                if held.revoked_at.is_some() {
+                    return Err(forbidden("the Host is revoked"));
+                }
+                if held.host_key != host_key {
+                    return Err(forbidden(
+                        "the Host is enrolled with another identity key: a new one only once the \
+                         old one is revoked and the Host admitted again",
+                    ));
+                }
+                if held.epoch > epoch {
+                    return Err(stale(
+                        "the enrollment names an identity epoch before the one enrolled",
+                    ));
+                }
+            }
+            Ok(())
+        };
+        let change = Change::Enrolled {
+            host_id: host_id.clone(),
+            host,
+        };
+        self.change(
+            caller.principal,
+            ENROLL,
+            AUDIT_ENROLLED,
+            format!("host/{host_id}"),
+            Some(&challenge),
+            check,
+            change,
+        )
+        .map(|registered| registered.revision)
+    }
+
+    /// Step 2, space registration: the space's keys bound to its enrolled Host, its plane id and
+    /// its boot, with the space's own token, on its own connection.
+    pub fn register(
+        &self,
+        caller: Caller<'_>,
+        registration: &[u8],
+        sessions: &dyn Sessions,
+        now: u64,
+    ) -> Result<Registered, Refusal> {
+        let subject = caller.subject()?.clone();
+        let attestation = caller
+            .attestation
+            .ok_or_else(|| forbidden("a registration's call proves an attestation key"))?;
+        let registration = Registration::decode(registration).map_err(|error| invalid(error.0))?;
+        let body = registration.body().clone();
+        let plane_id = uuid_text(&body.plane_id);
+        let host_id = uuid_text(&body.host_id);
+        let digest = registration.digest().to_string();
+        if body.identifier != subject {
+            return Err(forbidden(
+                "the registration is for another workload than the token's `sub`",
+            ));
+        }
+        if body.attestation != attestation.thumbprint() {
+            return Err(forbidden(
+                "the registration names another attestation key than the one the call proves",
+            ));
+        }
+        // The same registration again, by the same workload and key: answered as held, so a Host
+        // that lost the answer learns it.
+        {
+            let registry = self.registry()?;
+            let revoked = registry
+                .hosts
+                .get(&host_id)
+                .is_none_or(|host| host.revoked_at.is_some());
+            if let Some(held) = registry.spaces.get(&plane_id)
+                && held.digest == digest
+                && !revoked
+            {
+                return Ok(Registered {
+                    plane_id,
+                    digest,
+                    revision: registry.revision,
+                });
+            }
+        }
+        let held = HeldRegistration {
+            host_id: host_id.clone(),
+            identifier: body.identifier.to_string(),
+            boot_id: uuid_text(&body.boot_id),
+            generation_kind: match body.generation {
+                Generation::Claim(_) => "claim",
+                Generation::Lease(_) => "lease",
+            }
+            .to_owned(),
+            generation: body.generation.value(),
+            digest: digest.clone(),
+            registration: URL_SAFE_NO_PAD.encode(registration.bytes()),
+            attestation: attestation.jwk().clone(),
+            at: now,
+        };
+        let check = |registry: &Registry| -> Result<(), Refusal> {
+            usable(registry, &body.challenge, now)?;
+            if body.issued_at > now.saturating_add(CLOCK_SKEW) || body.expires_at <= now {
+                return Err(stale("the registration is not valid now"));
+            }
+            let host = registry.hosts.get(&host_id).ok_or_else(|| {
+                forbidden("the space's Host is not enrolled here: it enrolls first, itself")
+            })?;
+            if host.revoked_at.is_some() {
+                return Err(forbidden("the space's Host is revoked"));
+            }
+            if host.host_key != body.host_key {
+                return Err(forbidden(
+                    "the registration names another Host's identity key",
+                ));
+            }
+            let suite = Suite::from_name(&host.suite)
+                .ok_or_else(|| unavailable("an enrolled Host's suite does not read"))?;
+            let public = URL_SAFE_NO_PAD
+                .decode(&host.public_key)
+                .map_err(|_| unavailable("an enrolled Host's key does not read"))?;
+            registration
+                .verify((suite, &public), attestation)
+                .map_err(forbidden)?;
+            let mut seen = BTreeSet::new();
+            for key in &body.keys {
+                if !seen.insert(key.digest()) {
+                    return Err(forbidden("one key is registered for two purposes"));
+                }
+                if let Some(holder) = registry.keys.get(&key.digest()) {
+                    if holder.host_id != host_id {
+                        return Err(forbidden("a key already registered under another Host"));
+                    }
+                    if holder.purpose != key.purpose {
+                        return Err(forbidden("a key already registered for another purpose"));
+                    }
+                }
+            }
+            let held = registry.spaces.get(&plane_id);
+            if let Some(held) = held
+                && held.host_id != host_id
+            {
+                return Err(forbidden("the plane id is bound to another Host"));
+            }
+            if held.map(|held| held.digest.as_str())
+                != body.previous.as_ref().map(ToString::to_string).as_deref()
+            {
+                return Err(stale(
+                    "the registration does not continue the one held: its `previous` skips or \
+                     forks the history",
+                ));
+            }
+            if let Some(held) = held {
+                generation_follows(held, &body.boot_id, body.generation, sessions)?;
+            }
+            Ok(())
+        };
+        let change = Change::Registered {
+            plane_id: plane_id.clone(),
+            held,
+        };
+        self.change(
+            caller.principal,
+            REGISTER,
+            AUDIT_REGISTERED,
+            format!("space/{plane_id}"),
+            Some(&body.challenge),
+            check,
+            change,
+        )
+    }
+
+    /// A Host the Authority Plane revoked: its enrollments and registrations are refused from now
+    /// on, every call proving a key it registered too, and its keys are reported until the
+    /// Authority Plane acknowledges them.
+    pub fn revoke_host(
+        &self,
+        initiator: &Principal,
+        host_id: &[u8; 16],
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let host_id = uuid_text(host_id);
+        let check = |registry: &Registry| -> Result<(), Refusal> {
+            match registry.hosts.get(&host_id) {
+                None => Err(refusal(
+                    codes::common::NOT_FOUND,
+                    "the Host is not enrolled here",
+                )),
+                Some(host) if host.revoked_at.is_some() => Err(refusal(
+                    codes::common::CONFLICT,
+                    "the Host is revoked already",
+                )),
+                Some(_) => Ok(()),
+            }
+        };
+        let change = Change::HostRevoked {
+            host_id: host_id.clone(),
+            at: now,
+        };
+        self.change(
+            initiator,
+            REVOKE_HOST,
+            AUDIT_HOST_REVOKED,
+            format!("host/{host_id}"),
+            None,
+            check,
+            change,
+        )
+        .map(|_| ())
+    }
+
+    /// The keys of every revoked Host not yet acknowledged by the Authority Plane, by `host_id`.
+    pub fn pending_reports(&self) -> Result<Vec<(String, KeyReport)>, Refusal> {
+        let registry = self.registry()?;
+        registry
+            .hosts
+            .iter()
+            .filter(|(_, host)| host.revoked_at.is_some() && !host.reported)
+            .map(|(host_id, host)| {
+                let registrations = registry
+                    .attestations
+                    .values()
+                    .filter(|held| &held.host_id == host_id)
+                    .map(|held| ReportedRegistration {
+                        registration: held.registration.clone(),
+                        attestation: held.attestation.clone(),
+                    })
+                    .collect();
+                Ok((
+                    host_id.clone(),
+                    KeyReport {
+                        host: host.identifier.clone(),
+                        enrollment: host.enrollment.clone(),
+                        registrations,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The Authority Plane acknowledged the report of `host_id`'s keys.
+    pub fn reported(&self, initiator: &Principal, host_id: &str) -> Result<(), Refusal> {
+        let host = host_id.to_owned();
+        let check = |registry: &Registry| -> Result<(), Refusal> {
+            match registry.hosts.get(&host) {
+                Some(held) if held.revoked_at.is_some() => Ok(()),
+                _ => Err(refusal(
+                    codes::common::NOT_FOUND,
+                    "no revoked Host of that id is held",
+                )),
+            }
+        };
+        self.change(
+            initiator,
+            REPORTED,
+            AUDIT_REPORTED,
+            format!("host/{host_id}"),
+            None,
+            check,
+            Change::Reported {
+                host_id: host_id.to_owned(),
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// Whether a call proving `public`, a key of `purpose`, comes from the space `plane_id` under
+    /// the registration it holds here, of a Host not revoked: a batch, a session or a seal signed
+    /// by any other key is refused (`req1-iam-community.md` Key registration, step 3; Revocation).
+    pub fn check_key(
+        &self,
+        plane_id: &[u8; 16],
+        purpose: &str,
+        public: &[u8],
+    ) -> Result<(), Refusal> {
+        let registry = self.registry()?;
+        let plane_id = uuid_text(plane_id);
+        let held = registry
+            .spaces
+            .get(&plane_id)
+            .ok_or_else(|| forbidden("the space holds no registration here"))?;
+        if registry
+            .hosts
+            .get(&held.host_id)
+            .is_none_or(|host| host.revoked_at.is_some())
+        {
+            return Err(forbidden("the space's Host is revoked"));
+        }
+        let registration = Registration::decode(&held.bytes().map_err(unavailable)?)
+            .map_err(|error| unavailable(error.0))?;
+        if registration
+            .body()
+            .keys
+            .iter()
+            .any(|key| key.purpose == purpose && key.public == public)
+        {
+            Ok(())
+        } else {
+            Err(forbidden(
+                "the key is not one the space's registration held here registers for that purpose",
+            ))
+        }
+    }
+
+    /// Runs `change` as one operation of the mutation transaction, a security mutation of the
+    /// space: `check` against the registry read in it, the challenge consumed, the next number of
+    /// the space's `security_seq` taken and the change recorded whole before the registry is
+    /// written.
+    #[allow(clippy::too_many_arguments)]
+    fn change(
+        &self,
+        principal: &Principal,
+        operation: &'static str,
+        action: &'static str,
+        target: String,
+        challenge: Option<&str>,
+        check: impl Fn(&Registry) -> Result<(), Refusal>,
+        change: Change,
+    ) -> Result<Registered, Refusal> {
+        let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        let begin = Begin {
+            domain: DOMAIN,
+            operation,
+            action,
+            initiator: Initiator::of(principal),
+            request: None,
+            target: Some(target.clone()),
+        };
+        let outcome = self.mutations.run_checked(
+            begin,
+            || check(&self.registry()?),
+            |applying| {
+                let mut registry = self.registry().map_err(Failure::Refused)?;
+                check(&registry).map_err(Failure::Refused)?;
+                let expected = registry.revision;
+                if let Some(challenge) = challenge {
+                    registry.challenges.remove(challenge);
+                }
+                change
+                    .apply(&mut registry)
+                    .map_err(|why| Failure::Refused(unavailable(why)))?;
+                registry.revision += 1;
+                registry.operation = Some(applying.operation_id().to_string());
+                let taken = self
+                    .mutations
+                    .security_seq(applying)
+                    .map_err(|why| Failure::Refused(unavailable(why)))?;
+                self.record(applying, principal, &target, &change, taken)
+                    .map_err(Failure::Refused)?;
+                self.store
+                    .store(expected, &registry)
+                    .map_err(|why| Failure::Indeterminate(unavailable(why)))?;
+                Ok(Applied {
+                    revision: registry.revision,
+                    target: Some(target.clone()),
+                    value: answer(&change, registry.revision),
+                })
+            },
+        );
+        match outcome {
+            Ok(Outcome::Applied(answer) | Outcome::Replayed(answer)) => Ok(answer),
+            Ok(Outcome::Reconciled { revision, .. }) => Ok(answer(&change, revision)),
+            Err(MutationError::Refused(refusal) | MutationError::Indeterminate(refusal)) => {
+                Err(refusal)
+            }
+            Err(error) => Err(unavailable(format!(
+                "the registration's change was not recorded: {error:?}"
+            ))),
+        }
+    }
+
+    /// The record of `change`, whole, with the number `taken` of the space's `security_seq`, in
+    /// the operation `applying` names: written before the registry, so a change its trail does
+    /// not take writes nothing.
+    fn record(
+        &self,
+        applying: &crate::operations::mutation::Applying<'_>,
+        principal: &Principal,
+        target: &str,
+        change: &Change,
+        taken: Option<SecuritySeq>,
+    ) -> Result<(), Refusal> {
+        use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
+        let after = serde_json::to_string(change)
+            .map_err(|error| unavailable(format!("the change did not encode: {error}")))?;
+        let name = principal.to_string();
+        let operation_id = applying.operation_id();
+        let mut facts = vec![
+            ("change", Fact::Text(change.kind())),
+            ("after", Fact::Text(&after)),
+        ];
+        if let Some(taken) = taken {
+            facts.push(("security_epoch", Fact::Uint(taken.epoch())));
+            facts.push(("security_number", Fact::Uint(taken.number())));
+        }
+        let event = AuditEvent::new(AUDIT_RECORDED, Subject::Principal(&name))
+            .issued_by(principal.issuer())
+            .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
+            .with_outcome(AuditOutcome::Ok)
+            .on(target)
+            .in_space(*self.space.as_bytes())
+            .with_facts(&facts);
+        self.mutations
+            .engine()
+            .project(&event)
+            .map(|_| ())
+            .map_err(|error| {
+                unavailable(format!(
+                    "the security trail did not take the registration's record: {error}"
+                ))
+            })
+    }
+}
+
+/// What an applied change answers.
+fn answer(change: &Change, revision: u64) -> Registered {
+    match change {
+        Change::Registered { plane_id, held } => Registered {
+            plane_id: plane_id.clone(),
+            digest: held.digest.clone(),
+            revision,
+        },
+        _ => Registered {
+            plane_id: String::new(),
+            digest: String::new(),
+            revision,
+        },
+    }
+}
+
+/// Whether `challenge` was issued here, is unused and has not expired.
+fn usable(registry: &Registry, challenge: &str, now: u64) -> Result<(), Refusal> {
+    match registry.challenges.get(challenge) {
+        Some(expires) if *expires > now => Ok(()),
+        Some(_) => Err(stale("the challenge has expired: ask another")),
+        None => Err(stale(
+            "the challenge was not issued here, or was used before: the message is replayed",
+        )),
+    }
+}
+
+/// Whether a registration under `boot_id` and `generation` may replace `held`: under the same boot
+/// the same generation or a higher one; under another, once the held one's session has ended, a
+/// higher one of the same kind; never a lower one, and never a new boot beside a live session.
+fn generation_follows(
+    held: &HeldRegistration,
+    boot_id: &[u8; 16],
+    generation: Generation,
+    sessions: &dyn Sessions,
+) -> Result<(), Refusal> {
+    let held_generation = held.generation();
+    if !held_generation.same_kind(generation) {
+        return Err(stale(
+            "the registration's generation is of another kind than the one held",
+        ));
+    }
+    if uuid_text(boot_id) == held.boot_id {
+        return if generation.value() >= held_generation.value() {
+            Ok(())
+        } else {
+            Err(stale(
+                "the registration's generation is lower than the one held",
+            ))
+        };
+    }
+    let held_boot = crate::secrets::parse_uuid(&held.boot_id)
+        .ok_or_else(|| unavailable("a registration held names a boot id that does not read"))?;
+    let plane_id = crate::secrets::parse_uuid(&held.registration_plane_id()?)
+        .ok_or_else(|| unavailable("a registration held names a plane id that does not read"))?;
+    if sessions.live(&plane_id, &held_boot) {
+        return Err(refusal(
+            codes::iam::REGISTRATION_CLONE,
+            "another boot of this space has a live session here: two copies of one volume run \
+             at once",
+        ));
+    }
+    if generation.value() > held_generation.value() {
+        Ok(())
+    } else {
+        Err(stale(
+            "a new boot of the space registers only under a generation above the one held",
+        ))
+    }
+}
+
+impl HeldRegistration {
+    /// The plane id the registration held names.
+    fn registration_plane_id(&self) -> Result<String, Refusal> {
+        let registration = Registration::decode(&self.bytes().map_err(unavailable)?)
+            .map_err(|error| unavailable(error.0))?;
+        Ok(uuid_text(&registration.body().plane_id))
+    }
+}
+
+/// The registry as the mutation transaction's domain: an operation shows when it made the registry
+/// held now.
+pub struct RegistryDomain {
+    pub store: Arc<dyn RegistrationStore>,
+}
+
+impl Domain for RegistryDomain {
+    fn name(&self) -> &'static str {
+        DOMAIN
+    }
+
+    fn observe(
+        &self,
+        operation_id: &OperationId,
+        target: Option<&str>,
+    ) -> Result<Option<Observed>, String> {
+        let registry = self.store.load()?;
+        let operation = operation_id.to_string();
+        Ok(
+            (registry.operation.as_deref() == Some(operation.as_str())).then(|| Observed {
+                revision: registry.revision,
+                target: target.map(str::to_owned),
+            }),
+        )
+    }
+}

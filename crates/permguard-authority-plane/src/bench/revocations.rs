@@ -864,3 +864,212 @@ fn a_start_completes_the_tokens_a_revocation_left() {
     assert_eq!(status_of(&bench, &held.jti), status::INVALID);
     assert_eq!(complete(), 0, "running it twice is running it once");
 }
+
+/// A Host of its own volume, the keys it registers, and a registration of `DP` at a coordinator
+/// with the attestation `certificate`, `key` its private half, and the Host's enrollment there:
+/// what a coordinator reports once the Host is revoked.
+struct Registered {
+    _root: std::path::PathBuf,
+    host: String,
+    enrollment: String,
+    registration: String,
+}
+
+fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered {
+    use permguard_core::KeyManager as _;
+    use permguard_host::membership::registration::host::{RegisteringKey as _, RingKey};
+    use permguard_host::membership::registration::record::{
+        Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
+    };
+    use permguard_objects::crypto::suite::Suite;
+
+    struct Attests(permguard_host::first_contact::Attesting, String);
+    impl Countersigner for Attests {
+        fn countersign(
+            &self,
+            envelope: &mut permguard_objects::cose::Sign,
+            kid: &[u8],
+        ) -> Result<(), String> {
+            self.0.countersign(envelope, kid, &self.1)
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "permguard-authority-reported-{tag}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &root.join("volume"),
+        AssuranceProfile::Development,
+    )
+    .expect("claimed");
+    let (_, keys) = permguard_host::identity::directories(&volume).expect("directories");
+    let identity = permguard_host::identity::Identity::provision(
+        &volume,
+        Arc::new(permguard_host::keys::FileKeyProvider::new(keys)),
+        Suite::Ed25519Sha256V1,
+        now(),
+        now() * 1000,
+    )
+    .expect("provisioned");
+    let ring = permguard_host::keys::ring::Ring::open(
+        &volume,
+        permguard_host::keys::ring::DATA_ATTEST,
+        Suite::Ed25519Sha256V1,
+        permguard_host::keys::ring::Policy {
+            publish_ahead: std::time::Duration::from_secs(600),
+            rotate_every: std::time::Duration::from_secs(86_400),
+            retain: std::time::Duration::from_secs(86_400),
+        },
+        Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
+    )
+    .expect("the ring");
+    ring.maintain().expect("its first key");
+    let ring = RingKey(Arc::new(ring));
+    let pem = |label: &str, der: &[u8]| {
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der)
+        )
+    };
+    std::fs::write(root.join("dp.pem"), pem("CERTIFICATE", certificate)).expect("written");
+    std::fs::write(root.join("dp.key"), key.serialize_pem()).expect("written");
+    let thumbprint = x509::key_of(certificate).expect("a thumbprint");
+    let attesting = Attests(
+        permguard_host::first_contact::Attesting::at(root.join("dp.pem"), root.join("dp.key")),
+        thumbprint.clone(),
+    );
+    let (registered_key, signer) = ring.prepare().expect("prepared");
+    let challenge = permguard_host::first_contact::challenge().expect("a challenge");
+    let body = Body {
+        identifier: permguard_core::identifier::Identifier::parse(DP).expect("an identifier"),
+        host_id: identity.host_id(),
+        host_key: identity.first_fingerprint().to_owned(),
+        plane_id: [2; 16],
+        boot_id: identity.boot_id(),
+        generation: Generation::Claim(identity.generation()),
+        attestation: thumbprint,
+        keys: vec![registered_key],
+        previous: None,
+        challenge: challenge.clone(),
+        issued_at: now(),
+        expires_at: now() + LIFETIME,
+    };
+    let registration =
+        Registration::sign(body, &identity, &attesting, &[signer.as_ref()]).expect("signed");
+    let enrollment = Enrollment::sign(&identity, &challenge, now()).expect("enrolled");
+    Registered {
+        host: format!(
+            "permguard://acme.com/global/eu-west-1/host/{}",
+            identity.host_id_text()
+        ),
+        enrollment: URL_SAFE_NO_PAD.encode(enrollment.bytes()),
+        registration: URL_SAFE_NO_PAD.encode(registration.bytes()),
+        _root: root,
+    }
+}
+
+fn reporter() -> Actor {
+    bearer(DP, &[(&["keys.report"], "plane/authority")])
+}
+
+fn report(registered: &Registered, attestation: serde_json::Value) -> crate::authority::ReportKeys {
+    crate::authority::ReportKeys {
+        idempotency: Idempotency::none(),
+        host: registered.host.clone(),
+        enrollment: registered.enrollment.clone(),
+        registrations: vec![
+            permguard_host::membership::registration::report::ReportedRegistration {
+                registration: registered.registration.clone(),
+                attestation,
+            },
+        ],
+    }
+}
+
+/// SEC-003 and Revocation, Host compromised: a coordinator reports the keys a revoked Host
+/// registered (`keys.report`), and the Authority Plane denies each only for a Host it revoked
+/// itself, only when the registration verifies under the Host's identity key and under the key
+/// itself: every token bound to it is revoked, a new certificate of the key gets no token, and the
+/// report repeated is acknowledged again, denying nothing more.
+#[test]
+fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked() {
+    let bench = bench_with(
+        "report-keys",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = bench.ca.attest_key(DP, &key);
+    let held = bench
+        .authority
+        .issue_token(&with_certificate(&certificate, DP, CP), "192.0.2.1")
+        .expect("issued");
+    let registered = registered("sec-003", &certificate, &key);
+    let jwk = x509::key_jwk(&certificate).expect("its key");
+
+    // Only `keys.report`; only for a Host this Authority Plane revoked.
+    assert!(
+        bench
+            .authority
+            .report_keys(&revoker(), report(&registered, jwk.clone()))
+            .is_err()
+    );
+    let refused = bench
+        .authority
+        .report_keys(&reporter(), report(&registered, jwk.clone()))
+        .expect_err("not revoked here");
+    assert!(
+        format!("{refused:?}").contains(codes::common::CONFLICT),
+        "{refused:?}"
+    );
+    bench
+        .authority
+        .revoke_host(&revoker(), revoke(&registered.host))
+        .expect("revoked");
+    // Another workload's key named in place of the one that signed: denied nothing.
+    let stranger = x509::key_jwk(&bench.ca.attest(OTHER_HOST).0).expect("its key");
+    let refused = bench
+        .authority
+        .report_keys(&reporter(), report(&registered, stranger))
+        .expect_err("not the key that signed");
+    assert!(
+        format!("{refused:?}").contains(codes::common::INVALID_ARGUMENT),
+        "{refused:?}"
+    );
+    assert_eq!(status_of(&bench, &held.jti), status::VALID);
+
+    let reported = bench
+        .authority
+        .report_keys(&reporter(), report(&registered, jwk.clone()))
+        .expect("reported");
+    assert_eq!(reported.denied.len(), 1);
+    assert_eq!(
+        reported.denied[0].thumbprint.as_deref(),
+        x509::key_of(&certificate).as_deref()
+    );
+    assert_eq!(reported.answer.tokens_revoked, 1);
+    assert_eq!(status_of(&bench, &held.jti), status::INVALID);
+    // No token for the key again, whatever certificate carries it.
+    assert!(matches!(
+        bench.issue(&with_certificate(&bench.ca.attest_key(DP, &key), DP, CP)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    // Repeated: acknowledged, nothing more denied.
+    let again = bench
+        .authority
+        .report_keys(&reporter(), report(&registered, jwk))
+        .expect("acknowledged again");
+    assert!(again.denied.is_empty());
+    let records = bench.recorded(
+        "plane/authority/tenant/administration",
+        crate::authority::actions::REVOCATION_RECORDED,
+    );
+    assert_eq!(
+        fact_text(records.last().expect("recorded"), "revocation"),
+        "reported"
+    );
+}

@@ -94,6 +94,10 @@
       "reason": "the volume's implementation of `audit::ship::ShippedStore`, `host/shipped.cbor`, what the Audit Plane acknowledged of each trail"
     },
     {
+      "path": "crates/permguard-host/src/membership/registration/store.rs",
+      "reason": "the volume's implementations of `registration::registrar::RegistrationStore`, a coordinating space's `members/registrations`, and of `registration::host::RegisteredStore`, the Host's `host/registered`"
+    },
+    {
       "path": "crates/permguard-host/src/audit/store.rs",
       "reason": "the trails of a volume: the file implementation of `audit::store::Trails`, and the audit engine's way in on the file backend"
     },

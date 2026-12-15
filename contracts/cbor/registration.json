@@ -1,0 +1,51 @@
+{
+  "artifact": "a Host's enrollment at a coordinator and a space's key registration: the bodies their envelopes sign",
+  "authority": "req1-iam-community.md Key registration (members, WP-21); crates/permguard-host/src/membership/registration/record.rs",
+  "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
+  "maps": {
+    "host_enrollment_body": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "version", "type": "uint", "occurs": "required", "note": "1; another is refused" },
+        { "label": 2, "name": "host_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the Host's" },
+        { "label": 3, "name": "document", "type": "bytes", "occurs": "required", "note": "the Host identity's signed document, a COSE_Sign1 permguard.host.identity.v1" },
+        { "label": 4, "name": "successions", "type": "array<bytes>", "occurs": "required", "note": "every succession record of the identity, oldest first, at most 1024" },
+        { "label": 5, "name": "first_public_key", "type": "bytes", "occurs": "required", "note": "the identity's epoch-1 public key, the suite's raw bytes" },
+        { "label": 6, "name": "challenge", "type": "text", "occurs": "required", "note": "the coordinator's single-use challenge, unpadded base64url of 16 to 64 bytes" },
+        { "label": 7, "name": "issued_at", "type": "uint", "occurs": "required", "note": "seconds since the epoch" },
+        { "label": 8, "name": "expires_at", "type": "uint", "occurs": "required", "note": "after issued_at, at most a day later" }
+      ]
+    },
+    "key_registration_body": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "version", "type": "uint", "occurs": "required", "note": "1; another is refused" },
+        { "label": 2, "name": "identifier", "type": "text", "occurs": "required", "note": "the workload's identifier, canonical: the token's sub; the Host's own for the nil plane id" },
+        { "label": 3, "name": "host_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes" },
+        { "label": 4, "name": "host_key", "type": "digest", "occurs": "required", "note": "the fingerprint of the Host identity's epoch-1 key" },
+        { "label": 5, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the space; all zero for the Host's own" },
+        { "label": 6, "name": "boot_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, this start's; never ordered" },
+        { "label": 7, "name": "claim_generation", "type": "uint", "occurs": "optional", "note": "a Host on a volume: its claim generation; exactly one of 7 and 8" },
+        { "label": 8, "name": "lease_generation", "type": "uint", "occurs": "optional", "note": "a shared Host: the generation of the lease it registers under; exactly one of 7 and 8" },
+        { "label": 9, "name": "attestation", "type": "text", "occurs": "required", "note": "the RFC 7638 thumbprint of the attestation key the call proves" },
+        { "label": 10, "name": "keys", "type": "array<map:registered_key>", "occurs": "required", "note": "one to 16, each set's epoch once" },
+        { "label": 11, "name": "previous", "type": "digest", "occurs": "optional", "note": "the SHA-256 of the registration it replaces; absent at the first" },
+        { "label": 12, "name": "challenge", "type": "text", "occurs": "required", "note": "the coordinator's single-use challenge" },
+        { "label": 13, "name": "issued_at", "type": "uint", "occurs": "required", "note": "seconds since the epoch" },
+        { "label": 14, "name": "expires_at", "type": "uint", "occurs": "required", "note": "after issued_at, at most a day later" }
+      ]
+    },
+    "registered_key": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "set", "type": "text", "occurs": "required", "note": "the key set: operations, attest, tokens, trust" },
+        { "label": 2, "name": "purpose", "type": "text", "occurs": "required", "note": "what it signs, the Host's ring it belongs to, such as data.attest; never another for the same key" },
+        { "label": 3, "name": "epoch", "type": "uint", "occurs": "required", "note": "the set's epoch; its signature's kid is <set>/<epoch>" },
+        { "label": 4, "name": "suite", "type": "text", "occurs": "required", "note": "the key's suite, pg-ed25519-sha256-v1 or pg-p256-sha256-v1" },
+        { "label": 5, "name": "public", "type": "bytes", "occurs": "required", "note": "the suite's raw public key" }
+      ]
+    }
+  },
+  "arrays": {},
+  "root": ["host_enrollment_body", "key_registration_body"]
+}

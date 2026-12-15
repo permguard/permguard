@@ -21,8 +21,8 @@ use permguard_transport::{ActorOf, Idempotent};
 
 use crate::authority::{
     ApplyAuthorities, ApplyRights, Authority, Change, CreateAccount, CreateKey, DeleteGrant,
-    DpopProof, Refusal, RetireAuthority, RevokeHost, RevokeToken, SetAuthority, SetGrant,
-    StateChange, TokenRefusal, TokenRequest, UpdateAccount,
+    DpopProof, Refusal, ReportKeys, RetireAuthority, RevokeHost, RevokeToken, SetAuthority,
+    SetGrant, StateChange, TokenRefusal, TokenRequest, UpdateAccount,
 };
 use crate::wire;
 
@@ -126,6 +126,7 @@ pub(crate) fn routes(served: Served) -> Router {
         )
         .route(REVOCATIONS_PATH, get(list_revocations))
         .route(&format!("{REVOCATIONS_PATH}/hosts"), post(revoke_host))
+        .route(&format!("{REVOCATIONS_PATH}/keys"), post(report_keys))
         .with_state(served)
 }
 
@@ -643,6 +644,26 @@ async fn revoke_host(
             revoke.idempotency = idempotency;
             blocking(&served, move |authority| {
                 authority.revoke_host(&actor, revoke)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `POST /authority/v1/revocations/keys`.
+async fn report_keys(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let result = match body::<ReportKeys>(&bytes) {
+        Ok(mut report) => {
+            report.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.report_keys(&actor, report)
             })
             .await
         }

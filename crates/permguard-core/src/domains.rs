@@ -142,6 +142,12 @@ pub mod protected {
     pub const HOST_SESSION: &str = "permguard.host.session.v1";
     pub const HOST_SUCCESSION: &str = "permguard.host.succession.v1";
     pub const HOST_RING_BINDING: &str = "permguard.host.ring-binding.v1";
+    /// A Host's enrollment at a coordinator: its identity key, bound to its `host_id`, and the
+    /// coordinator's challenge, signed by that key (`req1-iam-community.md` Key registration).
+    pub const HOST_ENROLLMENT: &str = "permguard.host.enrollment.v1";
+    /// A space's key registration: one COSE_Sign by the Host's identity key, the attestation key
+    /// and every key it registers (`req1-iam-community.md` Key registration).
+    pub const HOST_KEY_REGISTRATION: &str = "permguard.host.key-registration.v1";
     /// The manifest of a verification bundle, under `host.operations` (WP-3.4).
     pub const KEYS_BUNDLE: &str = "permguard.keys.bundle.v1";
     pub const HOST_GRANT: &str = "permguard.host.grant.v1";
@@ -508,6 +514,11 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("protected.HOST_SESSION", protected::HOST_SESSION),
         ("protected.HOST_SUCCESSION", protected::HOST_SUCCESSION),
         ("protected.HOST_RING_BINDING", protected::HOST_RING_BINDING),
+        ("protected.HOST_ENROLLMENT", protected::HOST_ENROLLMENT),
+        (
+            "protected.HOST_KEY_REGISTRATION",
+            protected::HOST_KEY_REGISTRATION,
+        ),
         ("protected.KEYS_BUNDLE", protected::KEYS_BUNDLE),
         ("protected.HOST_GRANT", protected::HOST_GRANT),
         (

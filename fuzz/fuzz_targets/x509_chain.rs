@@ -14,6 +14,7 @@ use permguard_host::x509;
 fuzz_target!(|data: &[u8]| {
     let now = 1_800_000_000;
     let _ = x509::key_of(data);
+    let _ = x509::key_jwk(data);
     let _ = x509::verify(&[data.to_vec()], &[], None, now);
     let middle = data.len() / 2;
     let chain = [data[..middle].to_vec(), data[middle..].to_vec()];

@@ -271,6 +271,8 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.token.revoked", AUTHORITY),
     // A Host revoked at the Authority Plane: its tokens end, and it gets none again.
     mutation("authority.host.revoked", AUTHORITY),
+    // A revoked Host's attestation keys a coordinator reported, denied (`keys.report`).
+    mutation("authority.keys.reported", AUTHORITY),
     mutation("authority.platform.followed", AUTHORITY),
     // Every revocation of the Authority Plane, whole, with the space's `security_seq`, in the
     // trail of the tenant it is about, so `restore reconcile` replays it (`req1-iam-community.md`
@@ -461,6 +463,39 @@ pub const REGISTRY: &[ActionSchema] = &[
     },
     mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
     numbered(AUDIT_AUTHORITY_TRUSTED, HOST),
+    // Key registration at a coordinating space (`req1-iam-community.md` Key registration): each
+    // enrollment, registration, Host revoked and report acknowledged, recorded at each phase, and
+    // the change whole with the coordinator space's `security_seq`, which `restore reconcile`
+    // replays.
+    mutation(
+        crate::membership::registration::registrar::AUDIT_ENROLLED,
+        HOST,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_REGISTERED,
+        HOST,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_HOST_REVOKED,
+        HOST,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_REPORTED,
+        HOST,
+    ),
+    ActionSchema {
+        action: crate::membership::registration::registrar::AUDIT_RECORDED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
     // The platform record (`req1-iam-community.md` Platform Plane): each document the Host
     // follows, with the digests before and after, and each it refuses to follow.
     ActionSchema {

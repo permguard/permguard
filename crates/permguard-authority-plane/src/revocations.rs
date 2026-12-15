@@ -9,6 +9,10 @@
 //! | a Host, `…/host/<id>`  | for its identifier                                   | every token of that `sub`            |
 //! | a key                  | for any certificate of the key, or a DPoP proof by it | every token bound to it or obtained with a certificate of it, whatever its `cnf` |
 //!
+//! A key is also denied when a coordinator that held a revoked Host's registrations reports it
+//! (`keys.report`), a registration the Host's identity key and the key itself signed proving it
+//! the Host's: [`Revoked::Reported`].
+//!
 //! A key is denied when its authority's CRL revokes a certificate of it (Certificate revoked): the
 //! certificate is refused at `/token` by the CRL itself, its key by this table, so a new
 //! certificate for a denied key gets no token. The table holds what bars a token; a revoked token
@@ -59,6 +63,16 @@ pub enum Revoked {
         /// When, in seconds.
         at: u64,
     },
+    /// An attestation key of a revoked Host, reported by a coordinator that held its
+    /// registration (`keys.report`): no token in any certificate or proof of it.
+    Reported {
+        thumbprint: String,
+        /// The revoked Host whose registration named it.
+        #[serde(with = "identifier_text")]
+        host: Identifier,
+        /// When, in seconds.
+        at: u64,
+    },
 }
 
 /// The term a Host's revocation is found by.
@@ -75,7 +89,9 @@ impl Item for Revoked {
     fn key(&self) -> String {
         match self {
             Self::Host { identifier, .. } => host_term(identifier),
-            Self::Key { thumbprint, .. } => key_term(thumbprint),
+            Self::Key { thumbprint, .. } | Self::Reported { thumbprint, .. } => {
+                key_term(thumbprint)
+            }
         }
     }
 
@@ -106,6 +122,13 @@ pub enum Revocation {
         serial: String,
         at: u64,
     },
+    /// A key reported, as [`Revoked::Reported`].
+    Reported {
+        thumbprint: String,
+        #[serde(with = "identifier_text")]
+        host: Identifier,
+        at: u64,
+    },
     /// One token revoked by its `jti` (`tokens.revoke`).
     Token { jti: String },
 }
@@ -125,6 +148,15 @@ impl From<&Revoked> for Revocation {
                 serial,
                 at,
             },
+            Revoked::Reported {
+                thumbprint,
+                host,
+                at,
+            } => Self::Reported {
+                thumbprint,
+                host,
+                at,
+            },
         }
     }
 }
@@ -135,6 +167,7 @@ impl Revocation {
         match self {
             Self::Host { .. } => "host",
             Self::Key { .. } => "key",
+            Self::Reported { .. } => "reported",
             Self::Token { .. } => "token",
         }
     }
@@ -174,7 +207,7 @@ impl Standing {
                 Revoked::Host { identifier, .. } => {
                     hosts.insert(identifier.to_string());
                 }
-                Revoked::Key { thumbprint, .. } => {
+                Revoked::Key { thumbprint, .. } | Revoked::Reported { thumbprint, .. } => {
                     keys.insert(thumbprint.clone());
                 }
             }

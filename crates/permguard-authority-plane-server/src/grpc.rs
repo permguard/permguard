@@ -13,15 +13,16 @@ use permguard_core::Disclosure;
 use crate::authority::{
     AccountAnswer, AccountView, AnchorBody, ApplyAuthorities, ApplyRights, ApprovePlan,
     AuthoritiesDocument, Authority, AuthorityAnswer, AuthorityBody, BundleBody, Change,
-    CreateAccount, CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, RetireAuthority,
-    RevocationView, RevokeHost, RevokeToken, RightsChange, RightsDocument, RoleView, SetAuthority,
-    SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
+    CreateAccount, CreateKey, DeleteGrant, EntryBody, GrantBody, KeyView, Refusal, ReportKeys,
+    RetireAuthority, RevocationView, RevokeHost, RevokeToken, RightsChange, RightsDocument,
+    RoleView, SetAuthority, SetGrant, StateChange, TokenRefusal, TokenView, UpdateAccount,
 };
 use crate::v1;
 use crate::wire;
 use permguard_authority_plane::authorities::Crl;
 use permguard_authority_plane::authority::PlanView;
 use permguard_core::authz::AuthorizationDetail;
+use permguard_host::membership::registration::report::ReportedRegistration;
 
 /// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
 pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";
@@ -1352,6 +1353,49 @@ impl v1::revocation_service_server::RevocationService for Served {
         Ok(Response::new(v1::RevokeHostResponse {
             answer: Some(answer_out(revoked.answer)),
             revocation: Some(revocation_out(revoked.revocation)),
+        }))
+    }
+
+    async fn report_keys(
+        &self,
+        request: Request<v1::ReportKeysRequest>,
+    ) -> Answer<v1::ReportKeysResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let registrations = asked
+            .registrations
+            .into_iter()
+            .map(|reported| {
+                serde_json::from_str(&reported.attestation)
+                    .map(|attestation| ReportedRegistration {
+                        registration: reported.registration,
+                        attestation,
+                    })
+                    .map_err(|_| {
+                        Status::invalid_argument("a reported attestation key is not a JWK")
+                    })
+            })
+            .collect::<Result<Vec<_>, Status>>()?;
+        let reported = self
+            .blocking(move |authority| {
+                authority.report_keys(
+                    &actor,
+                    ReportKeys {
+                        idempotency,
+                        host: asked.host,
+                        enrollment: asked.enrollment,
+                        registrations,
+                    },
+                )
+            })
+            .await?;
+        Ok(Response::new(v1::ReportKeysResponse {
+            answer: Some(answer_out(reported.answer)),
+            denied: reported.denied.into_iter().map(revocation_out).collect(),
         }))
     }
 }

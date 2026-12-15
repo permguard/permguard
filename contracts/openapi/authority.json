@@ -4241,6 +4241,115 @@
           "target": "plane/authority"
         }
       }
+    },
+    "/authority/v1/revocations/keys": {
+      "post": {
+        "operationId": "reportKeys",
+        "summary": "Report a revoked Host's keys",
+        "description": "Under `keys.report` on `plane/authority`: a coordinator that held a revoked Host's registrations reports its attestation keys (`req1-iam-community.md` Revocation, Host compromised). Denied only for a Host this Authority Plane revoked itself, each key only when its registration verifies under the Host's identity key, which the enrollment binds to its `host_id`, and under the key itself, so neither a Plane nor the revoked Host can deny another workload's key. Every token bound to a key denied, or obtained with a certificate of it, is marked revoked, and the key gets no token again. A key denied before is acknowledged again, so the coordinator's retry ends. A security mutation with the space's `security_seq`.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The revoked Host, its enrollment and each registration accepted from it.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportKeysBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The keys denied now, and how many tokens with them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeysReported"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, the Host is not of this Authority Plane's trust domain and partition, a registration does not verify under the Host's identity key and its attestation key, or the idempotency key is invalid (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A token without `keys.report` on `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Host is not revoked here (`conflict`), or the idempotency key was used with another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.RevocationService/ReportKeys",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "tokens",
+          "credential": "access token",
+          "operation": "keys.report",
+          "target": "plane/authority"
+        }
+      }
     }
   },
   "components": {
@@ -6214,7 +6323,7 @@
           },
           "identifier": {
             "type": "string",
-            "description": "The Host's identifier.",
+            "description": "The Host's identifier: the Host revoked, or the revoked Host whose registration named a key reported.",
             "x-grpc-field": "identifier"
           },
           "thumbprint": {
@@ -6224,7 +6333,7 @@
           },
           "authority": {
             "type": "string",
-            "description": "The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.",
+            "description": "The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key; absent for a key reported.",
             "x-grpc-field": "authority"
           },
           "serial": {
@@ -6297,6 +6406,89 @@
         "x-grpc-only": [
           "idempotency_key"
         ]
+      },
+      "ReportKeysBody": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "`…/host/<host_id>`: a Host this Authority Plane revoked.",
+            "x-grpc-field": "host"
+          },
+          "enrollment": {
+            "type": "string",
+            "description": "The Host's enrollment at the coordinator, a COSE_Sign1 `permguard.host.enrollment.v1`, base64url: its identity key bound to its `host_id`.",
+            "x-grpc-field": "enrollment"
+          },
+          "registrations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportedRegistration"
+            },
+            "minItems": 1,
+            "maxItems": 1024,
+            "description": "Each registration accepted from it.",
+            "x-grpc-field": "registrations"
+          }
+        },
+        "required": [
+          "host",
+          "enrollment",
+          "registrations"
+        ],
+        "additionalProperties": false,
+        "description": "A revoked Host's keys, as a coordinator that held its registrations reports them.",
+        "x-grpc-message": "permguard.authority.v1.ReportKeysRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
+      },
+      "ReportedRegistration": {
+        "type": "object",
+        "properties": {
+          "registration": {
+            "type": "string",
+            "description": "The key registration as it travelled, a COSE_Sign `permguard.host.key-registration.v1`, base64url.",
+            "x-grpc-field": "registration"
+          },
+          "attestation": {
+            "type": "object",
+            "description": "The attestation key the call that carried it proved: a JWK of its RFC 7638 members. A JSON text over gRPC.",
+            "x-grpc-field": "attestation"
+          }
+        },
+        "required": [
+          "registration",
+          "attestation"
+        ],
+        "additionalProperties": false,
+        "description": "One registration a coordinator accepted from a revoked Host.",
+        "x-grpc-message": "permguard.authority.v1.ReportedRegistration"
+      },
+      "KeysReported": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "The change.",
+            "x-grpc-field": "answer"
+          },
+          "denied": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Revocation"
+            },
+            "description": "The keys denied now; none when every one was denied before.",
+            "x-grpc-field": "denied"
+          }
+        },
+        "required": [
+          "answer",
+          "denied"
+        ],
+        "additionalProperties": false,
+        "description": "What a report of keys answers.",
+        "x-grpc-message": "permguard.authority.v1.ReportKeysResponse"
       },
       "HostRevoked": {
         "type": "object",

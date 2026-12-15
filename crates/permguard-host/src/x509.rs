@@ -612,8 +612,24 @@ fn not_revoked(
     Ok(())
 }
 
+// conformance: boundary
+/// The public key of the certificate `der` as a JWK of its required members alone (RFC 7638):
+/// P-256, P-384, Ed25519 and RSA; `None` for a certificate that does not read, or a key of
+/// another type. What a coordinator reports of a key a call proved by its certificate.
+pub fn key_jwk(der: &[u8]) -> Option<serde_json::Value> {
+    let (_, certificate) = X509Certificate::from_der(der).ok()?;
+    serde_json::from_str(&jwk_members(&certificate)?).ok()
+}
+
 /// The RFC 7638 thumbprint of `certificate`'s public key: P-256, P-384, Ed25519 and RSA.
 fn key_thumbprint(certificate: &X509Certificate<'_>) -> Option<String> {
+    let jwk = jwk_members(certificate)?;
+    Some(URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(jwk.as_bytes())))
+}
+
+/// The required members of `certificate`'s public key as a JWK, in the order and form RFC 7638
+/// hashes them.
+fn jwk_members(certificate: &X509Certificate<'_>) -> Option<String> {
     let spki = certificate.public_key();
     let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
     let jwk = if spki.algorithm.algorithm.to_id_string() == ED25519 {
@@ -662,7 +678,7 @@ fn key_thumbprint(certificate: &X509Certificate<'_>) -> Option<String> {
             _ => return None,
         }
     };
-    Some(encode(&sha2::Sha256::digest(jwk.as_bytes())))
+    Some(jwk)
 }
 
 #[cfg(any(test, feature = "test-support"))]

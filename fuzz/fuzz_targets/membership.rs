@@ -16,9 +16,30 @@ use permguard_host::membership::record::{
 };
 use permguard_host::membership::egress;
 use permguard_host::membership::import;
+use permguard_host::membership::registration::record::{
+    Body, Enrollment, EnrollmentBody, Registration,
+};
 use permguard_host::membership::zone;
+use permguard_objects::cose::Sign;
 
 fuzz_target!(|data: &[u8]| {
+    // Key registration (WP-21): a body re-encodes to its bytes; an envelope reads closed, and a
+    // registration and an enrollment are their own bytes.
+    if let Ok(body) = Body::decode(data) {
+        assert_eq!(body.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(body) = EnrollmentBody::decode(data) {
+        assert_eq!(body.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(envelope) = Sign::decode(data) {
+        assert_eq!(envelope.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(registration) = Registration::decode(data) {
+        assert_eq!(registration.bytes(), data);
+    }
+    if let Ok(enrollment) = Enrollment::decode(data) {
+        assert_eq!(enrollment.bytes(), data);
+    }
     // Whatever decodes re-encodes to the same bytes: each record has one encoding.
     if let Ok(record) = Manifest::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));

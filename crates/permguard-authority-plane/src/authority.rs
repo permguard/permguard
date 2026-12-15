@@ -39,7 +39,9 @@ pub use plans::{
 pub use publication::{
     DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
 };
-pub use revocations::{HostRevoked, RevocationList, RevocationView, RevokeHost};
+pub use revocations::{
+    HostRevoked, KeysReported, ReportKeys, RevocationList, RevocationView, RevokeHost,
+};
 pub use rights::actions as rights_actions;
 pub use rights::{
     ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
@@ -128,6 +130,8 @@ pub mod actions {
     pub const AUTHORITY_RECORDED: &str = permguard_host::audit::AUDIT_AUTHORITY_RECORDED;
     /// A Host revoked: its tokens end, and it gets none again.
     pub const HOST_REVOKED: &str = "authority.host.revoked";
+    /// A revoked Host's keys a coordinator reported, denied (`keys.report`).
+    pub const KEYS_REPORTED: &str = "authority.keys.reported";
     /// Every revocation, whole, with its `security_seq`.
     pub const REVOCATION_RECORDED: &str = permguard_host::audit::AUDIT_REVOCATION_RECORDED;
     /// Every change under `accounts.write`, whole, with its `security_seq`.

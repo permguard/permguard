@@ -86,6 +86,7 @@ Forward compatibility is carried by versions, never by silently ignored fields.
 | `keys.json`           | key ring journal entry, view and binding payload                 | `journal_entry`, `ring_view`, `ring_binding`                                                                                                |
 | `operation-plan.json` | plan receipt, approval and the plan body                         | `plan_receipt`, `plan_approval`, `plan_body`                                                                                                |
 | `ledger-export.json`  | a ledger or zone export's archive, bundle entries and manifest   | `export_archive`, `bundle_entry`, `export_manifest`                                                                                         |
+| `registration.json`   | enrollment and key registration bodies (WP-21)                   | `host_enrollment_body`, `key_registration_body`                                                                                             |
 | `restore.json`        | the restore marker `host/RESTORE`                                | `restore_marker`                                                                                                                            |
 | `inventory.json`      | the `inventory.report`, its heartbeat and its acknowledgement    | `inventory_report`, `inventory_heartbeat`, `inventory_ack`                                                                                  |
 
