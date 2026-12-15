@@ -175,7 +175,7 @@ where
                         } else {
                             crate::gate::refused(denial, grpc)
                         };
-                        Ok(crate::gate::drained(body, refusal).await)
+                        Ok(crate::gate::answered(body, refusal, grpc).await)
                     });
                 }
             };
@@ -189,7 +189,7 @@ where
                 return Box::pin(async move {
                     let mut refusal = crate::gate::refused(denial, grpc);
                     give_nonce(&mut refusal, nonce.as_deref());
-                    Ok(crate::gate::drained(body, refusal).await)
+                    Ok(crate::gate::answered(body, refusal, grpc).await)
                 });
             }
         };
@@ -251,7 +251,7 @@ where
                             ),
                         );
                     }
-                    Ok(crate::gate::drained(body, refusal).await)
+                    Ok(crate::gate::answered(body, refusal, grpc).await)
                 })
             }
             Ok(actor) => {
@@ -331,7 +331,7 @@ where
                             if dpop {
                                 give_nonce(&mut refusal, authenticator.dpop_nonce().as_deref());
                             }
-                            Ok(crate::gate::drained(body, refusal).await)
+                            Ok(crate::gate::answered(body, refusal, grpc).await)
                         }
                     }
                 })
@@ -353,7 +353,7 @@ where
                         crate::gate::refused(denial, grpc)
                     };
                     give_nonce(&mut refusal, nonce.as_deref());
-                    Ok(crate::gate::drained(body, refusal).await)
+                    Ok(crate::gate::answered(body, refusal, grpc).await)
                 })
             }
         }

@@ -672,7 +672,7 @@ membership() {
         fail "${member}: the coordinator created no invitation"
     fi
     if ! id="$(pg --host-endpoint "$(host_endpoint "${member}")" --token-file "${token}" \
-        host members join "$(host_endpoint "${coordinator}")" --pin-fingerprint "${coordinator_fp}" |
+        host members join |
         jq -er '.membership_id')"; then
         # An invitation no join spent is revoked rather than left valid until it expires.
         pg --host-endpoint "$(host_endpoint "${coordinator}")" host members invite revoke \
@@ -697,7 +697,7 @@ membership() {
             fail "${member}: the membership ${id} is ${status} after its sync"
         sleep 2
     done
-    log "${member}: member of ${coordinator} for ${selector} (${id}; ${member_fp} approved, ${coordinator_fp} pinned)"
+    log "${member}: member of ${coordinator} for ${selector} (${id}; ${member_fp} approved, ${coordinator_fp} proved)"
 }
 
 # A data plane's two memberships: the policy it mirrors is in the Control Plane's tree, the
@@ -1214,7 +1214,7 @@ ship_report() {
 }
 
 # Both ends of every membership of `member` name the exact fingerprints the enrollment approved and
-# pinned: the coordinator holds the member's, the member pins the coordinator's. Both are `control`,
+# proved: the coordinator holds the member's, the member names the coordinator's. Both are `control`,
 # in force on the member, under one Authority Plane on both sides (iteration 05, C3 and C7).
 assert_enrolled() {
     local member="$1" member_fp coordinator_fp
@@ -1224,7 +1224,7 @@ assert_enrolled() {
         jq -e --arg fp "${coordinator_fp}" \
             '[.members[] | select(.role == "member")] | length == 2 and
              all(.status == "active" and .coordinator.fingerprint == $fp)' >/dev/null ||
-        fail "${member}: its memberships do not pin ${coordinator_fp}"
+        fail "${member}: its memberships do not name ${coordinator_fp}"
     pg --host-endpoint "$(host_endpoint "${member}")" host members list |
         jq -e '[.members[] | select(.role == "member")] |
              all(.kind == "control" and .control_state == "in_force" and .authority_mismatch == null)' >/dev/null ||
@@ -1234,7 +1234,7 @@ assert_enrolled() {
             '[.members[] | select(.role == "coordinator" and .member.fingerprint == $fp)] | length == 2 and
              all(.status == "active" and .kind == "control" and .authority_mismatch == null)' >/dev/null ||
         fail "the coordinator holds no two active control memberships of ${member} (${member_fp}) under one Authority Plane"
-    log "${member}: two active control memberships, in force; the coordinator holds ${member_fp}, the member pins ${coordinator_fp}"
+    log "${member}: two active control memberships, in force; the coordinator holds ${member_fp}, the member names ${coordinator_fp}"
 }
 
 assert_split_plane() {

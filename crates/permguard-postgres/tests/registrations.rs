@@ -344,7 +344,7 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
     use permguard_host::membership::registration::control::{ControlRegistrations, ENROLL, JOIN};
     use permguard_host::membership::registration::record::Enrollment;
     use permguard_host::membership::registration::revocations::Revoked;
-    use permguard_host::membership::registration::testing::{DATA_PLANE, identifier};
+    use permguard_host::membership::registration::testing::{DATA_PLANE, Live, identifier};
     use permguard_host::time::TimeGuard;
 
     const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
@@ -358,6 +358,7 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
         ControlRegistrations::new(
             identifier(CONTROL_PLANE),
             instance(&database),
+            Arc::new(Live::default()),
             Arc::new(Authorization::closed()),
             Arc::new(TimeGuard::fixed(NOW)),
             Duration::from_secs(300),

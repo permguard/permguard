@@ -585,8 +585,9 @@ pub mod host {
     /// carries no channel binding, or the session was asked of a transport other than the
     /// `PeerChannel` stream.
     pub const PEER_SESSIONS_UNSERVEABLE: &str = "peer_sessions_unserveable";
-    /// A peer Host session was refused (WP-2.3): the peer is not pinned, its identity or epoch
-    /// does not verify, or its `hello` or proof does not; nothing more is said to the peer.
+    /// A membership session was refused: its `open` does not read or comes out of order, or, at the
+    /// member, the coordinator's proof does not prove the Control Plane expected or binds another
+    /// Host than the membership names; nothing more is said to the peer.
     pub const SESSION_REFUSED: &str = "session_refused";
 }
 

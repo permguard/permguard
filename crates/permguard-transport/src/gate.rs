@@ -33,6 +33,18 @@ pub(crate) async fn drained(mut body: Body, response: Response<Body>) -> Respons
     response
 }
 
+/// `response` to a refused request: over gRPC at once, over HTTP once `body` is [`drained`]. A
+/// gRPC call travels on one HTTP/2 stream, which the answer ends without touching the connection
+/// or anything a proxy sees, and a streaming call's body, a membership session's PeerChannel,
+/// never ends by itself: reading it first would hold the refusal until the request's deadline.
+pub(crate) async fn answered(body: Body, response: Response<Body>, grpc: bool) -> Response<Body> {
+    if grpc {
+        drop(body);
+        return response;
+    }
+    drained(body, response).await
+}
+
 /// The answer a denial renders as, in the caller's own protocol.
 ///
 /// Over HTTP: the denial's status, the closed `{code, message}` body serialised — never spliced —
@@ -263,6 +275,44 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt as _;
     use std::sync::Arc;
+
+    /// A gRPC refusal is answered at once, whatever its body: a streaming call's body never ends
+    /// by itself, and the answer ends its stream alone.
+    #[tokio::test]
+    async fn a_grpc_refusal_is_answered_without_waiting_for_a_body_that_never_ends() {
+        /// A request body that never ends, as a streaming call's.
+        struct Endless;
+        impl http_body::Body for Endless {
+            type Data = axum::body::Bytes;
+            type Error = std::io::Error;
+            fn poll_frame(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>>
+            {
+                std::task::Poll::Pending
+            }
+        }
+        let endless = Body::new(Endless);
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            answered(
+                endless,
+                refused(AccessDenial::unauthenticated("nobody"), true),
+                true,
+            ),
+        )
+        .await
+        .expect("answered before the body ends");
+        assert_eq!(
+            answered
+                .headers()
+                .get("grpc-status")
+                .and_then(|value| value.to_str().ok()),
+            Some("16"),
+            "unauthenticated"
+        );
+    }
 
     /// A refusal is answered once the body is read to its end: nothing is left unread in the
     /// socket to turn the answer into a reset at a proxy.

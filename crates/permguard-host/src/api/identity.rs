@@ -70,23 +70,26 @@ pub struct AttestationsView {
     pub attestations: Vec<AttestationView>,
 }
 
-/// `POST /host/v1/identity/verify`: the pinned peer to prove on a live PeerChannel.
+/// `POST /host/v1/identity/verify`: the Control Plane expected at a Peer API address, proved by
+/// a `prove` session there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyIdentity {
     pub address: String,
-    pub host_id: String,
-    pub fingerprint: String,
+    /// The Control Plane whose attestation and first-contact proof must answer there.
+    pub identifier: String,
 }
 
-/// A peer identity proved on the connection that answered this request.
+/// The Control Plane proved on the connection that answered this request, and the Host identity
+/// its proof bound to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityVerified {
+    pub identifier: String,
     pub host_id: String,
     pub epoch: u64,
     /// The current identity key's fingerprint, as [`IdentityView`] names it (BUG-0224).
     pub fingerprint: String,
-    /// The epoch-1 key's fingerprint: the pin the request named.
+    /// The epoch-1 key's fingerprint.
     pub first_fingerprint: String,
     pub verified: bool,
 }
@@ -193,15 +196,26 @@ impl HostApi {
         })
     }
 
-    /// `POST /host/v1/identity/verify`: the peer must sign both a fresh transcript and this
-    /// TLS 1.3 connection's exporter. Reading its public identity is not proof.
+    /// `POST /host/v1/identity/verify`: a `prove` session to the Peer API at `address`, whose
+    /// server attestation and first-contact proof must name `identifier`; answers the Host identity
+    /// the proof bound to it. Reading a public identity is not proof.
     pub async fn verify_identity(
         &self,
         actor: &Actor,
         request: VerifyIdentity,
     ) -> Result<IdentityVerified, Refusal> {
         let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
-        let host_id = host_id(&request.host_id)?;
+        let identifier = permguard_core::identifier::Identifier::parse(&request.identifier)
+            .map_err(|error| {
+                Refusal::new(
+                    ErrorClass::Validation,
+                    codes::common::INVALID_ARGUMENT,
+                    format!("`identifier`: {error}"),
+                )
+            })?;
+        crate::membership::peer_address(&request.address).map_err(|why| {
+            Refusal::new(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
+        })?;
         // The Host's one peer client, which every side of its memberships is given.
         let connector = self
             .memberships
@@ -211,28 +225,29 @@ impl HostApi {
                 Refusal::new(
                     ErrorClass::Unavailable,
                     codes::host::PEER_CLIENT_UNCONFIGURED,
-                    "this Host cannot open a proven peer channel: its Host listener has no TLS \
-                     certificate or demands no client certificate (`client_auth: attestation`)",
+                    "this Host has no peer client: it reaches no Peer API",
                 )
             })?;
         let proved = connector
             .prove(Target {
                 address: request.address,
-                host_id,
-                fingerprint: request.fingerprint.clone(),
+                identifier: identifier.clone(),
+                space: None,
+                coordinator: None,
             })
             .await
             .map_err(|refusal| {
                 Refusal::new(ErrorClass::Unavailable, refusal.code, refusal.reason)
             })?;
-        if proved.host_id != host_id || proved.first_fingerprint != request.fingerprint {
+        if proved.identifier != identifier {
             return Err(Refusal::new(
                 ErrorClass::Validation,
                 codes::host::SESSION_REFUSED,
-                "the proven peer differs from the Host id or fingerprint requested",
+                "the proof names another identifier than the one requested",
             ));
         }
         Ok(IdentityVerified {
+            identifier: proved.identifier.to_string(),
             host_id: crate::identity::record::uuid_text(&proved.host_id),
             epoch: proved.epoch,
             fingerprint: proved.fingerprint,
@@ -386,35 +401,6 @@ pub(crate) fn ring_statement_of(
         .map_err(|error| error.to_string())
 }
 
-fn host_id(text: &str) -> Result<[u8; 16], Refusal> {
-    let digits: String = text.chars().filter(|character| *character != '-').collect();
-    if !text.is_ascii() || text.len() != 36 || digits.len() != 32 {
-        return Err(Refusal::new(
-            ErrorClass::Validation,
-            codes::common::INVALID_ARGUMENT,
-            "the peer Host id is not canonical UUID text",
-        ));
-    }
-    let mut id = [0u8; 16];
-    for (at, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digits[at * 2..at * 2 + 2], 16).map_err(|_| {
-            Refusal::new(
-                ErrorClass::Validation,
-                codes::common::INVALID_ARGUMENT,
-                "the peer Host id is not canonical UUID text",
-            )
-        })?;
-    }
-    if crate::identity::record::uuid_text(&id) != text {
-        return Err(Refusal::new(
-            ErrorClass::Validation,
-            codes::common::INVALID_ARGUMENT,
-            "the peer Host id is not canonical UUID text",
-        ));
-    }
-    Ok(id)
-}
-
 fn refusal_of(error: IdentityError) -> Refusal {
     match error {
         IdentityError::Conflict { expected, current } => {
@@ -437,7 +423,9 @@ mod tests {
 
     use super::*;
     use crate::api::testing::{Recording, actor, admin, facade, reopen_with, scratch};
-    use crate::membership::member::{Connector, Exchange, Exchanged, ProvedPeer};
+    use crate::membership::member::{
+        Connector, Exchange, Exchanged, ProvedPeer, TaskOpen, TaskOpened,
+    };
     use permguard_core::authz::Actor;
 
     struct Proof(ProvedPeer);
@@ -456,6 +444,14 @@ mod tests {
             _exchange: Exchange,
         ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::session::Refusal>> {
             panic!("identity verification must not send a membership or Task request")
+        }
+
+        fn open_task(
+            &self,
+            _target: Target,
+            _open: TaskOpen,
+        ) -> permguard_core::BoxFuture<'_, Result<TaskOpened, crate::session::Refusal>> {
+            panic!("identity verification must not open a task session")
         }
     }
 
@@ -506,6 +502,8 @@ mod tests {
         );
     }
 
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+
     #[tokio::test]
     async fn identity_verification_requires_a_live_peer_proof() {
         let api = facade("identity-live-proof");
@@ -514,10 +512,7 @@ mod tests {
                 &admin(),
                 VerifyIdentity {
                     address: "https://peer.example:9443".to_owned(),
-                    host_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
-                    fingerprint:
-                        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                            .to_owned(),
+                    identifier: CONTROL_PLANE.to_owned(),
                 },
             )
             .await
@@ -528,17 +523,19 @@ mod tests {
         );
     }
 
+    /// Who the server is: the Control Plane named is the one the `prove` session's proof names, and
+    /// the answer is the Host identity that proof bound to it; a proof of another identifier is
+    /// refused, and no membership moves.
     #[tokio::test]
-    async fn identity_verification_binds_the_live_proof_without_mutating_memberships() {
+    async fn identity_verification_answers_the_host_the_proof_bound_to_the_identifier() {
         const CURRENT: &str =
             "sha256:4444444444444444444444444444444444444444444444444444444444444444";
+        const FIRST: &str =
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let mut api = facade("identity-live-proof-binding");
-        let requested_host = host_id("0198f2aa-0000-7000-8000-000000000002").expect("host id");
-        let fingerprint = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let request = VerifyIdentity {
             address: "https://peer.example:9443".to_owned(),
-            host_id: crate::identity::record::uuid_text(&requested_host),
-            fingerprint: fingerprint.to_owned(),
+            identifier: CONTROL_PLANE.to_owned(),
         };
         let before = api.members(&admin(), None).expect("members before proof");
 
@@ -547,71 +544,58 @@ mod tests {
                 .expect("the facade owns its membership service")
                 .connector = Some(std::sync::Arc::new(Proof(peer)));
         };
+        let proved_as = |identifier: &str| ProvedPeer {
+            identifier: permguard_core::identifier::Identifier::parse(identifier)
+                .expect("an identifier"),
+            host_id: [7; 16],
+            epoch: 4,
+            fingerprint: CURRENT.to_owned(),
+            first_fingerprint: FIRST.to_owned(),
+        };
         install(
             &mut api,
-            ProvedPeer {
-                host_id: [7; 16],
-                epoch: 4,
-                fingerprint: CURRENT.to_owned(),
-                first_fingerprint: fingerprint.to_owned(),
-            },
+            proved_as("permguard://acme.com/global/eu-west-1/control-plane/payments"),
         );
-        let wrong_host = api
+        let another = api
             .verify_identity(&admin(), request.clone())
             .await
-            .expect_err("another proved Host is refused");
+            .expect_err("another proved Control Plane is refused");
         assert_eq!(
-            wrong_host.error().expect("API refusal").code(),
+            another.error().expect("API refusal").code(),
             codes::host::SESSION_REFUSED
         );
 
-        install(
-            &mut api,
-            ProvedPeer {
-                host_id: requested_host,
-                epoch: 4,
-                fingerprint: CURRENT.to_owned(),
-                first_fingerprint:
-                    "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                        .to_owned(),
-            },
-        );
-        let wrong_fingerprint = api
-            .verify_identity(&admin(), request.clone())
-            .await
-            .expect_err("another proved fingerprint is refused");
-        assert_eq!(
-            wrong_fingerprint.error().expect("API refusal").code(),
-            codes::host::SESSION_REFUSED
-        );
-
-        install(
-            &mut api,
-            ProvedPeer {
-                host_id: requested_host,
-                epoch: 4,
-                fingerprint: CURRENT.to_owned(),
-                first_fingerprint: fingerprint.to_owned(),
-            },
-        );
+        install(&mut api, proved_as(CONTROL_PLANE));
         let proved = api
             .verify_identity(&admin(), request)
             .await
-            .expect("the requested peer proves the live channel");
-        assert_eq!(
-            proved.host_id,
-            crate::identity::record::uuid_text(&requested_host)
-        );
+            .expect("the Control Plane named proves the live channel");
+        assert_eq!(proved.identifier, CONTROL_PLANE);
+        assert_eq!(proved.host_id, crate::identity::record::uuid_text(&[7; 16]));
         assert_eq!(proved.epoch, 4);
-        // BUG-0224: `fingerprint` is the current key's, as the identity view names it; the pin
-        // is `first_fingerprint`.
+        // BUG-0224: `fingerprint` is the current key's, as the identity view names it.
         assert_eq!(proved.fingerprint, CURRENT);
-        assert_eq!(proved.first_fingerprint, fingerprint);
+        assert_eq!(proved.first_fingerprint, FIRST);
         assert!(proved.verified);
         assert_eq!(
             api.members(&admin(), None).expect("members after proof"),
             before,
             "identity proof neither enrolls nor updates a membership"
+        );
+        // An identifier that does not read is refused before anything is sent.
+        let malformed = api
+            .verify_identity(
+                &admin(),
+                VerifyIdentity {
+                    address: "https://peer.example:9443".to_owned(),
+                    identifier: "not an identifier".to_owned(),
+                },
+            )
+            .await
+            .expect_err("malformed");
+        assert_eq!(
+            malformed.error().expect("API refusal").code(),
+            codes::common::INVALID_ARGUMENT
         );
     }
 

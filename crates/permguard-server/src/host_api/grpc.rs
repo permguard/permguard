@@ -270,8 +270,10 @@ impl RegistrationService for Served {
 impl IdentityService for Served {
     type PeerChannelStream = tonic::codegen::BoxStream<v1::PeerFrame>;
 
-    /// A peer session (WP-2.3): no grant is asked, the listener's mutual TLS and the session's
-    /// proof and pin admit it; the connection's own channel binding is the one signed.
+    /// A membership session (`req1-iam-community.md` Memberships, Transport): the stream's
+    /// `authorization`, verified by the listener on its mutual TLS connection into the actor, is
+    /// the token of the space it acts for; its `aud` picks the Control Plane space that answers,
+    /// before any frame is read.
     async fn peer_channel(
         &self,
         request: Request<tonic::Streaming<v1::PeerFrame>>,
@@ -292,9 +294,10 @@ impl IdentityService for Served {
             .extensions()
             .get::<Arc<permguard_core::ChannelBinding>>()
             .cloned();
+        let actor = permguard_transport::actor_of(request.extensions());
         let responder = self
             .api
-            .peer_responder(peer.as_deref(), binding.as_deref())
+            .peer_responder(&actor, peer.as_deref(), binding.as_deref())
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(super::peer::respond(
             responder,
@@ -339,13 +342,13 @@ impl IdentityService for Served {
                 &actor,
                 api::identity::VerifyIdentity {
                     address: asked.address,
-                    host_id: asked.host_id,
-                    fingerprint: asked.fingerprint,
+                    identifier: asked.identifier,
                 },
             )
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::VerifyIdentityResponse {
+            identifier: proved.identifier,
             host_id: proved.host_id,
             epoch: proved.epoch,
             fingerprint: proved.fingerprint,
@@ -418,7 +421,7 @@ impl IdentityService for Served {
                     membership_id: held.membership_id,
                     role: held.role,
                     status: held.status,
-                    peer: Some(members::host_out(held.peer)),
+                    peer: Some(members::space_out(held.peer)),
                     address: held.address,
                     step: held.step,
                 })
@@ -471,7 +474,7 @@ impl IdentityService for Served {
                 .into_iter()
                 .map(|held| v1::ResetOrphaned {
                     membership_id: held.membership_id,
-                    coordinator: Some(members::host_out(held.coordinator)),
+                    coordinator: Some(members::space_out(held.coordinator)),
                     address: held.address,
                 })
                 .collect(),

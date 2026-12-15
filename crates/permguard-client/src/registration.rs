@@ -17,8 +17,12 @@
 //! | who answers       | the server's attestation proves the identifier the space's configuration names, never the name it was dialled by |
 //! | one token a call  | the registrant's own, from its attestation, its `aud` the Control Plane, bound to the certificate the connection shows |
 //! | a refusal         | answered with its code, so the Host tells one to send again from one for good |
+//!
+//! [`SpaceSources`] are the tokens of the Host's own attestation and of each space's, what these
+//! calls and the member's membership sessions (`crate::peer`) carry.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -27,16 +31,20 @@ use permguard_core::BoxFuture;
 use permguard_core::codes;
 use permguard_core::identifier::Identifier;
 use permguard_core::tls::ServerTrust;
+use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::{Coordinator, Registrant};
+use permguard_host::platform::HeldPlatform;
 use permguard_host::session::Refusal;
 use permguard_host::spaces::PlaneId;
 use serde::Deserialize;
 
+use crate::credentials::AttestationFiles;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::http::Client;
 use crate::tls::{ServerTrusted, TlsOptions};
-use crate::token_source::TokenSource;
+use crate::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
 
 /// How long one call may take.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,6 +52,112 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The token source of a registrant's attestation, the Host's own under `None`: made when first
 /// asked, at the Authority Plane its platform record names then.
 pub type Sources = Arc<dyn Fn(Option<PlaneId>) -> Result<Arc<TokenSource>, String> + Send + Sync>;
+
+/// The token sources of the Host's attestations, its own and each space's, each made when first
+/// asked at the Authority Plane its platform record names then, proved under `platform.anchor`
+/// (D-236), and made again once the record names another address.
+pub struct SpaceSources {
+    platform: Arc<HeldPlatform>,
+    anchor: Arc<PlatformAnchor>,
+    attestations: Arc<SpaceAttestations>,
+    made: Mutex<HashMap<Option<PlaneId>, Made>>,
+}
+
+/// One registrant's source, with the Authority Plane's address it was made for.
+type Made = (String, Arc<TokenSource>);
+
+impl std::fmt::Debug for SpaceSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpaceSources").finish_non_exhaustive()
+    }
+}
+
+impl SpaceSources {
+    /// The sources of `attestations`, at the Authority Plane `platform` names, its attestation
+    /// proved under `anchor`.
+    pub fn new(
+        platform: Arc<HeldPlatform>,
+        anchor: Arc<PlatformAnchor>,
+        attestations: Arc<SpaceAttestations>,
+    ) -> Self {
+        Self {
+            platform,
+            anchor,
+            attestations,
+            made: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The sources of the Host composed under `context` with `config`: its platform record,
+    /// `platform.anchor` read now, and every space's attestation.
+    pub fn of(
+        config: &permguard_core::Config,
+        context: &permguard_core::ServerContext<'_>,
+    ) -> Result<Self, String> {
+        let platform = context
+            .extension::<HeldPlatform>()
+            .ok_or("the Host holds no platform record")?;
+        let named = config
+            .platform()
+            .ok_or("`platform` names no Platform Plane")?;
+        let anchor = Arc::new(PlatformAnchor::read(&config.resolve(named.anchor()))?);
+        let attestations = context
+            .extension::<SpaceAttestations>()
+            .ok_or("the Host read no attestation")?;
+        Ok(Self::new(platform, anchor, attestations))
+    }
+
+    /// The tokens of the attestation of the space `space`, the Host's own under `None`.
+    pub fn source(&self, space: Option<PlaneId>) -> Result<Arc<TokenSource>, String> {
+        let record = self
+            .platform
+            .current()
+            .ok_or("the Host holds no platform record yet")?;
+        let url = record.authority().url.clone();
+        let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((made_for, source)) = made.get(&space)
+            && *made_for == url
+        {
+            return Ok(Arc::clone(source));
+        }
+        let attestation = self
+            .attestations
+            .0
+            .iter()
+            .find(|attestation| attestation.space == space)
+            .ok_or("the space has no attestation")?;
+        let files = match &attestation.source {
+            Source::Files {
+                certificate,
+                key: KeyAt::File(key),
+            } => AttestationFiles::new(certificate.clone(), key.clone()),
+            Source::Files {
+                certificate,
+                key: KeyAt::Held(key),
+            } => AttestationFiles::held(certificate.clone(), Arc::clone(key)),
+            Source::Svid { socket, id } => AttestationFiles::svid(socket, Some(id))?,
+        };
+        let tls = TlsOptions {
+            server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(
+                Arc::clone(&self.anchor),
+                record.authority().identifier.clone(),
+            )))),
+            ..TlsOptions::default()
+        };
+        let source = Arc::new(
+            TokenSource::new(
+                AuthorityPlane::of_record(&record),
+                Credentials::Attestation(files),
+                None,
+                Renewal::Workload,
+                tls,
+            )
+            .map_err(|failure| failure.detail)?,
+        );
+        made.insert(space, (url, Arc::clone(&source)));
+        Ok(source)
+    }
+}
 
 /// A Control Plane elsewhere, as the Host enrolls and registers its spaces' keys there.
 pub struct PeerCoordinator {

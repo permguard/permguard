@@ -14,13 +14,65 @@ use crate::keys::ring::Policy;
 use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
 
-/// One Host: a volume, an identity, its rings bound by the identity, and its membership store.
+/// One Host: a volume, an identity, its rings bound by the identity, its membership store, and
+/// the attestations its spaces hold on the volume: its Data Plane's, a client's, and its Control
+/// Plane's, a server's, both signed by its own test CA, `ca`.
 pub(crate) struct Host {
     root: std::path::PathBuf,
     _volume: Volume,
     pub(crate) identity: Arc<Identity>,
     pub(crate) rings: Vec<Arc<Ring>>,
     pub(crate) store: Arc<Store>,
+    /// The test CA's certificate, DER: what a member verifies this Host's Control Plane under.
+    pub(crate) ca: Vec<u8>,
+    /// The Control Plane space this Host coordinates from.
+    control: crate::spaces::Space,
+}
+
+/// The Data Plane space the Host `host_id` runs as a member: its own, so two members of a test
+/// are two spaces; a copy of the Host's volume runs the same one.
+fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
+    crate::spaces::Space::new(
+        crate::spaces::PlaneId::from_bytes(*host_id),
+        permguard_core::identifier::Identifier::parse(&format!(
+            "permguard://localhost/global/local/data-plane/dp-{}",
+            hex(&host_id[10..])
+        ))
+        .expect("an identifier"),
+    )
+    .expect("a space")
+}
+
+/// The Control Plane space the Host `host_id` coordinates from: its own, so two coordinators of a
+/// test are two Control Planes.
+fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
+    crate::spaces::Space::new(
+        crate::spaces::PlaneId::from_bytes([0x25; 16]),
+        permguard_core::identifier::Identifier::parse(&format!(
+            "permguard://localhost/global/local/control-plane/cp-{}",
+            hex(&host_id[10..])
+        ))
+        .expect("an identifier"),
+    )
+    .expect("a space")
+}
+
+/// Writes the attestations of the Host `host_id` at `root`, its Control Plane `control`'s among
+/// them, under a new test CA: answers the CA's DER.
+fn attest(root: &std::path::Path, host_id: &[u8; 16], control: &crate::spaces::Space) -> Vec<u8> {
+    let ca = crate::x509::testing::Ca::new("acme-ca", None);
+    let (data, data_key) = ca.attest(&data_space_of(host_id).identifier().to_string());
+    let (control, control_key) =
+        ca.attest_server(&control.identifier().to_string(), &["localhost"]);
+    for (name, der, key) in [("data", data, data_key), ("control", control, control_key)] {
+        std::fs::write(
+            root.join(format!("{name}.pem")),
+            crate::membership::registration::testing::pem(&der),
+        )
+        .expect("written");
+        std::fs::write(root.join(format!("{name}.key")), key.serialize_pem()).expect("written");
+    }
+    ca.der()
 }
 
 impl Host {
@@ -30,6 +82,20 @@ impl Host {
 
     /// A Host whose rings run on `time`.
     pub(crate) fn timed(tag: &str, time: Arc<TimeGuard>) -> Self {
+        Self::provisioned(tag, time, None)
+    }
+
+    /// Another Host serving the Control Plane `of` coordinates from, attested as it: what a
+    /// coordinator whose identity was reset is to its members (BUG-0164).
+    pub(crate) fn serving_as(tag: &str, of: &Self) -> Self {
+        Self::provisioned(
+            tag,
+            Arc::new(TimeGuard::system(Duration::from_secs(30))),
+            Some(of.control_space()),
+        )
+    }
+
+    fn provisioned(tag: &str, time: Arc<TimeGuard>, control: Option<crate::spaces::Space>) -> Self {
         let root = std::env::temp_dir().join(format!(
             "permguard-host-members-{tag}-{}-{:?}",
             std::process::id(),
@@ -83,12 +149,78 @@ impl Host {
         .collect();
         let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
             .expect("the store opens");
+        let control = control.unwrap_or_else(|| control_space_of(&identity.host_id()));
+        let ca = attest(&root, &identity.host_id(), &control);
         Self {
             root,
             _volume: volume,
             identity,
             rings,
             store,
+            ca,
+            control,
+        }
+    }
+
+    /// The attestation of this Host's space `name`, `data` or `control`, as its files hold it, and
+    /// the key it proves.
+    pub(crate) fn attestation(
+        &self,
+        name: &str,
+    ) -> (
+        crate::first_contact::Attesting,
+        crate::membership::registration::keys::AttestationKey,
+    ) {
+        let certificate = self.root.join(format!("{name}.pem"));
+        let pem = std::fs::read_to_string(&certificate).expect("the attestation reads");
+        let der = crate::x509::pem_certificates(&pem).expect("PEM").remove(0);
+        (
+            crate::first_contact::Attesting::at(certificate, self.root.join(format!("{name}.key"))),
+            crate::membership::registration::keys::AttestationKey::of_certificate(&der)
+                .expect("its key"),
+        )
+    }
+
+    /// The certificate this Host's Control Plane serves with, DER.
+    pub(crate) fn server_certificate(&self) -> Vec<u8> {
+        self.certificate("control")
+    }
+
+    /// The certificate of this Host's space `name`, `data` or `control`, DER.
+    pub(crate) fn certificate(&self, name: &str) -> Vec<u8> {
+        let pem = std::fs::read_to_string(self.root.join(format!("{name}.pem"))).expect("reads");
+        crate::x509::pem_certificates(&pem).expect("PEM").remove(0)
+    }
+
+    /// The Control Plane space this Host coordinates from.
+    pub(crate) fn control_space(&self) -> crate::spaces::Space {
+        self.control.clone()
+    }
+
+    /// The Data Plane space this Host runs as a member.
+    pub(crate) fn data_space(&self) -> crate::spaces::Space {
+        data_space_of(&self.identity.host_id())
+    }
+
+    /// This Host's Control Plane space as a membership's coordinator.
+    pub(crate) fn coordinator_ref(&self) -> SpaceRef {
+        let space = self.control_space();
+        SpaceRef {
+            identifier: space.identifier().clone(),
+            host_id: self.identity.host_id(),
+            plane_id: *space.plane_id().as_bytes(),
+            epoch: self.identity.epoch(),
+            fingerprint: self.identity.first_fingerprint().to_owned(),
+        }
+    }
+
+    /// This Host's Data Plane space as a session's registration names it.
+    pub(crate) fn member(&self) -> crate::session::Member {
+        crate::session::Member {
+            identifier: self.data_space().identifier().clone(),
+            host_id: self.identity.host_id(),
+            plane_id: *self.data_space().plane_id().as_bytes(),
+            boot_id: self.identity.boot_id(),
         }
     }
 
@@ -150,12 +282,15 @@ impl Host {
         .collect();
         let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
             .expect("the store opens");
+        // The copy holds the volume's attestations, its CA the original's.
         Self {
             root,
             _volume: volume,
             identity,
             rings,
             store,
+            ca: self.ca.clone(),
+            control: self.control.clone(),
         }
     }
 
@@ -179,9 +314,12 @@ impl Host {
         .expect("a presentation")
     }
 
-    pub(crate) fn host_ref(&self) -> HostRef {
-        HostRef {
+    /// This Host's Data Plane space as a membership's member.
+    pub(crate) fn host_ref(&self) -> SpaceRef {
+        SpaceRef {
+            identifier: self.data_space().identifier().clone(),
             host_id: self.identity.host_id(),
+            plane_id: *self.data_space().plane_id().as_bytes(),
             epoch: self.identity.epoch(),
             fingerprint: self.identity.first_fingerprint().to_owned(),
         }
@@ -334,6 +472,8 @@ fn enroll(coordinator: &Host, member: &Host) -> Pending {
         .check_enroll(
             &coordinator.coordinator(),
             &Enrolling {
+                member: &member.member(),
+                space: &coordinator.control_space(),
                 peer: &verified,
                 presentation: &member.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -371,7 +511,7 @@ pub(crate) fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<T
     Pending {
         membership_id: [id; 16],
         invite_id: [id; 16],
-        coordinator: coordinator.host_ref(),
+        coordinator: coordinator.coordinator_ref(),
         member: member.host_ref(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks,
@@ -420,7 +560,7 @@ fn a_member_records_one_control_coordinator() {
     assert!(
         matches!(&refused, MembershipError::MembershipConflict(why)
             if why.contains(&uuid_text(&first.membership_id))
-                && why.contains(&uuid_text(&coordinator.identity.host_id()))),
+                && why.contains(&coordinator.control_space().identifier().to_string())),
         "{refused}"
     );
     assert_eq!(
@@ -454,7 +594,10 @@ fn a_member_records_one_control_coordinator() {
     assert!(
         member
             .store
-            .control_conflict(&other.identity.host_id(), &[decisions("plane/data/*")])
+            .control_conflict(
+                other.control_space().identifier(),
+                &[decisions("plane/data/*")],
+            )
             .is_some(),
         "a second control coordinator is a conflict"
     );
@@ -542,7 +685,7 @@ fn a_coordinator_verification_schedule_survives_reopen_replays_and_only_the_prov
     );
     assert!(
         !reopened
-            .satisfy_verification(&id, &coordinator.identity.host_id())
+            .satisfy_verification(&id, &coordinator.member())
             .expect("a different proven Host changes nothing")
     );
     assert_eq!(
@@ -553,7 +696,7 @@ fn a_coordinator_verification_schedule_survives_reopen_replays_and_only_the_prov
     );
     assert!(
         reopened
-            .satisfy_verification(&id, &member.identity.host_id())
+            .satisfy_verification(&id, &member.member())
             .expect("the member's proven session consumes the schedule")
     );
     assert_eq!(
@@ -610,7 +753,7 @@ fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_sc
     assert!(
         coordinator
             .store
-            .satisfy_verification(&id, &member.identity.host_id())
+            .satisfy_verification(&id, &member.member())
             .expect("the first pending marker is consumed")
     );
 
@@ -687,7 +830,7 @@ fn sync(coordinator: &Host, member: &Host, id: &[u8; 16]) -> Status {
         .answer(
             &coordinator.coordinator(),
             id,
-            &member.identity.host_id(),
+            &member.member(),
             Some(held),
             None,
         )
@@ -780,23 +923,13 @@ fn the_lifecycle_between_two_hosts() {
     assert_eq!(held.epoch(), 5, "every manifest revision is a new epoch");
     assert_eq!(m.store.membership(&id).expect("held").epoch(), 5);
 
-    // A membership that ended pins its member for one thing: reading how it ended.
-    use crate::session::peers::PinSource as _;
-    use crate::session::record::Operation;
-    let member = m.identity.host_id();
-    let fingerprint = Some(m.identity.first_fingerprint().to_owned());
+    // A membership that ended is still answered to its member: how it ended is its receipt.
     assert_eq!(
-        c.store.pin(&member, Some(Operation::Membership)),
-        fingerprint
-    );
-    for operation in [Some(Operation::Task), Some(Operation::Enroll), None] {
-        assert_eq!(c.store.pin(&member, operation), None, "{operation:?}");
-    }
-    // The member pins its coordinator for nothing any more: it reads with the pin it holds.
-    assert_eq!(
-        m.store
-            .pin(&c.identity.host_id(), Some(Operation::Membership)),
-        None
+        c.store
+            .answer(&c.coordinator(), &id, &m.member(), Some(4), None)
+            .expect("answered")
+            .status,
+        Status::Revoked
     );
 
     // Terminal: nothing leaves `revoked`.
@@ -844,6 +977,8 @@ fn a_token_enrolls_once_and_its_proof_binds_the_connection() {
         c.store.check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m.member(),
+                space: &c.control_space(),
                 peer: &verified,
                 presentation: &m.presentation(),
                 declared_assurance: declared,
@@ -941,6 +1076,8 @@ fn an_expected_fingerprint_refuses_another_member() {
     let refused = c.store.check_enroll(
         &c.coordinator(),
         &Enrolling {
+            member: &other.member(),
+            space: &c.control_space(),
             peer: &verified,
             presentation: &other.presentation(),
             declared_assurance: AssuranceProfile::Production,
@@ -1064,6 +1201,8 @@ fn a_task_requiring_a_control_is_approved_only_on_the_evidence_the_policy_wants(
         .check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m.member(),
+                space: &c.control_space(),
                 peer: &verified,
                 presentation: &m.presentation(),
                 declared_assurance: AssuranceProfile::Regulated,
@@ -1193,7 +1332,7 @@ fn same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused() {
     let envelope = sign_manifest(operations, &other).expect("signed");
     let answer = c
         .store
-        .answer(&c.coordinator(), &id, &m.identity.host_id(), Some(0), None)
+        .answer(&c.coordinator(), &id, &m.member(), Some(0), None)
         .expect("answered");
     let forged = MembershipAnswer {
         manifests: vec![envelope],
@@ -1419,10 +1558,6 @@ fn a_member_may_be_orphaned_and_a_terminal_membership_may_not() {
             )
             .is_err()
     );
-    assert!(
-        m.store.pins().is_empty(),
-        "an orphaned membership pins nobody"
-    );
 }
 
 #[test]
@@ -1448,11 +1583,11 @@ pub(crate) mod protocol {
     use super::*;
     use crate::api::testing::Recording;
     use crate::membership::member::{Connector, Exchange, Exchanged, Join, Member, Target};
+    use crate::membership::registration::control::ControlRegistrations;
     use crate::membership::service::Coordinating;
     use crate::operations::journal::Initiator as Who;
     use crate::operations::mutation::Mutations;
-    use crate::session::peers::Peers;
-    use crate::session::{Context, Frame, Initiator, Request, Responder};
+    use crate::session::{Context, CoordinatingSpace, Frame, Responder};
 
     /// A task handler that answers each body with `echo:` before it.
     pub(crate) struct Echo;
@@ -1550,6 +1685,9 @@ pub(crate) mod protocol {
         pub(crate) context: Context,
         pub(crate) tasks: Arc<crate::membership::task::Tasks>,
         pub(crate) trail: Arc<Recording>,
+        /// What a coordinator's Peer API routes a session to: its Control Plane space, its
+        /// registrations, its side of the memberships and its attestation; none on a member's.
+        pub(crate) coordinating: Option<CoordinatingSpace>,
     }
 
     impl Side {
@@ -1581,7 +1719,35 @@ pub(crate) mod protocol {
             time: Arc<TimeGuard>,
             handlers: impl FnOnce(&Host, &Arc<TimeGuard>) -> crate::membership::task::TaskHandlers,
         ) -> Self {
-            Self::built(host, service, time, handlers, Duration::ZERO)
+            Self::built(
+                host,
+                service,
+                time,
+                handlers,
+                Duration::ZERO,
+                Arc::new(crate::authz::Authorization::closed()),
+                UNREAD_FOR,
+            )
+        }
+
+        /// A coordinator on `time` whose registrations read a token's standing with
+        /// `authorization` and degrade `max_staleness` without a read of the Authority Plane's
+        /// revocations: what a test of a revoked, expired or stale token builds.
+        pub(crate) fn authorized(
+            host: Host,
+            time: Arc<TimeGuard>,
+            authorization: Arc<crate::authz::Authorization>,
+            max_staleness: Duration,
+        ) -> Self {
+            Self::built(
+                host,
+                true,
+                time,
+                |_, _| crate::membership::task::TaskHandlers::default(),
+                Duration::ZERO,
+                authorization,
+                max_staleness,
+            )
         }
 
         /// A coordinator on `time` that waits `clone_grace` on another incarnation's open session
@@ -1593,6 +1759,8 @@ pub(crate) mod protocol {
                 time,
                 |_, _| crate::membership::task::TaskHandlers::default(),
                 clone_grace,
+                Arc::new(crate::authz::Authorization::closed()),
+                UNREAD_FOR,
             )
         }
 
@@ -1602,6 +1770,8 @@ pub(crate) mod protocol {
             time: Arc<TimeGuard>,
             handlers: impl FnOnce(&Host, &Arc<TimeGuard>) -> crate::membership::task::TaskHandlers,
             clone_grace: Duration,
+            authorization: Arc<crate::authz::Authorization>,
+            max_staleness: Duration,
         ) -> Self {
             let trail = Arc::new(Recording::default());
             let mutations = Arc::new(
@@ -1612,13 +1782,6 @@ pub(crate) mod protocol {
                 )
                 .expect("the engine opens"),
             );
-            let peers = Arc::new(Peers::new(
-                Arc::new(
-                    crate::session::peers::files::FileSeen::open(&host._volume).expect("the peers"),
-                ),
-                &[],
-            ));
-            peers.with_source(Arc::clone(&host.store) as Arc<dyn crate::session::peers::PinSource>);
             let registry = Arc::new(crate::keys::registry::Registry::new(
                 Some(Arc::clone(&host.identity)),
                 host.rings.clone(),
@@ -1631,8 +1794,9 @@ pub(crate) mod protocol {
                 clone_grace,
                 ..crate::membership::task::Tasks::default()
             });
-            let service = service.then(|| {
-                Arc::new(Coordinating {
+            let coordinating = service.then(|| {
+                let service = Arc::new(Coordinating {
+                    space: host.control_space(),
                     store: Arc::clone(&host.store),
                     mutations: Arc::clone(&mutations) as _,
                     identity: Arc::clone(&host.identity),
@@ -1640,16 +1804,59 @@ pub(crate) mod protocol {
                     capabilities: capabilities(),
                     time: Arc::clone(&time),
                     tasks: Arc::clone(&tasks),
-                }) as Arc<dyn crate::session::Service>
+                }) as Arc<dyn crate::session::Service>;
+                let handle = crate::composition::MutationHandle::new(
+                    Arc::clone(&mutations),
+                    crate::membership::registration::registrar::DOMAIN,
+                )
+                .numbered_by(crate::spaces::SecurityCounter::new(
+                    Arc::clone(&mutations) as Arc<dyn crate::operations::mutation::Engine>,
+                    host.control_space().plane_id(),
+                ));
+                let registrar = crate::membership::registration::registrar::Registrar::open(
+                    host.control_space().plane_id(),
+                    Arc::new(
+                        crate::membership::registration::store::VolumeRegistrations::new(
+                            host._volume.root(),
+                            host.control_space().plane_id(),
+                        ),
+                    ),
+                    handle,
+                )
+                .expect("the registrar opens");
+                let registrations = Arc::new(ControlRegistrations::new(
+                    host.control_space().identifier().clone(),
+                    registrar,
+                    Arc::clone(&tasks.live)
+                        as Arc<dyn crate::membership::registration::registrar::Sessions>,
+                    authorization,
+                    Arc::clone(&time),
+                    max_staleness,
+                ));
+                // A coordinator takes nothing before its first read of the Authority Plane's
+                // revocations: the test's revoked nothing, read at start.
+                registrations
+                    .learn(
+                        &crate::membership::registration::revocations::Revoked::default(),
+                        &permguard_core::authz::Principal::identified(
+                            crate::authz::testing::ISSUER.to_owned(),
+                            host.control_space().identifier().clone(),
+                        ),
+                    )
+                    .expect("the revocations read");
+                let slot = Arc::new(crate::composition::RegistrationSlot::default());
+                slot.fill(registrations).expect("filled once");
+                CoordinatingSpace {
+                    identifier: host.control_space().identifier().clone(),
+                    registrations: slot,
+                    service,
+                    attesting: host.attestation("control").0,
+                }
             });
             let context = Context {
-                identity: Arc::clone(&host.identity),
-                peers,
                 time,
-                declared_assurance: AssuranceProfile::Production,
                 audit: None,
                 metrics: permguard_core::Metrics::none(),
-                service,
             };
             Self {
                 host,
@@ -1657,12 +1864,88 @@ pub(crate) mod protocol {
                 context,
                 tasks,
                 trail,
+                coordinating,
             }
+        }
+
+        /// The coordinator's Control Plane space, as its Peer API routes to it.
+        pub(crate) fn coordinating(&self) -> &CoordinatingSpace {
+            self.coordinating.as_ref().expect("a coordinator's side")
+        }
+
+        /// The coordinator's registrations.
+        pub(crate) fn registrations(&self) -> Arc<ControlRegistrations> {
+            self.coordinating()
+                .registrations
+                .get()
+                .expect("the registrations are open")
         }
     }
 
-    /// The member's connection to the coordinator, in memory; `tamper` changes the request after
-    /// its digest went into the hello.
+    /// How long a test coordinator goes without reading the Authority Plane's revocations before
+    /// it degrades, unless the test is about it: longer than any test moves its clocks.
+    const UNREAD_FOR: Duration = Duration::from_secs(10 * 365 * 86_400);
+
+    /// How long the harness's tokens stand: past any lease and manifest a test signs, so only a
+    /// test about a token's bound meets it.
+    const TOKEN_LIFETIME: u64 = 10 * 365 * 86_400;
+
+    /// Enrolls `m`'s Host at `c` and registers its Data Plane space there, as a member does before
+    /// any session: once per boot. A copy of a volume beside its original is refused its own
+    /// registration while the original's session runs; it keeps the registration its volume's
+    /// attestation names, and its lease meets the clone alarm.
+    pub(crate) fn registered(m: &Side, c: &Side) {
+        let registrations = c.registrations();
+        let now = permguard_core::time::unix_now();
+        let registry = registrations
+            .registrar()
+            .registry()
+            .expect("the registry reads");
+        let held = registry
+            .spaces
+            .get(&uuid_text(m.host.data_space().plane_id().as_bytes()))
+            .cloned();
+        if held
+            .as_ref()
+            .is_some_and(|held| held.boot_id == uuid_text(&m.host.identity.boot_id()))
+        {
+            return;
+        }
+        if !registry
+            .hosts
+            .contains_key(&uuid_text(&m.host.identity.host_id()))
+        {
+            crate::session::testing::enroll(&registrations, &m.host.identity, now);
+        }
+        let (attesting, key) = m.host.attestation("data");
+        let data = crate::membership::registration::host::RingKey(
+            m.host
+                .rings
+                .iter()
+                .find(|ring| ring.id() == crate::keys::ring::testing::DATA_ATTEST)
+                .cloned()
+                .expect("the data ring"),
+            crate::composition::DATA_ATTEST.as_str(),
+        );
+        let _ = crate::session::testing::register(
+            &registrations,
+            &m.host.identity,
+            &m.host.data_space(),
+            &attesting,
+            &key,
+            &[&data],
+            crate::membership::registration::record::Generation::Claim(
+                held.as_ref().map_or(0, |held| held.generation + 1),
+            ),
+            held.as_ref()
+                .map(|held| Digest::parse(&held.digest).expect("a digest")),
+            now,
+        );
+    }
+
+    /// The member's connection to the coordinator, in memory; `tamper` builds the request
+    /// against another connection's exporter than the one the session runs on, and reports a task
+    /// session's connection as another than its lease's.
     pub(crate) struct Loopback<'a> {
         pub(crate) member: &'a Side,
         pub(crate) coordinator: &'a Side,
@@ -1718,44 +2001,108 @@ pub(crate) mod protocol {
         }
     }
 
+    impl Loopback<'_> {
+        /// A session of `operation` toward `target` on a connection exporting `exporter`: the
+        /// coordinator's responder, its `proved` answer checked as a member checks it, and the
+        /// coordinator Host it proved.
+        fn opened(
+            &self,
+            target: &Target,
+            operation: crate::session::record::Operation,
+            membership_id: Option<String>,
+            task: Option<String>,
+            exporter: [u8; 32],
+        ) -> Result<(Responder, crate::identity::Verified), crate::session::Refusal> {
+            registered(self.member, self.coordinator);
+            let now = permguard_core::time::unix_now();
+            let space = target.space.map_or_else(
+                || crate::session::testing::host_identifier(&self.member.host.identity),
+                |_| self.member.host.data_space().identifier().clone(),
+            );
+            let actor = crate::session::testing::space_token(
+                &space,
+                &target.identifier,
+                now + TOKEN_LIFETIME,
+            );
+            let (_, key) = self.member.host.attestation("data");
+            let keys = Arc::new(crate::keys::registry::Registry::new(
+                Some(Arc::clone(&self.coordinator.host.identity)),
+                self.coordinator.host.rings.clone(),
+            ));
+            let mut responder = Responder::new(
+                self.coordinator.context.clone(),
+                self.coordinator.coordinating().clone(),
+                keys,
+                actor,
+                key,
+                exporter,
+            );
+            let (challenge, open) = crate::session::open_frame(
+                operation,
+                membership_id,
+                task,
+                AssuranceProfile::Production,
+            )?;
+            let proved = match responder.receive(open)?.pop() {
+                Some(Frame::Proved(proved)) => proved,
+                other => panic!("a proved frame, not {other:?}"),
+            };
+            let peer = crate::session::check_proved(
+                &proved,
+                &challenge,
+                &target.identifier,
+                &self.coordinator.host.server_certificate(),
+                &crate::session::testing::UnderCa {
+                    anchor: self.coordinator.host.ca.clone(),
+                    expected: target.identifier.clone(),
+                },
+                now,
+            )?;
+            Ok((responder, peer))
+        }
+    }
+
     impl Connector for Loopback<'_> {
+        fn prove(
+            &self,
+            target: Target,
+        ) -> permguard_core::BoxFuture<
+            '_,
+            Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+        > {
+            let result = self
+                .opened(
+                    &target,
+                    crate::session::record::Operation::Prove,
+                    None,
+                    None,
+                    EXPORTER,
+                )
+                .map(|(_, peer)| crate::membership::member::ProvedPeer {
+                    identifier: target.identifier.clone(),
+                    host_id: peer.host_id,
+                    epoch: peer.epoch,
+                    fingerprint: peer.fingerprint().to_owned(),
+                    first_fingerprint: peer.first_fingerprint().to_owned(),
+                });
+            Box::pin(std::future::ready(result))
+        }
+
         fn exchange(
             &self,
             target: Target,
             exchange: Exchange,
         ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::session::Refusal>> {
             let result = (|| {
-                let exporter = EXPORTER;
-                let mut bytes = (exchange.build)(&exporter)?;
-                let digest = record::request_digest(&bytes);
-                if self.tamper {
-                    bytes.push(0);
-                }
-                let mut initiator = Initiator::new(
-                    self.member.context.clone(),
-                    exporter,
-                    Request {
-                        peer: target.host_id,
-                        operation: exchange.operation,
-                        membership_id: exchange.membership_id.as_ref().map(uuid_text),
-                        task: None,
-                        request_digest: Some(digest),
-                        // As the server's connector: only a join brings its own pin.
-                        pin: (exchange.operation == crate::session::record::Operation::Enroll)
-                            .then(|| (target.host_id, target.fingerprint.clone())),
-                    },
-                );
-                let mut responder = Responder::new(self.coordinator.context.clone(), exporter);
-                let mut outbound = initiator.start()?;
-                while initiator.session().is_none() {
-                    let mut inbound = Vec::new();
-                    for frame in outbound.drain(..) {
-                        inbound.extend(responder.receive(frame)?);
-                    }
-                    for frame in inbound {
-                        outbound.extend(initiator.receive(frame)?);
-                    }
-                }
+                let (mut responder, peer) = self.opened(
+                    &target,
+                    exchange.operation,
+                    exchange.membership_id.as_ref().map(uuid_text),
+                    None,
+                    EXPORTER,
+                )?;
+                let bytes =
+                    (exchange.build)(&peer, &if self.tamper { [0xE2; 32] } else { EXPORTER })?;
                 let answer = match responder.receive(Frame::Task(bytes))?.pop() {
                     Some(Frame::Task(answer)) => answer,
                     Some(Frame::Refusal { code }) => {
@@ -1766,10 +2113,7 @@ pub(crate) mod protocol {
                     }
                     other => panic!("an answer, not {other:?}"),
                 };
-                Ok(Exchanged {
-                    peer: initiator.peer().expect("verified").clone(),
-                    answer,
-                })
+                Ok(Exchanged { peer, answer })
             })();
             Box::pin(std::future::ready(result))
         }
@@ -1786,35 +2130,20 @@ pub(crate) mod protocol {
                 let exporter = super::TASK_EXPORTER
                     .with(std::cell::Cell::get)
                     .unwrap_or(EXPORTER);
-                let mut initiator = Initiator::new(
-                    self.member.context.clone(),
+                let (mut responder, peer) = self.opened(
+                    &target,
+                    crate::session::record::Operation::Task,
+                    Some(uuid_text(&open.membership_id)),
+                    Some(open.task_id.clone()),
                     exporter,
-                    Request {
-                        peer: target.host_id,
-                        operation: crate::session::record::Operation::Task,
-                        membership_id: Some(uuid_text(&open.membership_id)),
-                        task: Some(open.task_id.clone()),
-                        request_digest: None,
-                        pin: None,
-                    },
-                );
-                let mut responder = Responder::new(self.coordinator.context.clone(), exporter);
-                let mut outbound = initiator.start()?;
-                while initiator.session().is_none() {
-                    let mut inbound = Vec::new();
-                    for frame in outbound.drain(..) {
-                        inbound.extend(responder.receive(frame)?);
-                    }
-                    for frame in inbound {
-                        outbound.extend(initiator.receive(frame)?);
-                    }
-                }
-                let answer = match responder.receive(Frame::Task(open.request))?.pop() {
+                )?;
+                let request = (open.build)(&peer, &exporter)?;
+                let answer = match responder.receive(Frame::Task(request))?.pop() {
                     Some(Frame::Task(answer)) => answer,
                     other => panic!("a lease answer, not {other:?}"),
                 };
                 Ok(crate::membership::member::TaskOpened {
-                    peer: initiator.peer().expect("verified").clone(),
+                    peer,
                     // `tamper` reports another connection than the one the lease was bound to.
                     exporter: if self.tamper { [0xE2; 32] } else { exporter },
                     answer,
@@ -1830,6 +2159,7 @@ pub(crate) mod protocol {
 
     pub(crate) fn member<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
         Member {
+            space: Box::leak(Box::new(side.host.data_space())),
             store: &side.host.store,
             mutations: side.mutations.as_ref(),
             identity: &side.host.identity,
@@ -2023,8 +2353,10 @@ pub(crate) mod protocol {
         Join {
             coordinator: Target {
                 address: "https://coordinator:7443".to_owned(),
-                host_id: c.host.identity.host_id(),
-                fingerprint: c.host.identity.first_fingerprint().to_owned(),
+                identifier: c.coordinating().identifier.clone(),
+                // The joining member names its own space.
+                space: None,
+                coordinator: None,
             },
             invite_id: invitation.invite_id,
             token: token.to_vec(),
@@ -2520,21 +2852,20 @@ pub(crate) mod protocol {
             .expect("the retry answers");
         assert_eq!(again.request.membership_id, id);
         assert_eq!(c.host.store.memberships().len(), 1);
-        // The coordinator pins the member, the member the coordinator.
-        assert!(
-            c.host
-                .store
-                .pins()
-                .iter()
-                .any(|(host, _)| *host == m.host.identity.host_id())
+        // Both sides name the same parties: the coordinator's Control Plane space on the Host
+        // the session proved, the member's space its registration names.
+        let (held_c, held_m) = (
+            c.host.store.membership(&id).expect("held").request,
+            m.host.store.membership(&id).expect("held").request,
         );
-        assert!(
-            m.host
-                .store
-                .pins()
-                .iter()
-                .any(|(host, _)| *host == c.host.identity.host_id())
+        assert_eq!(held_c.coordinator, held_m.coordinator);
+        assert_eq!(held_c.member, held_m.member);
+        assert_eq!(
+            held_m.coordinator.identifier,
+            *c.host.control_space().identifier()
         );
+        assert_eq!(held_m.coordinator.host_id, c.host.identity.host_id());
+        assert!(held_c.member.is(&m.host.member()));
 
         let (manifest, _, _) = c
             .host
@@ -2641,7 +2972,9 @@ pub(crate) mod protocol {
     }
 
     #[tokio::test]
-    async fn a_request_whose_bytes_are_not_the_ones_the_transcript_signed_is_refused() {
+    /// An enrollment's token proof binds the connection it is made on, its exporter: one made for
+    /// another connection, what a relay presents, is refused, and nothing is consumed.
+    async fn a_token_proof_made_for_another_connection_is_refused() {
         let (c, m) = (
             Side::new("proto-tamper-c", true),
             Side::new("proto-tamper-m", false),
@@ -2660,7 +2993,8 @@ pub(crate) mod protocol {
             .await
             .expect_err("tampered");
         assert!(
-            refused.to_string().contains("the transcript signed"),
+            matches!(&refused, MembershipError::Remote { code, .. }
+                if code == permguard_core::codes::host::ENROLLMENT_REFUSED),
             "{refused}"
         );
         assert_eq!(
@@ -2793,6 +3127,8 @@ fn an_invitation_lives_at_most_seven_days_and_an_expired_one_enrolls_nobody() {
     // Past its expiry the invitation is listed as expired and enrolls nobody.
     let verified = m.verified();
     let enrolling = Enrolling {
+        member: &m.member(),
+        space: &c.control_space(),
         peer: &verified,
         presentation: &m.presentation(),
         declared_assurance: AssuranceProfile::Production,
@@ -2823,6 +3159,8 @@ fn an_invitation_lives_at_most_seven_days_and_an_expired_one_enrolls_nobody() {
     // A presentation of another Host than the session proved is refused.
     let other = Host::new("expiry-other");
     let impostor = Enrolling {
+        member: &m.member(),
+        space: &c.control_space(),
         presentation: &other.presentation(),
         ..enrolling
     };
@@ -2870,7 +3208,10 @@ fn two_enrollments_racing_for_one_invitation_leave_one_and_a_store_that_opens() 
     let (invitation, token) = invite(&c, None);
     let verified = m.verified();
     let presentation = m.presentation();
+    let (enrolling_member, enrolling_space) = (m.member(), c.control_space());
     let enrolling = || Enrolling {
+        member: &enrolling_member,
+        space: &enrolling_space,
         peer: &verified,
         presentation: &presentation,
         declared_assurance: AssuranceProfile::Production,
@@ -2944,67 +3285,45 @@ fn an_invitation_naming_a_task_twice_is_refused_before_anything_is_written() {
     );
 }
 
+/// SEC-025 (member half): a membership's manifests are answered only to the space its member
+/// names, by its identifier, its Host and its plane id: another space, even of the same Host, or
+/// another Host's same space, is answered as if none existed.
 #[test]
-fn a_membership_pins_its_peer_as_far_as_its_status_lets_it() {
-    use crate::session::peers::PinSource as _;
-    use crate::session::record::Operation;
+fn sec_025_a_membership_is_answered_to_its_own_member_space_only() {
     let (c, m) = (Host::new("gate-c"), Host::new("gate-m"));
     let pending = enroll(&c, &m);
-    let member = m.identity.host_id();
-    let fingerprint = Some(m.identity.first_fingerprint().to_owned());
-    // Pending: only to read its manifests.
+    let id = pending.membership_id;
     assert_eq!(
-        c.store.pin(&member, Some(Operation::Membership)),
-        fingerprint
+        c.store
+            .answer(&c.coordinator(), &id, &m.member(), None, None)
+            .expect("its own member")
+            .status,
+        Status::Pending
     );
-    assert_eq!(c.store.pin(&member, Some(Operation::Task)), None);
-    let (manifest, _, _) = c
-        .store
-        .check_approve(
-            &c.coordinator(),
-            &capabilities(),
-            &pending.membership_id,
-            None,
-            None,
-            &offered_nothing(),
-            None,
-            permguard_core::time::unix_now(),
+    let other_space = crate::session::Member {
+        plane_id: [0x99; 16],
+        ..m.member()
+    };
+    let other_identifier = crate::session::Member {
+        identifier: permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/data-plane/other",
         )
-        .expect("approvable");
-    c.store
-        .approve(
-            &Applying::for_tests(4),
-            &c.coordinator(),
-            &manifest,
-            permguard_core::time::unix_now(),
-        )
-        .expect("approved");
-    // Active: for every session.
-    assert_eq!(c.store.pin(&member, Some(Operation::Task)), fingerprint);
-    let next = c
-        .store
-        .check_successor(
-            &c.coordinator(),
-            &pending.membership_id,
-            Status::Suspended,
-            None,
-            permguard_core::time::unix_now(),
-        )
-        .expect("a successor");
-    c.store
-        .transition(
-            &Applying::for_tests(5),
-            &c.coordinator(),
-            &next,
-            permguard_core::time::unix_now(),
-        )
-        .expect("suspended");
-    // Suspended: only to read.
-    assert_eq!(c.store.pin(&member, Some(Operation::Task)), None);
-    assert_eq!(
-        c.store.pin(&member, Some(Operation::Membership)),
-        fingerprint
-    );
+        .expect("an identifier"),
+        ..m.member()
+    };
+    let other_host = crate::session::Member {
+        host_id: c.identity.host_id(),
+        ..m.member()
+    };
+    for other in [other_space, other_identifier, other_host] {
+        assert!(
+            matches!(
+                c.store.answer(&c.coordinator(), &id, &other, None, None),
+                Err(MembershipError::Unknown(_))
+            ),
+            "{other:?}"
+        );
+    }
 }
 
 #[test]
@@ -3150,6 +3469,8 @@ fn an_enrollment_too_large_to_keep_is_refused_before_anything_is_written() {
     let verified = m.verified();
     let presentation = m.presentation();
     let enrolling = Enrolling {
+        member: &m.member(),
+        space: &c.control_space(),
         peer: &verified,
         presentation: &presentation,
         declared_assurance: AssuranceProfile::Production,
@@ -3235,6 +3556,8 @@ fn enroll_task(
         .check_enroll(
             &coordinator.coordinator(),
             &Enrolling {
+                member: &member.member(),
+                space: &coordinator.control_space(),
                 peer: &verified,
                 presentation: &member.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -3608,6 +3931,8 @@ fn an_invitation_fixes_the_name_and_groups_an_enrollment_may_only_repeat() {
         .expect("invited");
     let verified = m.verified();
     let enrolling = Enrolling {
+        member: &m.member(),
+        space: &c.control_space(),
         peer: &verified,
         presentation: &m.presentation(),
         declared_assurance: AssuranceProfile::Production,
@@ -3682,6 +4007,8 @@ fn the_groups_a_member_asks_for_are_never_taken_unless_the_approval_names_them()
         .check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m.member(),
+                space: &c.control_space(),
                 peer: &verified,
                 presentation: &m.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -3901,6 +4228,8 @@ fn an_enrollment_asking_a_taken_name_is_refused_member_name_taken() {
     let (invitation, token) = invite(&c, Some(m2.identity.first_fingerprint().to_owned()));
     let verified = m2.verified();
     let enrolling = Enrolling {
+        member: &m2.member(),
+        space: &c.control_space(),
         peer: &verified,
         presentation: &m2.presentation(),
         declared_assurance: AssuranceProfile::Production,
@@ -4140,6 +4469,8 @@ fn an_enrollment_asking_for_a_name_another_host_holds_is_refused() {
         c.store.check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m2.member(),
+                space: &c.control_space(),
                 peer: &verified,
                 presentation: &m2.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -4523,6 +4854,8 @@ fn an_enrollment_finds_an_invitation_another_instance_just_issued() {
         .check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m.member(),
+                space: &c.control_space(),
                 peer: &verified,
                 presentation: &m.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -4732,6 +5065,8 @@ fn sec_003_a_revoked_host_enrolls_nowhere() {
         c.store.check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m.member(),
+                space: &c.control_space(),
                 peer: &verified,
                 presentation: &m.presentation(),
                 declared_assurance: AssuranceProfile::Production,

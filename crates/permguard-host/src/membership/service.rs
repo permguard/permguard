@@ -1,9 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a coordinator serves on a proven session (WP-4.1): the one request of an `enroll` or a
-//! `membership` session, each a transaction of the mutation engine whose initiator is the peer
-//! Host.
+//! What a coordinator serves on a membership session (WP-4.1): the one request of an `enroll` or
+//! a `membership` session, each a transaction of the mutation engine whose initiator is the
+//! session's principal, the token's `sub`, and whose commit asks the session's token again.
+//! A `membership` or `task` session reaches only a membership whose member is the space its
+//! registration names: another space's is refused `forbidden`, even of the same Host.
 //!
 //! | Operation    | Request                         | Answer                         | Mutation          |
 //! | ------------ | ------------------------------- | ------------------------------ | ----------------- |
@@ -24,18 +26,20 @@ use super::{
     AUDIT_ENROLLED, AUDIT_REVOKED, Capabilities, Coordinator, DOMAIN, ENROLL, Enrolling,
     MembershipError, REVOKE_PEER, Store,
 };
-use crate::identity::record::{subject, uuid_text};
+use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
 use crate::keys::registry::Registry;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::session::record::{EXPORTER_BYTES, Operation};
-use crate::session::{Refusal, Service, Session};
+use crate::session::{Member, Refusal, Service, Session};
 use crate::time::TimeGuard;
 
 /// The coordinator's side of the memberships, as a session serves it.
 #[derive(Clone)]
 pub struct Coordinating {
+    /// The Control Plane's space whose side this is.
+    pub space: crate::spaces::Space,
     pub store: Arc<Store>,
     pub mutations: Arc<dyn crate::operations::mutation::Engine>,
     pub identity: Arc<Identity>,
@@ -97,7 +101,41 @@ fn failure(error: MembershipError) -> Failure<MembershipError> {
     }
 }
 
+/// The registration of a session that serves a request: every operation but `prove` has one.
+pub(super) fn registration_of(session: &Session) -> Result<&Member, Refusal> {
+    session.registration.as_ref().ok_or_else(|| {
+        refusal(
+            codes::common::FORBIDDEN,
+            "the session holds no registration: it serves no request",
+        )
+    })
+}
+
+/// Runs `session`'s check of its token inside a commit, as a refusal the mutation fails with.
+pub(super) fn standing(session: &Session) -> Result<(), Failure<MembershipError>> {
+    session
+        .stands()
+        .map_err(|refused| Failure::Refused(MembershipError::Unavailable(refused.to_string())))
+}
+
 impl Coordinating {
+    /// Refuses a session whose member is not the member of the membership `id` it names: another
+    /// space's membership is never reachable, even from the same Host (SEC-025).
+    pub(super) fn member_of(&self, id: &[u8; 16], member: &Member) -> Result<(), Refusal> {
+        match self.store.membership(id) {
+            Some(held)
+                if held.role == super::record::Role::Coordinator
+                    && !held.request.member.is(member) =>
+            {
+                Err(refusal(
+                    codes::common::FORBIDDEN,
+                    "the membership is another space's: a session reaches only its own",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn coordinator(&self) -> Coordinator<'_> {
         Coordinator {
             identity: &self.identity,
@@ -115,11 +153,14 @@ impl Coordinating {
     ) -> Result<Vec<u8>, Refusal> {
         let request =
             EnrollRequest::decode(bytes).map_err(|error| of(MembershipError::Invalid(error.0)))?;
+        let member = registration_of(session)?;
         let now = self.time.now_secs();
         let enrolling = Enrolling {
+            member,
+            space: &self.space,
             peer,
             presentation,
-            declared_assurance: session.peer_declared_assurance,
+            declared_assurance: session.declared_assurance,
             exporter,
         };
         let pending = self
@@ -133,11 +174,12 @@ impl Coordinating {
                     domain: DOMAIN,
                     operation: ENROLL,
                     action: AUDIT_ENROLLED,
-                    initiator: Initiator::named(subject(&peer.host_id)),
+                    initiator: Initiator::of(&session.principal),
                     request: None,
                     target: Some(uuid_text(&pending.membership_id)),
                 },
                 |applying| {
+                    standing(session)?;
                     self.store
                         .enroll(applying, &pending, now)
                         .map_err(failure)?;
@@ -161,17 +203,13 @@ impl Coordinating {
         EnrollAnswer {
             membership_id: pending.membership_id,
             status: Status::Pending,
+            coordinator: pending.coordinator,
         }
         .encode()
         .map_err(|error| refusal(codes::common::UNAVAILABLE, error.0))
     }
 
-    fn membership(
-        &self,
-        session: &Session,
-        peer: &Verified,
-        bytes: &[u8],
-    ) -> Result<Vec<u8>, Refusal> {
+    fn membership(&self, session: &Session, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
         let request = MembershipRequest::decode(bytes)
             .map_err(|error| of(MembershipError::Invalid(error.0)))?;
         // The session named the membership; the request may not name another.
@@ -182,10 +220,12 @@ impl Coordinating {
             ));
         }
         let id = request.membership_id;
+        let member = registration_of(session)?;
+        self.member_of(&id, member)?;
         let coordinator = self.coordinator();
         // Only the member of the membership reaches it.
         self.store
-            .answer(&coordinator, &id, &peer.host_id, None, None)
+            .answer(&coordinator, &id, member, None, None)
             .map_err(of)?;
         if request.action == Action::Revoke {
             let held = self
@@ -211,11 +251,12 @@ impl Coordinating {
                             domain: DOMAIN,
                             operation: REVOKE_PEER,
                             action: AUDIT_REVOKED,
-                            initiator: Initiator::named(subject(&peer.host_id)),
+                            initiator: Initiator::of(&session.principal),
                             request: None,
                             target: Some(uuid_text(&id)),
                         },
                         |applying| {
+                            standing(session)?;
                             if next.epoch == 1 {
                                 self.store.approve(applying, &coordinator, &next, now)
                             } else {
@@ -240,7 +281,7 @@ impl Coordinating {
             .answer(
                 &coordinator,
                 &id,
-                &peer.host_id,
+                member,
                 request.held_epoch,
                 request.authority.as_ref(),
             )
@@ -272,7 +313,10 @@ impl Coordinating {
 
 impl Service for Coordinating {
     fn established(&self, session: &Session) -> Result<(), Refusal> {
-        let Some(named) = session.membership_id.as_deref() else {
+        let (Some(named), Some(member)) = (
+            session.membership_id.as_deref(),
+            session.registration.as_ref(),
+        ) else {
             return Ok(());
         };
         let Some((id, _)) = self
@@ -284,7 +328,7 @@ impl Service for Coordinating {
             return Ok(());
         };
         self.store
-            .satisfy_verification(&id, &session.peer)
+            .satisfy_verification(&id, member)
             .map(|_| ())
             .map_err(of)
     }
@@ -306,9 +350,10 @@ impl Service for Coordinating {
         }
         match session.operation {
             Operation::Enroll => self.enroll(session, peer, presentation, exporter, request),
-            Operation::Membership => self.membership(session, peer, request),
-            // A task session is opened by its lease request, never served as one request.
-            Operation::Task => Err(refusal(
+            Operation::Membership => self.membership(session, request),
+            // A task session is opened by its lease request, never served as one request; a
+            // `prove` serves nothing.
+            Operation::Task | Operation::Prove => Err(refusal(
                 codes::common::INVALID_ARGUMENT,
                 "a task session opens with its lease request",
             )),

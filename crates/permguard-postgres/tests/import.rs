@@ -38,10 +38,7 @@ use permguard_host::operations::mutation::{
 };
 use permguard_host::secrets::files::{FileSpaceSecrets, FileWitnesses};
 use permguard_host::secrets::{KeyVersion, SpaceSecrets, WitnessStore, ZonePurpose, ZoneTuple};
-use permguard_host::session::peers::files::FileSeen;
-use permguard_host::session::peers::{Seen, SeenStore};
 use permguard_host::storage::volume::Volume;
-use permguard_host::storage::write::replace_bytes;
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::digest::Digest;
 use permguard_postgres::audit::PostgresTrails;
@@ -49,7 +46,6 @@ use permguard_postgres::catalog::PostgresCatalog;
 use permguard_postgres::held::PostgresHeld;
 use permguard_postgres::identity::PostgresIdentity;
 use permguard_postgres::members::PostgresMembers;
-use permguard_postgres::peers::PostgresSeen;
 use permguard_postgres::ring::PostgresRing;
 use permguard_postgres::space_secrets::PostgresSpaceSecrets;
 use permguard_postgres::testing::{Cases, server};
@@ -725,7 +721,7 @@ fn the_catalog_is_imported_as_it_was() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The witnesses, a space's secrets, the seen peers, the versions' witnesses, the key slots
+/// The witnesses, a space's secrets, the versions' witnesses, the key slots
 /// and what a Host held of the Authority Plane, read back on PostgreSQL as the file backend held
 /// them.
 #[test]
@@ -797,26 +793,6 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
             .as_deref(),
         Some(&[6; 32])
     );
-
-    let seen = Seen {
-        host_id: [7; 16],
-        epoch: 3,
-        fingerprint: "sha256:seen".to_owned(),
-        at: DAY_1,
-    };
-    let peers = volume.host().subdir("peers", true).expect("a directory");
-    replace_bytes(
-        &peers,
-        &format!("{}.cbor", uuid_text(&seen.host_id)),
-        &seen.encode().expect("encodes"),
-    )
-    .expect("written");
-    let files = FileSeen::open(&volume).expect("opens");
-    let target = PostgresSeen::new(database.clone());
-    target
-        .import(&files.export().expect("exported"))
-        .expect("imported");
-    assert_eq!(target.seen(&seen.host_id).expect("read"), Some(seen));
 
     let versions = FileVersionWitnesses::new(&root);
     for realm in [None, Some("acme")] {

@@ -28,7 +28,7 @@ use permguard_objects::digest::Digest;
 
 use super::MembershipError;
 use super::record::{
-    AssuranceBinding, Claim, HostRef, Manifest, OperatorApproval, Status, Task, Verdict,
+    AssuranceBinding, Claim, Manifest, OperatorApproval, SpaceRef, Status, Task, Verdict,
     check_reason, evidence_digest, result_digest,
 };
 
@@ -134,7 +134,7 @@ pub trait Verifier: Send + Sync {
     /// the verifier's reference values; the answer is the controls it accepts and until when.
     fn appraise(
         &self,
-        member: &HostRef,
+        member: &SpaceRef,
         nonce: &[u8; 32],
         evidence: &[u8],
         now: u64,
@@ -205,7 +205,7 @@ impl fmt::Debug for Evidence {
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
     pub membership_id: &'a [u8; 16],
-    pub member: &'a HostRef,
+    pub member: &'a SpaceRef,
     pub declared: AssuranceProfile,
     pub tasks: &'a [Task],
     pub approvals: &'a [Approval],

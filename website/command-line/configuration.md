@@ -66,7 +66,7 @@ Each command reaches one target, and a flag that names another target is refused
 | Target          | Selected by                                  | Commands                                                                    |
 | --------------- | -------------------------------------------- | --------------------------------------------------------------------------- |
 | local           | nothing; `-w` names the workspace            | `init` `refresh` `validate` `test` `plan` `status` `history` `objects`      |
-| local           | nothing                                      | `version` `completion` `config` `discover` `host identity pin`              |
+| local           | nothing                                      | `version` `completion` `config` `discover`                                  |
 | Control Plane   | the workspace's remote, `--control-endpoint` | `zones` `ledgers` `remote` `clone` `checkout` `pull` `apply` `verify`       |
 | Control Plane   | `--control-endpoint`                         | `decisions` `events`                                                        |
 | Data Plane      | `--data-endpoint`                            | `check` `test --remote`                                                     |

@@ -854,12 +854,12 @@ impl Host for GrpcHost {
                 "VerifyIdentity",
                 client.verify_identity(proto::VerifyIdentityRequest {
                     address: request.address.clone(),
-                    host_id: request.host_id.clone(),
-                    fingerprint: request.fingerprint.clone(),
+                    identifier: request.identifier.clone(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(IdentityVerified {
+            identifier: answer.identifier,
             host_id: answer.host_id,
             epoch: answer.epoch,
             fingerprint: answer.fingerprint,
@@ -1296,9 +1296,6 @@ impl Host for GrpcHost {
                     .join_membership(proto::JoinMembershipRequest {
                         idempotency_key: request.idempotency.given().to_owned(),
                         coordinator: Some(proto::MembershipCoordinator {
-                            address: request.coordinator.address.clone(),
-                            host_id: request.coordinator.host_id.clone(),
-                            fingerprint: request.coordinator.fingerprint.clone(),
                             authority: request.coordinator.authority.clone().map(|authority| {
                                 proto::MembershipAuthority {
                                     issuer: authority.issuer,
@@ -1331,9 +1328,6 @@ impl Host for GrpcHost {
                         idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                         coordinator: Some(proto::MembershipCoordinator {
-                            address: request.coordinator.address.clone(),
-                            host_id: request.coordinator.host_id.clone(),
-                            fingerprint: request.coordinator.fingerprint.clone(),
                             authority: request.coordinator.authority.clone().map(|authority| {
                                 proto::MembershipAuthority {
                                     issuer: authority.issuer,

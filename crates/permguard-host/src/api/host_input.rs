@@ -29,20 +29,3 @@ impl std::fmt::Debug for InvitationHandoff {
             .finish_non_exhaustive()
     }
 }
-
-/// The versioned local identity-pin store.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct PinStore {
-    pub version: u64,
-    pub pins: Vec<IdentityPin>,
-}
-
-/// One exact administrative endpoint, Host id and identity fingerprint pin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdentityPin {
-    pub url: String,
-    pub host_id: String,
-    pub fingerprint: String,
-}

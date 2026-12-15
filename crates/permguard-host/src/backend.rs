@@ -14,7 +14,6 @@
 //! | the identity, its key slots   | [`IdentityStore`], [`SlotStore`]                 |
 //! | the rings                     | [`Home`]                                         |
 //! | the memberships, by space     | [`MemberStore`]                                  |
-//! | the peers' epochs             | [`SeenStore`]                                    |
 //! | the witnesses, space secrets  | [`WitnessStore`], [`SpaceSecrets`], sealed       |
 //! | the version witnesses         | [`VersionWitnesses`]                             |
 //! | what is held of the authority | [`HeldStore`]                                    |
@@ -44,7 +43,6 @@ use crate::operations::mutation::{Engine, Projection};
 use crate::platform::PlatformStore;
 use crate::secrets::sealed::Sealer;
 use crate::secrets::{SpaceSecrets, WitnessStore};
-use crate::session::peers::SeenStore;
 use crate::spaces::SpaceStore;
 use crate::time::ClockMark;
 
@@ -130,7 +128,6 @@ pub struct Shared {
     pub rings: Arc<dyn Home + Send + Sync>,
     /// Each space's side of its memberships, made for its plane id.
     pub members: Members,
-    pub seen: Arc<dyn SeenStore>,
     pub witnesses: Arc<dyn WitnessStore>,
     /// Each space's secrets, its tenants' zone roots and delivered keys, made for its plane id.
     pub secrets: Secrets,

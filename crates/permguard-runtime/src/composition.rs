@@ -46,14 +46,14 @@ pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
 /// Listens for the request to reload and calls the handler each time, until its task is aborted.
 type HangupListener = Box<dyn Fn(ReloadHandler) -> tokio::task::JoinHandle<()> + Send + Sync>;
 
-/// Builds how this Host, as a member, reaches its coordinators, from the Host listener's
-/// configuration and the session context it initiates with; nothing when the configuration gives
-/// it no certificate to reach them with.
+/// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
+/// configuration and what its composition holds: its platform record, its spaces' attestations and
+/// the authorities the Authority Plane publishes.
 type PeerConnectorFactory = Box<
     dyn Fn(
             &Config,
-            &permguard_host::session::Context,
-        ) -> Result<Option<Arc<dyn permguard_host::membership::member::Connector>>>
+            &permguard_core::ServerContext<'_>,
+        ) -> Result<Arc<dyn permguard_host::membership::member::Connector>>
         + Send
         + Sync,
 >;
@@ -821,14 +821,14 @@ impl Composition {
         self
     }
 
-    /// Supplies how this Host, as a member, reaches its coordinators (WP-2.3).
+    /// Supplies how this Host, as a member, reaches the Control Planes its spaces follow: each
+    /// session with the token of the space it acts for (`req1-iam-community.md` Memberships).
     pub fn with_peer_connector<F>(mut self, connect: F) -> Self
     where
         F: Fn(
                 &Config,
-                &permguard_host::session::Context,
-            )
-                -> Result<Option<Arc<dyn permguard_host::membership::member::Connector>>>
+                &permguard_core::ServerContext<'_>,
+            ) -> Result<Arc<dyn permguard_host::membership::member::Connector>>
             + Send
             + Sync
             + 'static,
@@ -3365,12 +3365,35 @@ impl Composition {
         let mut local_shipper: Option<Arc<permguard_host::membership::local::LocalShipping>> = None;
         let mut repinning_coordinator: Vec<Arc<permguard_host::membership::service::Coordinating>> =
             Vec::new();
+        // The open task sessions of each Control Plane's space: what its registrar reads to tell
+        // another boot beside a live session (Key registration, SEC-007).
+        let mut live_sessions = std::collections::BTreeMap::new();
+        // The Control Plane each Data Plane's space follows, `dataPlane.control` of its own entry.
+        let followed_of = |space: &permguard_host::spaces::Space| -> Result<
+            Option<permguard_core::planes::settings::FollowedControl>,
+        > {
+            match placed
+                .iter()
+                .find(|placed| placed.space.plane_id() == space.plane_id())
+            {
+                Some(placed) if space.kind() == permguard_core::identifier::Kind::DataPlane => {
+                    permguard_core::planes::settings::followed_control(
+                        context
+                            .plane_instance(placed.key)
+                            .map_or(config, |instance| &*instance.config),
+                    )
+                }
+                _ => Ok(None),
+            }
+        };
         // A member opens every session, so it needs no listener to be one (`1-architecture/3`, A
         // member with no listener): a Host embedded in an application composes the same membership
-        // side with no ingress, when the Host listener's TLS block names the client identity it
-        // dials out with. A served Host composes it beside its listener, as before.
-        let dials_out =
-            config.is_embedded() && config.admin_tls().is_some_and(|tls| tls.is_mutual());
+        // side with no ingress when one of its Data Planes follows a Control Plane, each session
+        // showing that space's attestation. A served Host composes it beside its listener.
+        let dials_out = config.is_embedded()
+            && placed.iter().try_fold(false, |follows, placed| {
+                followed_of(&placed.space).map(|followed| follows || followed.is_some())
+            })?;
         if config.admin_addr().is_some() || config.peer_addr().is_some() || dials_out {
             use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 
@@ -3409,30 +3432,6 @@ impl Composition {
                 recovered_truncated_bytes = truncated,
                 "the replay journal is open"
             );
-            // The peers a session accepts: the configured pins and the memberships' (WP-4.1).
-            let seen: Arc<dyn permguard_host::session::peers::SeenStore> =
-                match (&volume, &shared) {
-                    (Some(volume), _) => Arc::new(
-                        permguard_host::session::peers::files::FileSeen::open(volume)
-                            .with_context(|| {
-                                format!(
-                                    "opening the pinned peers on {}",
-                                    volume.host().path().display()
-                                )
-                            })?,
-                    ),
-                    (None, Some(shared)) => Arc::clone(&shared.seen),
-                    (None, None) => {
-                        unreachable!("a process is on a volume or on a shared backend")
-                    }
-                };
-            let peers = Arc::new(permguard_host::session::peers::Peers::new(
-                seen,
-                config.host_peers(),
-            ));
-            peers.with_source(
-                Arc::new(sides.clone()) as Arc<dyn permguard_host::session::peers::PinSource>
-            );
             // The task contracts this Host registered: its own and those its selected Planes
             // declare (WP-4.4), so an approval names no task this Host cannot serve.
             let capabilities = self
@@ -3466,7 +3465,7 @@ impl Composition {
             // (WP-4.4, owner decision). Each Control Plane's space its own: its handlers, its
             // slots and its sessions, over its own side of the memberships (Host Space
             // Capabilities, Membership sides).
-            let mut coordinating_sides = Vec::new();
+            let mut coordinating_spaces = Vec::new();
             let mut tasks_of = std::collections::BTreeMap::new();
             for side in sides.coordinating() {
                 let plane_id = side.space.plane_id();
@@ -3574,9 +3573,11 @@ impl Composition {
                     ..permguard_host::membership::task::Tasks::default()
                 });
                 tasks_of.insert(plane_id, Arc::clone(&tasks));
+                live_sessions.insert(plane_id, Arc::clone(&tasks.live));
                 // What a coordinator serves on a proven session: an enrollment, a manifest fetch,
                 // a revocation asked by its member, and its task sessions.
                 let coordinating = Arc::new(permguard_host::membership::service::Coordinating {
+                    space: side.space.clone(),
                     store: Arc::clone(&side.store),
                     mutations: Arc::clone(&mutations),
                     identity: Arc::clone(&host_identity),
@@ -3591,7 +3592,37 @@ impl Composition {
                         as Arc<dyn permguard_host::composition::RevokedHosts>)
                         .map_err(anyhow::Error::msg)?;
                 }
-                coordinating_sides.push(coordinating);
+                // The space as its Peer API routes a session to it by the token's `aud`: its
+                // registrations, its side of the memberships, and its attestation, what signs the
+                // first-contact proof each session opens with.
+                let registrations = registration_slots
+                    .get(&plane_id)
+                    .map(|(_, slot)| Arc::clone(slot))
+                    .with_context(|| {
+                        format!("no registrations composed for {}", side.space.identifier())
+                    })?;
+                let attesting = space_attestations
+                    .iter()
+                    .find(|attestation| attestation.space == Some(plane_id))
+                    .and_then(|attestation| {
+                        permguard_host::first_contact::Attesting::of(
+                            attestation,
+                            svid_keys.as_ref(),
+                        )
+                    })
+                    .with_context(|| {
+                        format!(
+                            "{} has no attestation to prove its identifier with in its sessions",
+                            side.space.identifier()
+                        )
+                    })?;
+                coordinating_spaces.push(permguard_host::session::CoordinatingSpace {
+                    identifier: side.space.identifier().clone(),
+                    registrations,
+                    service: Arc::clone(&coordinating) as Arc<dyn permguard_host::session::Service>,
+                    attesting,
+                });
+                repinning_coordinator.push(coordinating);
             }
             // No ring of this Host activates a prepublished key before every membership pins its
             // epoch (WP-4.5).
@@ -3600,31 +3631,20 @@ impl Composition {
                     sides: sides.clone(),
                 }));
             }
-            repinning_coordinator.clone_from(&coordinating_sides);
             let session_context = permguard_host::session::Context {
-                identity: Arc::clone(&host_identity),
-                peers,
                 time: Arc::clone(&time),
-                declared_assurance: config.assurance().profile(),
                 audit: Some(Arc::clone(&audit_engine)),
                 metrics: context.metrics().clone(),
-                // Each session reaches the Control Plane's space that coordinates what it names.
-                service: Some(
-                    Arc::new(permguard_host::membership::sides::CoordinatingSides(
-                        coordinating_sides,
-                    )) as Arc<dyn permguard_host::session::Service>,
-                ),
             };
-            // How this Host, as a member, reaches its coordinators: over the Host listener's own
-            // certificate, proving its key on theirs; without `client_auth: attestation`, a join
-            // is refused.
-            // The connection itself is an adapter's: without one composed, as without a
-            // certificate, this Host reaches no coordinator.
-            let connector = match &self.peer_connector {
-                Some(connect) => connect(config, &session_context)
-                    .context("building the peer client of the Host listener")?,
-                None => None,
-            };
+            // How this Host, as a member, reaches the Control Planes its spaces follow: each
+            // session with the token of the space it acts for. The connection itself is an
+            // adapter's: without one composed, this Host reaches no coordinator.
+            let connector = self
+                .peer_connector
+                .as_ref()
+                .map(|connect| connect(config, &context))
+                .transpose()
+                .context("building how this Host reaches the Control Planes its spaces follow")?;
             let api = HostApi::new(Composition {
                 authorization: Arc::clone(&authorization),
                 replay,
@@ -3660,11 +3680,13 @@ impl Composition {
                 mutations: Some(Arc::clone(&mutations)),
                 identity: Some(Arc::clone(&host_identity)),
                 time: Arc::clone(&time),
-                // Peer Host sessions (WP-2.3): the pinned peers and what the listener's
-                // configuration amounts to; the PeerChannel refuses when it serves none.
+                // Membership sessions: what the listener's configuration amounts to, the
+                // PeerChannel refusing when it serves none, and the Control Plane spaces a
+                // session reaches by its token's `aud`.
                 peer_sessions: permguard_host::api::sessions::PeerSessions {
                     report: config.peer_sessions(),
-                    context: Some(session_context.clone()),
+                    context: Some(session_context),
+                    spaces: coordinating_spaces,
                 },
                 // Every listener and what it demands of its clients (WP-2.11), as discovery
                 // publishes them.
@@ -3680,8 +3702,10 @@ impl Composition {
                     .map(|side| {
                         let plane_id = side.space.plane_id();
                         let served = space_streams.get(&plane_id);
-                        Arc::new(permguard_host::api::members::MembershipService {
+                        Ok(Arc::new(permguard_host::api::members::MembershipService {
                             space: side.space.clone(),
+                            // The Control Plane a Data Plane's side follows and joins.
+                            control: followed_of(&side.space)?,
                             store: Arc::clone(&side.store),
                             capabilities: capabilities.clone(),
                             connector: connector.clone(),
@@ -3720,9 +3744,9 @@ impl Composition {
                                         )
                                     })
                                 }),
-                        })
+                        }))
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
             });
             let api = match stream_reads.clone() {
                 Some(reads) => api.with_streams(reads),
@@ -3763,13 +3787,6 @@ impl Composition {
             let api = api.with_authority(Arc::clone(&trust));
             // Each space's attestation (`permguard host attestation show`).
             let api = api.with_attestations(space_attestations.clone());
-            // The registrations each Control Plane's space coordinates, served on the Peer API.
-            let api = api.with_registrations(
-                registration_slots
-                    .values()
-                    .map(|(identifier, slot)| (identifier.clone(), Arc::clone(slot)))
-                    .collect(),
-            );
             // The application-consistent snapshot's barrier (WP-7.8), on either backend.
             let api = match &backups {
                 Some(backups) => api.with_backups(
@@ -3868,12 +3885,14 @@ impl Composition {
         // The Host enrolled at the Inventory Plane, and its spaces' keys registered at the Audit
         // Plane, when either runs in this process, and each Data Plane's at the Control Plane it
         // follows: at once each is published, then every `audit.ship_interval`. An embedded Host
-        // publishes no coordinator, its Planes being facades its application calls (D-584): it
-        // runs no pass that could find none.
-        let _registering = (!config.is_embedded()
+        // publishes no coordinator of its own, its Planes being facades its application calls
+        // (D-584): it runs the pass only when its Data Plane follows a Control Plane, as a member
+        // registers there before any session.
+        let _registering = ((!config.is_embedded()
             && (self.runs_plane(config, "audit")
                 || self.runs_plane(config, "inventory")
                 || self.runs_plane(config, "data")))
+            || dials_out)
         .then(|| -> Result<crate::registering::Driven> {
             use crate::registering::{Driving, Registers};
             use permguard_host::membership::registration::host::Registrant;
@@ -4087,9 +4106,10 @@ impl Composition {
                 context.health().clone(),
             )?),
             (Some(_), None) if config.is_embedded() => bail!(
-                "host.join needs the client identity this Host dials out with: set \
-                 `admin.tls.cert`, `admin.tls.key` and `admin.tls.client_auth: attestation`; an \
-                 embedded Host binds no listener and joins through its membership side"
+                "host.join needs the Control Plane the Data Plane follows: set \
+                 `dataPlane.control.url` and `dataPlane.control.identifier`; an embedded Host \
+                 binds no listener and joins through its membership side, with its Data Plane's \
+                 token"
             ),
             (Some(_), None) => bail!(
                 "host.join needs this Host's listener (`admin.addr` and its TLS): the join is \
@@ -4293,6 +4313,11 @@ impl Composition {
                 members.registrations = registration_slots
                     .get(&plane_id)
                     .map(|(_, slot)| Arc::clone(slot));
+                // Its open task sessions, what its registrar tells a clone by (SEC-007).
+                members.sessions = live_sessions.get(&plane_id).map(|live| {
+                    Arc::clone(live)
+                        as Arc<dyn permguard_host::membership::registration::registrar::Sessions>
+                });
             } else {
                 let tasks = own.map(|own| own as Arc<dyn permguard_host::composition::MirrorTasks>);
                 members.mirror_tasks = match (&local_mirror, &local_mirror_slot) {

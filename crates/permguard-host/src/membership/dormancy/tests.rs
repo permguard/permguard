@@ -78,6 +78,7 @@ fn timed_coordinator(tag: &str) -> (Clocks, Side) {
 /// The coordinating side of `c`, as its server's pass drives it.
 fn coordinating(c: &Side) -> Coordinating {
     Coordinating {
+        space: c.host.control_space(),
         store: Arc::clone(&c.host.store),
         mutations: Arc::clone(&c.mutations) as _,
         identity: Arc::clone(&c.host.identity),

@@ -13,7 +13,7 @@ use permguard_objects::digest::Digest;
 
 use super::*;
 use crate::membership::record::{
-    AssuranceBinding, HostRef, LeasePolicy, Limits, Manifest, Status, Task, TaskType, Verdict,
+    AssuranceBinding, LeasePolicy, Limits, Manifest, SpaceRef, Status, Task, TaskType, Verdict,
 };
 
 /// The id the test verifier is registered under.
@@ -26,7 +26,7 @@ pub(crate) struct NonceVerifier;
 impl Verifier for NonceVerifier {
     fn appraise(
         &self,
-        _member: &HostRef,
+        _member: &SpaceRef,
         nonce: &[u8; 32],
         evidence: &[u8],
         now: u64,
@@ -91,8 +91,12 @@ const ID: [u8; 16] = [
     0x01, 0x9d, 0x3c, 0x5a, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x44,
 ];
 
-fn member() -> HostRef {
-    HostRef {
+fn member() -> SpaceRef {
+    SpaceRef {
+        identifier: crate::membership::sides::testing::space()
+            .identifier()
+            .clone(),
+        plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
         host_id: [0x22; 16],
         epoch: 1,
         fingerprint: format!("sha256:{}", "22".repeat(32)),
@@ -126,7 +130,7 @@ fn request<'a>(
     approvals: &'a [Approval],
     evidence: &'a [Evidence],
 ) -> Request<'a> {
-    static MEMBER: std::sync::LazyLock<HostRef> = std::sync::LazyLock::new(member);
+    static MEMBER: std::sync::LazyLock<SpaceRef> = std::sync::LazyLock::new(member);
     Request {
         membership_id: &ID,
         member: &MEMBER,
@@ -158,7 +162,11 @@ fn attestation(controls: &[Control]) -> Evidence {
 fn manifest(tasks: Vec<Task>, binding: Option<AssuranceBinding>) -> Manifest {
     Manifest {
         membership_id: ID,
-        coordinator: HostRef {
+        coordinator: SpaceRef {
+            identifier: crate::membership::sides::testing::space()
+                .identifier()
+                .clone(),
+            plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
             host_id: [0x11; 16],
             epoch: 1,
             fingerprint: format!("sha256:{}", "11".repeat(32)),

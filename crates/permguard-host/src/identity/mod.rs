@@ -52,11 +52,7 @@ pub struct Home {
 /// The protocol versions this build speaks, as the document lists them.
 pub const PROTOCOLS: &[&str] = &[protected::HOST_SESSION];
 /// What the identity key signs for others than itself.
-const SIGNS_FOR_OTHERS: &[&str] = &[
-    protected::HOST_PROOF,
-    protected::HOST_RING_BINDING,
-    protected::HOST_ENROLLMENT,
-];
+const SIGNS_FOR_OTHERS: &[&str] = &[protected::HOST_RING_BINDING, protected::HOST_ENROLLMENT];
 /// What the identity key signs beside other keys, one signature of a COSE_Sign.
 const COUNTERSIGNS: &[&str] = &[protected::HOST_KEY_REGISTRATION];
 /// The domain intents of a rotation carry.

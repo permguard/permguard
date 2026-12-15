@@ -347,6 +347,7 @@ fn facade(tag: &str) -> Arc<HostApi> {
             audit: Some(audit),
             memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
                 space: permguard_host::membership::sides::testing::space(),
+                control: None,
                 store: members,
                 capabilities: permguard_host::membership::Capabilities::default(),
                 connector: None,
@@ -1342,9 +1343,7 @@ impl Transport {
 
     async fn join_membership(&self, who: Option<&str>, request_id: &str) -> Outcome {
         let (rest, grpc) = Self::task();
-        let host_id = "0190a5c3-0000-7000-8000-000000000033";
         let invite_id = "0190a5c3-0000-7000-8000-000000000044";
-        let fingerprint = format!("sha256:{}", "ab".repeat(32));
         match self {
             Self::Rest(_) => {
                 self.rest_keyed(
@@ -1353,10 +1352,7 @@ impl Transport {
                     who,
                     request_id,
                     Some(json!({
-                        "coordinator": {
-                            "address": "https://coordinator:7443",
-                            "host_id": host_id,
-                            "fingerprint": fingerprint },
+                        "coordinator": {},
                         "invite_id": invite_id,
                         "token": "B".repeat(43),
                         "requested": { "selector": "plane/data/*", "tasks": [rest] } })),
@@ -1370,12 +1366,7 @@ impl Transport {
                         who,
                         host_v1::JoinMembershipRequest {
                             idempotency_key: request_id.to_owned(),
-                            coordinator: Some(host_v1::MembershipCoordinator {
-                                address: "https://coordinator:7443".to_owned(),
-                                host_id: host_id.to_owned(),
-                                fingerprint,
-                                authority: None,
-                            }),
+                            coordinator: Some(host_v1::MembershipCoordinator { authority: None }),
                             invite_id: invite_id.to_owned(),
                             token: vec![0x04; 32],
                             requested: Some(host_v1::MembershipScope {

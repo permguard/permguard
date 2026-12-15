@@ -41,7 +41,6 @@ pub mod jobs;
 pub mod lease;
 pub mod members;
 pub mod mutations;
-pub mod peers;
 pub mod registrations;
 pub mod replay;
 pub mod ring;

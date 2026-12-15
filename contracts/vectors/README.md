@@ -25,9 +25,9 @@
 `identity.py` computes them under the owner decisions of 2026-10-08, with the RFC 8032 section 7.1 test 1 and test 2 keys for the two epochs; `crates/permguard-host/tests/identity_vectors.rs` reproduces them.
 Each envelope's `kid` is its signing epoch in decimal ASCII.
 
-`session.json` freezes a peer Host session (WP-2.3): `hello`, `challenge`, their digests, the transcript as each side signs it and the two proofs.
-`session.py` computes them under the owner decisions of 2026-10-08, with the RFC 8032 section 7.1 test 1, 2 and 3 keys for Hosts A, B and C.
-Its `refused` cases are proofs a verifier must refuse against the transcript it expects: a replay, a relay, a reflection and an unknown-key share; `crates/permguard-host/tests/session_vectors.rs` reproduces the bytes and refuses each case.
+`session.json` freezes the membership session, version 2: the member's `open` frames, one per operation, the coordinator's `proved` answer with the presentation and ring statement it carries, and the `key_ring` digest the first-contact proof names for that statement.
+`session.py` computes them from `contracts/cbor/session.json` with the standard library alone; the proof is carried as text, since what signs it and what a member checks of it are the first-contact proof's.
+Its `refused` cases are `open` frames a coordinator must refuse before it admits anything; `crates/permguard-host/tests/session_vectors.rs` reproduces the bytes and refuses each case.
 
 `secrets.json` freezes the secrets and zone derivations (WP-3.3): a root's witness, a Host-local key and audit pseudonym, a cursor key, a zone root, the distributed keys of a zone, and the shared pseudonym and input tag under them.
 Its `coordinator_root` is one tenant's zone root, which a Control Plane's space mints for that tenant: the tenant enters the derivation through its root alone, so no tuple carries it.

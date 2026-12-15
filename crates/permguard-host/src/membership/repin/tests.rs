@@ -43,6 +43,7 @@ fn code_of(error: &MembershipError) -> &str {
 /// The coordinating side of `c`, as its sessions are served.
 fn coordinating(c: &Side) -> Coordinating {
     Coordinating {
+        space: c.host.control_space(),
         store: Arc::clone(&c.host.store),
         mutations: Arc::clone(&c.mutations) as _,
         identity: Arc::clone(&c.host.identity),

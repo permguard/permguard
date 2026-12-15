@@ -229,7 +229,7 @@ mod tests {
     use super::*;
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::authz::Selector;
-    use permguard_host::membership::record::{HostRef, LeasePolicy, Limits, Status, Task};
+    use permguard_host::membership::record::{LeasePolicy, Limits, SpaceRef, Status, Task};
 
     const PRODUCER: [u8; 16] = [7; 16];
 
@@ -253,15 +253,24 @@ mod tests {
     }
 
     fn manifest(member: [u8; 16], selector: &str, tasks: Vec<Task>) -> Manifest {
-        let host = |host_id| HostRef {
+        let space = |identifier: &str, host_id| SpaceRef {
+            identifier: permguard_core::identifier::Identifier::parse(identifier)
+                .expect("an identifier"),
             host_id,
+            plane_id: host_id,
             epoch: 1,
             fingerprint: "sha256:00".to_owned(),
         };
         Manifest {
             membership_id: [1; 16],
-            coordinator: host([2; 16]),
-            member: host(member),
+            coordinator: space(
+                "permguard://localhost/global/local/control-plane/local",
+                [2; 16],
+            ),
+            member: space(
+                "permguard://localhost/global/local/data-plane/local",
+                member,
+            ),
             selector: Selector::parse(selector).expect("a selector"),
             tasks,
             member_assurance: AssuranceProfile::Development,

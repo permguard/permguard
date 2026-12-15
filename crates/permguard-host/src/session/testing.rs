@@ -1,0 +1,187 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the tests of membership sessions share: the tokens a session carries, a server trust under
+//! a test CA, the Control Plane space a test's coordinator runs, and the enrollment and
+//! registration a member makes there before it opens any session. Tests only, never a release
+//! build.
+
+#![allow(clippy::expect_used)]
+
+use permguard_core::authz::{
+    Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
+};
+use permguard_core::identifier::Identifier;
+use permguard_core::tls::ServerTrust;
+
+use crate::first_contact::Attesting;
+use crate::identity::Identity;
+use crate::membership::registration::control::{ControlRegistrations, ENROLL, JOIN};
+use crate::membership::registration::host::RegisteringKey;
+use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::record::{
+    Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
+};
+use crate::membership::registration::registrar::Registered;
+use crate::membership::registration::testing::Attests;
+use crate::spaces::{PlaneId, Space};
+
+/// The Authority Plane every test token names as its issuer.
+pub const ISSUER: &str = "permguard://localhost/global/local/authority-plane";
+/// The Control Plane a test's coordinating side runs.
+pub const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+/// Its space's plane id.
+pub const CONTROL_SPACE: PlaneId = PlaneId::from_bytes([0x25; 16]);
+/// The selector a member's `members.join` is held on, as `data-plane-member` gives it on a zone.
+pub const ZONE: &str =
+    "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+
+/// The Control Plane space a test's coordinator runs.
+pub fn control_space() -> Space {
+    Space::new(
+        CONTROL_SPACE,
+        Identifier::parse(CONTROL_PLANE).expect("an identifier"),
+    )
+    .expect("a space")
+}
+
+/// The Host identifier `identity` takes a token as, under the tests' partition.
+pub fn host_identifier(identity: &Identity) -> Identifier {
+    Identifier::parse(&format!(
+        "permguard://localhost/global/local/host/{}",
+        identity.host_id_text()
+    ))
+    .expect("a Host identifier")
+}
+
+/// A token of `subject` toward `audience`, holding `operations` on `selector`, until
+/// `expires_at`, as the transport verified it.
+pub fn token(
+    subject: &Identifier,
+    audience: &Identifier,
+    operations: &[&str],
+    selector: &str,
+    expires_at: u64,
+) -> Actor {
+    Actor::Authenticated(ActorContext::of_token(
+        Principal::Identifier {
+            issuer: ISSUER.to_owned(),
+            identifier: subject.clone(),
+        },
+        TokenGrant {
+            details: vec![AuthorizationDetail {
+                selector: Selector::parse(selector).expect("a selector"),
+                actions: operations.iter().map(|op| (*op).to_owned()).collect(),
+            }],
+            tenant: None,
+            audience: audience.to_string(),
+            confirmation: Confirmation::Bearer,
+            expires_at,
+            degraded: false,
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        },
+    ))
+}
+
+/// A space's token toward the Control Plane `audience`: `members.join` on a zone, as
+/// `data-plane-member` gives it.
+pub fn space_token(space: &Identifier, audience: &Identifier, expires_at: u64) -> Actor {
+    token(space, audience, &[JOIN], ZONE, expires_at)
+}
+
+/// A Host's own token toward the Control Plane `audience`: `hosts.enroll@plane/control/*`.
+pub fn host_token(identity: &Identity, audience: &Identifier, expires_at: u64) -> Actor {
+    token(
+        &host_identifier(identity),
+        audience,
+        &[ENROLL],
+        "plane/control/*",
+        expires_at,
+    )
+}
+
+/// A server trust of the tests: the chain to `anchor`, a test CA's certificate, its one URI SAN
+/// the identifier expected.
+pub struct UnderCa {
+    pub anchor: Vec<u8>,
+    pub expected: Identifier,
+}
+
+impl ServerTrust for UnderCa {
+    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
+        let proved =
+            crate::x509::verify_server(chain, std::slice::from_ref(&self.anchor), None, now)
+                .map_err(|refused| refused.to_string())?;
+        if proved.identifier != self.expected {
+            return Err(format!(
+                "the server proves `{}`, not `{}`",
+                proved.identifier, self.expected
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Enrolls `identity`'s Host at `registrations` with the Host's own token, at `now`.
+pub fn enroll(registrations: &ControlRegistrations, identity: &Identity, now: u64) {
+    let actor = host_token(identity, registrations.identifier(), now + LIFETIME);
+    let challenge = registrations.challenge(&actor).expect("a challenge");
+    let enrollment = Enrollment::sign(identity, &challenge, now).expect("signed");
+    registrations
+        .enroll(&actor, enrollment.bytes())
+        .expect("enrolled");
+}
+
+/// Registers `space` of `identity`'s Host at `registrations`, with the space's token, on a
+/// connection proving `key`, the key `attesting` signs with: `keys` bound to its boot under
+/// `generation`, continuing `previous`. The Host enrolls first.
+#[allow(clippy::too_many_arguments)]
+pub fn register(
+    registrations: &ControlRegistrations,
+    identity: &Identity,
+    space: &Space,
+    attesting: &Attesting,
+    key: &AttestationKey,
+    keys: &[&dyn RegisteringKey],
+    generation: Generation,
+    previous: Option<permguard_objects::digest::Digest>,
+    now: u64,
+) -> Result<Registered, crate::api::Refusal> {
+    let actor = space_token(
+        space.identifier(),
+        registrations.identifier(),
+        now + LIFETIME,
+    );
+    let challenge = registrations.challenge(&actor)?;
+    let (keys, signers): (Vec<_>, Vec<_>) = keys
+        .iter()
+        .map(|key| key.prepare().expect("prepared"))
+        .unzip();
+    let body = Body {
+        identifier: space.identifier().clone(),
+        host_id: identity.host_id(),
+        host_key: identity.first_fingerprint().to_owned(),
+        plane_id: *space.plane_id().as_bytes(),
+        boot_id: identity.boot_id(),
+        generation,
+        attestation: key.thumbprint().to_owned(),
+        keys,
+        previous,
+        challenge,
+        issued_at: now,
+        expires_at: now + LIFETIME,
+    };
+    let signers: Vec<&dyn Countersigner> = signers.iter().map(AsRef::as_ref).collect();
+    let registration = Registration::sign(
+        body,
+        identity,
+        &Attests(attesting, key.thumbprint().to_owned()),
+        &signers,
+    )
+    .expect("signed");
+    registrations.register(&actor, Some(key), registration.bytes())
+}

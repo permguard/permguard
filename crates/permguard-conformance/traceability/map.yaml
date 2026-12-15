@@ -169,7 +169,7 @@ sections:
       - crates/permguard-core/src/metrics.rs
     tests:
       - crates/permguard-host/src/membership/appraisal/tests.rs::lying_about_one_required_control_fails_admission_without_a_fresh_accepted_binding
-      - crates/permguard-server/tests/peer_session.rs::a_connection_changed_between_phases_fails_the_session
+      - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
       - crates/permguard-host/src/storage/write.rs::different_content_under_an_existing_name_is_corruption_and_the_original_stays
       - crates/permguard-host/src/storage/write.rs::concurrent_equal_publishes_are_idempotent
       - crates/permguard-host/src/storage/journal.rs::a_generation_that_decreases_is_a_stale_writer_and_nothing_is_cut
@@ -283,7 +283,7 @@ sections:
     tests:
       - crates/permguard-host/src/identity/tests.rs::a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id
       - crates/permguard-host/src/identity/tests.rs::a_copied_volume_is_the_same_host_with_a_new_boot_id
-      - crates/permguard-host/src/identity/tests.rs::the_identity_key_signs_proofs_and_bindings_and_nothing_else
+      - crates/permguard-host/src/identity/tests.rs::the_identity_key_signs_bindings_and_enrollments_and_nothing_else
       - crates/permguard-host/src/identity/tests.rs::a_rotation_extends_a_chain_that_verifies_from_the_first_fingerprint
       - crates/permguard-host/tests/identity_vectors.rs::the_identity_records_are_the_bytes_the_independent_generator_computed
       - crates/permguard-host/src/identity/reset/tests.rs::a_reset_retires_the_identity_keeps_its_public_evidence_and_provisions_another
@@ -304,15 +304,12 @@ sections:
     paths:
       - crates/permguard-host/src/session/mod.rs
       - crates/permguard-host/src/session/record.rs
-      - crates/permguard-host/src/session/peers.rs
       - crates/permguard-transport/src/identity.rs
     tests:
-      - crates/permguard-host/src/session/tests.rs::a_session_is_established_on_both_sides_and_the_peer_epoch_is_seen
-      - crates/permguard-host/src/session/tests.rs::a_proof_after_sixty_seconds_is_refused_and_the_nonce_is_spent
-      - crates/permguard-host/src/session/tests.rs::a_reflected_proof_is_refused_by_the_side_that_signed_it
-      - crates/permguard-host/src/session/tests.rs::an_unknown_key_share_fails_when_the_challenge_names_the_attacker
+      - crates/permguard-host/src/session/tests.rs::a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token
+      - crates/permguard-host/src/session/tests.rs::sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier
+      - crates/permguard-host/src/session/tests.rs::sec_002_a_space_without_a_registration_here_opens_no_session_but_prove
       - crates/permguard-transport/tests/tls.rs::test_a_tls_1_3_connection_carries_its_channel_binding_and_a_1_2_one_none
-      - crates/permguard-host/src/session/peers/tests.rs::a_lower_epoch_is_rollback_and_another_key_at_a_seen_epoch_is_equivocation
   "1-architecture/2-architecture-server-host-identity.md#ring-binding-and-membership-bootstrap":
     paths:
       - crates/permguard-host/src/keys/ring.rs
@@ -330,11 +327,11 @@ sections:
       - crates/permguard-host/src/identity/reset.rs
       - crates/permguard-host/src/api/reset.rs
       - crates/permguard-host/src/membership/reset.rs
-      - crates/permguard-host/src/session/peers.rs
+      - crates/permguard-host/src/membership/member.rs
     tests:
       - crates/permguard-host/src/identity/tests.rs::a_rotation_extends_a_chain_that_verifies_from_the_first_fingerprint
       - crates/permguard-host/src/identity/tests.rs::a_retired_key_a_rotation_could_not_destroy_is_destroyed_by_the_next
-      - crates/permguard-host/src/session/tests.rs::a_rotated_peer_is_accepted_through_its_succession_and_its_old_epoch_is_rollback
+      - crates/permguard-host/src/membership/task/tests.rs::a_sync_answered_by_another_host_marks_the_membership_until_its_coordinator_answers
       - crates/permguard-host/src/api/reset/tests.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
       - crates/permguard-server/tests/peer_session.rs::a_members_normal_reset_is_acknowledged_by_its_coordinator
       - crates/permguard-host/src/membership/task/tests.rs::a_copied_volume_beside_the_original_suspends_the_membership_with_a_clone_alarm
@@ -360,7 +357,7 @@ sections:
       - crates/permguard-host/src/api/identity.rs::the_identity_is_read_under_identity_read_and_verifies_from_its_first_key
       - crates/permguard-host/src/api/identity.rs::a_rotation_needs_identity_admin_states_its_epoch_and_is_replayed
       - crates/permguard-host/src/api/mod.rs::the_ring_bindings_are_read_under_identity_read
-      - crates/permguard-host/src/api/sessions.rs::a_served_channel_needs_a_client_certificate_a_binding_and_an_identity
+      - crates/permguard-host/src/api/sessions/tests.rs::sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for
       - crates/permguard-host/src/api/reset/tests.rs::a_reset_checkpoints_the_audit_trails_before_its_rings_retire
       - crates/permguard-host/src/api/reset/tests.rs::a_reset_plan_is_refused_without_its_grant_or_with_an_unknown_mode
   "1-architecture/2-architecture-server-host-identity.md#current-implementation-and-target":
@@ -373,7 +370,7 @@ sections:
       - crates/permguard-host/src/membership/task.rs
     tests:
       - crates/permguard-host/src/identity/tests.rs::a_provisioned_identity_opens_again_as_itself_with_a_new_boot_id
-      - crates/permguard-server/tests/peer_session.rs::a_connection_changed_between_phases_fails_the_session
+      - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
       - crates/permguard-host/src/identity/tests.rs::a_rotation_extends_a_chain_that_verifies_from_the_first_fingerprint
       - crates/permguard-server/tests/app.rs::test_a_witness_that_does_not_match_the_volume_refuses_the_start
       - crates/permguard-host/src/membership/task/tests.rs::a_restored_member_is_stale_until_it_syncs_and_then_leases_under_its_new_boot_id
@@ -416,9 +413,6 @@ sections:
       - crates/permguard-host/src/identity/reset/tests.rs::an_interrupted_reset_refuses_the_open_and_completes_when_run_again
   "1-architecture/2-architecture-server-host-identity.md#trust-held":
     paths:
-      - crates/permguard-host/src/session/peers.rs
-      - crates/permguard-host/src/session/peers/files.rs
-      - crates/permguard-host/src/session/peers/suite.rs
       - crates/permguard-host/src/authz/held.rs
       - crates/permguard-host/src/authz/held/files.rs
       - crates/permguard-host/src/authz/held/suite.rs
@@ -428,8 +422,6 @@ sections:
       - crates/permguard-host/src/time/files.rs
       - crates/permguard-host/src/time/suite.rs
     tests:
-      - crates/permguard-host/src/session/peers/tests.rs::the_file_backend_keeps_the_contract
-      - crates/permguard-host/src/session/peers/tests.rs::a_seen_file_naming_another_host_is_refused
       - crates/permguard-host/src/authz/authority.rs::the_file_backend_keeps_the_contract
       - crates/permguard-host/src/authz/authority.rs::a_list_the_store_keeps_newer_is_not_replaced
       - crates/permguard-host/src/authz/authority.rs::keys_and_lists_are_verified_held_and_restored_after_a_restart
@@ -456,7 +448,7 @@ sections:
     tests:
       - crates/permguard-host/src/membership/tests.rs::approval_narrows_and_never_widens
       - crates/permguard-host/src/membership/tests.rs::a_selector_is_within_another_only_when_everything_it_covers_is
-      - crates/permguard-host/src/membership/tests.rs::a_membership_pins_its_peer_as_far_as_its_status_lets_it
+      - crates/permguard-host/src/membership/tests.rs::sec_025_a_membership_is_answered_to_its_own_member_space_only
       - crates/permguard-host/src/membership/task/tests.rs::a_stale_epoch_is_rejected_and_audited
       - crates/permguard-host/src/membership/task/tests.rs::the_coordinators_own_guards_refuse_another_peer_a_pending_or_suspended_membership_and_the_reverse_direction
       - crates/permguard-host/src/membership/appraisal/tests.rs::lying_about_one_required_control_fails_admission_without_a_fresh_accepted_binding
@@ -472,7 +464,7 @@ sections:
       - crates/permguard-host/src/membership/tests.rs::a_token_enrolls_once_and_its_proof_binds_the_connection
       - crates/permguard-host/src/membership/tests.rs::two_enrollments_racing_for_one_invitation_leave_one_and_a_store_that_opens
       - crates/permguard-host/src/membership/tests.rs::an_expected_fingerprint_refuses_another_member
-      - crates/permguard-host/src/membership/tests.rs::a_request_whose_bytes_are_not_the_ones_the_transcript_signed_is_refused
+      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
   "1-architecture/3-architecture-server-host-membership.md#manifest-and-key-bootstrap":
     paths:
       - crates/permguard-host/src/membership/record.rs
@@ -1231,7 +1223,7 @@ sections:
       - crates/permguard-host/src/storage/journal.rs::a_generation_that_decreases_is_a_stale_writer_and_nothing_is_cut
       - crates/permguard-host/src/membership/task/tests.rs::a_copied_volume_beside_the_original_suspends_the_membership_with_a_clone_alarm
       - crates/permguard-host/tests/crash_points.rs::every_crash_point_of_a_journal_append_and_roll_recovers
-      - crates/permguard-host/src/session/tests.rs::a_relayed_session_fails_because_each_connection_has_its_exporter
+      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
       - crates/permguard-host/src/api/plans/tests.rs::the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per_principal
   "1-architecture/7-architecture-security.md#trust-decisions":
     paths:
@@ -1242,7 +1234,7 @@ sections:
       - crates/permguard-stream/src/engine/ingest.rs
       - crates/permguard-host/src/restore.rs
     tests:
-      - crates/permguard-host/src/session/tests.rs::a_relayed_session_fails_because_each_connection_has_its_exporter
+      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
       - crates/permguard-host/src/membership/appraisal/tests.rs::admission_takes_an_active_membership_one_task_and_a_resource_inside_it
       - crates/permguard-host/src/keys/ring/tests.rs::rollback_and_equivocation_are_refused_and_only_a_bound_higher_epoch_is_accepted
       - crates/permguard-client/tests/verify_negative.rs::a_replayed_older_head_is_rollback
@@ -1277,7 +1269,7 @@ sections:
       - crates/permguard-host/src/storage/volume.rs
       - crates/permguard-host/src/membership/dormancy.rs
     tests:
-      - crates/permguard-host/src/session/tests.rs::a_relayed_session_fails_because_each_connection_has_its_exporter
+      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
       - crates/permguard-stream/src/cursor.rs::a_cursor_presented_under_another_scope_is_a_stable_refusal
       - crates/permguard-host/src/storage/dir.rs::a_symbolic_link_is_never_followed
       - crates/permguard-host/tests/volume_lock.rs::a_second_process_on_the_same_mount_fails_on_the_lock
@@ -1318,8 +1310,8 @@ sections:
       - crates/permguard-host/src/time.rs::a_walk_back_in_steps_inside_the_bound_is_caught
       - crates/permguard-host/src/time.rs::a_restart_under_a_clock_set_back_opens_the_anomaly_from_the_volume
       - crates/permguard-host/src/composition.rs::a_clock_anomaly_stops_time_sensitive_signatures_and_leaves_evidence_signing
-      - crates/permguard-host/src/session/tests.rs::no_challenge_is_issued_while_the_clock_is_in_anomaly
-      - crates/permguard-host/src/session/tests.rs::the_nonce_expires_by_monotonic_time_and_by_the_wall_clock_alike
+      - crates/permguard-host/src/membership/task/tests.rs::no_lease_is_issued_while_the_clock_is_in_anomaly
+      - crates/permguard-host/src/session/tests.rs::sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_next_frame
   "1-architecture/7-architecture-security.md#fail-closed-catalogue":
     paths:
       - crates/permguard-server/src/app.rs
@@ -1445,7 +1437,7 @@ sections:
       - crates/permguard-postgres/tests/foundations.rs::work_inside_a_unit_of_work_is_part_of_it_and_its_refusal_keeps_nothing
       - crates/permguard-postgres/tests/instances.rs::a_change_alone_sees_the_one_an_operation_made_on_postgresql
       - crates/permguard-postgres/tests/host_stores.rs::the_holds_keep_their_contract_on_postgresql
-      - crates/permguard-postgres/tests/host_stores.rs::the_seen_epochs_keep_their_contract_on_postgresql
+      - crates/permguard-postgres/src/sessions.rs::the_open_sessions_are_every_instances_on_postgresql
       - crates/permguard-postgres/tests/host_stores.rs::the_bootstrap_commitment_keeps_its_contract_on_postgresql
       - crates/permguard-postgres/tests/host_stores.rs::the_witnesses_keep_their_contract_on_postgresql
       - crates/permguard-postgres/tests/host_stores.rs::the_version_witnesses_keep_their_contract_on_postgresql
@@ -3709,7 +3701,7 @@ sections:
       - crates/permguard-cli/src/commands/host_proof.rs
       - crates/permguard-host/src/api/identity.rs
     tests:
-      - crates/permguard-cli/tests/cli.rs::host_identity_pins_are_canonical_private_idempotent_and_conflict_safe
+      - crates/permguard-cli/tests/cli.rs::the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_them
       - crates/permguard-cli/tests/host_custody.rs::the_offline_reset_writes_a_receipt_readable_by_its_owner_only_and_runs_it
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_cli_drives_a_two_host_membership_lifecycle_over_rest
       - crates/permguard-cli/tests/transports.rs::the_host_facade_reads_the_same_over_https_and_grpcs
@@ -3725,7 +3717,7 @@ sections:
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_cli_drives_a_two_host_membership_lifecycle_over_rest
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_cli_drives_a_two_host_membership_lifecycle_over_grpc
       - crates/permguard-cli/tests/cli.rs::host_members_join_rejects_insecure_transports_before_reading_the_invitation
-      - crates/permguard-cli/tests/cli.rs::host_members_join_uses_only_an_explicit_fingerprint_or_an_exact_local_pin
+      - crates/permguard-cli/tests/cli.rs::the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_them
       - crates/permguard-host/src/api/members/tests.rs::the_member_view_shows_member_reported_progress_apart_from_receipt
   "6-command-line/2-command-line-commands.md#keys-and-secrets":
     paths:
@@ -4653,7 +4645,7 @@ sections:
     tests:
       - crates/permguard-host/src/api/identity.rs::the_identity_is_read_under_identity_read_and_verifies_from_its_first_key
       - crates/permguard-host/src/api/identity.rs::a_rotation_needs_identity_admin_states_its_epoch_and_is_replayed
-      - crates/permguard-server/tests/peer_session.rs::two_hosts_establish_a_session_over_loopback_mutual_tls_both_ways
+      - crates/permguard-server/tests/peer_session.rs::two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both_ways
       - crates/permguard-host/src/api/reset/tests.rs::a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergency_one_completes
       - crates/permguard-host/src/api/mod.rs::the_ring_bindings_are_read_under_identity_read
   "7-contracts/8-contract-host-api.md#membership":
@@ -4680,10 +4672,10 @@ sections:
       - crates/permguard-host/src/membership/appraisal.rs
       - contracts/proto/permguard/host/v1/host.proto
     tests:
-      - crates/permguard-server/tests/peer_session.rs::a_connection_changed_between_phases_fails_the_session
-      - crates/permguard-server/tests/peer_session.rs::a_relayed_channel_is_refused
+      - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
+      - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names_another_identifier
       - crates/permguard-server/tests/peer_session.rs::a_listener_that_serves_no_peer_sessions_refuses_the_channel
-      - crates/permguard-host/src/session/tests.rs::the_proof_signs_the_connections_exporter_and_never_one_read_from_a_frame
+      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
       - crates/permguard-host/src/membership/appraisal/tests.rs::a_declaration_never_satisfies_what_the_policy_wants_appraised
       - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
   "7-contracts/8-contract-host-api.md#keys-and-secrets":
@@ -5101,7 +5093,7 @@ sections:
       - crates/permguard-host/src/api/members.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval
-      - crates/permguard-core/tests/refusals.rs::a_join_names_its_invitation_and_its_pin_from_any_layer
+      - crates/permguard-core/tests/refusals.rs::a_join_names_its_invitation_from_any_layer
       - crates/permguard-runtime/src/join.rs::an_invitation_file_is_read_only_when_no_other_user_can
   "1-architecture/11-architecture-deployment-conformance.md#the-host-identity-under-production":
     paths:
@@ -5388,7 +5380,7 @@ findings:
       - "proven outside a Rust test: the SLSA builder verification and the independent rebuild run in the release workflow; the Rust tests run the scripts against fixtures"
   "H-11":
     tests:
-      - crates/permguard-server/tests/peer_session.rs::a_connection_changed_between_phases_fails_the_session
+      - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
   "H-12":
     tests:
       - crates/permguard-stream/tests/evidence_vectors.rs::the_version_2_cursor_is_reproduced_byte_for_byte_and_bounded

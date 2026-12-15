@@ -389,7 +389,7 @@ for group in eu us; do
         jq -r --arg kind "${kind}" '.data[$kind + ".tasks.json"]' <<<"${membership}" >"${work}/${group}-${kind}-tasks.json"
         (umask 077 && pg --host-endpoint "${host_api}" host members invite create --selector "${selector}" \
             --tasks "${work}/${group}-${kind}-tasks.json" --name "${group}-0" --group "${group}" \
-            --min-assurance "${profile}" --coordinator-address "https://${release}-permguard-control-plane-host:5444" \
+            --min-assurance "${profile}" \
             >"${work}/${kind}-0")
         files+=(--from-file="${kind}-0=${work}/${kind}-0")
     done

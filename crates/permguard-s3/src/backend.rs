@@ -627,7 +627,6 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                 ))
             })
         },
-        seen: Arc::new(pg::peers::PostgresSeen::new(database.clone())),
         witnesses: Arc::new(pg::witnesses::PostgresWitnesses::new(database.clone())),
         secrets: Box::new(move |sealer, plane_id| {
             Arc::new(pg::space_secrets::PostgresSpaceSecrets::new(

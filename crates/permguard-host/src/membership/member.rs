@@ -1,13 +1,17 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The member's side (WP-4.1, owner decisions of 2026-10-09): every session is the member's to
-//! open, so a join, a sync of the manifest and a revocation asked of the coordinator all go
-//! through a [`Connector`] the server composes, its outbound TLS the Host listener's own.
+//! The member's side (WP-4.1; `req1-iam-community.md` Memberships): every session is the member's
+//! to open, so a join, a sync of the manifest and a revocation asked of the coordinator all go
+//! through a [`Connector`] the server composes: TLS 1.3 to the Control Plane's Peer API, the
+//! member space's attestation as client certificate and its token toward the Control Plane, the
+//! server and the first-contact proof checked as [`crate::session::check_proved`] says. Nothing is
+//! pinned: the coordinator Host the proof bound to the Control Plane's identifier is checked
+//! against the membership it acts for.
 //!
 //! ```text
-//! join    ─▶ session `enroll` (request digest in the hello) ─▶ answer {membership_id, pending}
-//!         ─▶ `members.join`: the coordinator pinned, the token never kept
+//! join    ─▶ session `enroll` ─▶ answer {membership_id, pending, coordinator}
+//!         ─▶ `members.join`: the token never kept
 //! sync    ─▶ session `membership` {fetch, held_epoch} ─▶ manifests verified in order
 //!         ─▶ `members.sync`: one transaction per manifest accepted
 //! revoke  ─▶ session `membership` {revoke} ─▶ the successor in status `revoked`, the receipt
@@ -23,9 +27,9 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 
 use super::record::{
-    Action, Cutover, EnrollAnswer, EnrollRequest, HostRef, Lease, LeaseAnswer, LeaseRequest,
-    MembershipAnswer, MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, Status, Task,
-    TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
+    Action, Cutover, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest,
+    MembershipAnswer, MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef,
+    Status, Task, TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
 };
 use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
@@ -38,7 +42,9 @@ use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::session::Refusal;
 use crate::session::record::Operation;
+use crate::spaces::{PlaneId, Space};
 use crate::time::TimeGuard;
+use permguard_core::identifier::Identifier;
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
 pub const UNSHIPPED: &str = "unshipped";
@@ -56,19 +62,26 @@ pub(crate) fn next_report_seq() -> u64 {
 
 pub mod import;
 
-/// The coordinator a member reaches: where, and the pin it is accepted by.
+/// The coordinator a member reaches: where, which Control Plane must answer there, and whose
+/// token the session carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    /// `https://<host>:<port>`.
+    /// The Control Plane's Peer API, `https://<host>:<port>`.
     pub address: String,
-    pub host_id: [u8; 16],
-    /// The coordinator's first fingerprint.
-    pub fingerprint: String,
+    /// The Control Plane, `control.identifier`: what the server's attestation and its
+    /// first-contact proof must name.
+    pub identifier: Identifier,
+    /// The member's space, whose token and attestation the session carries; `None` for the Host's
+    /// own, only for `prove`.
+    pub space: Option<PlaneId>,
+    /// The coordinator Host the membership names, for its endpoints only: never what proves who
+    /// answers.
+    pub coordinator: Option<[u8; 16]>,
 }
 
-/// Builds the one request of a session from the connection's exporter: an enrollment's token
-/// proof is bound to it.
-pub type Build = Box<dyn FnOnce(&[u8; 32]) -> Result<Vec<u8>, Refusal> + Send>;
+/// Builds the one request of a session from the coordinator Host the session proved and the
+/// connection's exporter: an enrollment's token proof is bound to both.
+pub type Build = Box<dyn FnOnce(&Verified, &[u8; 32]) -> Result<Vec<u8>, Refusal> + Send>;
 
 /// One exchange: a session of `operation` naming `membership_id`, carrying the request `build`
 /// makes.
@@ -78,22 +91,24 @@ pub struct Exchange {
     pub build: Build,
 }
 
-/// What an exchange answered: the coordinator as its pin verified it, and its answer.
+/// What an exchange answered: the coordinator Host the session's proof bound to the target's
+/// identifier, and its answer.
 pub struct Exchanged {
     pub peer: Verified,
     pub answer: Vec<u8>,
 }
 
-/// The first frame of a task session: the lease request, on a session naming the membership and
-/// the task.
+/// The first frame of a task session: the lease request `build` makes, on a session naming the
+/// membership and the task.
 pub struct TaskOpen {
     pub membership_id: [u8; 16],
     pub task_id: String,
-    pub request: Vec<u8>,
+    pub build: Build,
 }
 
-/// An open task session: the coordinator as its pin verified it, the connection's exporter, the
-/// lease answer, and the connection itself for the messages that follow.
+/// An open task session: the coordinator Host the session's proof bound to the target's
+/// identifier, the connection's exporter, the lease answer, and the connection itself for the
+/// messages that follow.
 pub struct TaskOpened {
     pub peer: Verified,
     pub exporter: [u8; 32],
@@ -101,14 +116,16 @@ pub struct TaskOpened {
     pub channel: Box<dyn TaskChannel>,
 }
 
-/// A peer whose identity and connection-bound proof were verified on one live PeerChannel.
+/// The Control Plane that answered a `prove` session: the identifier its proof named, and the Host
+/// identity the proof bound to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvedPeer {
+    pub identifier: Identifier,
     pub host_id: [u8; 16],
     pub epoch: u64,
     /// The current epoch's key fingerprint.
     pub fingerprint: String,
-    /// The epoch-1 key's fingerprint: what a pin names.
+    /// The epoch-1 key's fingerprint.
     pub first_fingerprint: String,
 }
 
@@ -124,16 +141,11 @@ pub trait TaskChannel: Send {
 
 /// Opens one session to a coordinator, sends one request, reads one answer.
 pub trait Connector: Send + Sync {
-    /// Opens a PeerChannel, completes both connection-bound proofs, then closes it without
-    /// sending a membership or task request.
-    fn prove(&self, target: Target) -> BoxFuture<'_, Result<ProvedPeer, Refusal>> {
-        let _ = target;
-        Box::pin(std::future::ready(Err(Refusal {
-            code: permguard_core::codes::host::PEER_CLIENT_UNCONFIGURED,
-            reason: "this connector proves no peer session".to_owned(),
-        })))
-    }
+    /// Opens a `prove` session to `target`, checks the coordinator's proof, then closes it
+    /// without sending a request.
+    fn prove(&self, target: Target) -> BoxFuture<'_, Result<ProvedPeer, Refusal>>;
 
+    /// Opens a session of `exchange`'s operation, sends its one request, reads one answer.
     fn exchange(
         &self,
         target: Target,
@@ -145,13 +157,7 @@ pub trait Connector: Send + Sync {
         &self,
         target: Target,
         open: TaskOpen,
-    ) -> BoxFuture<'_, Result<TaskOpened, Refusal>> {
-        let _ = (target, open);
-        Box::pin(std::future::ready(Err(Refusal {
-            code: permguard_core::codes::host::PEER_CLIENT_UNCONFIGURED,
-            reason: "this connector opens no task session".to_owned(),
-        })))
-    }
+    ) -> BoxFuture<'_, Result<TaskOpened, Refusal>>;
 }
 
 /// Where a member's task stands (owner decision of 2026-10-10): what the task handlers (WP-4.4)
@@ -340,7 +346,8 @@ impl MemberTask {
     }
 }
 
-/// What a join names.
+/// What a join names: the invitation, the bridge until grants replace it, and the Control Plane
+/// the joining space follows (`dataPlane.control`).
 #[derive(Clone)]
 pub struct Join {
     pub coordinator: Target,
@@ -402,6 +409,8 @@ struct StreamRound {
 }
 
 pub struct Member<'a> {
+    /// The space whose side this is: a Data Plane's, which follows its Control Plane.
+    pub space: &'a Space,
     pub store: &'a Store,
     pub mutations: &'a dyn crate::operations::mutation::Engine,
     pub identity: &'a Identity,
@@ -477,12 +486,52 @@ fn engine(error: MutationError<MembershipError>) -> MembershipError {
 }
 
 impl Member<'_> {
-    fn host_ref(&self) -> HostRef {
-        HostRef {
+    /// This space as a membership's member: its identifier and plane id, on this Host at its
+    /// identity's epoch now.
+    fn party(&self) -> SpaceRef {
+        SpaceRef {
+            identifier: self.space.identifier().clone(),
             host_id: self.identity.host_id(),
+            plane_id: *self.space.plane_id().as_bytes(),
             epoch: self.identity.epoch(),
             fingerprint: self.identity.first_fingerprint().to_owned(),
         }
+    }
+
+    /// The coordinator the membership `held` names: the party of the manifest held, else of its
+    /// request.
+    fn named_coordinator(held: &Held) -> SpaceRef {
+        held.manifest
+            .as_ref()
+            .map_or(&held.request.coordinator, |(manifest, ..)| {
+                &manifest.coordinator
+            })
+            .clone()
+    }
+
+    /// Refuses `peer`, the coordinator Host a session's proof bound to the Control Plane `named`
+    /// is, unless it is that coordinator: its Host and first fingerprint, at an epoch never below
+    /// the one named. Another one is a coordinator whose identity was reset, or another Host
+    /// altogether (BUG-0164). Checked before anything is sent on the session.
+    fn proved_coordinator(named: &SpaceRef, peer: &Verified) -> Result<(), Refusal> {
+        if peer.host_id != named.host_id
+            || peer.first_fingerprint() != named.fingerprint
+            || peer.epoch < named.epoch
+        {
+            return Err(Refusal {
+                code: permguard_core::codes::host::SESSION_REFUSED,
+                reason: format!(
+                    "{}: `{}` proved the Host {} at epoch {}, the membership names {} at epoch {}",
+                    crate::session::ANOTHER_HOST,
+                    named.identifier,
+                    uuid_text(&peer.host_id),
+                    peer.epoch,
+                    uuid_text(&named.host_id),
+                    named.epoch
+                ),
+            });
+        }
+        Ok(())
     }
 
     /// Joins a coordinator: enrolls on a session to it, then records the membership `pending`.
@@ -511,7 +560,7 @@ impl Member<'_> {
         }
         if let Some(conflict) =
             self.store
-                .control_conflict_ending(&join.coordinator.host_id, &join.tasks, ending)
+                .control_conflict_ending(&join.coordinator.identifier, &join.tasks, ending)
         {
             return Err(MembershipError::MembershipConflict(conflict));
         }
@@ -556,15 +605,16 @@ impl Member<'_> {
         // A join retried after it was recorded answers what it recorded: the token is spent, and
         // the coordinator would refuse it. Only this identity's: after a reset the membership an
         // old identity joined is never the new one's (WP-4.9).
+        let me = self.party();
         if let Some((_, held)) = self.store.memberships().into_iter().find(|(_, held)| {
             held.role == Role::Member
                 && held.request.invite_id == join.invite_id
-                && held.request.coordinator.host_id == join.coordinator.host_id
-                && held.request.member.host_id == self.identity.host_id()
+                && held.request.coordinator.identifier == join.coordinator.identifier
+                && held.request.member.host_id == me.host_id
+                && held.request.member.plane_id == me.plane_id
         }) {
-            let same = held.request.coordinator.fingerprint == join.coordinator.fingerprint
-                && held.request.coordinator_address.as_deref()
-                    == Some(join.coordinator.address.as_str())
+            let same = held.request.coordinator_address.as_deref()
+                == Some(join.coordinator.address.as_str())
                 && held.request.selector == join.selector
                 && held.request.tasks == join.tasks;
             if !same {
@@ -598,8 +648,7 @@ impl Member<'_> {
             statements.push(statement_of(held)?);
         }
         let token = join.token.clone();
-        let member = self.host_ref();
-        let coordinator_id = join.coordinator.host_id;
+        let member = me;
         let (selector, tasks, invite_id) =
             (join.selector.clone(), join.tasks.clone(), join.invite_id);
         let request_member = member.clone();
@@ -617,12 +666,12 @@ impl Member<'_> {
             .map(super::record::member_groups)
             .transpose()?;
         let (request_name, request_groups) = (name.clone(), groups.clone());
-        let build: super::member::Build = Box::new(move |exporter| {
+        let build: super::member::Build = Box::new(move |coordinator, exporter| {
             EnrollRequest {
                 invite_id,
                 token_proof: token_proof(
                     &token,
-                    &coordinator_id,
+                    &coordinator.host_id,
                     &request_member.host_id,
                     exporter,
                 ),
@@ -642,10 +691,15 @@ impl Member<'_> {
                 reason: error.0,
             })
         });
+        // The session carries this space's token, whatever the target named.
+        let target = Target {
+            space: Some(self.space.plane_id()),
+            ..join.coordinator.clone()
+        };
         let exchanged = self
             .connector
             .exchange(
-                join.coordinator.clone(),
+                target,
                 Exchange {
                     operation: Operation::Enroll,
                     membership_id: None,
@@ -655,22 +709,24 @@ impl Member<'_> {
             .await
             .map_err(remote)?;
         let answer = EnrollAnswer::decode(&exchanged.answer)?;
-        if exchanged.peer.host_id != join.coordinator.host_id
-            || exchanged.peer.first_fingerprint() != join.coordinator.fingerprint
+        // A join has no membership yet: the coordinator is whichever Host proved the Control Plane
+        // the space follows, and the party it records is that Host in that Control Plane's space.
+        if answer.coordinator.identifier != join.coordinator.identifier
+            || answer.coordinator.host_id != exchanged.peer.host_id
+            || answer.coordinator.epoch != exchanged.peer.epoch
+            || answer.coordinator.fingerprint != exchanged.peer.first_fingerprint()
         {
             return Err(MembershipError::Unverified(
-                "the coordinator is another Host than the one pinned".to_owned(),
+                "the coordinator answered another party than the Control Plane and Host the \
+                 session proved"
+                    .to_owned(),
             ));
         }
         let now = self.time.now_secs();
         let pending = Pending {
             membership_id: answer.membership_id,
             invite_id: join.invite_id,
-            coordinator: HostRef {
-                host_id: exchanged.peer.host_id,
-                epoch: exchanged.peer.epoch,
-                fingerprint: exchanged.peer.first_fingerprint().to_owned(),
-            },
+            coordinator: answer.coordinator,
             member,
             selector: join.selector,
             tasks: join.tasks,
@@ -716,13 +772,16 @@ impl Member<'_> {
             .ok_or_else(|| MembershipError::Storage("the joined membership is not held".to_owned()))
     }
 
+    /// Where the membership `held` reaches its coordinator: the Control Plane it names, with the
+    /// token of the member space it names.
     fn target(held: &Held) -> Result<Target, MembershipError> {
         Ok(Target {
             address: held.request.coordinator_address.clone().ok_or_else(|| {
                 MembershipError::Invalid("the membership names no coordinator address".to_owned())
             })?,
-            host_id: held.request.coordinator.host_id,
-            fingerprint: held.request.coordinator.fingerprint.clone(),
+            identifier: held.request.coordinator.identifier.clone(),
+            space: Some(PlaneId::from_bytes(held.request.member.plane_id)),
+            coordinator: Some(held.request.coordinator.host_id),
         })
     }
 
@@ -763,7 +822,13 @@ impl Member<'_> {
                 Exchange {
                     operation: Operation::Membership,
                     membership_id: Some(*id),
-                    build: Box::new(move |_| Ok(request)),
+                    build: {
+                        let named = Self::named_coordinator(&held);
+                        Box::new(move |peer, _| {
+                            Self::proved_coordinator(&named, peer)?;
+                            Ok(request)
+                        })
+                    },
                 },
             )
             .await
@@ -1905,7 +1970,13 @@ impl Member<'_> {
                 TaskOpen {
                     membership_id: *id,
                     task_id: task_id.to_owned(),
-                    request,
+                    build: {
+                        let named = Self::named_coordinator(&held);
+                        Box::new(move |peer, _| {
+                            Self::proved_coordinator(&named, peer)?;
+                            Ok(request)
+                        })
+                    },
                 },
             )
             .await
@@ -1938,7 +2009,9 @@ impl Member<'_> {
             && lease.epoch == manifest.epoch
             && lease.coordinator == held.request.coordinator.host_id
             && lease.coordinator == opened.peer.host_id
+            && lease.coordinator_plane_id == held.request.coordinator.plane_id
             && lease.member == self.identity.host_id()
+            && lease.member_plane_id == held.request.member.plane_id
             && lease.member_boot_id == boot_id
             && lease.resource == resource
             && lease.channel_binding == channel_binding(&opened.exporter);

@@ -1,0 +1,438 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the tests of membership sessions over the wire share (`req1-iam-community.md`
+//! Memberships, Transport, Who the server is, Key registration): a test Authority Plane with the
+//! CA it publishes and the tokens it signs, the attestations of a Host's spaces, a Control Plane's
+//! coordinating space with its registrations, the Peer API listener that serves it, the member's
+//! connector, and the registration a member space makes before any session.
+//!
+//! | Piece          | Here                                                                       |
+//! | -------------- | -------------------------------------------------------------------------- |
+//! | who answers    | a Control Plane's attestation, `…/control-plane/<stem>`, under the CA the test Authority Plane publishes |
+//! | who calls      | a Data Plane's attestation, `…/data-plane/<stem>`, its token toward the Control Plane bound to it |
+//! | the listener   | mutual TLS 1.3, the attestation shown, the token verified as every listener verifies it |
+
+#![allow(clippy::expect_used, dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use permguard_client::credentials::{AttestationFiles, Attested};
+use permguard_client::tls::{Credential, TlsOptions};
+use permguard_client::token_source::{
+    AuthorityPlane, Credentials, Issued, Profile, Renewal, TokenSource,
+};
+use permguard_core::Disclosure;
+use permguard_core::assurance::AssuranceProfile;
+use permguard_core::authz::operations;
+use permguard_core::identifier::{Identifier, Kind};
+use permguard_host::api::HostApi;
+use permguard_host::authz::testing::{TestAuthority, authority};
+use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
+use permguard_host::first_contact::Attesting;
+use permguard_host::identity::Identity;
+use permguard_host::keys::ring::Ring;
+use permguard_host::membership::registration::control::ControlRegistrations;
+use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::record::Generation;
+use permguard_host::membership::registration::registrar::{Registrar, Sessions};
+use permguard_host::session::CoordinatingSpace;
+use permguard_host::spaces::{PlaneId, Space};
+use permguard_host::storage::volume::Volume;
+use permguard_host::time::TimeGuard;
+use permguard_server::host_api::peer::PeerConnector;
+use permguard_transport::{Attestations, Served, ServedAttestation, ServedKey, Surface};
+
+/// The partition every test workload is named under.
+pub const PARTITION: &str = "permguard://localhost/global/local";
+/// How long a token the test Authority Plane gives stands: past any lease a test signs.
+pub const TOKEN_LIFETIME: u64 = 24 * 3600;
+/// How long a test coordinator goes without reading the Authority Plane's revocations before it
+/// degrades: longer than any test runs.
+const UNREAD_FOR: Duration = Duration::from_secs(10 * 365 * 86_400);
+
+/// The Control Plane `stem`.
+pub fn control_plane(stem: &str) -> Identifier {
+    Identifier::parse(&format!("{PARTITION}/control-plane/{stem}")).expect("an identifier")
+}
+
+/// The Data Plane `stem`.
+pub fn data_plane(stem: &str) -> Identifier {
+    Identifier::parse(&format!("{PARTITION}/data-plane/{stem}")).expect("an identifier")
+}
+
+/// The Host of `identity`.
+pub fn host_identifier(identity: &Identity) -> Identifier {
+    Identifier::parse(&format!("{PARTITION}/host/{}", identity.host_id_text()))
+        .expect("an identifier")
+}
+
+/// A workload's attestation, as its files hold it.
+#[derive(Debug, Clone)]
+pub struct Attestation {
+    pub identifier: Identifier,
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+impl Attestation {
+    /// The certificate, DER.
+    pub fn der(&self) -> Vec<u8> {
+        let pem = std::fs::read_to_string(&self.certificate).expect("the certificate reads");
+        permguard_host::x509::pem_certificates(&pem)
+            .expect("PEM")
+            .remove(0)
+    }
+
+    /// The key its certificate proves, as a registration names it.
+    pub fn key(&self) -> AttestationKey {
+        AttestationKey::of_certificate(&self.der()).expect("its key")
+    }
+
+    /// What signs with it: a registration's countersignature, a first-contact proof.
+    pub fn attesting(&self) -> Attesting {
+        Attesting::at(self.certificate.clone(), self.key.clone())
+    }
+
+    /// The SHA-256 of its certificate in DER, unpadded base64url: what `cnf.x5t#S256` names. Read
+    /// from the certificate alone, as the Authority Plane binds a token to what the handshake
+    /// showed: a test that spoils the key still gets the token the certificate is owed.
+    pub fn x5t(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(ring::digest::digest(&ring::digest::SHA256, &self.der()))
+    }
+}
+
+/// The test Authority Plane: the tokens it signs, the CA whose prefix it publishes, and the
+/// Control Planes its workloads ask tokens toward.
+pub struct Trusted {
+    pub authority: TestAuthority,
+    pub ca: permguard_host::x509::testing::Ca,
+    coordinators: Mutex<Vec<Identifier>>,
+}
+
+impl Trusted {
+    /// An Authority Plane publishing one authority, its CA attesting the whole test partition.
+    pub fn new() -> Arc<Self> {
+        let trusted = Self {
+            authority: TestAuthority::new(),
+            ca: permguard_host::x509::testing::Ca::new("acme-ca", None),
+            coordinators: Mutex::new(Vec::new()),
+        };
+        let mut published = authority("acme-ca", &format!("{PARTITION}/"));
+        published.anchors = vec![trusted.ca.pem()];
+        trusted
+            .authority
+            .publish_authorities(2, permguard_core::time::unix_now(), vec![published]);
+        Arc::new(trusted)
+    }
+
+    /// The authorities and keys a Host verifies tokens and peer servers with.
+    pub fn trust(&self) -> Arc<AuthorityTrust> {
+        self.authority.trust()
+    }
+
+    /// What a listener verifies a token with, as every listener does.
+    pub fn authenticator(&self) -> Arc<dyn permguard_core::authz::Authenticator> {
+        Arc::new(
+            self.authority
+                .authenticator(Arc::new(PrincipalMapper::empty())),
+        )
+    }
+
+    /// Writes the attestation of `identifier` at `dir/stem.{pem,key}`: a server's, naming
+    /// `localhost`, when `serves`.
+    pub fn attest(
+        &self,
+        dir: &Path,
+        stem: &str,
+        identifier: &Identifier,
+        serves: bool,
+    ) -> Attestation {
+        std::fs::create_dir_all(dir).expect("the directory");
+        let (der, key) = if serves {
+            self.ca
+                .attest_server(&identifier.to_string(), &["localhost"])
+        } else {
+            self.ca.attest(&identifier.to_string())
+        };
+        let certificate = dir.join(format!("{stem}.pem"));
+        let key_path = dir.join(format!("{stem}.key"));
+        std::fs::write(
+            &certificate,
+            permguard_host::membership::registration::testing::pem(&der),
+        )
+        .expect("written");
+        std::fs::write(&key_path, key.serialize_pem()).expect("written");
+        Attestation {
+            identifier: identifier.clone(),
+            certificate,
+            key: key_path,
+        }
+    }
+
+    /// Names the Control Plane `identifier`, which the workloads' sources hold a token toward.
+    pub fn coordinates(&self, identifier: &Identifier) {
+        let mut coordinators = self
+            .coordinators
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !coordinators.contains(identifier) {
+            coordinators.push(identifier.clone());
+        }
+    }
+
+    /// The token the Authority Plane issues `attestation`'s workload toward `audience`, bound to
+    /// its certificate, living `lifetime` seconds: a Host's holds `hosts.enroll`, a Plane's
+    /// `members.join` and every task's operation, as their rights give them.
+    pub fn token(&self, attestation: &Attestation, audience: &Identifier, lifetime: u64) -> String {
+        let host = [operations::HOSTS_ENROLL];
+        let member = [
+            operations::MEMBERS_JOIN,
+            "policy.mirror",
+            "events.import",
+            "zone.secrets",
+            "decisions.ship",
+            "events.ship",
+        ];
+        let actions: &[&str] = if attestation.identifier.kind() == Kind::Host {
+            &host
+        } else {
+            &member
+        };
+        self.authority.workload_token(
+            &attestation.identifier.to_string(),
+            &audience.to_string(),
+            serde_json::json!({ "x5t#S256": attestation.x5t() }),
+            &[(actions, "plane/control/*"), (actions, "plane/data/*")],
+            lifetime,
+        )
+    }
+
+    /// The tokens of `attestation`, one toward every Control Plane named, held as obtained
+    /// before: the session takes them as it would from `/token`.
+    pub fn source(&self, attestation: &Attestation) -> Arc<TokenSource> {
+        let source = TokenSource::new(
+            AuthorityPlane::at(permguard_host::authz::testing::ISSUER),
+            Credentials::Attestation(AttestationFiles::new(
+                attestation.certificate.clone(),
+                attestation.key.clone(),
+            )),
+            None,
+            Renewal::Workload,
+            TlsOptions::default(),
+        )
+        .expect("a token source");
+        let coordinators = self
+            .coordinators
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        // An attestation that does not read was never shown at `/token`: it holds no token, and
+        // the session says so itself, before any connection.
+        let Ok(attested) = Attested::read(&attestation.certificate, &attestation.key) else {
+            return Arc::new(source);
+        };
+        // As `/token` issues it: never past the certificate's `notAfter`.
+        let ends = attested
+            .not_after
+            .min(permguard_core::time::unix_now() + TOKEN_LIFETIME);
+        for coordinator in coordinators {
+            source
+                .hold(
+                    Some(&coordinator.to_string()),
+                    Issued {
+                        token: Credential::new(
+                            self.token(attestation, &coordinator, TOKEN_LIFETIME)
+                                .into_bytes(),
+                        ),
+                        profile: Profile::Certificate,
+                        expires_at: ends,
+                        ahead: 0,
+                    },
+                )
+                .expect("held");
+        }
+        Arc::new(source)
+    }
+
+    /// How the Host attested by `host`, running the Data Plane attested by `data`, reaches the
+    /// Control Planes named: each session with the Data Plane's token, or the Host's own for
+    /// `prove`.
+    pub fn connector(self: &Arc<Self>, host: &Attestation, data: &Attestation) -> PeerConnector {
+        let (trusted, host, data) = (Arc::clone(self), host.clone(), data.clone());
+        PeerConnector::new(
+            Arc::new(move |space: Option<PlaneId>| {
+                Ok(trusted.source(if space.is_some() { &data } else { &host }))
+            }),
+            self.trust(),
+            AssuranceProfile::Production,
+        )
+    }
+}
+
+/// What a Control Plane's space coordinates with.
+pub struct Coordinator<'a> {
+    pub volume: &'a Volume,
+    pub space: &'a Space,
+    pub attestation: &'a Attestation,
+    pub service: Arc<dyn permguard_host::session::Service>,
+    pub sessions: Arc<dyn Sessions>,
+    pub mutations: Arc<permguard_host::operations::mutation::Mutations>,
+    pub time: Arc<TimeGuard>,
+}
+
+/// The coordinating space of `coordinator`, as the Peer API routes a session to it by the
+/// token's `aud`: its registrations, under a registrar of its own on the volume, read with the
+/// token's standing at `trusted`.
+pub fn coordinating(
+    trusted: &Trusted,
+    coordinator: Coordinator<'_>,
+) -> (CoordinatingSpace, Arc<ControlRegistrations>) {
+    let plane_id = coordinator.space.plane_id();
+    let handle = permguard_host::composition::MutationHandle::new(
+        Arc::clone(&coordinator.mutations),
+        permguard_host::membership::registration::registrar::DOMAIN,
+    )
+    .numbered_by(permguard_host::spaces::SecurityCounter::new(
+        Arc::clone(&coordinator.mutations) as Arc<dyn permguard_host::operations::mutation::Engine>,
+        plane_id,
+    ));
+    let registrar = Registrar::open(
+        plane_id,
+        Arc::new(
+            permguard_host::membership::registration::store::VolumeRegistrations::new(
+                coordinator.volume.root(),
+                plane_id,
+            ),
+        ),
+        handle,
+    )
+    .expect("the registrar opens");
+    let registrations = Arc::new(ControlRegistrations::new(
+        coordinator.space.identifier().clone(),
+        registrar,
+        coordinator.sessions,
+        Arc::new(Authorization::closed().with_standing(
+            trusted.trust() as Arc<dyn permguard_host::authz::access_tokens::TokenStanding>,
+            Arc::clone(&coordinator.time),
+        )),
+        coordinator.time,
+        UNREAD_FOR,
+    ));
+    // A coordinator takes nothing before its first read of the Authority Plane's revocations:
+    // the test Authority Plane revoked nothing.
+    registrations
+        .learn(
+            &permguard_host::membership::registration::revocations::Revoked::default(),
+            &permguard_core::authz::Principal::identified(
+                permguard_host::authz::testing::ISSUER.to_owned(),
+                coordinator.space.identifier().clone(),
+            ),
+        )
+        .expect("the revocations read");
+    let slot = Arc::new(permguard_host::composition::RegistrationSlot::default());
+    slot.fill(Arc::clone(&registrations)).expect("filled once");
+    trusted.coordinates(coordinator.space.identifier());
+    (
+        CoordinatingSpace {
+            identifier: coordinator.space.identifier().clone(),
+            registrations: slot,
+            service: coordinator.service,
+            attesting: coordinator.attestation.attesting(),
+        },
+        registrations,
+    )
+}
+
+/// The Peer API of `api` at `address`, showing `attestation`, its tokens verified at `trusted`.
+pub async fn peer_api(
+    api: Arc<HostApi>,
+    trusted: &Trusted,
+    attestation: &Attestation,
+    address: &str,
+) -> Surface {
+    let attestations = Arc::new(
+        Attestations::new(vec![ServedAttestation {
+            identifier: attestation.identifier.clone(),
+            source: Served::Files {
+                certificate: attestation.certificate.clone(),
+                key: ServedKey::File(attestation.key.clone()),
+            },
+        }])
+        .expect("the attestation is served"),
+    );
+    Surface::listener(
+        "peer-api",
+        address,
+        permguard_server::host_api::peer_routes(api, Disclosure::Full),
+    )
+    .attestations(attestations)
+    .authenticator(Some(trusted.authenticator()))
+    .streaming([permguard_server::host_api::peer::channel_path()])
+    .start()
+    .await
+    .expect("the Peer API binds")
+}
+
+/// Enrolls the Host of `identity` at `registrations`, again once its identity rotated, and
+/// registers its Data Plane `space` there, attested by `attestation`, its `data.attest` set
+/// `ring`: what a member space does before any session, once per boot. A boot already registered
+/// is left as it is.
+pub fn register(
+    registrations: &ControlRegistrations,
+    identity: &Identity,
+    space: &Space,
+    attestation: &Attestation,
+    ring: &Arc<Ring>,
+) -> Result<(), permguard_host::api::Refusal> {
+    let now = permguard_core::time::unix_now();
+    // The Host enrolls first, and again once its identity rotated past the epoch enrolled, as
+    // its registering pass does.
+    let enrolled = registrations
+        .registrar()
+        .registry()
+        .expect("the registry reads")
+        .hosts
+        .get(&permguard_host::identity::record::uuid_text(
+            &identity.host_id(),
+        ))
+        .map(|host| host.epoch);
+    if enrolled.is_none_or(|epoch| epoch < identity.epoch()) {
+        permguard_host::session::testing::enroll(registrations, identity, now);
+    }
+    let held = registrations
+        .registrar()
+        .registry()
+        .expect("the registry reads")
+        .spaces
+        .get(&permguard_host::identity::record::uuid_text(
+            space.plane_id().as_bytes(),
+        ))
+        .cloned();
+    if held.as_ref().is_some_and(|held| {
+        held.boot_id == permguard_host::identity::record::uuid_text(&identity.boot_id())
+    }) {
+        return Ok(());
+    }
+    let data = permguard_host::membership::registration::host::RingKey(
+        Arc::clone(ring),
+        permguard_host::composition::DATA_ATTEST.as_str(),
+    );
+    permguard_host::session::testing::register(
+        registrations,
+        identity,
+        space,
+        &attestation.attesting(),
+        &attestation.key(),
+        &[&data],
+        Generation::Claim(held.as_ref().map_or(0, |held| held.generation + 1)),
+        held.as_ref()
+            .map(|held| permguard_objects::digest::Digest::parse(&held.digest).expect("a digest")),
+        now,
+    )
+    .map(|_| ())
+}

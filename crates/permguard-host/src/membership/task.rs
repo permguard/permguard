@@ -76,6 +76,8 @@ pub const HOLD: &str = "members.hold";
 pub struct Live {
     pub task_id: String,
     pub epoch: u64,
+    /// The member's space, as the session's registration names it.
+    pub member_plane_id: [u8; 16],
     pub member_boot_id: [u8; 16],
     pub coordinator_boot_id: [u8; 16],
     pub opened_at: u64,
@@ -125,6 +127,11 @@ pub trait SessionStore: Send + Sync {
 
     /// The open sessions of `membership_id`, on every instance, their leases running at `now`.
     fn of(&self, membership_id: &[u8; 16], now: u64) -> Vec<Live>;
+
+    /// Whether a session of the member space `plane_id` under the boot `boot_id`, on any
+    /// instance, holds a lease running at `now`; a store that cannot say answers `true`, so no
+    /// registration replaces a boot it cannot see ended.
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16], now: u64) -> bool;
 }
 
 /// What a composition hands the Host for its task sessions, as a backend's handle: the sessions of
@@ -340,6 +347,28 @@ impl LiveSessions {
             .get(membership_id)
             .map(|open| open.values().cloned().collect())
             .unwrap_or_default()
+    }
+}
+
+/// The live sessions as the coordinating space's registrations read them
+/// (`req1-iam-community.md` Key registration): another boot of a space beside a session of the
+/// boot its registration holds, its lease running, is a clone (SEC-007).
+impl crate::membership::registration::registrar::Sessions for LiveSessions {
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool {
+        let now = permguard_core::time::unix_now();
+        if let Some(shared) = &self.shared {
+            return shared.live(plane_id, boot_id, now);
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .flat_map(BTreeMap::values)
+            .any(|live| {
+                live.member_plane_id == *plane_id
+                    && live.member_boot_id == *boot_id
+                    && now < live.expires_at
+            })
     }
 }
 
@@ -879,12 +908,13 @@ impl super::service::Coordinating {
                 "the lease request names another membership or task than the session",
             ));
         }
+        let member = super::service::registration_of(session)?;
+        self.member_of(&id, member)?;
         let held = self
             .store
             .membership(&id)
             .filter(|held| {
-                held.role == super::record::Role::Coordinator
-                    && held.request.member.host_id == peer.host_id
+                held.role == super::record::Role::Coordinator && held.request.member.is(member)
             })
             .ok_or_else(|| {
                 refusal(
@@ -968,6 +998,14 @@ impl super::service::Coordinating {
         if let Some(other) = self.tasks.live.conflict(&id, &request.member_boot_id, now) {
             return Err(self.conflicted(peer, &id, &request, &other, now));
         }
+        // The lease is the session's registration's: another boot than the one it registered
+        // under is a copy of the space running beside it (SEC-007).
+        if request.member_boot_id != member.boot_id {
+            return Err(refusal(
+                codes::host::CLONE_SUSPECTED,
+                "the lease request names another boot than the session's registration: a clone",
+            ));
+        }
 
         // Evidence at the session revises the binding last, a new epoch (WP-4.2 owner decision).
         let (manifest, revised) = if request.evidence.is_empty() {
@@ -1001,10 +1039,19 @@ impl super::service::Coordinating {
             .find(|task| task.task_id == request.task_id)
             .cloned()
             .ok_or_else(|| refusal(codes::common::INVALID_ARGUMENT, "no such task"))?;
+        // A lease ends no later than the token it is issued under, nor the membership above it
+        // (SEC-005).
         let expires_at = now
             .saturating_add(manifest.lease_policy.max_session_seconds)
             .min(admitted.not_after.unwrap_or(u64::MAX))
-            .min(manifest.not_after);
+            .min(manifest.not_after)
+            .min(session.expires_at);
+        if expires_at <= now {
+            return Err(refusal(
+                codes::common::UNAUTHENTICATED,
+                "the session's token has expired: no lease is issued under it",
+            ));
+        }
         let coordinator_boot_id = self.identity.boot_id();
 
         // Signed only by a key of the operations set the manifest pins: after a rotation the
@@ -1035,6 +1082,7 @@ impl super::service::Coordinating {
             Live {
                 task_id: request.task_id.clone(),
                 epoch: manifest.epoch,
+                member_plane_id: member.plane_id,
                 member_boot_id: request.member_boot_id,
                 coordinator_boot_id,
                 opened_at: now,
@@ -1073,6 +1121,8 @@ impl super::service::Coordinating {
             epoch: manifest.epoch,
             coordinator: self.identity.host_id(),
             member: peer.host_id,
+            coordinator_plane_id: manifest.coordinator.plane_id,
+            member_plane_id: member.plane_id,
             coordinator_boot_id,
             member_boot_id: request.member_boot_id,
             selector: task.selector.clone(),
@@ -1083,6 +1133,8 @@ impl super::service::Coordinating {
             channel_binding: channel_binding(exporter),
             binding_digest: admitted.binding,
         };
+        // Signed only under a token that still stands.
+        session.stands()?;
         let envelope = sign_lease(&operations, &lease).map_err(of)?;
         // The coordinator's own clock of the task's sessions, what `last_session_at` shows and
         // dormancy reads: kept before the lease is recorded and answered (WP-4.4).

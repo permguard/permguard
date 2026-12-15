@@ -45,7 +45,7 @@ use crate::identity::record::uuid_text;
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
 use crate::membership::member::{Connector, Join, Member, Target};
 use crate::membership::record::{
-    AssuranceBinding, HostRef, Invitation, LeasePolicy, Limits, Manifest, OperatorApproval, Role,
+    AssuranceBinding, Invitation, LeasePolicy, Limits, Manifest, OperatorApproval, Role, SpaceRef,
     Status, Task, TaskType,
 };
 use crate::membership::service::code_of;
@@ -89,6 +89,9 @@ const AUTHORITY_MISMATCH: &str = codes::host::AUTHORITY_MISMATCH;
 pub struct MembershipService {
     /// The space whose side this is: a Control Plane's coordinates, a Data Plane's follows.
     pub space: crate::spaces::Space,
+    /// The Control Plane a Data Plane's side follows, as `dataPlane.control` names it: what it
+    /// joins; `None` on a Control Plane's side, which follows none.
+    pub control: Option<permguard_core::planes::settings::FollowedControl>,
     pub store: Arc<Store>,
     /// The task contracts this Host and its Planes registered (WP-4.4).
     pub capabilities: Capabilities,
@@ -448,21 +451,26 @@ pub struct InviteDeleted {
     pub receipt: Receipt,
 }
 
-/// A Host as a membership pins it.
+/// A membership's party, as the Host API spells it: a space, by its identifier and plane id, on
+/// its Host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostView {
+pub struct SpaceView {
+    pub identifier: String,
+    pub plane_id: String,
     pub host_id: String,
     pub epoch: u64,
-    /// The first fingerprint: the identity's pin.
+    /// The fingerprint of the Host identity's first key.
     pub fingerprint: String,
 }
 
-impl From<&HostRef> for HostView {
-    fn from(host: &HostRef) -> Self {
+impl From<&SpaceRef> for SpaceView {
+    fn from(space: &SpaceRef) -> Self {
         Self {
-            host_id: uuid_text(&host.host_id),
-            epoch: host.epoch,
-            fingerprint: host.fingerprint.clone(),
+            identifier: space.identifier.to_string(),
+            plane_id: uuid_text(&space.plane_id),
+            host_id: uuid_text(&space.host_id),
+            epoch: space.epoch,
+            fingerprint: space.fingerprint.clone(),
         }
     }
 }
@@ -501,8 +509,8 @@ pub struct MemberView {
     pub epoch: u64,
     /// What `expected_revision` names.
     pub revision: u64,
-    pub coordinator: HostView,
-    pub member: HostView,
+    pub coordinator: SpaceView,
+    pub member: SpaceView,
     pub selector: String,
     pub tasks: Vec<TaskView>,
     pub member_assurance: String,
@@ -1360,14 +1368,11 @@ impl std::fmt::Debug for JoinMembership {
     }
 }
 
-/// Where and who the coordinator is: out of band, with the token.
+/// What an invitation says of its coordinator, out of band with the token: where and who it is
+/// are the Control Plane the joining space follows (`dataPlane.control`), never the invitation's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorView {
-    /// `https://<host>:<port>`.
-    pub address: String,
-    pub host_id: String,
-    pub fingerprint: String,
     /// The Authority Plane the coordinator trusts, as its invitation named it (iteration 05,
     /// decision C7); absent from an older coordinator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1441,17 +1446,16 @@ pub fn retryable(refusal: &Refusal) -> bool {
 pub(super) const REASON_SECRET: &str =
     "`reason` is shaped like a token, a key or a proof: it is recorded in the audit trail";
 
-/// Whether a coordinator's refusal, or this Host's of it, says the coordinator at the pinned
-/// address now answers as another Host or under a key no pin names: what a coordinator whose
-/// identity was reset looks like from its members (BUG-0164).
+/// Whether a coordinator's refusal, or this Host's of it, says the Control Plane the membership
+/// names was proved by another Host than the one it names: what a coordinator whose identity was
+/// reset looks like from its members (BUG-0164).
 pub fn coordinator_changed(reason: &str) -> bool {
     reason.contains(crate::session::ANOTHER_HOST)
-        || reason.contains(crate::session::peers::UNPINNED)
 }
 
 /// What a member is told when its coordinator answers as another Host (BUG-0164).
-const COORDINATOR_CHANGED: &str = "the coordinator at the pinned address answers as another Host, \
-     or under a key no pin names: if its identity was reset, its memberships ended there; end \
+const COORDINATOR_CHANGED: &str = "the Control Plane the membership names is proved by another \
+     Host than the one it names: if its identity was reset, its memberships ended there; end \
      this one on this Host with `permguard host members revoke plan <id>` and `revoke run`, which \
      records it `orphaned`, and join the coordinator's new identity with a new invitation";
 
@@ -3098,6 +3102,29 @@ impl HostApi {
         Ok((memberships, Self::connector_of(memberships)?))
     }
 
+    /// The coordinator a Data Plane's side joins: the Control Plane its configuration names
+    /// (`dataPlane.control`), reached with the space's own token.
+    pub(super) fn followed(memberships: &MembershipService) -> Result<Target, Refusal> {
+        let control = memberships.control.as_ref().ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::Validation,
+                codes::common::INVALID_ARGUMENT,
+                format!(
+                    "`{}` follows no Control Plane: a Data Plane joins the one `dataPlane.control` \
+                     names",
+                    memberships.space.identifier()
+                ),
+            )
+        })?;
+        crate::membership::peer_address(&control.url).map_err(invalid)?;
+        Ok(Target {
+            address: control.url.clone(),
+            identifier: control.identifier.clone(),
+            space: Some(memberships.space.plane_id()),
+            coordinator: None,
+        })
+    }
+
     /// The client the side `memberships` reaches its coordinator with.
     fn connector_of(memberships: &MembershipService) -> Result<&dyn Connector, Refusal> {
         memberships.connector.as_deref().ok_or_else(|| {
@@ -4083,6 +4110,7 @@ impl HostApi {
         connector: &'a dyn Connector,
     ) -> Result<Member<'a>, Refusal> {
         Ok(Member {
+            space: &memberships.space,
             store: &memberships.store,
             mutations: self.mutations()?,
             identity: self.host_identity()?,
@@ -4132,9 +4160,7 @@ impl HostApi {
             expected_revision: None,
         }
         .validated()?;
-        let host_id = id_of(&join.coordinator.host_id)?;
-        // One grammar for where a member reaches its coordinator (BUG-0290).
-        crate::membership::peer_address(&join.coordinator.address).map_err(invalid)?;
+        let coordinator = Self::followed(memberships)?;
         let token = URL_SAFE_NO_PAD
             .decode(&join.token)
             .map_err(|_| invalid("`token` is base64url"))?;
@@ -4143,11 +4169,7 @@ impl HostApi {
             .join(
                 Initiator::of(&admitted.principal),
                 Join {
-                    coordinator: Target {
-                        address: join.coordinator.address.clone(),
-                        host_id,
-                        fingerprint: join.coordinator.fingerprint.clone(),
-                    },
+                    coordinator,
                     invite_id: id_of(&join.invite_id)?,
                     token,
                     selector: selector(&join.requested.selector)?,
@@ -4244,31 +4266,19 @@ impl HostApi {
         self.member_side().map(|_| ())
     }
 
-    /// Joins the coordinator a configured invitation names, as this Host itself, at start
-    /// (iteration 02, TD-5, `1-architecture/11` Join from an invitation file): the handoff of
-    /// version 1, its coordinator `https://`, its fingerprint `pin`, stated apart from it, and not
-    /// expired. The join makes a pending membership the coordinator approves as any other.
+    /// Joins with a configured invitation, as this Host itself, at start (iteration 02, TD-5;
+    /// the bridge until grants replace invitations): the handoff of version 1, not expired, the
+    /// coordinator the Control Plane the joining Data Plane space follows (`dataPlane.control`),
+    /// the session carrying that space's token. The join makes a pending membership the
+    /// coordinator approves as any other.
     pub async fn join_from_invitation(
         &self,
         handoff: &super::host_input::InvitationHandoff,
-        pin: &str,
         name: Option<String>,
         groups: Vec<String>,
     ) -> Result<MemberView, Refusal> {
         if handoff.version != 1 {
             return Err(invalid("the invitation handoff's version is not 1"));
-        }
-        if !handoff.coordinator.address.starts_with("https://") {
-            return Err(invalid(
-                "the invitation's coordinator is not `https://<host>:<port>`",
-            ));
-        }
-        crate::membership::peer_address(&handoff.coordinator.address)
-            .map_err(|why| invalid(format!("the invitation's coordinator address: {why}")))?;
-        if !handoff.coordinator.fingerprint.eq_ignore_ascii_case(pin) {
-            return Err(invalid(
-                "the invitation names another coordinator than the pinned fingerprint",
-            ));
         }
         let expires = permguard_core::time::from_rfc3339(&handoff.expires)
             .ok_or_else(|| invalid("the invitation's expiry does not read"))?;
@@ -4276,6 +4286,7 @@ impl HostApi {
             return Err(invalid("the invitation expired"));
         }
         let (memberships, connector) = self.member_side()?;
+        let coordinator = Self::followed(memberships)?;
         let token = URL_SAFE_NO_PAD
             .decode(&handoff.token)
             .map_err(|_| invalid("the invitation's token is not base64url"))?;
@@ -4284,13 +4295,7 @@ impl HostApi {
             .join(
                 Initiator::System("join".to_owned()),
                 Join {
-                    coordinator: Target {
-                        address: handoff.coordinator.address.clone(),
-                        host_id: id_of(&handoff.coordinator.host_id)?,
-                        // As the handshake compares it: one spelling, whatever case it was
-                        // written in.
-                        fingerprint: handoff.coordinator.fingerprint.to_ascii_lowercase(),
-                    },
+                    coordinator,
                     invite_id: id_of(&handoff.invite_id)?,
                     token,
                     selector: selector(&handoff.requested.selector)?,

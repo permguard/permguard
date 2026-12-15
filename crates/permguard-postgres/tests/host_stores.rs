@@ -18,7 +18,6 @@ use permguard_postgres::held::PostgresHeld;
 use permguard_postgres::holds::PostgresHolds;
 use permguard_postgres::identity::PostgresIdentity;
 use permguard_postgres::members::PostgresMembers;
-use permguard_postgres::peers::PostgresSeen;
 use permguard_postgres::replay::PostgresReplay;
 use permguard_postgres::ring::PostgresRing;
 use permguard_postgres::slots::PostgresSlots;
@@ -35,15 +34,6 @@ fn the_holds_keep_their_contract_on_postgresql() {
     permguard_host::holds::suite::run(&|| Arc::new(PostgresHolds::new(cases.next())), &|work| {
         cases.operate(permguard_host::holds::DOMAIN, work)
     });
-}
-
-#[test]
-fn the_seen_epochs_keep_their_contract_on_postgresql() {
-    let Some(server) = server("the_seen_epochs_keep_their_contract_on_postgresql") else {
-        return;
-    };
-    let cases = Cases::new(server);
-    permguard_host::session::peers::suite::run(&|| Arc::new(PostgresSeen::new(cases.next())));
 }
 
 #[test]

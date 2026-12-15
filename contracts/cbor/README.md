@@ -102,7 +102,6 @@ Each one is owned by the phase that designs it, and WP-0.7 writes no golden vect
 
 | Artifact                                          | Open question                                                                                                                                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Host proof transcript `permguard.host.session.v1` | member names only (`1-architecture/2-architecture-server-host-identity.md`); no labels, types or cardinalities, and `membership_id?` and `task?` have no stated encoding when absent |
 | membership manifest                               | no byte shape                                                                                                                                                                        |
 | lease                                             | no byte shape                                                                                                                                                                        |
 | grant record                                      | member names only (`GrantRecord` in `1-architecture/1-architecture-server.md`); no labels, types, cardinalities or encoding of `selector` and `constraints`                          |

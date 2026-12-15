@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A Data Plane Host joining its coordinator by itself, at start, from an invitation mounted as a
-//! file (iteration 02, TD-5, `1-architecture/11` Join from an invitation file). The join makes a
-//! pending membership the coordinator approves as any other: the enrollment is automated, never
-//! the approval. The token is never logged; the files are read only while the Host holds fewer
+//! file (iteration 02, TD-5, `1-architecture/11` Join from an invitation file): the coordinator is
+//! the Control Plane its Data Plane's space follows, `dataPlane.control`, reached with that space's
+//! token. The join makes a pending membership the coordinator approves as any other: the
+//! enrollment is automated, never the approval. The token is never logged; the files are read only while the Host holds fewer
 //! memberships as a member than it names invitations, so a Host that joined never reads them again
 //! and an operator may remove or reissue them.
 
@@ -121,18 +122,13 @@ async fn join_one(
         component = "host",
         invitation = %file.display(),
         selector = %handoff.requested.selector,
-        "joining the coordinator the invitation names, as this Host"
+        "joining the Control Plane the Data Plane follows, with its space's token"
     );
     let mut backoff = Duration::from_secs(1);
     let mut unanswered = false;
     loop {
         match api
-            .join_from_invitation(
-                &handoff,
-                &join.pin_fingerprint,
-                join.name.clone(),
-                join.groups.clone(),
-            )
+            .join_from_invitation(&handoff, join.name.clone(), join.groups.clone())
             .await
         {
             Ok(view) => {
@@ -147,8 +143,8 @@ async fn join_one(
             }
             Err(refusal) => match refusal.error() {
                 // Only a transport that did not reach the coordinator, or a coordinator that could
-                // not take it now, is asked again: a session refused, a pin that does not hold, a
-                // task or an assurance the coordinator refused, is final.
+                // not take it now, is asked again: a session refused, a Control Plane that does not
+                // prove its identifier, a task or an assurance the coordinator refused, is final.
                 Some(error) if permguard_host::api::members::retryable(&refusal) => {
                     unanswered = true;
                     let detail = error.internal_detail().unwrap_or_default();
@@ -171,12 +167,12 @@ async fn join_one(
                 }
                 // An answer lost after the coordinator took the invitation leaves its pending
                 // membership there, and this retry refused as a spent invitation: said so, for
-                // the operator to approve it after checking its fingerprint, or to reject it.
+                // the operator to approve it after checking its space, or to reject it.
                 Some(error) if unanswered && error.code() == codes::host::ENROLLMENT_REFUSED => {
                     return Err(refuse(format!(
                         "{error}; an earlier attempt went unanswered, so the coordinator may hold \
-                         this Host's pending membership: approve it after checking its \
-                         fingerprint, or reject it and issue a new invitation"
+                         this space's pending membership: approve it after checking its space, \
+                         or reject it and issue a new invitation"
                     )));
                 }
                 Some(error) => return Err(refuse(error.to_string())),
@@ -347,13 +343,7 @@ fn read(path: &Path) -> Result<InvitationHandoff, String> {
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| refused(&error.to_string()))?;
-    let handoff: InvitationHandoff =
-        serde_json::from_slice(&bytes).map_err(|_| refused("is not an invitation handoff"))?;
-    // The address is checked at start, named, rather than tried against the coordinator and
-    // reported as the coordinator failing (BUG-0290).
-    permguard_host::membership::peer_address(&handoff.coordinator.address)
-        .map_err(|why| refused(&why))?;
-    Ok(handoff)
+    serde_json::from_slice(&bytes).map_err(|_| refused("is not an invitation handoff"))
 }
 
 #[cfg(test)]
@@ -381,7 +371,7 @@ mod tests {
         let _ = mode;
     }
 
-    const HANDOFF: &str = r#"{"version":1,"coordinator":{"address":"https://cp:5444","host_id":"0198f2aa-0000-7000-8000-000000000001","fingerprint":"sha256:aa"},"invite_id":"0198f2aa-0000-7000-8000-000000000002","token":"dG9rZW4","requested":{"selector":"plane/data/*","tasks":[]},"expires":"2099-01-01T00:00:00Z"}"#;
+    const HANDOFF: &str = r#"{"version":1,"coordinator":{},"invite_id":"0198f2aa-0000-7000-8000-000000000002","token":"dG9rZW4","requested":{"selector":"plane/data/*","tasks":[]},"expires":"2099-01-01T00:00:00Z"}"#;
 
     #[test]
     fn an_invitation_file_is_read_only_when_no_other_user_can() {
@@ -389,7 +379,7 @@ mod tests {
         let file = dir.join("invitation-0");
         write(&file, HANDOFF, 0o440);
         let handoff = read(&file).expect("a handoff");
-        assert_eq!(handoff.coordinator.address, "https://cp:5444");
+        assert_eq!(handoff.invite_id, "0198f2aa-0000-7000-8000-000000000002");
         #[cfg(unix)]
         {
             write(&file, HANDOFF, 0o444);
@@ -410,19 +400,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// BUG-0290: a handoff whose coordinator address names no listener is refused at start,
-    /// naming the address, rather than tried and reported as the coordinator refusing.
+    /// A handoff that names where or who its coordinator is, its address, Host id or fingerprint,
+    /// is refused at start: the coordinator is the Control Plane the joining space follows,
+    /// `dataPlane.control`, proved by its attestation, never what an invitation says.
     #[test]
-    fn a_handoff_whose_address_names_no_listener_is_refused_at_start() {
+    fn a_handoff_naming_its_coordinators_address_or_host_is_refused_at_start() {
         let dir = scratch("address");
         let file = dir.join("invitation-0");
-        for address in ["https://cp:5444/x?y#z", "https://cp", "http://cp:5444"] {
-            write(&file, &HANDOFF.replace("https://cp:5444", address), 0o400);
-            let why = read(&file).expect_err("no listener");
-            assert!(
-                why.contains(address) && why.contains("https://<host>:<port>"),
-                "{why}"
+        for named in [
+            r#""address":"https://cp:5444""#,
+            r#""host_id":"0198f2aa-0000-7000-8000-000000000001""#,
+            r#""fingerprint":"sha256:aa""#,
+        ] {
+            write(
+                &file,
+                &HANDOFF.replace(
+                    r#""coordinator":{}"#,
+                    &format!(r#""coordinator":{{{named}}}"#),
+                ),
+                0o400,
             );
+            let why = read(&file).expect_err("a coordinator named by the invitation");
+            assert!(why.contains("not an invitation handoff"), "{why}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

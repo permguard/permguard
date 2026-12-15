@@ -435,10 +435,14 @@ fn a_checkpoint_names_each_origins_own_data_attest_pins_and_no_other() {
 
 #[test]
 fn an_origins_pins_are_every_set_its_history_held_once_the_latest_kept() {
-    use crate::membership::record::{HostRef, LeasePolicy, Status};
+    use crate::membership::record::{LeasePolicy, SpaceRef, Status};
 
     let manifest = |ring_pins: Vec<RingPin>| {
-        let host = |host_id| HostRef {
+        let host = |host_id| SpaceRef {
+            identifier: crate::membership::sides::testing::space()
+                .identifier()
+                .clone(),
+            plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
             host_id,
             epoch: 1,
             fingerprint: "sha256:00".to_owned(),

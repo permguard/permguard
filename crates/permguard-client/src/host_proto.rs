@@ -9,9 +9,10 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_host::api::members::{
-    AppraisalView, AssuranceView, ClaimView, HostView, InviteView, LeasePolicyView, LimitsView,
+    AppraisalView, AssuranceView, ClaimView, InviteView, LeasePolicyView, LimitsView,
     MemberChanged, MemberReportedView, MemberView, NarrowView, ProgressResourceView,
-    RequirementView, SessionView, TaskObservedView, TaskView, ZoneReceiptView, ZoneTupleView,
+    RequirementView, SessionView, SpaceView, TaskObservedView, TaskView, ZoneReceiptView,
+    ZoneTupleView,
 };
 use permguard_host::api::{AuditReference, Planned, Receipt};
 
@@ -98,12 +99,14 @@ pub(crate) fn scope_out(scope: &NarrowView) -> proto::MembershipScope {
     }
 }
 
-fn host_in(host: Option<proto::MembershipHost>) -> HostView {
-    let host = host.unwrap_or_default();
-    HostView {
-        host_id: host.host_id,
-        epoch: host.epoch,
-        fingerprint: host.fingerprint,
+fn space_in(space: Option<proto::MembershipSpace>) -> SpaceView {
+    let space = space.unwrap_or_default();
+    SpaceView {
+        identifier: space.identifier,
+        plane_id: space.plane_id,
+        host_id: space.host_id,
+        epoch: space.epoch,
+        fingerprint: space.fingerprint,
     }
 }
 
@@ -156,8 +159,8 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
         status: member.status,
         epoch: member.epoch,
         revision: member.revision,
-        coordinator: host_in(member.coordinator),
-        member: host_in(member.member),
+        coordinator: space_in(member.coordinator),
+        member: space_in(member.member),
         selector: member.selector,
         tasks: member.tasks.into_iter().map(task_in).collect(),
         member_assurance: member.member_assurance,

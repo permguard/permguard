@@ -2784,21 +2784,20 @@ Examples:\n  permguard host identity provision --volume /var/lib/permguard\n  pe
 Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://host.example:9443 host identity show -o json"
     )]
     Show,
-    /// Prove a peer Host identity and compare its first fingerprint.
+    /// Prove the Control Plane at a Peer API and print the Host identity its proof binds.
     #[command(
-        after_help = "Examples:\n  permguard host identity verify https://peer.example:9443 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard host identity verify grpcs://peer.example:9443 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "This Host opens a `prove` session to the address with its own token: the server's attestation and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes. Nothing is pinned.\n\nExamples:\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
     )]
     Verify {
-        /// The peer Host listener.
+        /// The Control Plane's Peer API, `https://<host>:<port>`.
         url: String,
-        /// The SHA-256 fingerprint expected out of band.
+        /// The Control Plane expected there, `permguard://…/control-plane/<name>`.
         #[arg(long)]
-        fingerprint: String,
-    },
-    /// Maintain the local pre-enrollment pin store.
-    Pin {
-        #[command(subcommand)]
-        action: PinAction,
+        identifier: String,
+        /// The Host identity's first fingerprint expected out of band: refused when the one
+        /// proved differs.
+        #[arg(long)]
+        fingerprint: Option<String>,
     },
     /// Rotate the identity key to the next epoch: the current key signs the succession.
     #[command(
@@ -2821,41 +2820,6 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
     },
 }
 
-/// `permguard host identity pin …`: local trust established before enrollment.
-#[derive(Debug, Subcommand)]
-pub enum PinAction {
-    /// Add or exactly replay one endpoint and Host identity pin.
-    #[command(
-        after_help = "Examples:\n  permguard host identity pin add https://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard host identity pin add grpcs://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
-    )]
-    Add {
-        /// The peer Host's Peer API URL, as a join reaches it.
-        url: String,
-        /// The peer Host identity UUID.
-        #[arg(long)]
-        host_id: String,
-        /// The pinned epoch-1 identity fingerprint.
-        #[arg(long)]
-        fingerprint: String,
-    },
-    /// List the local pins.
-    #[command(
-        after_help = "Examples:\n  permguard host identity pin list\n  permguard host identity pin list -o json"
-    )]
-    List,
-    /// Remove one exact endpoint and Host identity pin.
-    #[command(
-        after_help = "Examples:\n  permguard host identity pin remove https://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001\n  permguard host identity pin remove grpcs://peer.example:5445 --host-id 0198f2aa-0000-7000-8000-000000000001 -o json"
-    )]
-    Remove {
-        /// The peer Host's Peer API URL, as a join reaches it.
-        url: String,
-        /// The peer Host identity UUID.
-        #[arg(long)]
-        host_id: String,
-    },
-}
-
 /// `permguard host members …`: enrollment and membership lifecycle operations.
 #[derive(Debug, Subcommand)]
 pub enum MembersAction {
@@ -2864,18 +2828,15 @@ pub enum MembersAction {
         #[command(subcommand)]
         action: InviteAction,
     },
-    /// Join a coordinator using the private invitation handoff file.
+    /// Join the Control Plane a Data Plane follows using the private invitation handoff file.
     #[command(
-        after_help = "Examples:\n  permguard --token-file invitation.json host members join https://coordinator.example:5445 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard --token-file invitation.json host members join grpcs://coordinator.example:5445 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "The coordinator is the Control Plane the space follows, `dataPlane.control`: the session shows the space's attestation and carries its token, and the Control Plane proves its identifier.\n\nExamples:\n  permguard --token-file invitation.json host members join\n  permguard --token-file invitation.json host members join --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
     )]
     Join {
-        /// The coordinator Host's Peer API URL (`peer`, `5445`): the address its invitation handoff
-        /// names, as `invite create --coordinator-address` gave it.
-        coordinator_url: String,
-        /// The coordinator epoch-1 fingerprint received out of band; without it an exact local
-        /// pin for the canonical URL and Host id is required.
+        /// The Data Plane that joins, by its identifier: required when the Host runs more than
+        /// one.
         #[arg(long)]
-        pin_fingerprint: Option<String>,
+        space: Option<String>,
         /// The member name: lowercase letters, digits, `-`, `_`, `.`.
         #[arg(long)]
         name: Option<String>,
@@ -3021,7 +2982,7 @@ pub struct MemberChangeArgs {
 pub enum InviteAction {
     /// Create a one-time invitation and print its private versioned handoff once.
     #[command(
-        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>` or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, or `plane/<p>/tenant/<tenant>/profile/native/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1 --coordinator-address https://cp.billing.acme.internal:5445\n  permguard host members invite create --selector \"plane/data/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1 --coordinator-address https://cp.billing.acme.internal:5445\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json --coordinator-address https://iam.internal:5445"
+        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>` or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, or `plane/<p>/tenant/<tenant>/profile/native/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1\n  permguard host members invite create --selector \"plane/data/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json"
     )]
     Create {
         /// The widest resource the member may receive, in one plane: `host`, `plane/<p>`,
@@ -3048,11 +3009,6 @@ pub enum InviteAction {
         /// A group of the member; repeat for several.
         #[arg(long = "group", value_name = "GROUP")]
         groups: Vec<String>,
-        /// Where the members reach this Host's Peer API (`peer.addr`), `https://host:port`: the
-        /// address the handoff names. This command reaches the Operations API, which serves no
-        /// member.
-        #[arg(long, value_name = "URL")]
-        coordinator_address: String,
     },
     /// List invitations without revealing their tokens.
     #[command(
@@ -3111,16 +3067,16 @@ pub enum MemberControlAction {
     /// The new invitation is checked first, as a join would; every stream then ships until its
     /// subscriptions acknowledged it, the coordinator in force is revoked and the new one joined.
     #[command(
-        after_help = "Examples:\n  permguard host members control replace --invitation invitation.json --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --reason \"moved to eu-2\"\n  permguard host members control replace --invitation invitation.json --reason \"moved to eu-2\" --drain-timeout 300 -o json"
+        after_help = "The new coordinator is the Control Plane the space follows, `dataPlane.control`, once its configuration names the new one.\n\nExamples:\n  permguard host members control replace --invitation invitation.json --reason \"moved to eu-2\"\n  permguard host members control replace --invitation invitation.json --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --reason \"moved to eu-2\" --drain-timeout 300 -o json"
     )]
     Replace {
         /// The new coordinator's private invitation handoff file.
         #[arg(long, value_name = "FILE")]
         invitation: PathBuf,
-        /// The new coordinator's epoch-1 fingerprint received out of band; without it an exact
-        /// local pin for its URL and Host id is required.
+        /// The Data Plane whose coordinator is replaced, by its identifier: required when the
+        /// Host runs more than one.
         #[arg(long)]
-        pin_fingerprint: Option<String>,
+        space: Option<String>,
         /// The accountable reason, recorded with each revocation.
         #[arg(long)]
         reason: String,

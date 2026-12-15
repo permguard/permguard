@@ -1435,6 +1435,8 @@ mod tests {
             member: [3; 16],
             coordinator_boot_id: [4; 16],
             member_boot_id: [5; 16],
+            coordinator_plane_id: [7; 16],
+            member_plane_id: [8; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
             resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),

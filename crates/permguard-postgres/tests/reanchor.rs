@@ -32,6 +32,15 @@ use permguard_postgres::testing::{scratch, server};
 use permguard_postgres::{Database, members::PostgresMembers};
 
 const EXPORTER: [u8; 32] = [0xE1; 32];
+/// The member's Data Plane, and its space.
+const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+const DATA_SPACE: [u8; 16] = [0xD1; 16];
+/// The Control Plane that coordinates.
+const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/billing";
+
+fn identifier(text: &str) -> permguard_core::identifier::Identifier {
+    permguard_core::identifier::Identifier::parse(text).expect("an identifier")
+}
 
 /// A Host's identity and rings, on a volume of its own: what signs a coordinator's manifests or a
 /// member's request.
@@ -103,9 +112,22 @@ impl Host {
         }
     }
 
-    fn host_ref(&self) -> membership::record::HostRef {
-        membership::record::HostRef {
+    /// This Host's Data Plane space as a session's registration names it.
+    fn member(&self) -> permguard_host::session::Member {
+        permguard_host::session::Member {
+            identifier: identifier(DATA_PLANE),
             host_id: self.identity.host_id(),
+            plane_id: DATA_SPACE,
+            boot_id: self.identity.boot_id(),
+        }
+    }
+
+    /// This Host's Data Plane space as a membership's member.
+    fn space_ref(&self) -> membership::record::SpaceRef {
+        membership::record::SpaceRef {
+            identifier: identifier(DATA_PLANE),
+            host_id: self.identity.host_id(),
+            plane_id: DATA_SPACE,
             epoch: self.identity.epoch(),
             fingerprint: self.identity.first_fingerprint().to_owned(),
         }
@@ -245,6 +267,12 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         .check_enroll(
             &c.coordinator(),
             &Enrolling {
+                member: &m.member(),
+                space: &permguard_host::spaces::Space::new(
+                    permguard_host::membership::sides::testing::SPACE,
+                    identifier(CONTROL_PLANE),
+                )
+                .expect("a space"),
                 peer: &verified,
                 presentation: &presentation,
                 declared_assurance: AssuranceProfile::Production,
@@ -262,7 +290,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
                 ),
                 selector: Selector::parse("plane/data/*").expect("a selector"),
                 tasks: vec![decisions()],
-                member: m.host_ref(),
+                member: m.space_ref(),
                 ring_statements: vec![
                     membership::statement_of(
                         m.rings

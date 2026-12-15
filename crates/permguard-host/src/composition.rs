@@ -504,10 +504,9 @@ pub enum CompositionError {
 }
 
 /// The content types the Host identity signs and no Plane may declare as its artifact: a verifier
-/// of a session proof or a ring binding never meets one a Plane's ring signed (WP-2.3).
+/// of an enrollment or a ring binding never meets one a Plane's ring signed (WP-2.3).
 pub const HOST_RESERVED: &[&str] = &[
     permguard_core::domains::protected::HOST_IDENTITY,
-    permguard_core::domains::protected::HOST_PROOF,
     permguard_core::domains::protected::HOST_SESSION,
     permguard_core::domains::protected::HOST_SUCCESSION,
     permguard_core::domains::protected::HOST_RING_BINDING,
@@ -645,6 +644,9 @@ pub struct SpaceMembers {
     /// removes as a volume's `secrets/tenants/<tenant>/` goes (Tenants on the volume, steps 3 and
     /// 6): `None` on a volume, whose directory goes whole.
     pub secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
+    /// The live task sessions of the memberships the space coordinates, by member space and boot:
+    /// what its Control Plane's registrations tell a clone from a new boot by (SEC-007).
+    pub sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
 }
 
 /// Builds the [`Host`] from the collaborators composition resolved.
@@ -1225,6 +1227,7 @@ impl Host {
             revoked_hosts: None,
             registrations: None,
             secrets: None,
+            sessions: None,
         };
         let members = own.unwrap_or(&fallback);
         // The hub carries hints by resource, a zone being one Control Plane's: it is the Host's.
@@ -1389,6 +1392,10 @@ impl Host {
                 .coordinates_registrations
                 .then(|| members.registrations.clone())
                 .flatten(),
+            sessions: declaration
+                .coordinates_registrations
+                .then(|| members.sessions.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1441,6 +1448,7 @@ pub struct Registration {
     tenant_fences: Option<Arc<FenceGate>>,
     revoked_hosts: Option<Arc<RevocationSlot>>,
     registrations: Option<Arc<RegistrationSlot>>,
+    sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
@@ -2214,6 +2222,15 @@ impl Registration {
                 first: "an earlier registration".to_owned(),
                 second: self.plane.clone(),
             })
+    }
+
+    /// The live task sessions of the memberships the Plane's space coordinates: what its
+    /// registrations refuse another boot beside as a clone (SEC-007); `None` for a space whose
+    /// Host composes no Peer API slot for it.
+    pub fn sessions(
+        &self,
+    ) -> Option<Arc<dyn crate::membership::registration::registrar::Sessions>> {
+        self.sessions.clone()
     }
 
     /// This Plane's registrations, once handed to the Host.
@@ -4776,6 +4793,8 @@ mod tests {
             epoch: 1,
             coordinator: [2; 16],
             member: [3; 16],
+            coordinator_plane_id: [6; 16],
+            member_plane_id: [7; 16],
             coordinator_boot_id: [4; 16],
             member_boot_id: [5; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")

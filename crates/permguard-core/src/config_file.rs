@@ -34,31 +34,31 @@ use crate::config::{
     SETTING_DUAL_CONTROL_APPROVAL_TTL, SETTING_HOST_COORDINATOR_ENDPOINTS,
     SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS, SETTING_HOST_IDENTITY_WITNESS_FILE,
     SETTING_HOST_JOIN_GROUPS, SETTING_HOST_JOIN_INVITATION_FILE, SETTING_HOST_JOIN_NAME,
-    SETTING_HOST_JOIN_PIN_FINGERPRINT, SETTING_HOST_PEERS, SETTING_ISSUER, SETTING_KEYS_CUSTODY,
-    SETTING_KEYS_DIRECTORY, SETTING_KEYS_ENABLED, SETTING_KEYS_IDENTITY_CUSTODY,
-    SETTING_KEYS_KEK_PROVIDER, SETTING_KEYS_KEK_REF, SETTING_KEYS_KEK_VERSION,
-    SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA, SETTING_KEYS_KMS_MOUNT,
-    SETTING_KEYS_KMS_TOKEN_REF, SETTING_KEYS_MAINTENANCE_INTERVAL, SETTING_KEYS_OPERATIONS_CUSTODY,
-    SETTING_KEYS_PKCS11_MODULE, SETTING_KEYS_PKCS11_PIN_REF, SETTING_KEYS_PKCS11_TOKEN_LABEL,
-    SETTING_KEYS_PREVIOUS_KEK_REF, SETTING_KEYS_PREVIOUS_KEK_VERSION, SETTING_KEYS_PUBLISH_AHEAD,
-    SETTING_KEYS_RETAIN, SETTING_KEYS_ROTATE_EVERY, SETTING_KEYS_TOKENS_CUSTODY,
-    SETTING_LIMITS_BODY_BYTES, SETTING_LIMITS_CONCURRENT_REQUESTS,
-    SETTING_LIMITS_CONNECTION_LIFETIME, SETTING_LIMITS_CONNECTIONS,
-    SETTING_LIMITS_CONNECTIONS_PER_PEER, SETTING_LIMITS_HANDSHAKE_TIMEOUT,
-    SETTING_LIMITS_HEADER_BYTES, SETTING_LIMITS_HEADER_FIELDS, SETTING_LIMITS_HEADER_TIMEOUT,
-    SETTING_LIMITS_INFLIGHT_BODY_BYTES, SETTING_LIMITS_PEER_EXEMPT, SETTING_LIMITS_REQUEST_TIMEOUT,
-    SETTING_LIMITS_WRITE_STALL_TIMEOUT, SETTING_LOG_FORMAT, SETTING_LOG_LEVEL,
-    SETTING_MEMBERSHIP_APPRAISAL_CONTROLS, SETTING_MEMBERSHIP_APPRAISAL_MAX_BINDING,
-    SETTING_NOTP_COMPRESSION, SETTING_NOTP_LEDGER_QUOTA_BYTES, SETTING_NOTP_MAX_BATCH_BYTES,
-    SETTING_NOTP_MAX_BATCH_OBJECTS, SETTING_NOTP_MAX_PUSH_BYTES, SETTING_NOTP_MAX_PUSH_OBJECTS,
-    SETTING_NOTP_TRANSFER_TTL, SETTING_OTEL_ENABLED, SETTING_OTEL_ENDPOINT,
-    SETTING_OTEL_SAMPLE_RATE, SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL,
-    SETTING_PUBLIC_GRPC_ADDR, SETTING_PUBLIC_GRPC_ENABLED, SETTING_PUBLIC_HTTP_ADDR,
-    SETTING_PUBLIC_HTTP_ENABLED, SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_CERT,
-    SETTING_PUBLIC_TLS_CLIENT_AUTH, SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION,
-    SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM, SETTING_PUBLIC_TRUSTED_PROXIES,
-    SETTING_SECRETS_COORDINATOR_ROOT_REF, SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX,
-    SETTING_SECRETS_PROVIDER, SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
+    SETTING_ISSUER, SETTING_KEYS_CUSTODY, SETTING_KEYS_DIRECTORY, SETTING_KEYS_ENABLED,
+    SETTING_KEYS_IDENTITY_CUSTODY, SETTING_KEYS_KEK_PROVIDER, SETTING_KEYS_KEK_REF,
+    SETTING_KEYS_KEK_VERSION, SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA,
+    SETTING_KEYS_KMS_MOUNT, SETTING_KEYS_KMS_TOKEN_REF, SETTING_KEYS_MAINTENANCE_INTERVAL,
+    SETTING_KEYS_OPERATIONS_CUSTODY, SETTING_KEYS_PKCS11_MODULE, SETTING_KEYS_PKCS11_PIN_REF,
+    SETTING_KEYS_PKCS11_TOKEN_LABEL, SETTING_KEYS_PREVIOUS_KEK_REF,
+    SETTING_KEYS_PREVIOUS_KEK_VERSION, SETTING_KEYS_PUBLISH_AHEAD, SETTING_KEYS_RETAIN,
+    SETTING_KEYS_ROTATE_EVERY, SETTING_KEYS_TOKENS_CUSTODY, SETTING_LIMITS_BODY_BYTES,
+    SETTING_LIMITS_CONCURRENT_REQUESTS, SETTING_LIMITS_CONNECTION_LIFETIME,
+    SETTING_LIMITS_CONNECTIONS, SETTING_LIMITS_CONNECTIONS_PER_PEER,
+    SETTING_LIMITS_HANDSHAKE_TIMEOUT, SETTING_LIMITS_HEADER_BYTES, SETTING_LIMITS_HEADER_FIELDS,
+    SETTING_LIMITS_HEADER_TIMEOUT, SETTING_LIMITS_INFLIGHT_BODY_BYTES, SETTING_LIMITS_PEER_EXEMPT,
+    SETTING_LIMITS_REQUEST_TIMEOUT, SETTING_LIMITS_WRITE_STALL_TIMEOUT, SETTING_LOG_FORMAT,
+    SETTING_LOG_LEVEL, SETTING_MEMBERSHIP_APPRAISAL_CONTROLS,
+    SETTING_MEMBERSHIP_APPRAISAL_MAX_BINDING, SETTING_NOTP_COMPRESSION,
+    SETTING_NOTP_LEDGER_QUOTA_BYTES, SETTING_NOTP_MAX_BATCH_BYTES, SETTING_NOTP_MAX_BATCH_OBJECTS,
+    SETTING_NOTP_MAX_PUSH_BYTES, SETTING_NOTP_MAX_PUSH_OBJECTS, SETTING_NOTP_TRANSFER_TTL,
+    SETTING_OTEL_ENABLED, SETTING_OTEL_ENDPOINT, SETTING_OTEL_SAMPLE_RATE,
+    SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL, SETTING_PUBLIC_GRPC_ADDR,
+    SETTING_PUBLIC_GRPC_ENABLED, SETTING_PUBLIC_HTTP_ADDR, SETTING_PUBLIC_HTTP_ENABLED,
+    SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_CERT, SETTING_PUBLIC_TLS_CLIENT_AUTH,
+    SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION, SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
+    SETTING_PUBLIC_TRUSTED_PROXIES, SETTING_SECRETS_COORDINATOR_ROOT_REF,
+    SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX, SETTING_SECRETS_PROVIDER,
+    SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
     SETTING_SHUTDOWN_DRAIN_TIMEOUT, SETTING_SHUTDOWN_RECOVER_DRAIN, SETTING_SHUTDOWN_TIMEOUT,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION, SETTING_STREAM_CURSOR_TTL, SETTING_STREAM_SHIP_LINGER,
     SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_PUBLIC_URL, SETTING_TELEMETRY_TLS_CERT,
@@ -977,14 +977,6 @@ struct IdentitySection {
     witness_file: Option<String>,
 }
 
-/// One `host.peers[]` entry (WP-2.3): a peer Host pinned by its first identity fingerprint.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PeerPinSection {
-    host_id: String,
-    fingerprint: String,
-}
-
 /// One `host.coordinator_endpoints[]` entry (WP-28.7): where a coordinator is reached besides
 /// the address its memberships name.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
@@ -1006,9 +998,6 @@ struct TelemetrySection {
     /// The Host identity: its key's suite and its external witness (WP-2.2).
     #[serde(default)]
     identity: IdentitySection,
-    /// The peer Hosts this one opens sessions with (WP-2.3).
-    #[serde(default)]
-    peers: Vec<PeerPinSection>,
     /// Where each coordinator is reached besides its memberships' address (WP-28.7).
     #[serde(default)]
     coordinator_endpoints: Vec<CoordinatorEndpointsSection>,
@@ -1032,8 +1021,6 @@ struct TelemetrySection {
 struct JoinSection {
     #[serde(default)]
     invitation_file: Option<String>,
-    #[serde(default)]
-    pin_fingerprint: Option<String>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -1398,6 +1385,17 @@ impl ConfigFile {
                  `authorityPlane.operations`"
             );
         }
+        // Hosts pin nothing any more (`req1-iam-community.md` What goes away, Host pins).
+        for path in ["host.peers", "host.join.pin_fingerprint"] {
+            let held = path
+                .split('.')
+                .try_fold(&value, |value, member| value.get(member));
+            if held.is_some()
+                && let Some(replaced) = crate::config::retired_pin_setting(path)
+            {
+                anyhow::bail!("`{path}` is not a setting: {replaced}");
+            }
+        }
         refuse_advertised_url(&value, "")?;
         refuse_retired_listener_settings(&value, "")?;
         let file: Self = serde_norway::from_str(text)?;
@@ -1436,10 +1434,6 @@ impl ConfigFile {
         }
         // Each of these travels as one word of a line of words (BUG-0357): a value holding a space
         // or a line break would be read as more endpoints, coordinators or pins than the file has.
-        for (at, peer) in self.host.peers.iter().enumerate() {
-            one_word(&format!("host.peers[{at}].host_id"), &peer.host_id)?;
-            one_word(&format!("host.peers[{at}].fingerprint"), &peer.fingerprint)?;
-        }
         for (at, coordinator) in self.host.coordinator_endpoints.iter().enumerate() {
             one_word(
                 &format!("host.coordinator_endpoints[{at}].host_id"),
@@ -1554,14 +1548,6 @@ impl ConfigFile {
     pub fn settings(&self) -> Vec<(String, String)> {
         // A list is one setting whose value happens to have lines in it, so it travels through the
         // same precedence layers as everything else instead of needing a mechanism of its own.
-        let peers = (!self.host.peers.is_empty()).then(|| {
-            self.host
-                .peers
-                .iter()
-                .map(|peer| format!("{} {}", peer.host_id, peer.fingerprint))
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
         let coordinator_endpoints = (!self.host.coordinator_endpoints.is_empty()).then(|| {
             self.host
                 .coordinator_endpoints
@@ -1614,16 +1600,11 @@ impl ConfigFile {
                 SETTING_HOST_JOIN_INVITATION_FILE,
                 self.host.join.invitation_file.as_ref(),
             ),
-            (
-                SETTING_HOST_JOIN_PIN_FINGERPRINT,
-                self.host.join.pin_fingerprint.as_ref(),
-            ),
             (SETTING_HOST_JOIN_NAME, self.host.join.name.as_ref()),
             (SETTING_HOST_JOIN_GROUPS, join_groups.as_ref()),
             (SETTING_AUTOGENERATE, self.autogenerate.as_ref()),
             (SETTING_DEVELOPMENT_MODE, self.development_mode.as_ref()),
             (SETTING_ISSUER, self.public.url.as_ref()),
-            (SETTING_HOST_PEERS, peers.as_ref()),
             (
                 SETTING_HOST_COORDINATOR_ENDPOINTS,
                 coordinator_endpoints.as_ref(),
@@ -2858,14 +2839,13 @@ mod tests {
     #[test]
     fn test_the_host_join_is_carried_from_the_file() {
         let settings = settings_of(
-            "host:\n  join:\n    invitation_file: /var/run/permguard/join/invitation\n    pin_fingerprint: sha256:ab\n    name: dp-a\n    groups: [eu, payments]\n",
+            "host:\n  join:\n    invitation_file: /var/run/permguard/join/invitation\n    name: dp-a\n    groups: [eu, payments]\n",
         );
         for (key, value) in [
             (
                 SETTING_HOST_JOIN_INVITATION_FILE,
                 "/var/run/permguard/join/invitation",
             ),
-            (SETTING_HOST_JOIN_PIN_FINGERPRINT, "sha256:ab"),
             (SETTING_HOST_JOIN_NAME, "dp-a"),
             (SETTING_HOST_JOIN_GROUPS, "eu\npayments"),
         ] {
@@ -3015,31 +2995,30 @@ mod tests {
     }
 
     #[test]
-    fn test_the_pinned_peers_and_the_peer_session_mode_reach_their_settings() {
-        // WP-2.3: `host.peers[]` as lines `<host_id> <fingerprint>`, `admin.peer_sessions` as is.
-        let settings = settings_of(
-            "host:\n  peers:\n    - host_id: 0198f2aa-0000-7000-8000-000000000001\n      fingerprint: \"sha256:aa\"\n    - host_id: 0198f2aa-0000-7000-8000-000000000002\n      fingerprint: \"sha256:bb\"\nadmin:\n  peer_sessions: disabled\n",
-        );
-        let find = |key: &str| {
-            settings
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-        };
-        assert_eq!(
-            find(SETTING_HOST_PEERS).as_deref(),
-            Some(
-                "0198f2aa-0000-7000-8000-000000000001 sha256:aa\n0198f2aa-0000-7000-8000-000000000002 sha256:bb"
-            )
-        );
-        assert_eq!(
-            find(SETTING_ADMIN_PEER_SESSIONS).as_deref(),
-            Some("disabled")
-        );
-        assert!(
-            ConfigFile::parse("host:\n  peers:\n    - host_id: x\n      key: y\n").is_err(),
-            "a pin has exactly its two members"
-        );
+    fn test_the_peer_session_mode_reaches_its_setting_and_a_pin_is_refused_with_what_replaces_it() {
+        let settings = settings_of("admin:\n  peer_sessions: disabled\n");
+        assert!(settings.contains(&(
+            SETTING_ADMIN_PEER_SESSIONS.to_owned(),
+            "disabled".to_owned()
+        )));
+        // What goes away, Host pins: refused at start, naming what replaces each, never ignored.
+        for (file, path) in [
+            (
+                "host:\n  peers:\n    - host_id: 0198f2aa-0000-7000-8000-000000000001\n      fingerprint: \"sha256:aa\"\n",
+                "host.peers",
+            ),
+            (
+                "host:\n  join:\n    invitation_file: /run/invitation\n    pin_fingerprint: sha256:ab\n",
+                "host.join.pin_fingerprint",
+            ),
+        ] {
+            let error = ConfigFile::parse(file).expect_err("refused").to_string();
+            assert!(
+                error.contains(&format!("`{path}` is not a setting")),
+                "{error}"
+            );
+            assert!(error.contains("dataPlane.control.identifier"), "{error}");
+        }
     }
 
     #[test]

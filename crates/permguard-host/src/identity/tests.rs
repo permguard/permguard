@@ -334,14 +334,10 @@ fn an_interrupted_rotation_is_completed_at_open_and_a_stray_key_replaced_by_the_
 }
 
 #[test]
-fn the_identity_key_signs_proofs_and_bindings_and_nothing_else() {
+fn the_identity_key_signs_bindings_and_enrollments_and_nothing_else() {
     let root = scratch("sign");
     let (_volume, identity) = provisioned(&root);
-    for allowed in [
-        protected::HOST_PROOF,
-        protected::HOST_RING_BINDING,
-        protected::HOST_ENROLLMENT,
-    ] {
+    for allowed in [protected::HOST_RING_BINDING, protected::HOST_ENROLLMENT] {
         let envelope = identity.sign(allowed, b"x".to_vec()).expect("signs");
         Sign1::decode(&envelope)
             .expect("decodes")
@@ -380,7 +376,7 @@ fn the_identity_key_signs_proofs_and_bindings_and_nothing_else() {
             },
         )
         .expect("verifies");
-    let mut other = permguard_objects::cose::Sign::new(protected::HOST_PROOF, b"x".to_vec())
+    let mut other = permguard_objects::cose::Sign::new(protected::HOST_ENROLLMENT, b"x".to_vec())
         .expect("an envelope");
     assert!(matches!(
         identity.countersign(&mut other, b"host/identity"),

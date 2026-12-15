@@ -194,10 +194,6 @@
       "reason": "the file implementations of `secrets::WitnessStore` and `secrets::SpaceSecrets`"
     },
     {
-      "path": "crates/permguard-host/src/session/peers/files.rs",
-      "reason": "the file implementation of `session::peers::SeenStore`"
-    },
-    {
       "path": "crates/permguard-host/src/storage/",
       "reason": "the storage library: the primitives of the file backend"
     },

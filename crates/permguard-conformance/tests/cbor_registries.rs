@@ -1381,17 +1381,22 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_core::authz::Selector;
     use permguard_host::membership::appraisal::Policy;
     use permguard_host::membership::record::{
-        Action, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry, HostRef, Invitation,
-        Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest, MembershipAnswer,
-        MembershipRequest, OperatorApproval, Pending, RingPin, RingStatement, Role, Status, Task,
-        TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
-        result_digest,
+        Action, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry, Invitation, Kind,
+        Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest, MembershipAnswer,
+        MembershipRequest, OperatorApproval, Pending, RingPin, RingStatement, Role, SpaceRef,
+        Status, Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes,
+        result_bytes, result_digest,
     };
     use permguard_objects::crypto::suite::Suite;
     use permguard_objects::digest::Digest;
 
-    let host = |id: [u8; 16]| HostRef {
+    let host = |id: [u8; 16]| SpaceRef {
+        identifier: permguard_core::identifier::Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        )
+        .expect("an identifier"),
         host_id: id,
+        plane_id: [0x24; 16],
         epoch: 1,
         fingerprint: format!("sha256:{}", "ab".repeat(32)),
     };
@@ -1510,6 +1515,8 @@ fn membership_samples() -> Vec<Sample> {
         epoch: 1,
         coordinator: HOST_ID,
         member: ZONE_ID,
+        coordinator_plane_id: [0xA0; 16],
+        member_plane_id: [0xA1; 16],
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -2243,6 +2250,7 @@ fn membership_samples() -> Vec<Sample> {
             EnrollAnswer {
                 membership_id: SCOPE_ID,
                 status: Status::Pending,
+                coordinator: host(HOST_ID),
             }
             .encode()
             .expect("encodes"),
@@ -2806,62 +2814,25 @@ fn stream_samples() -> Vec<Sample> {
 
 fn session_samples() -> Vec<Sample> {
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_host::session::peers::Seen;
-    use permguard_host::session::record::{
-        Challenge, Hello, Operation, Presentation, Role, Transcript, challenge_digest, hello_digest,
-    };
+    use permguard_host::session::record::{Open, Operation, Presentation, Proved, VERSION};
 
-    let hello = Hello {
-        version: 1,
-        host: HOST_ID,
-        epoch: 1,
+    let challenge = permguard_host::first_contact::challenge().expect("a challenge");
+    let open = Open {
+        version: VERSION,
+        operation: Operation::Prove,
+        membership_id: None,
+        task: None,
+        challenge: challenge.clone(),
         declared_assurance: AssuranceProfile::Production,
-        nonce: [1; 16],
-        operation: Operation::Enroll,
-        membership_id: None,
-        task: None,
-        request_digest: Some(permguard_host::membership::record::request_digest(
-            b"request",
-        )),
     };
-    let scoped = Hello {
+    let scoped = Open {
         operation: Operation::Task,
         membership_id: Some("m-1".to_owned()),
         task: Some("replicate".to_owned()),
-        request_digest: None,
-        ..hello.clone()
+        ..open.clone()
     };
-    let transcript = Transcript {
-        initiator_host: HOST_ID,
-        responder_host: ZONE_ID,
-        initiator_epoch: 1,
-        responder_epoch: 2,
-        nonce_a: [1; 16],
-        nonce_b: [2; 16],
-        membership_id: None,
-        task: None,
-        operation: Operation::Enroll,
-        expires_at: 1_800_000_060,
-        tls_exporter: [3; 32],
-        hello_digest: hello_digest(b"hello"),
-        challenge_digest: challenge_digest(b"challenge"),
-        signer: Role::Initiator,
-        request_digest: Some(permguard_host::membership::record::request_digest(
-            b"request",
-        )),
-    };
-    let scoped_transcript = Transcript {
-        membership_id: Some("m-1".to_owned()),
-        task: Some("replicate".to_owned()),
-        operation: Operation::Task,
-        signer: Role::Responder,
-        request_digest: None,
-        ..transcript.clone()
-    };
-    let hellos =
-        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Hello::decode(bytes)))) };
-    let transcripts =
-        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Transcript::decode(bytes)))) };
+    let opens =
+        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Open::decode(bytes)))) };
     vec![
         sample(
             "presentation",
@@ -2877,56 +2848,24 @@ fn session_samples() -> Vec<Sample> {
                 verdict(Presentation::decode(bytes))
             })),
         ),
+        sample("open", open.encode().expect("encodes"), &[], opens()),
         sample(
-            "hello",
-            hello.encode().expect("encodes"),
-            &["hello.request_digest"],
-            hellos(),
-        ),
-        sample(
-            "hello",
+            "open",
             scoped.encode().expect("encodes"),
-            &["hello.membership_id", "hello.task"],
-            hellos(),
+            &["open.membership_id", "open.task"],
+            opens(),
         ),
         sample(
-            "challenge",
-            Challenge {
-                host: ZONE_ID,
-                epoch: 2,
-                declared_assurance: AssuranceProfile::Regulated,
-                nonce: [2; 16],
-                expires: 1_800_000_060,
+            "proved",
+            Proved {
+                proof: "a.b.c".to_owned(),
+                presentation: vec![0x80],
+                statement: vec![0x80],
             }
             .encode()
             .expect("encodes"),
             &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Challenge::decode(bytes)))),
-        ),
-        sample(
-            "transcript",
-            transcript.encode().expect("encodes"),
-            &["transcript.request_digest"],
-            transcripts(),
-        ),
-        sample(
-            "transcript",
-            scoped_transcript.encode().expect("encodes"),
-            &["transcript.membership_id", "transcript.task"],
-            transcripts(),
-        ),
-        sample(
-            "seen_peer",
-            Seen {
-                host_id: HOST_ID,
-                epoch: 2,
-                fingerprint: format!("sha256:{}", "ab".repeat(32)),
-                at: 1_800_000_000,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Seen::decode(bytes)))),
+            Some(Box::new(|bytes: &[u8]| verdict(Proved::decode(bytes)))),
         ),
     ]
 }

@@ -73,8 +73,13 @@ TOKEN = bytes(range(32))
 TOKEN_KEY, TOKEN_PUB = key(hashlib.sha256(b"permguard.membership.token-key.v1\n" + TOKEN).hexdigest())
 EXPORTER = bytes([0xE1]) * 32
 
-coordinator_ref = {1: COORDINATOR, 2: 1, 3: fingerprint(COORDINATOR_PUB)}
-member_ref = {1: MEMBER, 2: 1, 3: fingerprint(MEMBER_PUB)}
+# The membership's parties: a space each, by its identifier and plane id, on its Host.
+CONTROL_PLANE = "permguard://acme.com/global/eu-west-1/control-plane/billing"
+DATA_PLANE = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+COORDINATOR_PLANE, MEMBER_PLANE = uuid_v7(0x55), uuid_v7(0x66)
+coordinator_ref = {1: COORDINATOR, 2: 1, 3: fingerprint(COORDINATOR_PUB), 4: CONTROL_PLANE,
+                   5: COORDINATOR_PLANE}
+member_ref = {1: MEMBER, 2: 1, 3: fingerprint(MEMBER_PUB), 4: DATA_PLANE, 5: MEMBER_PLANE}
 limits = {1: 1_048_576, 2: 4, 3: 600, 4: 1000, 5: 2_592_000}
 task = {1: "decisions", 2: "decisions.ship", 3: "member", 4: "coordinator", 5: "plane/data/*",
         6: ["decision"], 7: True, 8: limits, 9: [], 10: 1}
@@ -110,19 +115,9 @@ ring_statement = {1: RING, 2: 1, 3: SUITE, 4: [ring_jwk], 5: ring_binding}
 
 request = cbor({1: INVITE_ID, 2: token_proof, 3: "plane/data/*", 4: [task], 5: member_ref,
                 6: [ring_statement], 7: capabilities, 8: "dp-eu-1", 9: ["eu"]})
-request_digest = digest(b"permguard.membership.request.v1\n", request)
-
-# The member's hello and the transcript of an enrollment session: 9 request_digest in the hello,
-# 16 in the transcript.
-NONCE_A, NONCE_B = bytes([0xA1]) * 16, bytes([0xB1]) * 16
-EXPIRES = AT + 60
-hello = cbor({1: 1, 2: MEMBER, 3: 1, 4: "production", 5: NONCE_A, 6: "enroll", 9: request_digest})
-challenge = cbor({1: COORDINATOR, 2: 1, 3: "production", 4: NONCE_B, 5: EXPIRES})
-transcript = cbor({1: "permguard.host.session.v1", 2: MEMBER, 3: COORDINATOR, 4: 1, 5: 1,
-                   6: NONCE_A, 7: NONCE_B, 10: "enroll", 11: EXPIRES, 12: EXPORTER,
-                   13: digest(b"permguard.host.session.hello.v1\n", hello),
-                   14: digest(b"permguard.host.session.challenge.v1\n", challenge),
-                   15: "initiator", 16: request_digest})
+# What the coordinator answers the enrollment: the pending membership and the party it records
+# for itself, its Control Plane's space on the Host the session proved.
+enroll_answer = cbor({1: MEMBERSHIP_ID, 2: "pending", 3: coordinator_ref})
 
 # The genesis manifest and its successor, under the coordinator's operations key.
 operations_kid = ("host.operations:" + thumbprint(OPERATIONS_PUB)).encode()
@@ -208,7 +203,8 @@ lease_request = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: RESOURCE, 5: ME
 channel = hashlib.sha256(b"permguard.membership.lease-channel.v1\n" + EXPORTER).digest()
 lease_payload = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: COORDINATOR, 5: MEMBER,
                       6: COORDINATOR_BOOT, 7: MEMBER_BOOT, 8: "plane/data/*", 9: RESOURCE,
-                      10: limits, 11: AT + 20, 12: AT + 3620, 13: channel})
+                      10: limits, 11: AT + 20, 12: AT + 3620, 13: channel,
+                      15: COORDINATOR_PLANE, 16: MEMBER_PLANE})
 lease = sign1(OPERATIONS, "permguard.membership.lease.v1", operations_kid, lease_payload)
 lease_answer = cbor({1: lease})
 task_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "r-1", 5: b"hello"})
@@ -220,7 +216,7 @@ lease_request_evidence = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: RESOUR
 lease_bound_payload = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 2, 4: COORDINATOR, 5: MEMBER,
                             6: COORDINATOR_BOOT, 7: MEMBER_BOOT, 8: "plane/data/*", 9: RESOURCE,
                             10: limits, 11: AT + 20, 12: AT + 3620, 13: channel,
-                            14: binding_digest})
+                            14: binding_digest, 15: COORDINATOR_PLANE, 16: MEMBER_PLANE})
 lease_bound = sign1(OPERATIONS, "permguard.membership.lease.v1", operations_kid, lease_bound_payload)
 lease_answer_revised = cbor({1: lease_bound, 2: assured})
 held = cbor({1: 4, 2: "held", 3: MEMBERSHIP_ID, 4: 7, 5: AT + 30,
@@ -285,8 +281,10 @@ out = {"comment": "Membership records (WP-4.1), assurance appraisal (WP-4.2), ta
        "member_record": {"bytes": cbor(member_record).hex(), "member_id": MEMBER_ID.hex()},
        "token_proof": token_proof.hex(),
        "ring_statement": {"jwk": ring_jwk, "binding": ring_binding.hex(), "digest": ring_digest.hex()},
-       "request": {"bytes": request.hex(), "digest": request_digest},
-       "hello": hello.hex(), "challenge": challenge.hex(), "transcript_initiator": transcript.hex(),
+       "parties": {"control_plane": CONTROL_PLANE, "coordinator_plane_id": COORDINATOR_PLANE.hex(),
+                   "data_plane": DATA_PLANE, "member_plane_id": MEMBER_PLANE.hex()},
+       "request": {"bytes": request.hex()},
+       "enroll_answer": enroll_answer.hex(),
        "manifest_genesis": {"payload": genesis_payload.hex(), "cose_sign1": genesis.hex(),
                             "digest": genesis_digest},
        "manifest_successor": {"payload": successor_payload.hex(), "cose_sign1": successor.hex()},

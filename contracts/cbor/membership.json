@@ -1,14 +1,16 @@
 {
   "artifact": "Membership records (WP-4.1) assurance appraisal (WP-4.2) task sessions (WP-4.3) the task router (WP-4.4) and the ring re-pin (WP-4.5): the manifest payload, signed as a COSE_Sign1 of the profile in crates/permguard-objects/src/cose.rs by the coordinator's host.operations key, content type permguard.membership.manifest.v1, its kid that key's <ring>:<thumbprint>; the invitation, the pending membership and the journal entry each space keeps under spaces/<plane_id>/members/; the enrollment and membership requests and answers a peer session carries",
-  "authority": "1-architecture/3-architecture-server-host-membership.md, 7-contracts/8-contract-host-api.md (Membership), owner decisions of 2026-10-09 (files, byte shapes, token proof, request digest, manifest delivery, identity reset) of 2026-10-10 (assurance appraisal, task sessions and leases) and of 2026-10-11 (versioned contracts, progress, watches, the replay window; the re-pin, the retiring pin, the cutover, the activation gate); crates/permguard-host/src/membership/record.rs",
+  "authority": "1-architecture/3-architecture-server-host-membership.md, 7-contracts/8-contract-host-api.md (Membership), owner decisions of 2026-10-09 (files, byte shapes, token proof, manifest delivery, identity reset) of 2026-10-10 (assurance appraisal, task sessions and leases) and of 2026-10-11 (versioned contracts, progress, watches, the replay window; the re-pin, the retiring pin, the cutover, the activation gate); crates/permguard-host/src/membership/record.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
-    "host_ref": {
+    "space_ref": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "host_id", "type": "bytes", "occurs": "required", "note": "16 bytes, a UUIDv7" },
-        { "label": 2, "name": "epoch", "type": "uint", "occurs": "required", "note": "the Host's identity epoch when it entered the membership, from 1" },
-        { "label": 3, "name": "fingerprint", "type": "text", "occurs": "required", "note": "the Host's first fingerprint, `sha256:<hex>`: its pin" }
+        { "label": 1, "name": "host_id", "type": "bytes", "occurs": "required", "note": "16 bytes, a UUIDv7: the Host the space runs on" },
+        { "label": 2, "name": "epoch", "type": "uint", "occurs": "required", "note": "the Host's identity epoch when the party was named, from 1" },
+        { "label": 3, "name": "fingerprint", "type": "text", "occurs": "required", "note": "the fingerprint of the Host identity's first key, `sha256:<hex>`" },
+        { "label": 4, "name": "identifier", "type": "text", "occurs": "required", "note": "the space's identifier, canonical: the Control Plane's for the coordinator, the one the member's registration names for the member" },
+        { "label": 5, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the space on its Host, as its registration names it" }
       ]
     },
     "limits": {
@@ -71,8 +73,8 @@
       "keys": "int",
       "fields": [
         { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required", "note": "16 bytes, a UUIDv7" },
-        { "label": 2, "name": "coordinator", "type": "map:host_ref", "occurs": "required" },
-        { "label": 3, "name": "member", "type": "map:host_ref", "occurs": "required" },
+        { "label": 2, "name": "coordinator", "type": "map:space_ref", "occurs": "required" },
+        { "label": 3, "name": "member", "type": "map:space_ref", "occurs": "required" },
         { "label": 4, "name": "selector", "type": "text", "occurs": "required" },
         { "label": 5, "name": "tasks", "type": "array<map:task>", "occurs": "required", "note": "1 to 32" },
         { "label": 6, "name": "member_assurance", "type": "text", "occurs": "required", "note": "the profile the member declared" },
@@ -129,7 +131,7 @@
         { "label": 2, "name": "token_proof", "type": "bytes", "occurs": "required", "note": "64 bytes: the token key's Ed25519 signature over `permguard.membership.enroll.v1\\n` ‖ coordinator host_id ‖ member host_id ‖ the connection's RFC 9266 exporter" },
         { "label": 3, "name": "selector", "type": "text", "occurs": "required" },
         { "label": 4, "name": "tasks", "type": "array<map:task>", "occurs": "required" },
-        { "label": 5, "name": "member", "type": "map:host_ref", "occurs": "required" },
+        { "label": 5, "name": "member", "type": "map:space_ref", "occurs": "required" },
         { "label": 6, "name": "ring_statements", "type": "array<map:ring_statement>", "occurs": "required" },
         { "label": 7, "name": "capabilities", "type": "array<map:capability>", "occurs": "required", "note": "the contracts the member registered, in order, each once, at most 64 (WP-4.4)" },
         { "label": 8, "name": "name", "type": "text", "occurs": "optional", "note": "the member name requested; the approval decides" },
@@ -143,8 +145,8 @@
       "fields": [
         { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required" },
         { "label": 2, "name": "invite_id", "type": "bytes", "occurs": "required" },
-        { "label": 3, "name": "coordinator", "type": "map:host_ref", "occurs": "required" },
-        { "label": 4, "name": "member", "type": "map:host_ref", "occurs": "required" },
+        { "label": 3, "name": "coordinator", "type": "map:space_ref", "occurs": "required" },
+        { "label": 4, "name": "member", "type": "map:space_ref", "occurs": "required" },
         { "label": 5, "name": "selector", "type": "text", "occurs": "required" },
         { "label": 6, "name": "tasks", "type": "array<map:task>", "occurs": "required" },
         { "label": 7, "name": "member_assurance", "type": "text", "occurs": "required" },
@@ -162,7 +164,8 @@
       "keys": "int",
       "fields": [
         { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required" },
-        { "label": 2, "name": "status", "type": "text", "occurs": "required", "note": "pending" }
+        { "label": 2, "name": "status", "type": "text", "occurs": "required", "note": "pending" },
+        { "label": 3, "name": "coordinator", "type": "map:space_ref", "occurs": "required", "note": "the coordinating party the pending membership records: the Control Plane's space, on the Host the session proved" }
       ]
     },
     "membership_request": {
@@ -224,7 +227,7 @@
     "assurance_binding": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "member", "type": "map:host_ref", "occurs": "required", "note": "the manifest's member" },
+        { "label": 1, "name": "member", "type": "map:space_ref", "occurs": "required", "note": "the manifest's member" },
         { "label": 2, "name": "task_ids", "type": "array<text>", "occurs": "required", "note": "the tasks requiring controls, sorted, each once" },
         { "label": 3, "name": "policy_revision", "type": "digest", "occurs": "required", "note": "SHA-256 of `permguard.membership.appraisal-policy.v1\\n` and the policy" },
         { "label": 4, "name": "claims", "type": "array<map:claim>", "occurs": "required", "note": "one per required control, sorted by control" },
@@ -238,7 +241,7 @@
     "assurance_result": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "member", "type": "map:host_ref", "occurs": "required" },
+        { "label": 1, "name": "member", "type": "map:space_ref", "occurs": "required" },
         { "label": 2, "name": "task_ids", "type": "array<text>", "occurs": "required" },
         { "label": 3, "name": "policy_revision", "type": "digest", "occurs": "required" },
         { "label": 4, "name": "claims", "type": "array<map:claim>", "occurs": "required" }
@@ -266,8 +269,8 @@
     "lease_request": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the membership the session's hello named" },
-        { "label": 2, "name": "task_id", "type": "text", "occurs": "required", "note": "the task the hello named" },
+        { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the membership the session's open named" },
+        { "label": 2, "name": "task_id", "type": "text", "occurs": "required", "note": "the task the session's open named" },
         { "label": 3, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch the member holds, from 1" },
         { "label": 4, "name": "resource", "type": "text", "occurs": "required", "note": "inside the task's selector" },
         { "label": 5, "name": "member_boot_id", "type": "bytes", "occurs": "required", "note": "16 bytes: this incarnation of the member" },
@@ -288,9 +291,11 @@
         { "label": 9, "name": "resource", "type": "text", "occurs": "required" },
         { "label": 10, "name": "limits", "type": "map:limits", "occurs": "required", "note": "the task's signed limits" },
         { "label": 11, "name": "issued_at", "type": "uint", "occurs": "required" },
-        { "label": 12, "name": "expires_at", "type": "uint", "occurs": "required", "note": "the earliest of the lease policy's session bound, the binding's expiry and the manifest's not_after" },
+        { "label": 12, "name": "expires_at", "type": "uint", "occurs": "required", "note": "the earliest of the lease policy's session bound, the binding's expiry, the manifest's not_after and the `exp` of the token the session runs under" },
         { "label": 13, "name": "channel_binding", "type": "bytes", "occurs": "required", "note": "32 bytes: SHA-256 of `permguard.membership.lease-channel.v1\\n` and the connection's RFC 9266 exporter" },
-        { "label": 14, "name": "binding_digest", "type": "digest", "occurs": "optional", "note": "the assurance binding the task was admitted under; absent when it requires no control" }
+        { "label": 14, "name": "binding_digest", "type": "digest", "occurs": "optional", "note": "the assurance binding the task was admitted under; absent when it requires no control" },
+        { "label": 15, "name": "coordinator_plane_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the coordinating Control Plane's space" },
+        { "label": 16, "name": "member_plane_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the member's space, as the session's registration names it" }
       ]
     },
     "lease_answer": {

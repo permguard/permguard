@@ -1594,6 +1594,24 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 42,
+        name: "the membership session on tokens",
+        // Hosts pin nothing and see no peer's epoch (`req1-iam-community.md` What goes away, Host
+        // pins): a session carries the token of the space it acts for. Each open task session
+        // names the member's space its registration names, beside its boot, so a coordinating
+        // space's registrations tell a live session of a space from another boot of it (Key
+        // registration, SEC-007). The open sessions are made again: they live as long as a
+        // connection, and a first setup holds none (S-001).
+        statements: "
+        DROP TABLE permguard_seen_peers;
+        DELETE FROM permguard_task_sessions;
+        ALTER TABLE permguard_task_sessions
+            ADD COLUMN member_plane_id bytea NOT NULL CHECK (octet_length(member_plane_id) = 16);
+        CREATE INDEX permguard_task_sessions_member
+            ON permguard_task_sessions (plane_id, member_plane_id, member_boot_id);
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

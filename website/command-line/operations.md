@@ -89,7 +89,6 @@ Most subcommands reach the Host listener; the ones marked volume work offline, o
 | -------------------------------------- | ------------- | ------------------------------------------------------------------ |
 | `host status`, `host config`           | Host listener | the phase of the Host, every Plane and service; its configuration  |
 | `host identity show` `verify` `rotate` | Host listener | the Host identity and its key                                      |
-| `host identity pin`                    | local         | the local pre-enrollment pin store                                 |
 | `host identity provision` `reset`      | volume        | provisioning and emergency reset                                   |
 | `host grants`                          | volume        | the Host's one recovery principal                                  |
 | `host members`                         | Host listener | membership enrollment, approval and lifecycle                      |
@@ -198,11 +197,8 @@ The Host identity: its id, subject, epoch and fingerprints.
 
 ```sh
 permguard host identity show [OPTIONS]
-permguard host identity verify [OPTIONS] --fingerprint <FINGERPRINT> <URL>
+permguard host identity verify [OPTIONS] --identifier <IDENTIFIER> <URL>
 permguard host identity rotate [OPTIONS] --expected-epoch <EXPECTED_EPOCH>
-permguard host identity pin add [OPTIONS] --host-id <HOST_ID> --fingerprint <FINGERPRINT> <URL>
-permguard host identity pin list [OPTIONS]
-permguard host identity pin remove [OPTIONS] --host-id <HOST_ID> <URL>
 permguard host identity provision [OPTIONS]
 permguard host identity reset plan [OPTIONS] --reason <REASON> --out <FILE>
 permguard host identity reset run [OPTIONS]
@@ -211,20 +207,17 @@ permguard host identity reset run [OPTIONS]
 | Command      | What it does                                                                                           |
 | ------------ | ------------------------------------------------------------------------------------------------------ |
 | `show`       | prints the identity; the witness is printed at provisioning only                                       |
-| `verify`     | proves a peer Host's identity and compares its first fingerprint with the one expected out of band     |
+| `verify`     | proves the Control Plane at a Peer API as the identifier named and prints the Host identity it binds   |
 | `rotate`     | rotates the identity key to the next epoch: the current key signs the succession                       |
-| `pin add`    | adds, or exactly replays, one endpoint and Host identity pin                                           |
-| `pin list`   | lists the local pins                                                                                   |
-| `pin remove` | removes one exact endpoint and Host identity pin                                                       |
 | `provision`  | offline: required before the first start from the `production` profile up; written once                |
 | `reset plan` | offline, in an emergency only: every live membership and what the reset does to it, written to `--out` |
 | `reset run`  | offline: runs the reset the plan in `--confirm-file` describes, refused when the volume moved since    |
 
 | Flag                          | Meaning                                                                                 |
 | ----------------------------- | --------------------------------------------------------------------------------------- |
-| `--fingerprint <FINGERPRINT>` | `verify`: the SHA-256 fingerprint expected; `pin add`: the pinned epoch-1 fingerprint   |
+| `--identifier <IDENTIFIER>`   | `verify`: the Control Plane expected at the address                                     |
+| `--fingerprint <FINGERPRINT>` | `verify`: the Host identity's epoch-1 fingerprint expected, refused when another        |
 | `--expected-epoch <N>`        | `rotate`: the epoch `show` printed; a rotation from another is refused                  |
-| `--host-id <HOST_ID>`         | `pin`: the peer Host identity UUID                                                      |
 | `--suite <SUITE>`             | `provision`: the identity key's suite; `pg-ed25519-sha256-v1` by default                |
 | `--if-missing`                | `provision`: provisions only a volume with no identity yet, what an init container runs |
 | `--reason <REASON>`           | `reset plan`: why, kept in the plan                                                     |
@@ -232,7 +225,7 @@ permguard host identity reset run [OPTIONS]
 ```sh
 permguard host identity show
 permguard host identity rotate --expected-epoch 1
-permguard host identity verify https://peer.example:9443 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing
 permguard host identity provision --volume /var/lib/permguard
 permguard host identity provision --if-missing --server-config /etc/permguard/server.yaml
 ```
@@ -261,12 +254,13 @@ It is written once: a second bootstrap naming the same fingerprint is the first,
 ## host members
 
 Membership enrollment, approval and lifecycle on the Host listener: a coordinator invites, a member joins, and the coordinator approves.
+A member joins the Control Plane its Data Plane follows, `dataPlane.control`: the session shows the Data Plane's attestation and carries its token, and the Control Plane proves its identifier by its attestation and first-contact proof, so nothing is pinned.
 
 ```sh
-permguard host members invite create [OPTIONS] --selector <SELECTOR> --tasks <FILE> --coordinator-address <URL>
+permguard host members invite create [OPTIONS] --selector <SELECTOR> --tasks <FILE>
 permguard host members invite list [OPTIONS]
 permguard host members invite revoke [OPTIONS] <ID>
-permguard host members join [OPTIONS] <COORDINATOR_URL>
+permguard host members join [OPTIONS]
 permguard host members pending [OPTIONS]
 permguard host members approve [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
 permguard host members reject [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
@@ -289,7 +283,7 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | ------------------------------ | -------------------------------------------------------------------------------------- |
 | `invite create`                | creates a one-time invitation and prints its private handoff once                      |
 | `invite list`, `invite revoke` | lists invitations without their tokens; revokes an unused one                          |
-| `join`                         | on the member: joins a coordinator with the invitation handoff file                    |
+| `join`                         | on the member: joins the Control Plane a Data Plane follows with the handoff file      |
 | `pending`                      | lists pending enrollment requests                                                      |
 | `approve`, `reject`            | approves, and optionally narrows, or rejects a pending membership                      |
 | `record`                       | renames a member or changes its groups                                                 |
@@ -309,8 +303,7 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--expires <EXPIRES>`              | `invite create`: the invitation's expiry, RFC 3339                              |
 | `--expect-fingerprint <FP>`        | `invite create`: the member's epoch-1 fingerprint expected out of band          |
 | `--min-assurance <PROFILE>`        | `invite create`: the minimum assurance profile the member must prove            |
-| `--coordinator-address <URL>`      | `invite create`: where members reach this Host's Peer API (`peer`), required    |
-| `--pin-fingerprint <FP>`           | `join`: the coordinator's epoch-1 fingerprint received out of band              |
+| `--space <IDENTIFIER>`             | `join`, `control replace`: the Data Plane, required with more than one          |
 | `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
 | `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
 | `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it      |
@@ -322,16 +315,16 @@ permguard host members control release [OPTIONS] --reason <REASON>
 | `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept          |
 
 ```sh
-permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json --coordinator-address https://coordinator.example:5445
-permguard --token-file invitation.json host members join https://coordinator.example:5445 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json
+permguard --token-file invitation.json host members join
 permguard host members pending
 permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
-permguard host members control replace --invitation new-coordinator.json --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --reason "move to us-east"
+permguard host members control replace --invitation new-coordinator.json --reason "move to us-east"
 ```
 
-Without `--pin-fingerprint`, `join` and `control replace` require an exact local pin for the coordinator's URL and Host id: see `host identity pin add`.
+`join` and `control replace` take no address and no fingerprint: `host identity pin` and `--pin-fingerprint` are removed, and naming either is refused with what replaces it.
 
 A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
 `invite create`, `join`, `control replace` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.

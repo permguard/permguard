@@ -77,6 +77,7 @@ fn zone_task(purposes: &[&str]) -> Task {
 /// The member side of `side` as a server builds it: the Host's own contracts, both sides.
 fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
     Member {
+        space: Box::leak(Box::new(side.host.data_space())),
         store: &side.host.store,
         mutations: side.mutations.as_ref(),
         identity: &side.host.identity,
@@ -541,9 +542,16 @@ async fn a_revoked_member_receives_no_key() {
         .receive_zone_keys(who(), &id, TASK, &zone_resource(), &keys)
         .await
         .expect_err("revoked");
-    // Its pin is gone with the membership: the coordinator refuses the session itself.
+    // The coordinator refuses the lease at the member's stale epoch; the member syncs, adopts
+    // the revocation, and asks no key.
     assert!(
-        matches!(&refused, MembershipError::Remote { code, .. } if code == codes::host::SESSION_REFUSED),
+        matches!(
+            &refused,
+            MembershipError::Transition {
+                from: Status::Revoked,
+                ..
+            }
+        ),
         "{refused:?}"
     );
     let tuple = Tuple {

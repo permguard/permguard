@@ -92,11 +92,13 @@ fn lease_out(policy: LeasePolicyView) -> v1::LeasePolicy {
     }
 }
 
-pub(super) fn host_out(host: permguard_host::api::members::HostView) -> v1::MembershipHost {
-    v1::MembershipHost {
-        host_id: host.host_id,
-        epoch: host.epoch,
-        fingerprint: host.fingerprint,
+pub(super) fn space_out(space: permguard_host::api::members::SpaceView) -> v1::MembershipSpace {
+    v1::MembershipSpace {
+        host_id: space.host_id,
+        epoch: space.epoch,
+        fingerprint: space.fingerprint,
+        identifier: space.identifier,
+        plane_id: space.plane_id,
     }
 }
 
@@ -151,8 +153,8 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
         status: view.status,
         epoch: view.epoch,
         revision: view.revision,
-        coordinator: Some(host_out(view.coordinator)),
-        member: Some(host_out(view.member)),
+        coordinator: Some(space_out(view.coordinator)),
+        member: Some(space_out(view.member)),
         selector: view.selector,
         tasks: view.tasks.into_iter().map(task_out).collect(),
         member_assurance: view.member_assurance,
@@ -842,9 +844,6 @@ impl MembershipService for Served {
                     idempotency,
                     reason: asked.reason,
                     coordinator: CoordinatorView {
-                        address: coordinator.address,
-                        host_id: coordinator.host_id,
-                        fingerprint: coordinator.fingerprint,
                         authority: coordinator.authority.map(|authority| AuthorityView {
                             issuer: authority.issuer,
                             audience: authority.audience,
@@ -921,9 +920,6 @@ impl MembershipService for Served {
                 JoinMembership {
                     idempotency,
                     coordinator: CoordinatorView {
-                        address: coordinator.address,
-                        host_id: coordinator.host_id,
-                        fingerprint: coordinator.fingerprint,
                         authority: coordinator.authority.map(|authority| AuthorityView {
                             issuer: authority.issuer,
                             audience: authority.audience,
@@ -992,7 +988,7 @@ impl MembershipService for Served {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_host::api::members::{AppraisalView, ClaimView, HostView, RequirementView};
+    use permguard_host::api::members::{AppraisalView, ClaimView, RequirementView, SpaceView};
 
     use super::*;
 
@@ -1024,7 +1020,9 @@ mod tests {
                 expires_at: "2099-01-01T00:00:00Z".to_owned(),
             }]
         );
-        let host = HostView {
+        let host = SpaceView {
+            identifier: "permguard://localhost/global/local/data-plane/local".to_owned(),
+            plane_id: "0190a5c3-0000-7000-8000-000000000012".to_owned(),
             host_id: "0190a5c3-0000-7000-8000-000000000011".to_owned(),
             epoch: 1,
             fingerprint: format!("sha256:{}", "ab".repeat(32)),

@@ -12,8 +12,6 @@
 //! | `POST /host/v1/registrations/enroll`    | the Host enrolled: the registry's revision  |
 //! | `POST /host/v1/registrations/register`  | the registration held: its digest           |
 
-use std::sync::Arc;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::Actor;
@@ -21,7 +19,6 @@ use permguard_core::{AccessDenial, ErrorClass, codes};
 use serde::{Deserialize, Serialize};
 
 use super::{HostApi, Refusal};
-use crate::membership::registration::control::ControlRegistrations;
 use crate::membership::registration::keys::AttestationKey;
 use crate::membership::registration::registrar::Registered;
 
@@ -67,34 +64,6 @@ fn bytes(name: &str, text: &str) -> Result<Vec<u8>, Refusal> {
 }
 
 impl HostApi {
-    /// The registrations of the Control Plane `actor`'s token is for: a token for no Control
-    /// Plane of this Host that coordinates Key registration is refused, and one whose Plane has
-    /// not opened them yet is answered `unavailable`, sent again.
-    fn registrations_for(&self, actor: &Actor) -> Result<Arc<ControlRegistrations>, Refusal> {
-        let Actor::Authenticated(context) = actor else {
-            return Err(AccessDenial::unauthenticated("an access token is required").into());
-        };
-        let audience = context
-            .audience()
-            .ok_or_else(|| AccessDenial::unauthenticated("an access token is required"))?;
-        let (_, slot) = self
-            .registrations
-            .iter()
-            .find(|(identifier, _)| identifier.to_string() == audience)
-            .ok_or_else(|| {
-                AccessDenial::forbidden(format!(
-                    "`{audience}` is no Control Plane of this Host that keys are registered at"
-                ))
-            })?;
-        slot.get().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                format!("the registrations of `{audience}` are not open yet: send it again"),
-            )
-        })
-    }
-
     /// `POST /host/v1/registrations/challenge`: a single-use challenge, under `hosts.enroll` or
     /// `members.join` toward the Control Plane the token is for.
     pub fn registration_challenge(&self, actor: &Actor) -> Result<RegistrationChallenge, Refusal> {

@@ -26,7 +26,7 @@ use super::{
 };
 use crate::identity::record::uuid_text;
 use crate::membership::AUDIT_REVOKED;
-use crate::membership::member::{Join, Target};
+use crate::membership::member::Join;
 use crate::operations::mutation::{Applied, Failure};
 
 /// How long a replace waits for its streams to drain unless told otherwise.
@@ -163,13 +163,8 @@ impl HostApi {
             }
             Some(_) => return Err(invalid("`drain_timeout_seconds` is 1 to 3600")),
         };
-        crate::membership::peer_address(&replace.coordinator.address).map_err(invalid)?;
         let join = Join {
-            coordinator: Target {
-                address: replace.coordinator.address.clone(),
-                host_id: id_of(&replace.coordinator.host_id)?,
-                fingerprint: replace.coordinator.fingerprint.clone(),
-            },
+            coordinator: Self::followed(memberships)?,
             invite_id: id_of(&replace.invite_id)?,
             token: URL_SAFE_NO_PAD
                 .decode(&replace.token)
@@ -197,17 +192,18 @@ impl HostApi {
             .collect();
         // A replace to the coordinator already in force has nothing to replace: refused, so a
         // replace asked again after it completed never ends the coordinator it joined.
-        if in_force
-            .values()
-            .any(|coordinator| *coordinator == join.coordinator.host_id)
-        {
+        if in_force.keys().any(|id| {
+            memberships.store.membership(id).is_some_and(|held| {
+                held.request.coordinator.identifier == join.coordinator.identifier
+            })
+        }) {
             return Err(Refusal::new(
                 ErrorClass::Conflict,
                 codes::host::MEMBERSHIP_CONFLICT,
                 format!(
                     "the coordinator {} is the `control` coordinator in force already: nothing \
                      to replace",
-                    uuid_text(&join.coordinator.host_id)
+                    join.coordinator.identifier
                 ),
             ));
         }

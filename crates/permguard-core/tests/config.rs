@@ -1396,7 +1396,6 @@ fn test_a_header_bound_below_8k_is_refused() {
 #[test]
 fn test_a_host_list_value_that_is_not_one_word_is_refused() {
     const ID: &str = "0198f2aa-0000-7000-8000-000000000001";
-    const PRINT: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
     for (text, says) in [
         (
             format!(
@@ -1415,16 +1414,6 @@ fn test_a_host_list_value_that_is_not_one_word_is_refused() {
                 "host:\n  coordinator_endpoints:\n    - host_id: \"{ID}\"\n      endpoints: [\"https://a:1 https://b:2\"]\n"
             ),
             "`host.coordinator_endpoints[0].endpoints[0]`",
-        ),
-        (
-            format!(
-                "host:\n  peers:\n    - host_id: \"{ID}\\n{ID}\"\n      fingerprint: \"{PRINT}\"\n"
-            ),
-            "`host.peers[0].host_id`",
-        ),
-        (
-            format!("host:\n  peers:\n    - host_id: \"{ID}\"\n      fingerprint: \"{PRINT} x\"\n"),
-            "`host.peers[0].fingerprint`",
         ),
     ] {
         let refused = format!(
@@ -2118,74 +2107,6 @@ fn test_the_appraisal_policy_is_read_pair_by_pair_and_bounds_a_binding_at_thirty
 
 const PEER_A: &str = "0198f2aa-0000-7000-8000-000000000001";
 const PEER_B: &str = "0198f2aa-0000-7000-8000-000000000002";
-
-fn fingerprint(byte: char) -> String {
-    format!("sha256:{}", byte.to_string().repeat(64))
-}
-
-/// WP-2.3: `host.peers` pins each Host once, by a lowercase UUIDv7 and its first fingerprint.
-#[test]
-fn test_pinned_peers_are_read_checked_and_pinned_once() {
-    let pins = format!(
-        "{PEER_A} {}\n{PEER_B} {}",
-        fingerprint('a'),
-        fingerprint('b')
-    );
-    let pinned = config(
-        &[
-            (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443"),
-            (SETTING_HOST_PEERS, &pins),
-        ],
-        &[],
-        &[],
-    );
-    pinned.validate().expect("two pins validate");
-    let peers = pinned.host_peers();
-    assert_eq!(peers.len(), 2);
-    assert_eq!(
-        peers[0].to_string(),
-        format!("{PEER_A} {}", fingerprint('a'))
-    );
-    assert_eq!(peers[1].fingerprint(), fingerprint('b'));
-
-    let twice = format!(
-        "{PEER_A} {}\n{PEER_A} {}",
-        fingerprint('a'),
-        fingerprint('b')
-    );
-    let doubled = config(
-        &[
-            (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443"),
-            (SETTING_HOST_PEERS, &twice),
-        ],
-        &[],
-        &[],
-    );
-    let error = doubled
-        .validate()
-        .expect_err("one pin per Host")
-        .to_string();
-    assert!(error.contains("twice"), "{error}");
-
-    for malformed in [
-        PEER_A.to_owned(),
-        format!("{} {}", PEER_A.to_uppercase(), fingerprint('a')),
-        format!("0198f2aa-0000-4000-8000-000000000001 {}", fingerprint('a')),
-        format!("{PEER_A} sha256:{}", "A".repeat(64)),
-        format!("{PEER_A} sha256:{}", "a".repeat(63)),
-        format!("{PEER_A} {}", "a".repeat(64)),
-    ] {
-        assert!(
-            Config::from_layers(
-                build_settings(),
-                NO_DECLARED,
-                Layers::new().with_file(pairs(&[(SETTING_HOST_PEERS, &malformed)])),
-            )
-            .is_err(),
-            "`{malformed}` is no pin"
-        );
-    }
-}
 
 /// WP-28.7: `host.coordinator_endpoints` names each coordinator once, by a lowercase UUIDv7 and
 /// its endpoints, each `https://<host>:<port>` once, in canonical form.

@@ -6,7 +6,7 @@
 //!
 //! | Record             | Shape                                                                                         |
 //! | ------------------ | --------------------------------------------------------------------------------------------- |
-//! | host_ref           | {1 host_id, 2 epoch, 3 fingerprint}                                                           |
+//! | space_ref          | {1 host_id, 2 epoch, 3 fingerprint, 4 identifier, 5 plane_id}: a membership's party, a space of a Host |
 //! | limits             | {1 max_body_bytes, 2 max_concurrency, 3 max_rate_per_minute, 4 max_batch_records, 5 retention_seconds} |
 //! | task               | {1 task_id, 2 type, 3 provider_role, 4 consumer_role, 5 selector, 6 resource_types, 7 required, 8 limits, 9 assurance_requirements, 10 version} (10: WP-4.4) |
 //! | capability         | {1 type, 2 version, 3 role}: a contract a Host registered, `provider` or `consumer` (WP-4.4) |
@@ -20,7 +20,7 @@
 //! | operator_approval  | {1 membership_id, 2 control, 3 principal, 4 task_ids, 5 reason, 6 expires_at, 7 approved_at}, digested and audited (WP-4.2) |
 //! | assurance_evidence | [verifier, evidence], digested and never kept (WP-4.2)                                        |
 //! | lease_request      | {1 membership_id, 2 task_id, 3 epoch, 4 resource, 5 member_boot_id, 6? evidence} (WP-4.3)     |
-//! | lease payload      | {1 membership_id, 2 task_id, 3 epoch, 4 coordinator, 5 member, 6 coordinator_boot_id, 7 member_boot_id, 8 selector, 9 resource, 10 limits, 11 issued_at, 12 expires_at, 13 channel_binding, 14? binding_digest} (WP-4.3) |
+//! | lease payload      | {1 membership_id, 2 task_id, 3 epoch, 4 coordinator, 5 member, 6 coordinator_boot_id, 7 member_boot_id, 8 selector, 9 resource, 10 limits, 11 issued_at, 12 expires_at, 13 channel_binding, 14? binding_digest, 15 coordinator_plane_id, 16 member_plane_id} (WP-4.3) |
 //! | lease_answer       | {1 lease, 2? manifest} (WP-4.3)                                                               |
 //! | task_message       | {1 membership_id, 2 task_id, 3 epoch, 4 request_id, 5 body, 6? kind} (WP-4.3; 6: WP-4.4)      |
 //! | task_answer        | {1 request_id, 2 body} (WP-4.3)                                                               |
@@ -38,7 +38,7 @@
 //! | invitation         | {1 invite_id, 2 token_key, 3 selector, 4 tasks, 5 expires, 6? expected_fingerprint, 7? min_assurance, 8 max_uses, 9 created_at, 10 created_by} |
 //! | enrollment request | {1 invite_id, 2 token_proof, 3 selector, 4 tasks, 5 member, 6 ring_statements, 7 capabilities} (7: WP-4.4) |
 //! | pending membership | {1 membership_id, 2 invite_id, 3 coordinator, 4 member, 5 selector, 6 tasks, 7 member_assurance, 8 ring_statements, 9 requested_at, 10? coordinator_address, 11? identity, 12 capabilities} (12: WP-4.4) |
-//! | enroll answer      | {1 membership_id, 2 status}                                                                   |
+//! | enroll answer      | {1 membership_id, 2 status, 3 coordinator}                                                    |
 //! | membership request | {1 action, 2 membership_id, 3? held_epoch}                                                    |
 //! | membership answer  | {1 status, 2 manifests, 3 ring_statements}                                                    |
 //! | journal entry      | {1 seq, 2 kind, 3 subject, 4? epoch, 5 at, 6? operation_id, 7 previous, 8? detail, 9? statements} |
@@ -51,6 +51,7 @@ use std::str::FromStr;
 use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::Selector;
 use permguard_core::domains::digest;
+use permguard_core::identifier::Identifier;
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -302,39 +303,61 @@ impl fmt::Display for Status {
     }
 }
 
-/// A Host as a membership pins it: its id, its identity epoch and that epoch's fingerprint.
+/// A membership's party (`req1-iam-community.md` Memberships, Key registration): the space, by
+/// its identifier and its plane id, and its Host, by its id, its identity epoch and the
+/// fingerprint of that identity's first key. The coordinator is a Control Plane's space, the member
+/// the space its registration at that Control Plane names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostRef {
+pub struct SpaceRef {
+    pub identifier: Identifier,
     pub host_id: [u8; 16],
+    pub plane_id: [u8; 16],
     pub epoch: u64,
     pub fingerprint: String,
 }
 
-impl HostRef {
+impl SpaceRef {
+    /// Whether this party is the space of `member`, a session's registration: the same
+    /// identifier, Host and plane id.
+    pub fn is(&self, member: &crate::session::Member) -> bool {
+        self.identifier == member.identifier
+            && self.host_id == member.host_id
+            && self.plane_id == member.plane_id
+    }
+
     fn value(&self) -> Result<Value, RecordError> {
         Ok(Value::Map(vec![
             (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(2), uint(self.epoch)?),
             (Value::Int(3), Value::Text(self.fingerprint.clone())),
+            (Value::Int(4), Value::Text(self.identifier.to_string())),
+            (Value::Int(5), Value::Bytes(self.plane_id.to_vec())),
         ]))
     }
 
     fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a host reference")?;
-        let host = Self {
-            host_id: map.id(1)?,
-            epoch: map.uint(2)?,
-            fingerprint: map.text(3)?,
-        };
+        let mut map = Labelled::from_value(value, "a space reference")?;
+        let host_id = map.id(1)?;
+        let epoch = map.uint(2)?;
+        let fingerprint = map.text(3)?;
+        let identifier = Identifier::parse(&map.text(4)?)
+            .map_err(|error| RecordError(format!("a space reference's identifier: {error}")))?;
+        let plane_id = map.id(5)?;
         map.finish()?;
-        if !is_uuid_v7(&host.host_id) || host.epoch == 0 {
+        if !is_uuid_v7(&host_id) || epoch == 0 {
             return Err(RecordError(
-                "a host reference names a UUIDv7 Host and an epoch from 1".to_owned(),
+                "a space reference names a UUIDv7 Host and an epoch from 1".to_owned(),
             ));
         }
-        Digest::parse(&host.fingerprint)
+        Digest::parse(&fingerprint)
             .map_err(|_| RecordError("a fingerprint is `sha256:` and 64 hex digits".to_owned()))?;
-        Ok(host)
+        Ok(Self {
+            identifier,
+            host_id,
+            plane_id,
+            epoch,
+            fingerprint,
+        })
     }
 }
 
@@ -1008,8 +1031,8 @@ impl RestoreAnchor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub membership_id: [u8; 16],
-    pub coordinator: HostRef,
-    pub member: HostRef,
+    pub coordinator: SpaceRef,
+    pub member: SpaceRef,
     pub selector: Selector,
     pub tasks: Vec<Task>,
     pub member_assurance: AssuranceProfile,
@@ -1084,8 +1107,8 @@ impl Manifest {
         }
         let manifest = Self {
             membership_id: map.id(1)?,
-            coordinator: HostRef::read(map.value(2)?)?,
-            member: HostRef::read(map.value(3)?)?,
+            coordinator: SpaceRef::read(map.value(2)?)?,
+            member: SpaceRef::read(map.value(3)?)?,
             selector: selector(&map.text(4)?)?,
             tasks: read_tasks(map.array(5)?)?,
             member_assurance: profile(&map.text(6)?)?,
@@ -1259,7 +1282,7 @@ impl FromStr for Verdict {
 /// A coordinator's appraisal of a member's controls, signed in the manifest (WP-4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssuranceBinding {
-    pub member: HostRef,
+    pub member: SpaceRef,
     /// The tasks requiring controls, sorted, each once.
     pub task_ids: Vec<String>,
     pub policy_revision: Digest,
@@ -1274,7 +1297,7 @@ pub struct AssuranceBinding {
 
 /// The canonical bytes of an appraisal's result: the member, the tasks, the policy and the claims.
 pub fn result_bytes(
-    member: &HostRef,
+    member: &SpaceRef,
     task_ids: &[String],
     policy_revision: &Digest,
     claims: &[Claim],
@@ -1292,7 +1315,7 @@ pub fn result_bytes(
 
 /// The digest of an appraisal's result, which the binding names.
 pub fn result_digest(
-    member: &HostRef,
+    member: &SpaceRef,
     task_ids: &[String],
     policy_revision: &Digest,
     claims: &[Claim],
@@ -1335,7 +1358,7 @@ impl AssuranceBinding {
             )));
         }
         let binding = Self {
-            member: HostRef::read(map.value(1)?)?,
+            member: SpaceRef::read(map.value(1)?)?,
             task_ids: map.texts(2)?,
             policy_revision: map.digest(3)?,
             claims: claims
@@ -1693,7 +1716,7 @@ pub struct EnrollRequest {
     pub token_proof: [u8; 64],
     pub selector: Selector,
     pub tasks: Vec<Task>,
-    pub member: HostRef,
+    pub member: SpaceRef,
     pub ring_statements: Vec<RingStatement>,
     /// The contracts the member registered (WP-4.4).
     pub capabilities: Vec<Capability>,
@@ -1743,7 +1766,7 @@ impl EnrollRequest {
             token_proof: map.fixed(2)?,
             selector: selector(&map.text(3)?)?,
             tasks: read_tasks(map.array(4)?)?,
-            member: HostRef::read(map.value(5)?)?,
+            member: SpaceRef::read(map.value(5)?)?,
             ring_statements: read_statements(map.array(6)?)?,
             capabilities: read_capabilities(map.array(7)?)?,
             name: map.optional_text(8)?.map(member_name).transpose()?,
@@ -1756,20 +1779,13 @@ impl EnrollRequest {
     }
 }
 
-/// The digest the session `hello` and transcript cite a request by: over its bytes.
-pub fn request_digest(bytes: &[u8]) -> Digest {
-    let mut input = digest::MEMBERSHIP_REQUEST.as_bytes().to_vec();
-    input.extend_from_slice(bytes);
-    Digest::compute(&input)
-}
-
 /// A membership waiting for approval, as the enrollment created it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
     pub membership_id: [u8; 16],
     pub invite_id: [u8; 16],
-    pub coordinator: HostRef,
-    pub member: HostRef,
+    pub coordinator: SpaceRef,
+    pub member: SpaceRef,
     pub selector: Selector,
     pub tasks: Vec<Task>,
     pub member_assurance: AssuranceProfile,
@@ -1832,8 +1848,8 @@ impl Pending {
         let pending = Self {
             membership_id: map.id(1)?,
             invite_id: map.id(2)?,
-            coordinator: HostRef::read(map.value(3)?)?,
-            member: HostRef::read(map.value(4)?)?,
+            coordinator: SpaceRef::read(map.value(3)?)?,
+            member: SpaceRef::read(map.value(4)?)?,
             selector: selector(&map.text(5)?)?,
             tasks: read_tasks(map.array(6)?)?,
             member_assurance: profile(&map.text(7)?)?,
@@ -1856,6 +1872,9 @@ impl Pending {
 pub struct EnrollAnswer {
     pub membership_id: [u8; 16],
     pub status: Status,
+    /// The coordinating party the pending membership records: the Control Plane's space, on the
+    /// Host the session proved.
+    pub coordinator: SpaceRef,
 }
 
 impl EnrollAnswer {
@@ -1863,6 +1882,7 @@ impl EnrollAnswer {
         encode(vec![
             (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
             (Value::Int(2), Value::Text(self.status.as_str().to_owned())),
+            (Value::Int(3), self.coordinator.value()?),
         ])
     }
 
@@ -1872,6 +1892,7 @@ impl EnrollAnswer {
         let answer = Self {
             membership_id: map.id(1)?,
             status: map.text(2)?.parse()?,
+            coordinator: SpaceRef::read(map.value(3)?)?,
         };
         map.finish()?;
         Ok(answer)
@@ -2292,6 +2313,9 @@ pub struct Lease {
     pub epoch: u64,
     pub coordinator: [u8; 16],
     pub member: [u8; 16],
+    /// The coordinating Control Plane's space, and the member's, beside their Hosts.
+    pub coordinator_plane_id: [u8; 16],
+    pub member_plane_id: [u8; 16],
     pub coordinator_boot_id: [u8; 16],
     pub member_boot_id: [u8; 16],
     pub selector: Selector,
@@ -2327,6 +2351,11 @@ impl Lease {
         if let Some(binding) = &self.binding_digest {
             pairs.push((Value::Int(14), Value::Text(binding.to_string())));
         }
+        pairs.push((
+            Value::Int(15),
+            Value::Bytes(self.coordinator_plane_id.to_vec()),
+        ));
+        pairs.push((Value::Int(16), Value::Bytes(self.member_plane_id.to_vec())));
         encode(pairs)
     }
 
@@ -2348,6 +2377,8 @@ impl Lease {
             expires_at: map.uint(12)?,
             channel_binding: map.fixed(13)?,
             binding_digest: map.optional_digest(14)?,
+            coordinator_plane_id: map.id(15)?,
+            member_plane_id: map.id(16)?,
         };
         map.finish()?;
         if lease.epoch == 0 || lease.expires_at <= lease.issued_at {

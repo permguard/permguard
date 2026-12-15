@@ -1,36 +1,39 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Peer Host sessions between two in-process Hosts over loopback mutual TLS (WP-2.3): the
-//! PeerChannel each Host listener serves, the initiator's one-connection channel, and the H-11
-//! cases, a connection changed between phases and a relayed channel, refused.
+//! Membership sessions between in-process Hosts over loopback mutual TLS 1.3
+//! (`req1-iam-community.md` Memberships, Transport, Who the server is): each Host's Peer API
+//! serves its Control Plane's space by its attestation, and a member space reaches it with its
+//! own token, the server proved by its attestation and its first-contact proof as the Control
+//! Plane the space follows; nothing is pinned.
 
 #![allow(clippy::expect_used)]
 
-use std::io::Write as _;
-use std::net::SocketAddr;
+#[path = "support/members.rs"]
+mod members;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::ServerName;
-
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::{
-    ClientAuth, Disclosure, Health, PeerSessionsReport, PinnedPeer, TlsSettings, codes,
-};
+use permguard_core::{Health, PeerSessionsReport, codes};
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
-use permguard_host::session::peers::Peers;
+use permguard_host::membership::member::{Connector as _, Target};
+use permguard_host::membership::registration::control::ControlRegistrations;
 use permguard_host::session::record::Operation;
-use permguard_host::session::{Context, Frame, Initiator, Request};
+use permguard_host::session::{Context, Frame};
+use permguard_host::spaces::{PlaneId, Space};
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
-use permguard_server::host_api::peer::{Connection, PeerError, initiate};
-use permguard_transport::{Surface, load_certificates, load_key};
+use permguard_server::host_api::peer::{Connection, PeerConnector};
+use permguard_transport::Surface;
+
+use members::{Attestation, Trusted};
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -43,86 +46,7 @@ fn scratch(tag: &str) -> PathBuf {
     path
 }
 
-/// A certificate authority both Hosts' listeners trust for their clients, and the certificates it
-/// signed.
-struct Pki {
-    directory: PathBuf,
-    authority: rcgen::Certificate,
-    authority_key: rcgen::KeyPair,
-    authority_params: rcgen::CertificateParams,
-}
-
-impl Pki {
-    fn new(directory: &Path) -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let authority_key = rcgen::KeyPair::generate().expect("a key");
-        let authority = params.self_signed(&authority_key).expect("self-signed");
-        Self {
-            directory: directory.to_path_buf(),
-            authority,
-            authority_key,
-            authority_params: params,
-        }
-    }
-
-    fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.directory.join(name);
-        std::fs::File::create(&path)
-            .and_then(|mut file| file.write_all(contents.as_bytes()))
-            .expect("written");
-        path
-    }
-
-    fn authority(&self) -> PathBuf {
-        self.write("ca.pem", &self.authority.pem())
-    }
-
-    fn issue(&self, stem: &str, name: &str) -> (PathBuf, PathBuf) {
-        let params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("parameters");
-        let key = rcgen::KeyPair::generate().expect("a key");
-        let issuer = rcgen::Issuer::from_params(&self.authority_params, &self.authority_key);
-        let certificate = params.signed_by(&key, &issuer).expect("signed");
-        (
-            self.write(&format!("{stem}.pem"), &certificate.pem()),
-            self.write(&format!("{stem}.key"), &key.serialize_pem()),
-        )
-    }
-
-    /// `stem`'s certificate for `name` under `serial`, written over any earlier one; already
-    /// expired when `expired` (WP-2.11).
-    fn issue_serial(&self, stem: &str, name: &str, serial: u64, expired: bool) {
-        let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("parameters");
-        params.serial_number = Some(rcgen::SerialNumber::from(serial));
-        if expired {
-            params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-            params.not_after = rcgen::date_time_ymd(2021, 1, 1);
-        }
-        let key = rcgen::KeyPair::generate().expect("a key");
-        let issuer = rcgen::Issuer::from_params(&self.authority_params, &self.authority_key);
-        let certificate = params.signed_by(&key, &issuer).expect("signed");
-        self.write(&format!("{stem}.pem"), &certificate.pem());
-        self.write(&format!("{stem}.key"), &key.serialize_pem());
-    }
-
-    /// A client configuration presenting `stem`'s certificate.
-    fn client(&self, stem: &str) -> rustls::ClientConfig {
-        let (certificate, key) = self.issue(stem, stem);
-        let mut roots = rustls::RootCertStore::empty();
-        for root in load_certificates(&self.authority()).expect("the authority") {
-            roots.add(root).expect("a root");
-        }
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_client_auth_cert(
-                load_certificates(&certificate).expect("the certificate"),
-                load_key(&key).expect("the key"),
-            )
-            .expect("a client configuration")
-    }
-}
-
-/// One Host: its volume, identity and time, and the listener serving its Host API.
+/// One Host: its volume, identity and time.
 struct Host {
     volume: Volume,
     identity: Arc<Identity>,
@@ -167,364 +91,15 @@ fn host(root: &Path) -> Host {
     }
 }
 
-fn pin(identity: &Identity) -> PinnedPeer {
-    format!(
-        "{} {}",
-        identity.host_id_text(),
-        identity.first_fingerprint()
-    )
-    .parse()
-    .expect("a pin")
-}
-
-impl Host {
-    /// This Host's session context, pinning `peers`.
-    fn context(&self, peers: &[&Identity]) -> Context {
-        let pins: Vec<PinnedPeer> = peers.iter().map(|identity| pin(identity)).collect();
-        Context {
-            identity: Arc::clone(&self.identity),
-            peers: Arc::new(Peers::new(
-                Arc::new(
-                    permguard_host::session::peers::files::FileSeen::open(&self.volume)
-                        .expect("the peers"),
-                ),
-                &pins,
-            )),
-            time: Arc::clone(&self.time),
-            declared_assurance: AssuranceProfile::Development,
-            audit: None,
-            metrics: permguard_core::Metrics::none(),
-            service: None,
-        }
-    }
-
-    /// Serves this Host's API on a loopback mutual-TLS listener, peer sessions as `report` says.
-    async fn listen(&self, pki: &Pki, peers: &[&Identity], report: PeerSessionsReport) -> Surface {
-        let (replay, _) = permguard_host::api::replay::files::FileReplay::open(
-            &self.volume,
-            permguard_core::time::unix_now(),
-        )
-        .expect("the replay");
-        let replay = permguard_host::api::Replay::new(std::sync::Arc::new(replay));
-        let api = Arc::new(HostApi::new(Composition {
-            authorization: Arc::new(Authorization::closed()),
-            replay,
-            keys: Arc::new(permguard_host::keys::registry::Registry::default()),
-            health: Health::new(),
-            assurance: Assurance::of(
-                &permguard_core::assurance::Assurance::new(AssuranceProfile::Development, [])
-                    .report(&[]),
-            ),
-            effective: Effective {
-                revision: 0,
-                settings: Vec::new(),
-                public_grants: Vec::new(),
-            },
-            trail: "test".to_owned(),
-            mutations: None,
-            identity: Some(Arc::clone(&self.identity)),
-            time: Arc::clone(&self.time),
-            peer_sessions: PeerSessions {
-                report,
-                context: Some(self.context(peers)),
-            },
-            listeners: Vec::new(),
-            audit: None,
-            memberships: Vec::new(),
-        }));
-        pki.issue_serial("server", "localhost", SERVER_SERIAL, false);
-        let settings = TlsSettings::new(
-            pki.directory.join("server.pem"),
-            pki.directory.join("server.key"),
-        )
-        .with_client_auth(ClientAuth::Attestation);
-        Surface::listener(
-            "host-api",
-            "127.0.0.1:0",
-            permguard_server::host_api::peer_routes(api, Disclosure::Full),
-        )
-        .tls(Some(&settings))
-        .streaming([permguard_server::host_api::peer::channel_path()])
-        .start()
-        .await
-        .expect("the listener binds")
-    }
-}
-
-/// The serial of every test listener's own certificate, so a list can name it.
-const SERVER_SERIAL: u64 = 7001;
-
 const SERVED: PeerSessionsReport = PeerSessionsReport {
     served: true,
     reason: None,
 };
 
-fn localhost() -> ServerName<'static> {
-    ServerName::try_from("localhost").expect("a name")
-}
-
-fn request(peer: &Identity) -> Request {
-    Request {
-        peer: peer.host_id(),
-        operation: Operation::Task,
-        // A task session names its one membership and task (WP-4.3).
-        membership_id: Some("m-1".to_owned()),
-        task: Some("decisions".to_owned()),
-        request_digest: None,
-        pin: None,
-    }
-}
-
-async fn open(address: SocketAddr, pki: &Pki, stem: &str) -> Connection {
-    Connection::open(address, localhost(), &pki.client(stem))
-        .await
-        .expect("the channel opens")
-}
-
-/// The frames the responder answers to `frames`, until it has answered them all.
-async fn exchange(connection: &mut Connection, frames: Vec<Frame>, answers: usize) -> Vec<Frame> {
-    for frame in frames {
-        connection.send(frame).await.expect("sent");
-    }
-    let mut received = Vec::new();
-    while received.len() < answers {
-        match tokio::time::timeout(Duration::from_secs(10), connection.receive())
-            .await
-            .expect("an answer in time")
-            .expect("readable")
-        {
-            Some(frame) => received.push(frame),
-            None => break,
-        }
-    }
-    received
-}
-
-#[tokio::test]
-async fn two_hosts_establish_a_session_over_loopback_mutual_tls_both_ways() {
-    let root = scratch("both-ways");
-    let pki = Pki::new(&root);
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let a_listener = a.listen(&pki, &[&b.identity], SERVED).await;
-    let b_listener = b.listen(&pki, &[&a.identity], SERVED).await;
-
-    let established = initiate(
-        open(b_listener.address(), &pki, "host-a").await,
-        a.context(&[&b.identity]),
-        request(&b.identity),
-    )
-    .await
-    .expect("A's session with B");
-    assert_eq!(established.session.peer, b.identity.host_id());
-    assert_eq!(established.session.peer_epoch, 1);
-    // B recorded A's epoch once A's proof verified.
-    let seen = b
-        .context(&[&a.identity])
-        .peers
-        .seen(&a.identity.host_id())
-        .expect("readable")
-        .expect("A is seen by B");
-    assert_eq!(seen.epoch, 1);
-
-    // The session stays on its channel: a task message is answered there, `not_served_yet`.
-    let mut connection = established.connection;
-    let answered = exchange(&mut connection, vec![Frame::Task(b"t".to_vec())], 1).await;
-    assert_eq!(
-        answered,
-        vec![Frame::Refusal {
-            code: codes::host::NOT_SERVED_YET.to_owned()
-        }]
-    );
-
-    initiate(
-        open(a_listener.address(), &pki, "host-b").await,
-        b.context(&[&a.identity]),
-        request(&a.identity),
-    )
-    .await
-    .expect("B's session with A");
-
-    drop(connection);
-    a_listener
-        .stop(Duration::from_secs(5))
-        .await
-        .expect("stops");
-    b_listener
-        .stop(Duration::from_secs(5))
-        .await
-        .expect("stops");
-}
-
-/// H-11: a phase moved to another connection fails the session. The responder's state, its
-/// nonce and the exporter it signs, belong to one channel on one connection: the proof alone on
-/// a fresh connection is out of order there, and after that connection's own `hello` it signs
-/// another challenge and another exporter. The relay case below is the one where the exporter
-/// alone differs; the initiator's connector never reconnects (`peer::tests`).
-#[tokio::test]
-async fn a_connection_changed_between_phases_fails_the_session() {
-    let root = scratch("connection-change");
-    let pki = Pki::new(&root);
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let listener = b.listen(&pki, &[&a.identity], SERVED).await;
-
-    let mut first = open(listener.address(), &pki, "host-a").await;
-    let mut initiator = Initiator::new(
-        a.context(&[&b.identity]),
-        first.exporter(),
-        request(&b.identity),
-    );
-    let opening = initiator.start().expect("started");
-    let answers = exchange(&mut first, opening.clone(), 2).await;
-    let mut proof = Vec::new();
-    for frame in answers {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    assert!(matches!(proof.as_slice(), [Frame::Proof(_)]));
-
-    // The proof alone, on a new connection: out of order there.
-    let mut second = open(listener.address(), &pki, "host-a").await;
-    assert_ne!(second.exporter(), first.exporter());
-    let refused = exchange(&mut second, proof.clone(), 1).await;
-    assert_eq!(
-        refused,
-        vec![Frame::Refusal {
-            code: codes::host::SESSION_REFUSED.to_owned()
-        }]
-    );
-
-    // The same opening again on a third connection, then the first connection's proof: it
-    // signs the first connection's exporter and challenge, and is refused.
-    let mut third = open(listener.address(), &pki, "host-a").await;
-    let challenged = exchange(&mut third, opening, 2).await;
-    assert!(matches!(
-        challenged.as_slice(),
-        [Frame::Identity(_), Frame::Challenge(_)]
-    ));
-    let refused = exchange(&mut third, proof, 1).await;
-    assert_eq!(
-        refused,
-        vec![Frame::Refusal {
-            code: codes::host::SESSION_REFUSED.to_owned()
-        }]
-    );
-    assert!(
-        b.context(&[&a.identity])
-            .peers
-            .seen(&a.identity.host_id())
-            .expect("readable")
-            .is_none(),
-        "no session was established"
-    );
-    drop((first, second, third));
-    listener.stop(Duration::from_secs(5)).await.expect("stops");
-}
-
-/// A relay between two connections forwards every frame: the initiator signs the exporter of its
-/// own connection, the responder the exporter of the relay's, and the proof is refused. No frame
-/// can carry an exporter, so none can be forwarded in its place.
-#[tokio::test]
-async fn a_relayed_channel_is_refused() {
-    let root = scratch("relay");
-    let pki = Pki::new(&root);
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let listener = b.listen(&pki, &[&a.identity], SERVED).await;
-
-    let mine = open(listener.address(), &pki, "host-a").await;
-    let mut relayed = open(listener.address(), &pki, "relay").await;
-    let mut initiator = Initiator::new(
-        a.context(&[&b.identity]),
-        mine.exporter(),
-        request(&b.identity),
-    );
-    let answers = exchange(&mut relayed, initiator.start().expect("started"), 2).await;
-    let mut proof = Vec::new();
-    for frame in answers {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    let refused = exchange(&mut relayed, proof, 1).await;
-    assert_eq!(
-        refused,
-        vec![Frame::Refusal {
-            code: codes::host::SESSION_REFUSED.to_owned()
-        }]
-    );
-    drop((mine, relayed));
-    listener.stop(Duration::from_secs(5)).await.expect("stops");
-}
-
-/// A deployment behind a TLS-terminating proxy states `admin.peer_sessions: disabled`: the
-/// channel is refused with the unserveable code before any frame is read.
-#[tokio::test]
-async fn a_listener_that_serves_no_peer_sessions_refuses_the_channel() {
-    let root = scratch("disabled");
-    let pki = Pki::new(&root);
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let listener = b
-        .listen(
-            &pki,
-            &[&a.identity],
-            PeerSessionsReport {
-                served: false,
-                reason: Some(PeerSessionsReport::DISABLED),
-            },
-        )
-        .await;
-    let refused =
-        match Connection::open(listener.address(), localhost(), &pki.client("host-a")).await {
-            Err(PeerError::Transport(detail)) => detail,
-            Ok(mut connection) => match connection.receive().await {
-                Err(PeerError::Transport(detail)) => detail,
-                other => panic!("the channel was served: {other:?}"),
-            },
-            Err(other) => panic!("{other}"),
-        };
-    assert!(
-        refused.contains(codes::host::PEER_SESSIONS_UNSERVEABLE)
-            || refused.contains("serves no peer sessions"),
-        "{refused}"
-    );
-    listener.stop(Duration::from_secs(5)).await.expect("stops");
-}
-
-/// The channel is long-lived: the listener's cumulative body limit (1 MiB by default) does not
-/// end it, each frame being bounded on its own.
-#[tokio::test]
-async fn an_established_channel_carries_more_than_the_body_limit_frame_by_frame() {
-    let root = scratch("long-lived");
-    let pki = Pki::new(&root);
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let listener = b.listen(&pki, &[&a.identity], SERVED).await;
-    let mut connection = initiate(
-        open(listener.address(), &pki, "host-a").await,
-        a.context(&[&b.identity]),
-        request(&b.identity),
-    )
-    .await
-    .expect("established")
-    .connection;
-    // A frame past the body limit reaches the session; this listener serves no task session, so
-    // its lease request is refused (WP-4.3). The task messages of an open session, frame after
-    // frame past the body limit, are in
-    // `a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it`.
-    let answered = exchange(&mut connection, vec![Frame::Task(vec![7; 400 * 1024])], 1).await;
-    assert_eq!(
-        answered,
-        vec![Frame::Refusal {
-            code: codes::host::NOT_SERVED_YET.to_owned()
-        }]
-    );
-    drop(connection);
-    listener.stop(Duration::from_secs(5)).await.expect("stops");
-}
-
-/// One side of a membership (WP-4.1): a Host whose facade composes its memberships, its rings,
-/// a mutation journal and an administrator, served on a listener whose certificate names
-/// `127.0.0.1`.
+/// One Host as the tests run it (WP-4.1): its Control Plane's space coordinates memberships,
+/// served on its Peer API by the Control Plane's attestation, and its Data Plane's space follows
+/// the Control Plane another side runs, when it follows one; one store holds both sides of its
+/// memberships, its facade composes its rings, a mutation journal and an administrator.
 struct Side {
     host: Host,
     api: Arc<HostApi>,
@@ -538,11 +113,64 @@ struct Side {
     producer: Option<Arc<DecisionProducer>>,
     /// The Host's audit engine, sealing under its operations ring (WP-5.9).
     audit: Arc<permguard_host::audit::Engine>,
-    /// The authorization every route decides with: the callers' access tokens alone.
-    authorization: Arc<Authorization>,
-    /// What its peer sessions initiate with, and its listener's TLS: another connector's makings.
-    context: Context,
-    settings: TlsSettings,
+    /// The Control Plane this Host runs, as its Peer API routes a session to it, and its
+    /// registrations.
+    control: Space,
+    coordinating: permguard_host::session::CoordinatingSpace,
+    registrations: Arc<ControlRegistrations>,
+    /// The Data Plane this Host runs, and the `data.attest` set it registers.
+    data: Space,
+    data_ring: Arc<permguard_host::keys::ring::Ring>,
+    /// The attestations of the Host and of its two spaces.
+    host_attestation: Attestation,
+    control_attestation: Attestation,
+    data_attestation: Attestation,
+    trusted: Arc<Trusted>,
+}
+
+impl Side {
+    /// Stops this Host: its listener first, then everything of its process, its volume's lock
+    /// with it, as a restart does.
+    async fn stop(self) {
+        self.listener
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("stops");
+    }
+
+    /// How this Host reaches the Control Planes its Data Plane follows, on its own.
+    fn peer_connector(&self) -> PeerConnector {
+        self.trusted
+            .connector(&self.host_attestation, &self.data_attestation)
+    }
+
+    /// The Peer API of this Host's Control Plane: `https://localhost:<port>`.
+    fn peer_url(&self) -> String {
+        format!("https://localhost:{}", self.listener.address().port())
+    }
+
+    /// The Control Plane this Host runs, as a member targets it from `space`.
+    fn target(&self, space: Option<PlaneId>) -> Target {
+        Target {
+            address: self.peer_url(),
+            identifier: self.control.identifier().clone(),
+            space,
+            coordinator: Some(self.host.identity.host_id()),
+        }
+    }
+}
+
+/// Registers the Data Plane of `member` at the Control Plane of `coordinator`, as a member space
+/// does before any session: once per boot.
+fn registered(member: &Side, coordinator: &Side) {
+    members::register(
+        &coordinator.registrations,
+        &member.host.identity,
+        &member.data,
+        &member.data_attestation,
+        &member.data_ring,
+    )
+    .expect("registered");
 }
 
 /// The decision log's producer, as the server registers it.
@@ -613,14 +241,26 @@ fn admin() -> permguard_core::authz::Actor {
     ))
 }
 
+/// A side that follows the Control Plane of `follows`, when it names one.
 async fn side(
     root: &Path,
-    pki: &Pki,
+    trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
+    follows: Option<&Side>,
 ) -> Side {
-    side_with(root, pki, stem, ring, capabilities, false, "127.0.0.1:0").await
+    side_with(
+        root,
+        trusted,
+        stem,
+        ring,
+        capabilities,
+        false,
+        "127.0.0.1:0",
+        follows,
+    )
+    .await
 }
 
 /// A side running the Host's stream engine as the server composes it: the decision log's
@@ -628,36 +268,50 @@ async fn side(
 /// `decisions.ship` ingest (WP-5.8).
 async fn streaming_side(
     root: &Path,
-    pki: &Pki,
+    trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
+    follows: Option<&Side>,
 ) -> Side {
-    side_with(root, pki, stem, ring, capabilities, true, "127.0.0.1:0").await
+    side_with(
+        root,
+        trusted,
+        stem,
+        ring,
+        capabilities,
+        true,
+        "127.0.0.1:0",
+        follows,
+    )
+    .await
 }
 
 /// A streaming side whose listener binds `address`: restarted there, it serves where its members
 /// reach it.
 async fn streaming_side_at(
     root: &Path,
-    pki: &Pki,
+    trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
     address: &str,
 ) -> Side {
-    side_with(root, pki, stem, ring, capabilities, true, address).await
+    side_with(root, trusted, stem, ring, capabilities, true, address, None).await
 }
 
-/// A side, its listener bound to `address`.
+/// A side, its listener bound to `address`, its Data Plane following the Control Plane of
+/// `follows`.
+#[allow(clippy::too_many_arguments)]
 async fn side_with(
     root: &Path,
-    pki: &Pki,
+    trusted: &Arc<Trusted>,
     stem: &str,
     ring: &'static str,
     capabilities: permguard_host::membership::Capabilities,
     streaming: bool,
     address: &str,
+    follows: Option<&Side>,
 ) -> Side {
     let host = host(root);
     // One audit engine for the mutations and the checkpoints, as the server composes it.
@@ -714,6 +368,12 @@ async fn side_with(
     if ring != permguard_host::keys::ring::HOST_OPERATIONS {
         rings.push(open_ring(permguard_host::keys::ring::HOST_OPERATIONS));
     }
+    // The set the Data Plane registers at the Control Plane it follows.
+    let data_ring = if ring == permguard_host::keys::ring::testing::DATA_ATTEST {
+        Arc::clone(&signing)
+    } else {
+        open_ring(permguard_host::keys::ring::testing::DATA_ATTEST)
+    };
     let operations = rings
         .iter()
         .find(|held| held.id() == permguard_host::keys::ring::HOST_OPERATIONS)
@@ -730,7 +390,7 @@ async fn side_with(
         .expect("the stream engine opens");
         let producer = engine
             .register_producer(
-                permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+                PlaneId::from_bytes([0x5a; 16]),
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
             )
@@ -748,7 +408,7 @@ async fn side_with(
         };
         let consumer = engine
             .register_consumer(
-                permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+                PlaneId::from_bytes([0x5a; 16]),
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
             )
@@ -846,22 +506,35 @@ async fn side_with(
                 .with(permguard_decisions::stream::STREAM, Arc::clone(producer)),
         )
     });
-    let peers = Arc::new(Peers::new(
-        Arc::new(
-            permguard_host::session::peers::files::FileSeen::open(&host.volume).expect("the peers"),
-        ),
-        &[],
-    ));
-    peers.with_source(Arc::clone(&members) as Arc<dyn permguard_host::session::peers::PinSource>);
-    let context = Context {
-        identity: Arc::clone(&host.identity),
-        peers,
-        time: Arc::clone(&host.time),
-        declared_assurance: AssuranceProfile::Production,
-        audit: None,
-        metrics: permguard_core::Metrics::none(),
-        service: Some(Arc::new(
-            permguard_host::membership::service::Coordinating {
+    // The Host's spaces and their attestations under the test Authority Plane's CA: a Data
+    // Plane's space of its own, so two members of a test are two spaces.
+    let control = Space::new(
+        PlaneId::from_bytes([0x25; 16]),
+        members::control_plane(stem),
+    )
+    .expect("a space");
+    let data = Space::new(
+        PlaneId::from_bytes(host.identity.host_id()),
+        members::data_plane(stem),
+    )
+    .expect("a space");
+    let attestations = root.join("attestation");
+    let host_attestation = trusted.attest(
+        &attestations,
+        "host",
+        &members::host_identifier(&host.identity),
+        false,
+    );
+    let control_attestation = trusted.attest(&attestations, "control", control.identifier(), true);
+    let data_attestation = trusted.attest(&attestations, "data", data.identifier(), false);
+    let (coordinating, registrations) = members::coordinating(
+        trusted,
+        members::Coordinator {
+            volume: &host.volume,
+            space: &control,
+            attestation: &control_attestation,
+            service: Arc::new(permguard_host::membership::service::Coordinating {
+                space: control.clone(),
                 store: Arc::clone(&members),
                 mutations: Arc::clone(&mutations) as _,
                 identity: Arc::clone(&host.identity),
@@ -869,28 +542,20 @@ async fn side_with(
                 capabilities: capabilities.clone(),
                 time: Arc::clone(&host.time),
                 tasks: Arc::clone(&tasks),
-            },
-        )),
-    };
-    // The listener's own certificate is the member's client identity, proving its key on the
-    // coordinator's `attestation` listener as the coordinator's proves its own.
-    let (certificate, key) = pki.issue(stem, "127.0.0.1");
-    let settings = TlsSettings::new(&certificate, &key).with_client_auth(ClientAuth::Attestation);
-    let connector = permguard_server::host_api::peer::member_client(Some(&settings))
-        .expect("the peer client")
-        .map(|tls| {
-            Arc::new(permguard_server::host_api::peer::PeerConnector::new(
-                context.clone(),
-                tls,
-            )) as Arc<dyn permguard_host::membership::member::Connector>
-        });
-    assert!(
-        connector.is_some(),
-        "an `attestation` listener makes a peer client"
+            }),
+            sessions: Arc::clone(&tasks.live)
+                as Arc<dyn permguard_host::membership::registration::registrar::Sessions>,
+            mutations: Arc::clone(&mutations),
+            time: Arc::clone(&host.time),
+        },
     );
-    let authorization = Arc::new(Authorization::closed());
+    let connector = Some(
+        Arc::new(trusted.connector(&host_attestation, &data_attestation))
+            as Arc<dyn permguard_host::membership::member::Connector>,
+    );
     let api = HostApi::new(Composition {
-        authorization: Arc::clone(&authorization),
+        // Every route decides with the callers' access tokens alone.
+        authorization: Arc::new(Authorization::closed()),
         replay,
         keys: Arc::clone(&keys),
         health: Health::new(),
@@ -909,12 +574,23 @@ async fn side_with(
         time: Arc::clone(&host.time),
         peer_sessions: PeerSessions {
             report: SERVED,
-            context: Some(context.clone()),
+            context: Some(Context {
+                time: Arc::clone(&host.time),
+                audit: None,
+                metrics: permguard_core::Metrics::none(),
+            }),
+            spaces: vec![coordinating.clone()],
         },
         listeners: Vec::new(),
         audit: Some(Arc::clone(&audit)),
         memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
-            space: permguard_host::membership::sides::testing::space(),
+            space: data.clone(),
+            control: follows.map(
+                |coordinator| permguard_core::planes::settings::FollowedControl {
+                    url: coordinator.peer_url(),
+                    identifier: coordinator.control.identifier().clone(),
+                },
+            ),
             store: Arc::clone(&members),
             capabilities,
             connector: connector.clone(),
@@ -937,16 +613,19 @@ async fn side_with(
         None => api,
     };
     let api = Arc::new(api);
-    let listener = Surface::listener(
-        "host-api",
-        address,
-        permguard_server::host_api::peer_routes(Arc::clone(&api), Disclosure::Full),
-    )
-    .tls(Some(&settings))
-    .streaming([permguard_server::host_api::peer::channel_path()])
-    .start()
-    .await
-    .expect("the listener binds");
+    let listener =
+        members::peer_api(Arc::clone(&api), trusted, &control_attestation, address).await;
+    // A Data Plane registers at the Control Plane it follows at every start, before any session.
+    if let Some(coordinator) = follows {
+        members::register(
+            &coordinator.registrations,
+            &host.identity,
+            &data,
+            &data_attestation,
+            &data_ring,
+        )
+        .expect("registered");
+    }
     Side {
         host,
         api,
@@ -958,9 +637,15 @@ async fn side_with(
         tasks,
         producer: engine.map(|(producer, _)| producer),
         audit,
-        authorization,
-        context,
-        settings,
+        control,
+        coordinating,
+        registrations,
+        data,
+        data_ring,
+        host_attestation,
+        control_attestation,
+        data_attestation,
+        trusted: Arc::clone(trusted),
     }
 }
 
@@ -985,22 +670,18 @@ fn decisions() -> permguard_host::api::members::TaskView {
     }
 }
 
+/// The join of `member` into `coordinator`'s Control Plane, which its Data Plane follows, from
+/// `invited`: its space registered there first, as a member space does before any session.
 fn join_of(
     coordinator: &Side,
+    member: &Side,
     invited: &permguard_host::api::members::InviteCreated,
     request_id: &str,
 ) -> permguard_host::api::members::JoinMembership {
+    registered(member, coordinator);
     permguard_host::api::members::JoinMembership {
         idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
-        coordinator: permguard_host::api::members::CoordinatorView {
-            address: format!(
-                "https://127.0.0.1:{}",
-                coordinator.listener.address().port()
-            ),
-            host_id: coordinator.host.identity.host_id_text(),
-            fingerprint: coordinator.host.identity.first_fingerprint().to_owned(),
-            authority: None,
-        },
+        coordinator: permguard_host::api::members::CoordinatorView { authority: None },
         invite_id: invited.invite_id.clone(),
         token: invited.token.clone(),
         requested: permguard_host::api::members::NarrowView {
@@ -1012,6 +693,570 @@ fn join_of(
     }
 }
 
+/// A membership session opened by hand from `member` to `coordinator`'s Control Plane, with
+/// `bearer` as its token: the connection the member's client makes, its server proved by its
+/// attestation as that Control Plane.
+async fn connection(member: &Side, coordinator: &Side, bearer: Option<&str>) -> Connection {
+    opening(member, coordinator, bearer)
+        .await
+        .expect("the channel opens")
+}
+
+/// [`connection`], or why it did not open.
+async fn opening(
+    member: &Side,
+    coordinator: &Side,
+    bearer: Option<&str>,
+) -> Result<Connection, permguard_server::host_api::peer::PeerError> {
+    use permguard_host::authz::server::UnderPublished;
+
+    let tls = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+            UnderPublished::new(
+                member.trusted.trust(),
+                coordinator.control.identifier().clone(),
+            ),
+        )))
+        .with_client_auth_cert(
+            permguard_transport::load_certificates(&member.data_attestation.certificate)
+                .expect("the certificate"),
+            permguard_transport::load_key(&member.data_attestation.key).expect("the key"),
+        )
+        .expect("a client configuration");
+    Connection::open(
+        coordinator.listener.address(),
+        rustls::pki_types::ServerName::try_from("localhost").expect("a name"),
+        &tls,
+        bearer,
+    )
+    .await
+}
+
+/// The frames the coordinator answers to `frames`, until it has answered them all.
+async fn exchange(connection: &mut Connection, frames: Vec<Frame>, answers: usize) -> Vec<Frame> {
+    for frame in frames {
+        connection.send(frame).await.expect("sent");
+    }
+    let mut received = Vec::new();
+    while received.len() < answers {
+        match tokio::time::timeout(Duration::from_secs(10), connection.receive())
+            .await
+            .expect("an answer in time")
+            .expect("readable")
+        {
+            Some(frame) => received.push(frame),
+            None => break,
+        }
+    }
+    received
+}
+
+/// A side running a Control Plane and a Data Plane with no membership task of its own.
+fn capabilities() -> permguard_host::membership::Capabilities {
+    use permguard_host::membership::record::{Role, TaskType};
+
+    permguard_host::membership::Capabilities::default()
+        .declare(TaskType::DecisionsShip, Role::Coordinator)
+        .declare(TaskType::DecisionsShip, Role::Member)
+}
+
+/// Two Hosts over loopback mutual TLS, both ways: each one's Host proves the other's Control
+/// Plane with a `prove` session, its own token toward it, and learns the Host identity the
+/// proof binds to that identifier; nothing is pinned or kept.
+#[tokio::test]
+async fn two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both_ways() {
+    let root = scratch("both-ways");
+    let trusted = Trusted::new();
+    let a = side(
+        &root.join("a"),
+        &trusted,
+        "a",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let b = side(
+        &root.join("b"),
+        &trusted,
+        "b",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let proved = from
+            .peer_connector()
+            .prove(to.target(None))
+            .await
+            .expect("proved");
+        assert_eq!(proved.identifier, *to.control.identifier());
+        assert_eq!(proved.host_id, to.host.identity.host_id());
+        assert_eq!(
+            proved.first_fingerprint,
+            to.host.identity.first_fingerprint()
+        );
+    }
+    for side in [a, b] {
+        side.listener
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("stops");
+    }
+}
+
+/// H-11, in the session on tokens: a coordinator's proof answers the challenge its own session
+/// opened with, on the connection that showed its attestation; the same proof is refused for
+/// another session's challenge, and a session carries one exchange.
+#[tokio::test]
+async fn a_proof_answers_only_the_challenge_of_the_session_it_was_given_on() {
+    let root = scratch("challenge");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        capabilities(),
+        Some(&coordinator),
+    )
+    .await;
+    registered(&member, &coordinator);
+    let token = trusted.token(
+        &member.data_attestation,
+        coordinator.control.identifier(),
+        members::TOKEN_LIFETIME,
+    );
+    let identifier = coordinator.control.identifier().clone();
+    let trust =
+        permguard_host::authz::server::UnderPublished::new(trusted.trust(), identifier.clone());
+    let opened = |connection: &Connection| connection.server().to_vec();
+
+    let mut first = connection(&member, &coordinator, Some(&token)).await;
+    let (challenge, open) = permguard_host::session::open_frame(
+        Operation::Membership,
+        Some("0198f2aa-0000-7000-8000-000000000044".to_owned()),
+        None,
+        AssuranceProfile::Production,
+    )
+    .expect("an opening");
+    let Some(Frame::Proved(proved)) = exchange(&mut first, vec![open.clone()], 1).await.pop()
+    else {
+        panic!("the coordinator proves its Control Plane");
+    };
+    let server = opened(&first);
+    let now = permguard_core::time::unix_now();
+    let peer = permguard_host::session::check_proved(
+        &proved,
+        &challenge,
+        &identifier,
+        &server,
+        &trust,
+        now,
+    )
+    .expect("the proof of this session");
+    assert_eq!(peer.host_id, coordinator.host.identity.host_id());
+
+    // A second session's challenge: the first proof answers none but its own.
+    let mut second = connection(&member, &coordinator, Some(&token)).await;
+    let (other, open_again) = permguard_host::session::open_frame(
+        Operation::Membership,
+        Some("0198f2aa-0000-7000-8000-000000000044".to_owned()),
+        None,
+        AssuranceProfile::Production,
+    )
+    .expect("an opening");
+    assert_ne!(other, challenge);
+    assert!(matches!(
+        exchange(&mut second, vec![open_again], 1).await.as_slice(),
+        [Frame::Proved(_)]
+    ));
+    let refused = permguard_host::session::check_proved(
+        &proved,
+        &other,
+        &identifier,
+        &opened(&second),
+        &trust,
+        now,
+    )
+    .expect_err("another session's challenge");
+    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
+
+    // One exchange per connection: a second opening on an established session ends it.
+    assert_eq!(
+        exchange(&mut first, vec![open], 1).await,
+        vec![Frame::Refusal {
+            code: codes::host::SESSION_REFUSED.to_owned()
+        }]
+    );
+    drop((first, second));
+    coordinator
+        .listener
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("stops");
+}
+
+/// SEC-047 (memberships), member half: a member refuses a coordinator whose attestation names
+/// another identifier than the Control Plane its space follows, at the handshake, before its
+/// token is sent; and one whose attestation is the right one but whose first-contact proof names
+/// another, before its request is sent. Neither is passed over for the next endpoint.
+#[tokio::test]
+async fn sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names_another_identifier()
+ {
+    let root = scratch("sec-047-member");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let other = side(
+        &root.join("other"),
+        &trusted,
+        "other",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        capabilities(),
+        Some(&coordinator),
+    )
+    .await;
+    registered(&member, &coordinator);
+
+    // Another Control Plane's listener at the address: its attestation proves `other`.
+    let elsewhere = Target {
+        address: other.peer_url(),
+        ..coordinator.target(Some(member.data.plane_id()))
+    };
+    let refused = member
+        .peer_connector()
+        .prove(elsewhere)
+        .await
+        .expect_err("another Control Plane's attestation");
+    assert_eq!(
+        refused.code,
+        codes::host::SESSION_REFUSED,
+        "{}",
+        refused.reason
+    );
+    assert!(
+        refused.reason.contains("did not prove the Control Plane"),
+        "{}",
+        refused.reason
+    );
+
+    // The right attestation at the handshake, and a proof signed for another Control Plane: a
+    // Host whose Peer API shows `coordinator`'s attestation and proves with `other`'s.
+    let lying = peer_api_of(
+        &root.join("lying"),
+        &coordinator,
+        proving_as(&coordinator, &other),
+    )
+    .await;
+    let refused = member
+        .peer_connector()
+        .prove(Target {
+            address: format!("https://localhost:{}", lying.address().port()),
+            ..coordinator.target(None)
+        })
+        .await
+        .expect_err("a proof of another identifier");
+    assert_eq!(
+        refused.code,
+        codes::host::SESSION_REFUSED,
+        "{}",
+        refused.reason
+    );
+    assert!(
+        refused
+            .reason
+            .contains(&format!("the proof names `{}`", other.control.identifier())),
+        "{}",
+        refused.reason
+    );
+    lying.stop(Duration::from_secs(5)).await.expect("stops");
+    for side in [coordinator, other, member] {
+        side.listener
+            .stop(Duration::from_secs(5))
+            .await
+            .expect("stops");
+    }
+}
+
+/// A Peer API in front of `shown`'s Host, its Control Plane's attestation shown and its
+/// sessions answered as `sessions` says, its facade otherwise composed of nothing: a replay
+/// journal of its own at `root`.
+async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surface {
+    let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
+    let (replay, _) = permguard_host::api::replay::files::FileReplay::open(
+        &volume,
+        permguard_core::time::unix_now(),
+    )
+    .expect("the replay");
+    let api = Arc::new(HostApi::new(Composition {
+        authorization: Arc::new(Authorization::closed()),
+        replay: permguard_host::api::Replay::new(Arc::new(replay)),
+        keys: Arc::clone(&shown.keys),
+        health: Health::new(),
+        assurance: Assurance::of(
+            &permguard_core::assurance::Assurance::new(AssuranceProfile::Production, [])
+                .report(&[]),
+        ),
+        effective: Effective {
+            revision: 0,
+            settings: Vec::new(),
+            public_grants: Vec::new(),
+        },
+        trail: "test".to_owned(),
+        mutations: None,
+        identity: Some(Arc::clone(&shown.host.identity)),
+        time: Arc::clone(&shown.host.time),
+        peer_sessions: sessions,
+        listeners: Vec::new(),
+        audit: None,
+        memberships: Vec::new(),
+    }));
+    let listener = members::peer_api(
+        api,
+        &shown.trusted,
+        &shown.control_attestation,
+        "127.0.0.1:0",
+    )
+    .await;
+    drop(volume);
+    listener
+}
+
+/// The sessions `side` serves, its Control Plane proving with `proving`'s attestation: what a
+/// coordinator that relays another's proof would answer.
+fn proving_as(side: &Side, proving: &Side) -> PeerSessions {
+    let mut space = side.coordinating.clone();
+    space.attesting = proving.control_attestation.attesting();
+    PeerSessions {
+        report: SERVED,
+        context: Some(Context {
+            time: Arc::clone(&side.host.time),
+            audit: None,
+            metrics: permguard_core::Metrics::none(),
+        }),
+        spaces: vec![space],
+    }
+}
+
+/// A deployment behind a TLS-terminating proxy states `peer_sessions: disabled`: the channel is
+/// refused with the unserveable code before any frame is read, and said as the endpoint's.
+#[tokio::test]
+async fn a_listener_that_serves_no_peer_sessions_refuses_the_channel() {
+    let root = scratch("disabled");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let listener = peer_api_of(
+        &root.join("disabled"),
+        &coordinator,
+        PeerSessions {
+            report: PeerSessionsReport {
+                served: false,
+                reason: Some(PeerSessionsReport::DISABLED),
+            },
+            ..proving_as(&coordinator, &coordinator)
+        },
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        capabilities(),
+        Some(&coordinator),
+    )
+    .await;
+    let refused = member
+        .peer_connector()
+        .prove(Target {
+            address: format!("https://localhost:{}", listener.address().port()),
+            ..coordinator.target(None)
+        })
+        .await
+        .expect_err("no peer sessions served");
+    assert_eq!(
+        refused.code,
+        codes::host::PEER_SESSIONS_UNSERVEABLE,
+        "{}",
+        refused.reason
+    );
+    listener.stop(Duration::from_secs(5)).await.expect("stops");
+}
+
+/// The channel is long-lived: the listener's cumulative body limit (1 MiB by default) does not
+/// end it, each frame being bounded on its own: a frame past the body limit reaches the
+/// established session, which answers it.
+#[tokio::test]
+async fn an_established_channel_carries_more_than_the_body_limit_frame_by_frame() {
+    let root = scratch("long-lived");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        capabilities(),
+        Some(&coordinator),
+    )
+    .await;
+    registered(&member, &coordinator);
+    let token = trusted.token(
+        &member.data_attestation,
+        coordinator.control.identifier(),
+        members::TOKEN_LIFETIME,
+    );
+    let mut connection = connection(&member, &coordinator, Some(&token)).await;
+    let (_, open) = permguard_host::session::open_frame(
+        Operation::Task,
+        Some("0198f2aa-0000-7000-8000-000000000044".to_owned()),
+        Some("decisions".to_owned()),
+        AssuranceProfile::Production,
+    )
+    .expect("an opening");
+    assert!(matches!(
+        exchange(&mut connection, vec![open], 1).await.as_slice(),
+        [Frame::Proved(_)]
+    ));
+    // Each frame past the body limit reaches the session: what no lease request is, and no
+    // membership names, is refused by the session, never cut by the listener.
+    let answered = exchange(&mut connection, vec![Frame::Task(vec![7; 400 * 1024])], 1).await;
+    assert!(
+        matches!(answered.as_slice(), [Frame::Refusal { code }] if code != codes::host::PEER_SESSIONS_UNSERVEABLE),
+        "{answered:?}"
+    );
+    drop(connection);
+    coordinator
+        .listener
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("stops");
+}
+
+/// SEC-008 (memberships), on the wire: a session's token is asked again at every frame; once the
+/// Authority Plane revokes it, the next frame ends the channel `unauthenticated`, and a session
+/// opened with it is refused before any frame is read.
+#[tokio::test]
+async fn sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame() {
+    let root = scratch("sec-008");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        capabilities(),
+        Some(&coordinator),
+    )
+    .await;
+    registered(&member, &coordinator);
+    let token = trusted.token(
+        &member.data_attestation,
+        coordinator.control.identifier(),
+        members::TOKEN_LIFETIME,
+    );
+    let index = permguard_host::authz::access_tokens::claims_of(&token).expect("claims")["status"]
+        ["status_list"]["idx"]
+        .as_u64()
+        .expect("its list index");
+    let mut connection = connection(&member, &coordinator, Some(&token)).await;
+    let (_, open) = permguard_host::session::open_frame(
+        Operation::Membership,
+        Some("0198f2aa-0000-7000-8000-000000000044".to_owned()),
+        None,
+        AssuranceProfile::Production,
+    )
+    .expect("an opening");
+    assert!(matches!(
+        exchange(&mut connection, vec![open.clone()], 1)
+            .await
+            .as_slice(),
+        [Frame::Proved(_)]
+    ));
+    trusted.authority.revoke(index);
+    assert_eq!(
+        exchange(&mut connection, vec![Frame::Task(b"a request".to_vec())], 1).await,
+        vec![Frame::Refusal {
+            code: codes::common::UNAUTHENTICATED.to_owned()
+        }],
+        "the next frame meets the revocation"
+    );
+    // A new session with the revoked token is refused by the listener, before any space reads
+    // its frames.
+    match opening(&member, &coordinator, Some(&token)).await {
+        Err(permguard_server::host_api::peer::PeerError::Refused(refusal)) => {
+            assert_eq!(
+                refusal.code,
+                codes::common::UNAUTHENTICATED,
+                "{}",
+                refusal.reason
+            );
+        }
+        Ok(_) => panic!("a revoked token opened a session"),
+        Err(other) => panic!("refused for another reason: {other:?}"),
+    }
+    coordinator
+        .listener
+        .stop(Duration::from_secs(5))
+        .await
+        .expect("stops");
+}
+
 /// WP-28.7: a member reaches its coordinator at the endpoints its configuration names besides
 /// the address its membership holds. An endpoint that cannot connect, an instance that stopped,
 /// passes to the next, where the coordinator proves the pinned identity; another Host at an
@@ -1019,49 +1264,48 @@ fn join_of(
 #[tokio::test]
 async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_connect() {
     use permguard_host::membership::Capabilities;
-    use permguard_host::membership::member::{Connector as _, Target};
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("endpoints");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let stranger = side(
         &root.join("stranger"),
-        &pki,
+        &trusted,
         "stranger",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     // Ports nothing listens on: instances that stopped.
     let stopped = || {
         let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         format!(
-            "https://127.0.0.1:{}",
+            "https://localhost:{}",
             bound.local_addr().expect("its address").port()
         )
     };
     let (first, second) = (stopped(), stopped());
-    let live = format!(
-        "https://127.0.0.1:{}",
-        coordinator.listener.address().port()
-    );
-    let elsewhere = format!("https://127.0.0.1:{}", stranger.listener.address().port());
+    let live = coordinator.peer_url();
+    let elsewhere = stranger.peer_url();
     let connector = |endpoints: &[&str]| {
         let named: Vec<permguard_core::peer::CoordinatorEndpoints> = (!endpoints.is_empty())
             .then(|| {
@@ -1075,18 +1319,11 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
             })
             .into_iter()
             .collect();
-        permguard_server::host_api::peer::PeerConnector::new(
-            member.context.clone(),
-            permguard_server::host_api::peer::member_client(Some(&member.settings))
-                .expect("the peer client")
-                .expect("a client CA"),
-        )
-        .with_endpoints(&named)
+        member.peer_connector().with_endpoints(&named)
     };
     let target = |address: &str| Target {
         address: address.to_owned(),
-        host_id: coordinator.host.identity.host_id(),
-        fingerprint: coordinator.host.identity.first_fingerprint().to_owned(),
+        ..coordinator.target(None)
     };
 
     // The address a membership holds, alone, where the instance stopped: unreachable.
@@ -1095,7 +1332,8 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
         .await
         .expect_err("nothing listens");
     assert_eq!(alone.code, permguard_core::codes::common::UNAVAILABLE);
-    // Named with the live instance: the session opens on the next, which proves the pin.
+    // Named with the live instance: the session opens on the next, which proves the Control
+    // Plane.
     let failing_over = connector(&[&first, &live]);
     for _ in 0..2 {
         let proved = failing_over
@@ -1108,16 +1346,17 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
             coordinator.host.identity.first_fingerprint()
         );
     }
-    // Another Host at an endpoint answers for itself, and the pin refuses it: never passed over,
-    // and said as the endpoint's, not as the coordinator's answer (BUG-0436).
+    // Another Control Plane at an endpoint answers for itself, and its attestation refuses it:
+    // never passed over, and said as the endpoint's, not as the coordinator's answer (BUG-0436).
     let refused = connector(&[&elsewhere, &live])
         .prove(target(&elsewhere))
         .await
-        .expect_err("another Host than the pinned one");
+        .expect_err("another Control Plane than the one followed");
     assert_ne!(refused.code, permguard_core::codes::common::UNAVAILABLE);
     assert!(
         refused.reason.starts_with(&format!(
-            "the endpoint `{elsewhere}` did not prove the coordinator's identity"
+            "the endpoint `{elsewhere}` did not prove the Control Plane `{}`",
+            coordinator.control.identifier()
         )),
         "{}",
         refused.reason
@@ -1126,7 +1365,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
     let proved = connector(&[&live])
         .prove(target(&live))
         .await
-        .expect("the coordinator proves the pin");
+        .expect("the coordinator proves its Control Plane");
     assert_eq!(proved.host_id, coordinator.host.identity.host_id());
     // None that connects: said, with how many were tried.
     let none = connector(&[&first, &second])
@@ -1146,9 +1385,10 @@ fn code(refusal: &permguard_host::api::Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
 }
 
-/// Two Hosts over loopback mutual TLS (WP-4.1): the member joins on a proven session whose
-/// exporter binds its token proof, the coordinator approves, suspends and revokes, and every
-/// manifest reaches the member on a sync, verified against the coordinator it pinned at join.
+/// Two Hosts over loopback mutual TLS (WP-4.1): the member joins the Control Plane its Data
+/// Plane follows on a session carrying its space's token, its invitation's token proof bound to
+/// the connection's exporter; the coordinator approves, suspends and revokes, and every manifest
+/// reaches the member on a sync, verified against the coordinator its join proved.
 #[tokio::test]
 async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests() {
     use permguard_host::api::members::{
@@ -1159,21 +1399,23 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("membership");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
 
@@ -1197,7 +1439,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         .expect("invited");
     let joined = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "join"))
+        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
         .await
         .expect("joined");
     assert_eq!(
@@ -1215,21 +1457,28 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     // A retried join answers what it recorded; the spent token enrols nobody else.
     let again = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "join-again"))
+        .join_membership(
+            &admin(),
+            join_of(&coordinator, &member, &invited, "join-again"),
+        )
         .await
         .expect("answered locally");
     assert_eq!(again.membership_id, id);
     let stranger = side(
         &root.join("stranger"),
-        &pki,
+        &trusted,
         "stranger",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let refused = stranger
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "steal"))
+        .join_membership(
+            &admin(),
+            join_of(&coordinator, &stranger, &invited, "steal"),
+        )
         .await
         .expect_err("the token was used, and named another Host");
     assert_eq!(code(&refused), codes::host::ENROLLMENT_REFUSED);
@@ -1349,21 +1598,23 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("member-reset");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let invited = coordinator
@@ -1386,7 +1637,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .expect("invited");
     let joined = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "join"))
+        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
         .await
         .expect("joined");
     let id = joined.membership_id;
@@ -1512,42 +1763,14 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     assert!(coordinator.tasks.live.of(&membership_id).is_empty());
 
     // Restarted, the member serves its new identity and carries nothing of the old one over.
-    let Side {
-        host,
-        api,
-        listener,
-        members,
-        mutations,
-        keys,
-        connector,
-        tasks,
-        producer,
-        audit,
-        authorization,
-        context,
-        settings: _,
-    } = member;
-    listener.stop(Duration::from_secs(5)).await.expect("stops");
-    // Everything of the old process goes, the volume's lock with it.
-    drop((
-        host,
-        api,
-        members,
-        mutations,
-        keys,
-        connector,
-        tasks,
-        producer,
-        audit,
-        authorization,
-        context,
-    ));
+    member.stop().await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     assert_eq!(member.host.identity.host_id_text(), done.host_id);
@@ -1566,7 +1789,10 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     // The used invitation does not admit the new identity; a new one enrolls it from zero, pending.
     let replayed = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "join-again"))
+        .join_membership(
+            &admin(),
+            join_of(&coordinator, &member, &invited, "join-again"),
+        )
         .await
         .expect_err("an invitation is used once");
     assert_eq!(
@@ -1596,7 +1822,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         .expect("invited");
     let rejoined = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &again, "rejoin"))
+        .join_membership(&admin(), join_of(&coordinator, &member, &again, "rejoin"))
         .await
         .expect("joined");
     assert_ne!(rejoined.membership_id, id);
@@ -1690,6 +1916,7 @@ impl Acting<'_> {
         permguard_host::membership::MembershipError,
     > {
         let member = permguard_host::membership::member::Member {
+            space: &self.side.data,
             store: &self.side.members,
             mutations: self.side.mutations.as_ref(),
             identity: &self.side.host.identity,
@@ -1737,7 +1964,7 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
         .expect("invited");
     let id = member
         .api
-        .join_membership(&admin(), join_of(coordinator, &invited, "join"))
+        .join_membership(&admin(), join_of(coordinator, member, &invited, "join"))
         .await
         .expect("joined")
         .membership_id;
@@ -1783,27 +2010,29 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
     use permguard_host::api::members::CreateInvite;
 
     let root = scratch("join-at-start");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         permguard_host::membership::Capabilities::default().declare(
             permguard_host::membership::record::TaskType::DecisionsShip,
             permguard_host::membership::record::Role::Coordinator,
         ),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         permguard_host::membership::Capabilities::default().declare(
             permguard_host::membership::record::TaskType::DecisionsShip,
             permguard_host::membership::record::Role::Member,
         ),
+        Some(&coordinator),
     )
     .await;
     let invited = coordinator
@@ -1824,7 +2053,7 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         )
         .await
         .expect("invited");
-    let join = join_of(&coordinator, &invited, "join");
+    let join = join_of(&coordinator, &member, &invited, "join");
     let handoff = InvitationHandoff {
         version: 1,
         coordinator: join.coordinator.clone(),
@@ -1833,20 +2062,15 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         requested: join.requested.clone(),
         expires: invited.expires.clone(),
     };
-    let pin = coordinator.host.identity.first_fingerprint().to_owned();
     assert!(!member.api.holds_a_membership_as_member());
 
-    // Another coordinator than the pinned one, an old version, an expired invitation: refused,
-    // and nothing is sent.
-    let other = format!("sha256:{}", "0".repeat(64));
-    for (handoff, pin, why) in [
-        (handoff.clone(), other.as_str(), "another coordinator"),
+    // An old version, an expired invitation: refused, and nothing is sent.
+    for (handoff, why) in [
         (
             InvitationHandoff {
                 version: 2,
                 ..handoff.clone()
             },
-            pin.as_str(),
             "the version",
         ),
         (
@@ -1854,51 +2078,73 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
                 expires: "2001-01-01T00:00:00Z".to_owned(),
                 ..handoff.clone()
             },
-            pin.as_str(),
             "the expiry",
-        ),
-        (
-            InvitationHandoff {
-                coordinator: permguard_host::api::members::CoordinatorView {
-                    address: handoff.coordinator.address.replace("https://", "http://"),
-                    ..handoff.coordinator.clone()
-                },
-                ..handoff.clone()
-            },
-            pin.as_str(),
-            "a clear-text coordinator",
         ),
     ] {
         assert!(
             member
                 .api
-                .join_from_invitation(&handoff, pin, None, Vec::new())
+                .join_from_invitation(&handoff, None, Vec::new())
                 .await
                 .is_err(),
             "{why}"
         );
     }
-    // A handoff whose address no member can reach is refused as the handoff's, before anything
-    // is sent, never as the coordinator's (BUG-0370).
-    let numeric = InvitationHandoff {
-        coordinator: permguard_host::api::members::CoordinatorView {
-            address: "https://999.1.1.1:5444".to_owned(),
-            ..handoff.coordinator.clone()
-        },
-        ..handoff.clone()
-    };
-    let refused = member
+    // A Data Plane that follows no Control Plane joins none: the coordinator is the one
+    // `dataPlane.control` names, never one an invitation says.
+    let unfollowing = side(
+        &root.join("unfollowing"),
+        &trusted,
+        "unfollowing",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        permguard_host::membership::Capabilities::default().declare(
+            permguard_host::membership::record::TaskType::DecisionsShip,
+            permguard_host::membership::record::Role::Member,
+        ),
+        None,
+    )
+    .await;
+    let refused = unfollowing
         .api
-        .join_from_invitation(&numeric, &pin, None, Vec::new())
+        .join_from_invitation(&handoff, None, Vec::new())
         .await
-        .expect_err("an address no member can reach");
-    let said = format!("{refused:?}");
-    assert!(
-        said.contains("the invitation's coordinator address")
-            && said.contains("a DNS name or an IP address")
-            && !said.contains("did not complete it"),
-        "{said}"
+        .expect_err("no Control Plane followed");
+    assert_eq!(
+        code(&refused),
+        codes::common::INVALID_ARGUMENT,
+        "{refused:?}"
     );
+    // Another Control Plane than the invitation's, the one this Data Plane follows: the invitation
+    // is not its own there, and nothing reaches the coordinator that issued it.
+    let other = side(
+        &root.join("other"),
+        &trusted,
+        "other",
+        "host.operations",
+        permguard_host::membership::Capabilities::default().declare(
+            permguard_host::membership::record::TaskType::DecisionsShip,
+            permguard_host::membership::record::Role::Coordinator,
+        ),
+        None,
+    )
+    .await;
+    let elsewhere = side(
+        &root.join("elsewhere"),
+        &trusted,
+        "elsewhere",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        permguard_host::membership::Capabilities::default().declare(
+            permguard_host::membership::record::TaskType::DecisionsShip,
+            permguard_host::membership::record::Role::Member,
+        ),
+        Some(&other),
+    )
+    .await;
+    elsewhere
+        .api
+        .join_from_invitation(&handoff, None, Vec::new())
+        .await
+        .expect_err("an invitation of another Control Plane");
     assert!(
         !member.api.holds_a_membership_as_member(),
         "nothing was made"
@@ -1913,15 +2159,11 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         "nothing reached the coordinator"
     );
 
-    // The pinned coordinator's invitation joins: pending, the approval the coordinator's.
+    // The invitation of the Control Plane the Data Plane follows joins: pending, the approval
+    // the coordinator's.
     let joined = member
         .api
-        .join_from_invitation(
-            &handoff,
-            &pin.to_uppercase().replace("SHA256:", "sha256:"),
-            None,
-            Vec::new(),
-        )
+        .join_from_invitation(&handoff, None, Vec::new())
         .await
         .expect("joined");
     assert_eq!(joined.status, "pending");
@@ -1975,18 +2217,19 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
     // The invitation is spent: a second Host with the same file is refused.
     let second = side(
         &root.join("second"),
-        &pki,
+        &trusted,
         "second",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         permguard_host::membership::Capabilities::default().declare(
             permguard_host::membership::record::TaskType::DecisionsShip,
             permguard_host::membership::record::Role::Member,
         ),
+        Some(&coordinator),
     )
     .await;
     let spent = second
         .api
-        .join_from_invitation(&handoff, &pin, None, Vec::new())
+        .join_from_invitation(&handoff, None, Vec::new())
         .await
         .expect_err("a spent invitation");
     assert_eq!(
@@ -2005,21 +2248,23 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
     use permguard_host::membership::{Capabilities, MembershipError};
 
     let root = scratch("reset-fence");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     approved_pair(&coordinator, &member).await;
@@ -2076,28 +2321,27 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("reset-orphan");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let id = approved_pair(&coordinator, &member).await;
-    let address = format!(
-        "https://127.0.0.1:{}",
-        coordinator.listener.address().port()
-    );
+    let address = coordinator.peer_url();
     coordinator
         .listener
         .stop(Duration::from_secs(5))
@@ -2184,21 +2428,23 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("task-session");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let invited = coordinator
@@ -2221,7 +2467,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         .expect("invited");
     let id = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "join"))
+        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
         .await
         .expect("joined")
         .membership_id;
@@ -2257,6 +2503,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
 
     let capabilities = Capabilities::default().declare(TaskType::DecisionsShip, Role::Member);
     let acting = Member {
+        space: &member.data,
         store: &member.members,
         mutations: member.mutations.as_ref(),
         identity: &member.host.identity,
@@ -2375,63 +2622,67 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
     let _ = (&coordinator.listener, &member.listener);
 }
 
-/// `req1-iam-community.md` Configure a listener: the member's peer client proves the
-/// coordinator's key and checks its certificate's dates, with no authority, read again for every
-/// connection: a coordinator certificate past its dates refuses the next connection of the same
-/// client, with no restart; who answers is proved by the pinned session itself.
+/// `req1-iam-community.md` Who the server is: a member proves the Control Plane it follows under
+/// the authorities the Authority Plane publishes as the Host holds them at each connection: once
+/// they no longer attest it, the next connection of the same client is refused at the handshake,
+/// with no restart, and said as the endpoint's.
 #[tokio::test]
-async fn a_member_refuses_a_coordinator_whose_certificate_has_expired() {
-    let root = scratch("expired-coordinator");
-    let pki = Pki::new(&root);
-    let coordinator = host(&root.join("coordinator"));
-    let member = host(&root.join("member"));
-    let listener = coordinator.listen(&pki, &[&member.identity], SERVED).await;
-    pki.issue_serial("member", "member", 8001, false);
-    let settings = TlsSettings::new(
-        pki.directory.join("member.pem"),
-        pki.directory.join("member.key"),
+async fn a_member_refuses_a_coordinator_its_published_authorities_no_longer_attest() {
+    let root = scratch("unattested-coordinator");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        capabilities(),
+        None,
     )
-    .with_client_auth(ClientAuth::Attestation);
-    let client = permguard_server::host_api::peer::member_client(Some(&settings))
-        .expect("the peer client builds")
-        .expect("an `attestation` listener makes one");
-    let config = client.config().expect("the material reads");
-    // The pinned algorithm policy, as every listener's.
-    let suites: Vec<String> = config
-        .crypto_provider()
-        .cipher_suites
-        .iter()
-        .map(|suite| format!("{:?}", suite.suite()))
-        .collect();
-    let pinned: Vec<String> = permguard_transport::CIPHER_SUITES
-        .iter()
-        .map(|suite| format!("{:?}", suite.suite()))
-        .collect();
-    assert_eq!(suites, pinned);
-    Connection::open(listener.address(), localhost(), &config)
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        capabilities(),
+        Some(&coordinator),
+    )
+    .await;
+    let connector = member.peer_connector();
+    connector
+        .prove(coordinator.target(None))
         .await
-        .map(drop)
-        .unwrap_or_else(|error| panic!("a current certificate: {error:?}"));
+        .expect("attested under the published authorities");
 
-    // The coordinator's listener renews to a certificate past its dates.
-    pki.issue_serial("server", "localhost", SERVER_SERIAL, true);
-    permguard_transport::reload_all();
-    let config = client.config().expect("the material reads again");
-    match Connection::open(listener.address(), localhost(), &config).await {
-        Err(PeerError::Transport(detail)) => {
-            assert!(detail.contains("Expired"), "{detail}");
-        }
-        Err(other) => panic!("refused for another reason: {other:?}"),
-        Ok(_) => panic!("a coordinator certificate past its dates was trusted"),
+    // The Authority Plane publishes no authority that attests the Control Plane any more.
+    trusted
+        .authority
+        .publish_authorities(3, permguard_core::time::unix_now(), Vec::new());
+    let refused = connector
+        .prove(coordinator.target(None))
+        .await
+        .expect_err("no published authority attests the coordinator");
+    assert_eq!(
+        refused.code,
+        codes::host::SESSION_REFUSED,
+        "{}",
+        refused.reason
+    );
+    assert!(
+        refused.reason.contains("did not prove the Control Plane"),
+        "{}",
+        refused.reason
+    );
+    for side in [coordinator, member] {
+        side.stop().await;
     }
-    let _ = &listener;
 }
 
-/// WP-2.11 Part 2 step 3: an enrolled member whose certificate then expires cannot establish a
-/// task session; its certificate valid again, it can. The coordinator's `attestation` listener
-/// refuses at the handshake, and the member's client takes the certificate on disk at every
-/// connection. A revocation is the Authority Plane's, by the authority's CRL at `/token`: no
-/// listener holds a list (`req1-iam-community.md` Configure a listener).
+/// WP-2.11 Part 2 step 3: an enrolled member whose attestation then expires cannot establish a
+/// task session; its attestation valid again, it can. The member's client takes the
+/// attestation on disk at every session and asks no token with one past its dates
+/// (`req1-iam-community.md` Run a Plane with its attestation: certificate expired); a revocation
+/// is the Authority Plane's, by the authority's CRL at `/token`: no listener holds a list.
 #[tokio::test]
 async fn an_expired_member_cannot_open_a_task_session() {
     use permguard_host::api::members::{ApproveMember, CreateInvite, SyncMembership};
@@ -2440,21 +2691,23 @@ async fn an_expired_member_cannot_open_a_task_session() {
     use permguard_host::membership::{Capabilities, MembershipError};
 
     let root = scratch("expired-member");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let invited = coordinator
@@ -2477,7 +2730,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         .expect("invited");
     let id = member
         .api
-        .join_membership(&admin(), join_of(&coordinator, &invited, "join"))
+        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
         .await
         .expect("joined")
         .membership_id;
@@ -2512,6 +2765,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         .expect("synced");
     let capabilities = Capabilities::default().declare(TaskType::DecisionsShip, Role::Member);
     let acting = Member {
+        space: &member.data,
         store: &member.members,
         mutations: member.mutations.as_ref(),
         identity: &member.host.identity,
@@ -2550,27 +2804,41 @@ async fn an_expired_member_cannot_open_a_task_session() {
     };
     wait_closed().await;
 
-    for (case, serial, expired) in [("expired", 9002, true)] {
-        pki.issue_serial("member", "127.0.0.1", serial, expired);
-        match open().await {
-            Err(MembershipError::Remote { code, reason }) => {
-                // The coordinator's handshake, never this Host's own material.
-                assert_eq!(code, codes::common::UNAVAILABLE, "{case}: {reason}");
-                assert!(
-                    reason.contains("Certificate") || reason.contains("certificate"),
-                    "{case}: {reason}"
-                );
-            }
-            Err(other) => panic!("{case}: refused for another reason: {other}"),
-            Ok(_) => panic!("{case}: a task session was established"),
+    // The Data Plane's attestation past its dates: no token is asked with it and no connection
+    // shows it, its own fault, before any connection; the coordinator holds no session.
+    let attestation = &member.data_attestation;
+    let held = (
+        std::fs::read(&attestation.certificate).expect("the certificate"),
+        std::fs::read(&attestation.key).expect("the key"),
+    );
+    let mut expired = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    expired.subject_alt_names = vec![rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(attestation.identifier.to_string()).expect("a URI"),
+    )];
+    expired.not_before = rcgen::date_time_ymd(2020, 1, 1);
+    expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
+    let key = rcgen::KeyPair::generate().expect("a key");
+    std::fs::write(
+        &attestation.certificate,
+        expired.self_signed(&key).expect("signed").pem(),
+    )
+    .expect("written");
+    std::fs::write(&attestation.key, key.serialize_pem()).expect("written");
+    match open().await {
+        Err(MembershipError::Remote { code, reason }) => {
+            assert_eq!(code, codes::host::PEER_CLIENT_UNCONFIGURED, "{reason}");
+            assert!(reason.contains("expired"), "{reason}");
         }
-        assert!(
-            coordinator.tasks.live.of(&membership_id).is_empty(),
-            "{case}: the coordinator holds no session"
-        );
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("a task session was established"),
     }
-    // Material this Host cannot read is its own fault: another code, before any connection.
-    std::fs::write(pki.directory.join("member.key"), "not a key").expect("written");
+    assert!(
+        coordinator.tasks.live.of(&membership_id).is_empty(),
+        "the coordinator holds no session"
+    );
+    // Material this Host cannot read is its own fault: the same code, before any connection.
+    std::fs::write(&attestation.certificate, &held.0).expect("written");
+    std::fs::write(&attestation.key, "not a key").expect("written");
     match open().await {
         Err(MembershipError::Remote { code, .. }) => {
             assert_eq!(code, codes::host::PEER_CLIENT_UNCONFIGURED);
@@ -2578,7 +2846,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a task session without a usable key"),
     }
-    pki.issue_serial("member", "127.0.0.1", 9003, false);
+    std::fs::write(&attestation.key, &held.1).expect("written");
     drop(open().await.expect("valid again, a lease"));
     wait_closed().await;
 
@@ -2620,21 +2888,23 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("continuous");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = streaming_side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let id = approved_pair(&coordinator, &member).await;
@@ -2761,21 +3031,23 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         CoordinatorAfter::Rotates => "rotations",
         CoordinatorAfter::Restarts => "rotation-restart",
     });
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = streaming_side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let id = approved_pair(&coordinator, &member).await;
@@ -2863,6 +3135,8 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
     acked(1).await;
     rotate(&member, "member").await;
     maintain(&member);
+    // The member's registering pass enrolls its rotated identity at the Control Plane it follows.
+    registered(&member, &coordinator);
     // The round re-pins the set bound again before it ships (BUG-0409): the batch is verified
     // under the binding the coordinator now pins, never answered `unverifiable`.
     append(2);
@@ -2878,6 +3152,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
             maintain(&coordinator);
             // The coordinator's own re-pin pass revises the membership for its rings bound again.
             let coordinating = permguard_host::membership::service::Coordinating {
+                space: coordinator.control.clone(),
                 store: Arc::clone(&coordinator.members),
                 mutations: Arc::clone(&coordinator.mutations) as _,
                 identity: Arc::clone(&coordinator.host.identity),
@@ -2898,38 +3173,10 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         }
         CoordinatorAfter::Restarts => {
             let address = format!("127.0.0.1:{}", coordinator.listener.address().port());
-            let Side {
-                host,
-                api,
-                listener,
-                members,
-                mutations,
-                keys,
-                connector,
-                tasks,
-                producer,
-                audit,
-                authorization,
-                context,
-                settings: _,
-            } = coordinator;
-            listener.stop(Duration::from_secs(5)).await.expect("stops");
-            drop((
-                host,
-                api,
-                members,
-                mutations,
-                keys,
-                connector,
-                tasks,
-                producer,
-                audit,
-                authorization,
-                context,
-            ));
+            coordinator.stop().await;
             streaming_side_at(
                 &root.join("coordinator"),
-                &pki,
+                &trusted,
                 "coordinator",
                 "host.operations",
                 Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
@@ -2969,21 +3216,23 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("drain-f28");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = streaming_side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let id = approved_pair(&coordinator, &member).await;
@@ -3084,41 +3333,15 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
 
     // Restarted on the same volume: the mark is the volume's, and the Load pass, the coordinator
     // still silent, leaves it and the degradation.
-    let Side {
-        host,
-        api,
-        listener,
-        members,
-        mutations,
-        keys,
-        connector,
-        tasks,
-        producer: _,
-        audit,
-        authorization,
-        context,
-        settings: _,
-    } = member;
     drop(producer);
-    listener.stop(Duration::from_secs(5)).await.expect("stops");
-    drop((
-        host,
-        api,
-        members,
-        mutations,
-        keys,
-        connector,
-        tasks,
-        audit,
-        authorization,
-        context,
-    ));
+    member.stop().await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     permguard_server::shipping::resume(&member.api, Duration::from_secs(2)).await;
@@ -3173,21 +3396,23 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("ship-past-frame");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = streaming_side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let id = approved_pair(&coordinator, &member).await;
@@ -3250,13 +3475,14 @@ async fn a_host_shipping_no_stream_drains_complete() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("drain-no-stream");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let alone = side(
         &root.join("alone"),
-        &pki,
+        &trusted,
         "alone",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        None,
     )
     .await;
     assert_eq!(
@@ -3272,15 +3498,43 @@ async fn a_host_shipping_no_stream_drains_complete() {
         .expect("stops");
 }
 
+/// `member` restarted on its volume, its Data Plane now following the Control Plane of
+/// `follows`, as its configuration names it once the Data Plane moves (Moving a Data Plane to
+/// another cluster); its space registered again at `still`, whose memberships it holds.
+async fn moved(
+    member: Side,
+    root: &Path,
+    trusted: &Arc<Trusted>,
+    follows: &Side,
+    still: &Side,
+) -> Side {
+    use permguard_host::membership::Capabilities;
+    use permguard_host::membership::record::{Role, TaskType};
+
+    member.stop().await;
+    let member = streaming_side(
+        root,
+        trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(follows),
+    )
+    .await;
+    registered(&member, still);
+    member
+}
+
 /// A `control` replace of `member`'s coordinator for `coordinator`'s invitation `invited`.
 fn replace_of(
     coordinator: &Side,
+    member: &Side,
     invited: &permguard_host::api::members::InviteCreated,
     request_id: &str,
     drain_timeout_seconds: Option<u64>,
     abandon_unshipped: bool,
 ) -> permguard_host::api::members::ReplaceControl {
-    let join = join_of(coordinator, invited, request_id);
+    let join = join_of(coordinator, member, invited, request_id);
     permguard_host::api::members::ReplaceControl {
         idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         reason: "moved to another Control Plane".to_owned(),
@@ -3344,31 +3598,34 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("control-replace");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinating =
         || Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator);
     let old = streaming_side(
         &root.join("old"),
-        &pki,
+        &trusted,
         "old",
         "host.operations",
         coordinating(),
+        None,
     )
     .await;
     let new = side(
         &root.join("new"),
-        &pki,
+        &trusted,
         "new",
         "host.operations",
         coordinating(),
+        None,
     )
     .await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&old),
     )
     .await;
     let id = approved_pair(&old, &member).await;
@@ -3397,6 +3654,10 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
             .append(&resource, &decision_record(seq))
             .expect("appended");
     }
+    // The Data Plane's configuration names the new Control Plane: restarted, it follows `new`.
+    drop(producer);
+    let member = moved(member, &root.join("member"), &trusted, &new, &old).await;
+    let producer = member.producer.clone().expect("a producer");
     let invited = decisions_invited(&new, "invite-new").await;
     let unchanged = |member: &Side| {
         assert_eq!(
@@ -3408,7 +3669,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
     };
 
     // An invitation granting no `control` task is refused before anything ends.
-    let mut no_control = replace_of(&new, &invited, "replace-audit", None, false);
+    let mut no_control = replace_of(&new, &member, &invited, "replace-audit", None, false);
     no_control.requested.selector = "host/*".to_owned();
     no_control.requested.tasks = vec![audit_task()];
     let refused = member
@@ -3440,7 +3701,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &invited, "replace-1", Some(5), false),
+            replace_of(&new, &member, &invited, "replace-1", Some(5), false),
         )
         .await
         .expect_err("refused");
@@ -3461,7 +3722,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &invited, "replace-2", Some(1), true),
+            replace_of(&new, &member, &invited, "replace-2", Some(1), true),
         )
         .await
         .expect("replaced");
@@ -3495,7 +3756,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &invited, "replace-2", Some(1), true),
+            replace_of(&new, &member, &invited, "replace-2", Some(1), true),
         )
         .await
         .expect_err("the new coordinator is in force already");
@@ -3529,31 +3790,34 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("control-release");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinating =
         || Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator);
     let old = streaming_side(
         &root.join("old"),
-        &pki,
+        &trusted,
         "old",
         "host.operations",
         coordinating(),
+        None,
     )
     .await;
     let new = side(
         &root.join("new"),
-        &pki,
+        &trusted,
         "new",
         "host.operations",
         coordinating(),
+        None,
     )
     .await;
     let member = streaming_side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
+        Some(&old),
     )
     .await;
     let id = approved_pair(&old, &member).await;
@@ -3582,11 +3846,18 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
             .append(&resource, &decision_record(seq))
             .expect("appended");
     }
+    // The Data Plane's configuration names the new Control Plane: restarted, it follows `new`.
+    drop(producer);
+    let member = moved(member, &root.join("member"), &trusted, &new, &old).await;
+    let producer = member.producer.clone().expect("a producer");
 
     let invited = decisions_invited(&new, "invite-new").await;
     let replaced = member
         .api
-        .replace_control(&admin(), replace_of(&new, &invited, "replace", None, false))
+        .replace_control(
+            &admin(),
+            replace_of(&new, &member, &invited, "replace", None, false),
+        )
         .await
         .expect("replaced");
     assert!(replaced.abandoned.is_empty());
@@ -3729,7 +4000,7 @@ async fn exporting_pair_as(coordinator: &Side, member: &Side, tag: &str) -> Stri
             selector: "host/*".to_owned(),
             tasks: vec![audit_task()],
         },
-        ..join_of(coordinator, &invited, &format!("join-{tag}"))
+        ..join_of(coordinator, member, &invited, &format!("join-{tag}"))
     };
     let id = member
         .api
@@ -3807,21 +4078,23 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("audit-egress");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
+        Some(&coordinator),
     )
     .await;
     exporting_pair(&coordinator, &member).await;
@@ -3988,21 +4261,23 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
     use permguard_host::membership::task::{TaskContext, TaskHandler};
 
     let root = scratch("audit-egress-refused");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let id = exporting_pair(&coordinator, &member).await;
@@ -4164,21 +4439,23 @@ async fn a_member_keeps_no_acknowledgement_of_another_checkpoint() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("audit-egress-liar");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("liar"),
-        &pki,
+        &trusted,
         "liar",
         "host.operations",
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
+        Some(&coordinator),
     )
     .await;
     exporting_pair(&coordinator, &member).await;
@@ -4208,32 +4485,48 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("audit-egress-two");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let honest = side(
         &root.join("honest"),
-        &pki,
+        &trusted,
         "honest",
         "host.operations",
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Coordinator),
+        None,
     )
     .await;
     let liar = side(
         &root.join("liar"),
-        &pki,
+        &trusted,
         "liar",
         "host.operations",
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
+        Some(&honest),
     )
     .await;
     exporting_pair_as(&honest, &member, "honest").await;
+    // Its configuration then names the other Control Plane: restarted, it joins that one too,
+    // its space registered again at the first, whose membership it keeps.
+    member.stop().await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
+        Some(&liar),
+    )
+    .await;
+    registered(&member, &honest);
     exporting_pair_as(&liar, &member, "liar").await;
     member.audit.checkpoint_all().expect("checkpointed");
     member.api.export_checkpoints_due().await;
@@ -4274,10 +4567,10 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("mirror-tasks");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         // The ring a `policy.mirror` manifest pins: what the member verifies head statements
         // under.
@@ -4285,16 +4578,18 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         Capabilities::default()
             .declare(TaskType::PolicyMirror, Role::Coordinator)
             .declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let member = side(
         &root.join("member"),
-        &pki,
+        &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default()
             .declare(TaskType::PolicyMirror, Role::Member)
             .declare(TaskType::DecisionsShip, Role::Member),
+        Some(&coordinator),
     )
     .await;
     let mirror_view = TaskView {
@@ -4329,7 +4624,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         .await
         .expect("invited");
     // The member asks for exactly what it was invited to: the mirror task over the control plane.
-    let mut joining = join_of(&coordinator, &invited, "join");
+    let mut joining = join_of(&coordinator, &member, &invited, "join");
     joining.requested = permguard_host::api::members::NarrowView {
         selector: "plane/control/*".to_owned(),
         tasks: vec![mirror_view.clone(), shipping.clone()],
@@ -4534,14 +4829,15 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     }
 
     let root = scratch("embedded-member");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         permguard_host::membership::Capabilities::default()
             .declare(TaskType::DecisionsShip, Role::Coordinator),
+        None,
     )
     .await;
     let invited = coordinator
@@ -4562,16 +4858,18 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         )
         .await
         .expect("invited");
-    let join = join_of(&coordinator, &invited, "join");
     let invitation = root.join("invitation.json");
     std::fs::write(
         &invitation,
         serde_json::to_vec(&InvitationHandoff {
             version: 1,
-            coordinator: join.coordinator.clone(),
-            invite_id: join.invite_id.clone(),
-            token: join.token.clone(),
-            requested: join.requested.clone(),
+            coordinator: permguard_host::api::members::CoordinatorView { authority: None },
+            invite_id: invited.invite_id.clone(),
+            token: invited.token.clone(),
+            requested: permguard_host::api::members::NarrowView {
+                selector: "plane/data/*".to_owned(),
+                tasks: vec![decisions()],
+            },
             expires: invited.expires.clone(),
         })
         .expect("JSON"),
@@ -4580,25 +4878,25 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     std::fs::set_permissions(&invitation, std::fs::Permissions::from_mode(0o400))
         .expect("owner-only");
 
-    // The embedded Host: a volume of its own, a client identity, and no listener anywhere.
-    let (certificate, key) = pki.issue("embedded", "embedded.example");
-    let configuration = |tls: &str| {
-        let file = root.join(format!("embedded-{}.yml", tls.len()));
+    // The embedded Host: a volume of its own, its attestations, and no listener anywhere.
+    let anchor = root.join("anchor.pem");
+    std::fs::write(&anchor, trusted.ca.pem()).expect("the platform anchor");
+    let configuration = |extra: &str| {
+        let file = root.join(format!("embedded-{}.yml", extra.len()));
         std::fs::write(
             &file,
             format!(
                 "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
-                 join:\n    invitation_file: {}\n    pin_fingerprint: {}\n\
+                 join:\n    invitation_file: {}\n\
                  attestation:\n  cert: {}\n  key: {}\n\
                  platform:\n  url: https://localhost:1\n  \
-                 identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n{tls}",
-                root.join(format!("embedded-volume-{}", tls.len()))
+                 identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n{extra}",
+                root.join(format!("embedded-volume-{}", extra.len()))
                     .display(),
                 invitation.display(),
-                coordinator.host.identity.first_fingerprint(),
-                root.join(format!("embedded-host-{}.pem", tls.len())).display(),
-                root.join(format!("embedded-host-{}.key", tls.len())).display(),
-                pki.authority().display(),
+                root.join(format!("embedded-host-{}.pem", extra.len())).display(),
+                root.join(format!("embedded-host-{}.key", extra.len())).display(),
+                anchor.display(),
             ),
         )
         .expect("the configuration file");
@@ -4612,9 +4910,10 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         "permguard://localhost/global/local/data-plane/local",
     )
     .expect("the Data Plane's attestation");
-    let attested = || {
+    // The Data Plane's attestation, and the Control Plane it follows when `follows`.
+    let attested = |follows: bool| {
         let keys = permguard_core::planes::settings::DATA_ATTESTATION;
-        vec![
+        let mut settings = vec![
             (
                 keys.cert.to_owned(),
                 root.join("embedded-data-plane.pem").display().to_string(),
@@ -4623,7 +4922,20 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                 keys.key.to_owned(),
                 root.join("embedded-data-plane.key").display().to_string(),
             ),
-        ]
+        ];
+        if follows {
+            settings.extend([
+                (
+                    permguard_core::planes::settings::SETTING_DATA_CONTROL_URL.to_owned(),
+                    coordinator.peer_url(),
+                ),
+                (
+                    permguard_core::planes::settings::SETTING_DATA_CONTROL_IDENTIFIER.to_owned(),
+                    coordinator.control.identifier().to_string(),
+                ),
+            ]);
+        }
+        settings
     };
     let composed = |probe, stop: Option<tokio::sync::oneshot::Receiver<()>>| {
         let stop = std::sync::Mutex::new(stop);
@@ -4640,6 +4952,10 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                 .map_err(anyhow::Error::msg)
         })
         .with_declared_settings(permguard_core::planes::settings::DATA_ATTESTATION.settings())
+        .with_declared_settings(vec![
+            permguard_core::planes::settings::SETTING_DATA_CONTROL_URL,
+            permguard_core::planes::settings::SETTING_DATA_CONTROL_IDENTIFIER,
+        ])
         .with_secrets_factory(secret_store_for)
         .with_keys_factory(key_manager_for)
         .with_data_signing_keys_factory(data_signing_keys_for)
@@ -4651,13 +4967,16 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
                 Declaration::new("data").handles_task(TaskType::DecisionsShip, 1),
             ))
         })
-        .with_peer_connector(|config, session| {
-            permguard_client::peer::connector(
-                config.admin_tls().as_ref(),
-                session,
-                config.host_coordinator_endpoints(),
-            )
+        .with_peer_connector({
+            let trusted = Arc::clone(&trusted);
+            move |_, context| Ok(embedded_connector(&trusted, context))
         })
+        // The Control Plane its Data Plane follows, where it registers before any session.
+        .with_service(Box::new(Registers {
+            trusted: Arc::clone(&trusted),
+            identifier: coordinator.control.identifier().clone(),
+            url: coordinator.peer_url(),
+        }))
         // The Platform Plane's document, read as every Host reads it: it does not answer here.
         .with_authority_refresh(|trust, source, observing| {
             use permguard_server::authority_refresh;
@@ -4694,35 +5013,36 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         })
     };
 
-    // With no client identity the member side is not composed, and the join refuses the start.
+    // With no Control Plane followed the member side is not composed, and the join refuses the
+    // start.
     let file = configuration("");
     let alone = composed(None, None);
     let config = alone
-        .config_from(Some(&file), attested())
+        .config_from(Some(&file), attested(false))
         .expect("the configuration")
         .embedded();
     let refused = alone
         .serve(&config, &file, &mut Vec::new())
         .await
-        .expect_err("a join with nothing to dial out with");
+        .expect_err("a join with no Control Plane to join");
     assert!(
-        format!("{refused:#}").contains("`admin.tls.client_auth: attestation`"),
+        format!("{refused:#}").contains("`dataPlane.control.url`"),
         "{refused:#}"
     );
 
-    // With it, and still no listener, the Host dials out and joins.
-    let file = configuration(&format!(
-        // Its rings are on, as on any Host that is a member: a membership pins `data.attest`.
-        "admin:\n  tls:\n    cert: {}\n    key: {}\n    client_auth: attestation\noperations:\n  \
-         keys:\n    enabled: true\n    publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n",
-        certificate.display(),
-        key.display(),
-    ));
+    // Following it, and still with no listener, the Host registers its Data Plane there, dials
+    // out with its token and joins.
+    let file = configuration(
+        // Its rings are on, as on any Host that is a member: a membership pins `data.attest`; it
+        // registers again every second until its Control Plane holds it.
+        "operations:\n  keys:\n    enabled: true\n    publish_ahead: 1h\n    rotate_every: 30d\n    \
+         retain: 365d\naudit:\n  ship_interval: 1s\n",
+    );
     let (probe, probed) = tokio::sync::oneshot::channel();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let member = composed(Some(probe), Some(stopped));
     let config = member
-        .config_from(Some(&file), attested())
+        .config_from(Some(&file), attested(true))
         .expect("the configuration")
         .embedded();
     assert!(config.admin_addr().is_none(), "no listener is configured");
@@ -4759,6 +5079,98 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         pending[0].status, "pending",
         "the approval is the coordinator's"
     );
+}
+
+/// The attestations of the Host composed under `context` and of its one Data Plane, as the
+/// composition read them.
+fn embedded_attestations(
+    context: &permguard_core::ServerContext<'_>,
+) -> (Attestation, Attestation) {
+    use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+
+    let held = context
+        .extension::<SpaceAttestations>()
+        .expect("the spaces' attestations");
+    let of = |space: bool| {
+        let attestation = held
+            .0
+            .iter()
+            .find(|attestation| attestation.space.is_some() == space)
+            .expect("an attestation");
+        let Source::Files {
+            certificate,
+            key: KeyAt::File(key),
+        } = &attestation.source
+        else {
+            panic!("an attestation of files");
+        };
+        Attestation {
+            identifier: attestation.identifier.clone(),
+            certificate: certificate.clone(),
+            key: key.clone(),
+        }
+    };
+    (of(false), of(true))
+}
+
+/// How an embedded Host composed under `context` reaches `coordinator`: its sessions carry the
+/// tokens the test Authority Plane issues its attestations, which a Host obtains at the
+/// Authority Plane its platform record names, none answering in these tests.
+fn embedded_connector(
+    trusted: &Arc<Trusted>,
+    context: &permguard_core::ServerContext<'_>,
+) -> Arc<dyn permguard_host::membership::member::Connector> {
+    let (host, data) = embedded_attestations(context);
+    Arc::new(trusted.connector(&host, &data))
+}
+
+/// Publishes, once the embedded Host is composed, the Control Plane of `coordinator` as the one
+/// its Data Plane follows, its calls carrying the tokens the test Authority Plane issues: the
+/// Host registers the Data Plane's keys there before any session, as its own `Following` does
+/// with the tokens it obtains.
+struct Registers {
+    trusted: Arc<Trusted>,
+    identifier: permguard_core::identifier::Identifier,
+    url: String,
+}
+
+impl permguard_core::Service for Registers {
+    fn name(&self) -> &'static str {
+        "registers"
+    }
+
+    fn start<'a>(
+        &'a self,
+        context: &'a permguard_core::ServerContext<'a>,
+    ) -> permguard_core::BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            use permguard_host::membership::registration::host::Followed;
+
+            let (host, data) = embedded_attestations(context);
+            let space = context
+                .extension::<permguard_host::attestation::SpaceAttestations>()
+                .and_then(|held| held.of(&data.identifier).and_then(|held| held.space))
+                .expect("the Data Plane's space");
+            let trusted = Arc::clone(&self.trusted);
+            let coordinator = permguard_client::registration::PeerCoordinator::new(
+                self.identifier.clone(),
+                &self.url,
+                Arc::new(move |space| {
+                    Ok(trusted.source(if space.is_some() { &data } else { &host }))
+                }),
+                Arc::new(permguard_host::authz::server::UnderPublished::new(
+                    self.trusted.trust(),
+                    self.identifier.clone(),
+                )),
+            )
+            .map_err(anyhow::Error::msg)?;
+            context
+                .extension::<Followed>()
+                .expect("the Control Planes followed")
+                .publish(space, Arc::new(coordinator));
+            Ok(())
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -4809,15 +5221,16 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     }
 
     let root = scratch("embedded-ships");
-    let pki = Pki::new(&root);
+    let trusted = Trusted::new();
     let coordinator = streaming_side(
         &root.join("coordinator"),
-        &pki,
+        &trusted,
         "coordinator",
         "host.operations",
         permguard_host::membership::Capabilities::default()
             .declare(TaskType::DecisionsShip, Role::Coordinator)
             .declare(TaskType::ZoneSecrets, Role::Coordinator),
+        None,
     )
     .await;
     // The zone keys the member records with: its zone's shared pseudonym key and its ledger's
@@ -4863,17 +5276,18 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         )
         .await
         .expect("invited");
-    let mut join = join_of(&coordinator, &invited, "join");
-    join.requested.tasks = tasks;
     let invitation = root.join("invitation.json");
     std::fs::write(
         &invitation,
         serde_json::to_vec(&InvitationHandoff {
             version: 1,
-            coordinator: join.coordinator.clone(),
-            invite_id: join.invite_id.clone(),
-            token: join.token.clone(),
-            requested: join.requested.clone(),
+            coordinator: permguard_host::api::members::CoordinatorView { authority: None },
+            invite_id: invited.invite_id.clone(),
+            token: invited.token.clone(),
+            requested: permguard_host::api::members::NarrowView {
+                selector: "plane/data/*".to_owned(),
+                tasks,
+            },
             expires: invited.expires.clone(),
         })
         .expect("JSON"),
@@ -4882,8 +5296,8 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     std::fs::set_permissions(&invitation, std::fs::Permissions::from_mode(0o400))
         .expect("owner-only");
 
-    // The application's Host: its volume, its client identity, its rings, a decision log, one
-    // public grant, and no listener anywhere.
+    // The application's Host: its volume, its attestations, its rings, a decision log, one public
+    // grant, the Control Plane its Data Plane follows, and no listener anywhere.
     let volume = root.join("embedded-volume");
     let secrets = volume.join("operations/secrets");
     std::fs::create_dir_all(&secrets).expect("the secrets directory");
@@ -4893,16 +5307,17 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     permguard_host::platform::testing::record("https://localhost:8443")
         .and_then(|record| permguard_host::platform::testing::keep(&volume, &record))
         .expect("the platform record");
-    let (certificate, key) = pki.issue("embedded", "embedded.example");
+    let anchor = root.join("anchor.pem");
+    std::fs::write(&anchor, trusted.ca.pem()).expect("the platform anchor");
     let file = root.join("embedded.yml");
     std::fs::write(
         &file,
         format!(
             "assurance:\n  profile: development\nworking_dir: {volume}\nhost:\n  addr: \"off\"\n  \
-             join:\n    invitation_file: {invitation}\n    pin_fingerprint: {pin}\n  authz:\n    \
+             join:\n    invitation_file: {invitation}\n  authz:\n    \
              public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\nadmin:\n  tls:\n    cert: {cert}\n    \
-             key: {key}\n    client_auth: attestation\noperations:\n  keys:\n    enabled: true\n    \
+             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
+             audit:\n  ship_interval: 1s\noperations:\n  keys:\n    enabled: true\n    \
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
              provider: directory\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
@@ -4910,6 +5325,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              platform:\n  url: https://localhost:1\n  \
              identifier: permguard://localhost/global/local/platform-plane\n  anchor: {anchor}\n\
              dataPlane:\n  attestation:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
+             control:\n    url: \"{control_url}\"\n    identifier: \"{control}\"\n  \
              decisions:\n    log:\n      enabled: \"true\"\n",
             host_cert = root.join("embedded-host.pem").display(),
             host_key = root.join("embedded-host.key").display(),
@@ -4917,10 +5333,9 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             plane_key = root.join("embedded-data-plane.key").display(),
             volume = volume.display(),
             invitation = invitation.display(),
-            pin = coordinator.host.identity.first_fingerprint(),
-            cert = certificate.display(),
-            key = key.display(),
-            anchor = pki.authority().display(),
+            anchor = anchor.display(),
+            control_url = coordinator.peer_url(),
+            control = coordinator.control.identifier(),
         ),
     )
     .expect("the configuration file");
@@ -4946,6 +5361,17 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         .compose(|composition| {
             composition
                 .with_service(Box::new(Probe(std::sync::Mutex::new(Some(probe)))))
+                // The tokens of the test Authority Plane in place of those the Host obtains at
+                // the Authority Plane its platform record names, none answering here.
+                .with_peer_connector({
+                    let trusted = Arc::clone(&trusted);
+                    move |_, context| Ok(embedded_connector(&trusted, context))
+                })
+                .with_service(Box::new(Registers {
+                    trusted: Arc::clone(&trusted),
+                    identifier: coordinator.control.identifier().clone(),
+                    url: coordinator.peer_url(),
+                }))
                 .with_host_attestation_provisioner(|config, host_id| {
                     permguard_host::attestation::testing::provision_host(config, host_id)
                         .map_err(anyhow::Error::msg)

@@ -223,7 +223,7 @@ where
                 );
                 let body = request.into_body();
                 return Box::pin(async move {
-                    Ok(crate::gate::drained(body, crate::gate::refused(denial, grpc)).await)
+                    Ok(crate::gate::answered(body, crate::gate::refused(denial, grpc), grpc).await)
                 });
             }
         }

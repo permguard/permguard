@@ -66,12 +66,6 @@ pub mod digest {
     pub const HOST_IDENTITY_WITNESS: &str = "permguard.host.identity.witness.v1\n";
     /// A Host succession record, as the next record and the identity document cite it (WP-2.2).
     pub const HOST_SUCCESSION: &str = "permguard.host.succession.v1\n";
-    /// A session `hello`, as the transcript cites it (WP-2.3).
-    pub const HOST_SESSION_HELLO: &str = "permguard.host.session.hello.v1\n";
-    /// A session `challenge`, as the transcript cites it (WP-2.3).
-    pub const HOST_SESSION_CHALLENGE: &str = "permguard.host.session.challenge.v1\n";
-    /// An enrollment request, as the session `hello` and transcript cite it (WP-4.1).
-    pub const MEMBERSHIP_REQUEST: &str = "permguard.membership.request.v1\n";
     /// What an enrollment's token signature signs, before both Host ids and the exporter (WP-4.1).
     pub const MEMBERSHIP_ENROLL: &str = "permguard.membership.enroll.v1\n";
     /// The seed of an invitation's Ed25519 key pair, derived from its token (WP-4.1).
@@ -138,7 +132,6 @@ pub mod digest {
 /// Protected `typ` values and COSE content types of signed containers.
 pub mod protected {
     pub const HOST_IDENTITY: &str = "permguard.host.identity.v1";
-    pub const HOST_PROOF: &str = "permguard.host.proof.v1";
     pub const HOST_SESSION: &str = "permguard.host.session.v1";
     pub const HOST_SUCCESSION: &str = "permguard.host.succession.v1";
     pub const HOST_RING_BINDING: &str = "permguard.host.ring-binding.v1";
@@ -447,12 +440,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             digest::HOST_IDENTITY_WITNESS,
         ),
         ("digest.HOST_SUCCESSION", digest::HOST_SUCCESSION),
-        ("digest.HOST_SESSION_HELLO", digest::HOST_SESSION_HELLO),
-        (
-            "digest.HOST_SESSION_CHALLENGE",
-            digest::HOST_SESSION_CHALLENGE,
-        ),
-        ("digest.MEMBERSHIP_REQUEST", digest::MEMBERSHIP_REQUEST),
         ("digest.MEMBERSHIP_ENROLL", digest::MEMBERSHIP_ENROLL),
         ("digest.MEMBERSHIP_TOKEN_KEY", digest::MEMBERSHIP_TOKEN_KEY),
         ("digest.MEMBERSHIP_MANIFEST", digest::MEMBERSHIP_MANIFEST),
@@ -510,7 +497,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("digest.LANGUAGE_DESCRIPTOR", digest::LANGUAGE_DESCRIPTOR),
         ("digest.POLICY_ID", digest::POLICY_ID),
         ("protected.HOST_IDENTITY", protected::HOST_IDENTITY),
-        ("protected.HOST_PROOF", protected::HOST_PROOF),
         ("protected.HOST_SESSION", protected::HOST_SESSION),
         ("protected.HOST_SUCCESSION", protected::HOST_SUCCESSION),
         ("protected.HOST_RING_BINDING", protected::HOST_RING_BINDING),

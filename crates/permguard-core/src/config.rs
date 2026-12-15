@@ -16,7 +16,7 @@ use crate::config_section::{AnyConfigSection, ConfigSection};
 use crate::keys::KEY_SET_MAX_AGE;
 use crate::limits::{Limits, PeerBlock};
 use crate::logging::{LogFormat, LogLevel};
-use crate::peer::{CoordinatorEndpoints, PeerSessions, PeerSessionsReport, PinnedPeer};
+use crate::peer::{CoordinatorEndpoints, PeerSessions, PeerSessionsReport};
 use crate::realm::{
     EXCHANGE_ON_UNMATCHED_SCOPE_REJECT, EXCHANGE_SOURCE_FORMAT_JWT,
     EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileConfig, RealmConfig, RealmInput,
@@ -109,10 +109,6 @@ pub const SETTING_HOST_IDENTITY_WITNESS: &str = "PERMGUARD_HOST_IDENTITY_WITNESS
 /// its own witness names, its orchestrator mounting one per replica (TS-10).
 pub const SETTING_HOST_IDENTITY_WITNESS_FILE: &str = "PERMGUARD_HOST_IDENTITY_WITNESS_FILE";
 
-/// Runtime setting key for the peer Hosts this one opens sessions with (WP-2.3): one
-/// `<host_id> sha256:<first fingerprint>` per line, each pinned out of band.
-pub const SETTING_HOST_PEERS: &str = "PERMGUARD_HOST_PEERS";
-
 /// Runtime setting key for where a member reaches each of its coordinators besides the address
 /// its memberships name (iteration 03, WP-28.7): one `<host_id> <endpoint> [<endpoint> ...]` per
 /// line, the instances of one Control Plane; a session opens on one and moves to the next when it
@@ -155,8 +151,6 @@ pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 /// (iteration 02, TD-5): files mounted from a secret, comma or line separated, one per
 /// membership of the replica (its Control Plane tree's and its own).
 pub const SETTING_HOST_JOIN_INVITATION_FILE: &str = "PERMGUARD_HOST_JOIN_INVITATION_FILE";
-/// The coordinator's fingerprint, stated apart from the invitation: the handoff must name it.
-pub const SETTING_HOST_JOIN_PIN_FINGERPRINT: &str = "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT";
 /// The member name a join asks for, when the invitation leaves it open.
 pub const SETTING_HOST_JOIN_NAME: &str = "PERMGUARD_HOST_JOIN_NAME";
 /// The groups a join asks for, comma or line separated, when the invitation leaves them open.
@@ -1580,7 +1574,6 @@ pub struct Config {
     host_identity_suite: Option<String>,
     host_identity_witness: Option<String>,
     host_identity_witness_file: Option<PathBuf>,
-    host_peers: Vec<PinnedPeer>,
     host_coordinator_endpoints: Vec<CoordinatorEndpoints>,
     admin_peer_sessions: Option<PeerSessions>,
     /// Relaxations the Host's own state imposes, added at start (WP-2.2).
@@ -1833,7 +1826,6 @@ impl Default for Config {
             host_identity_suite: None,
             host_identity_witness: None,
             host_identity_witness_file: None,
-            host_peers: Vec::new(),
             host_coordinator_endpoints: Vec::new(),
             admin_peer_sessions: None,
             host_relaxations: Vec::new(),
@@ -2913,12 +2905,6 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
         }
-        let mut pinned = BTreeSet::new();
-        for peer in &self.host_peers {
-            if !pinned.insert(peer.host_id()) {
-                bail!("`host.peers` pins the Host `{peer}` twice: one pin per Host");
-            }
-        }
         let mut named = BTreeSet::new();
         for coordinator in &self.host_coordinator_endpoints {
             if !named.insert(coordinator.host_id()) {
@@ -3818,11 +3804,6 @@ produce: use `EdDSA` or `ES256`"
     /// The file holding the external witness, read at start, when stated in place of it.
     pub fn host_identity_witness_file(&self) -> Option<&Path> {
         self.host_identity_witness_file.as_deref()
-    }
-
-    /// The peer Hosts this one opens sessions with, pinned by their first fingerprint (WP-2.3).
-    pub fn host_peers(&self) -> &[PinnedPeer] {
-        &self.host_peers
     }
 
     /// Where this Host reaches each of its coordinators besides the address its memberships
@@ -5328,10 +5309,6 @@ produce: use `EdDSA` or `ES256`"
                         .map(|file| file.display().to_string()),
                 )
             }),
-            SETTING_HOST_JOIN_PIN_FINGERPRINT => self
-                .host_join
-                .as_ref()
-                .map(|join| join.pin_fingerprint.clone()),
             SETTING_HOST_JOIN_NAME => self.host_join.as_ref().and_then(|join| join.name.clone()),
             SETTING_HOST_JOIN_GROUPS => self
                 .host_join
@@ -5343,7 +5320,6 @@ produce: use `EdDSA` or `ES256`"
                 .host_identity_witness_file
                 .as_ref()
                 .map(|path| path.display().to_string()),
-            SETTING_HOST_PEERS => lines(self.host_peers.iter().map(ToString::to_string)),
             SETTING_HOST_COORDINATOR_ENDPOINTS => lines(
                 self.host_coordinator_endpoints
                     .iter()
@@ -5684,7 +5660,7 @@ produce: use `EdDSA` or `ES256`"
             .map(|(_, member)| member)
             .or((name == "PERMGUARD_ADMIN_ALLOW").then_some("allow"))
             .and_then(crate::tls::retired_listener_setting);
-            if let Some(replaced) = retired {
+            if let Some(replaced) = retired.or_else(|| retired_pin_setting(name)) {
                 bail!("the environment sets `{name}`, which is not a setting: {replaced}");
             }
             if let Some(listener) = name.strip_suffix("_ADVERTISED_URL") {
@@ -5760,9 +5736,6 @@ produce: use `EdDSA` or `ES256`"
         if let Some(file) = text(SETTING_HOST_JOIN_INVITATION_FILE) {
             parts.invitation_file = Some(file);
         }
-        if let Some(pin) = text(SETTING_HOST_JOIN_PIN_FINGERPRINT) {
-            parts.pin_fingerprint = Some(pin);
-        }
         if let Some(name) = text(SETTING_HOST_JOIN_NAME) {
             parts.name = Some(name);
         }
@@ -5776,24 +5749,17 @@ produce: use `EdDSA` or `ES256`"
         }
     }
 
-    /// `host.join` once every layer applied: the invitation file and the coordinator's pin, both
-    /// or neither, the name and groups only beside them.
+    /// `host.join` once every layer applied: the invitation file, the name and groups only beside
+    /// it.
     fn check_host_join(&mut self) -> Result<()> {
         let parts = self.host_join_parts.clone();
-        match (parts.invitation_file, parts.pin_fingerprint) {
-            (None, None) if parts.name.is_none() && parts.groups.is_empty() => {}
-            (None, None) => bail!(
+        match parts.invitation_file {
+            None if parts.name.is_none() && parts.groups.is_empty() => {}
+            None => bail!(
                 "{SETTING_HOST_JOIN_NAME} and {SETTING_HOST_JOIN_GROUPS} are a join's: name its \
-                 invitation file and its coordinator's pin too"
+                 invitation file too"
             ),
-            (Some(file), Some(pin)) => {
-                let digest = pin.strip_prefix("sha256:").unwrap_or_default();
-                if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    bail!(
-                        "{SETTING_HOST_JOIN_PIN_FINGERPRINT} is the coordinator's fingerprint, \
-                         `sha256:<64 hex>`"
-                    );
-                }
+            Some(file) => {
                 // A member's name and groups as a membership records them: each 1 to 63 of
                 // a-z, 0-9, `-`, `_`, `.`; the groups sorted, each once. Refused at start, never
                 // at the first join.
@@ -5833,19 +5799,10 @@ produce: use `EdDSA` or `ES256`"
                         .filter(|file| !file.is_empty())
                         .map(PathBuf::from)
                         .collect(),
-                    pin_fingerprint: pin.to_ascii_lowercase(),
                     name: parts.name,
                     groups,
                 });
             }
-            (Some(_), None) => bail!(
-                "a join from {SETTING_HOST_JOIN_INVITATION_FILE} pins its coordinator: set \
-                 {SETTING_HOST_JOIN_PIN_FINGERPRINT}, stated apart from the invitation"
-            ),
-            (None, Some(_)) => bail!(
-                "{SETTING_HOST_JOIN_PIN_FINGERPRINT} pins a join: name its invitation in \
-                 {SETTING_HOST_JOIN_INVITATION_FILE}"
-            ),
         }
         Ok(())
     }
@@ -5953,16 +5910,6 @@ produce: use `EdDSA` or `ES256`"
 
         if let Some(value) = settings.get(SETTING_ADMIN_ADDR) {
             self.admin_addr = Some(value.clone());
-        }
-
-        if let Some(value) = settings.get(SETTING_HOST_PEERS) {
-            self.host_peers = value
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::parse)
-                .collect::<Result<_>>()
-                .with_context(|| format!("reading {SETTING_HOST_PEERS}"))?;
         }
 
         if let Some(value) = settings.get(SETTING_HOST_COORDINATOR_ENDPOINTS) {
@@ -7596,14 +7543,13 @@ pub(crate) fn parse_bool(value: &str) -> Result<bool> {
 }
 
 /// The join a Data Plane Host makes by itself at start, from an invitation mounted as a file
-/// (iteration 02, TD-5; `1-architecture/11` Join from an invitation file).
+/// (iteration 02, TD-5; `1-architecture/11` Join from an invitation file): the bridge until grants
+/// replace invitations, toward the Control Plane the Data Plane follows (`dataPlane.control`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostJoin {
     /// The invitation handoffs, version 1, as `host members invite create` prints them: one per
     /// membership, each joined once.
     pub invitation_files: Vec<PathBuf>,
-    /// The coordinator's fingerprint, `sha256:<hex>`, stated apart from the invitation.
-    pub pin_fingerprint: String,
     pub name: Option<String>,
     pub groups: Vec<String>,
 }
@@ -7612,9 +7558,27 @@ pub struct HostJoin {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct HostJoinParts {
     invitation_file: Option<String>,
-    pin_fingerprint: Option<String>,
     name: Option<String>,
     groups: Vec<String>,
+}
+
+/// What replaces a Host pin setting the target removed, `host.peers` and `host.join.pin_fingerprint`
+/// (`PERMGUARD_HOST_PEERS`, `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT`), by the file's path or the
+/// environment's name (`req1-iam-community.md` What goes away, Host pins; CL Configuration): the
+/// configuration file and the environment refuse each at start with these words, never read it.
+pub fn retired_pin_setting(name: &str) -> Option<&'static str> {
+    match name {
+        "host.peers" | "PERMGUARD_HOST_PEERS" => Some(
+            "Hosts no longer pin each other: a session carries the access token of the space it \
+             acts for, and a Control Plane is proved by its attestation and first-contact proof \
+             for the identifier a Data Plane follows, `dataPlane.control.identifier`",
+        ),
+        "host.join.pin_fingerprint" | "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT" => Some(
+            "a join pins no coordinator: it reaches the Control Plane `dataPlane.control` names, \
+             proved by its attestation and first-contact proof for `dataPlane.control.identifier`",
+        ),
+        _ => None,
+    }
 }
 
 /// Every setting this crate reads: the inventory the effective-configuration document is
@@ -7623,14 +7587,12 @@ struct HostJoinParts {
 const CORE_SETTINGS: &[&str] = &[
     SETTING_HOST_COORDINATOR_ENDPOINTS,
     SETTING_HOST_JOIN_INVITATION_FILE,
-    SETTING_HOST_JOIN_PIN_FINGERPRINT,
     SETTING_HOST_JOIN_NAME,
     SETTING_HOST_JOIN_GROUPS,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
     SETTING_HOST_IDENTITY_WITNESS,
     SETTING_HOST_IDENTITY_WITNESS_FILE,
-    SETTING_HOST_PEERS,
     SETTING_ADMIN_PEER_SESSIONS,
     SETTING_ADMIN_ADDR,
     SETTING_ADMIN_PUBLIC_URL,
@@ -7871,7 +7833,6 @@ impl SettingClass {
 const STARTUP_SETTINGS: &[&str] = &[
     SETTING_WORKING_DIR,
     SETTING_HOST_JOIN_INVITATION_FILE,
-    SETTING_HOST_JOIN_PIN_FINGERPRINT,
     SETTING_HOST_JOIN_NAME,
     SETTING_HOST_JOIN_GROUPS,
     SETTING_STREAM_SHIP_LINGER,

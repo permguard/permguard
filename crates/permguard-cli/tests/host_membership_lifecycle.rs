@@ -5,6 +5,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "../../permguard-server/tests/support/members.rs"]
+mod members;
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -27,11 +30,10 @@ use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::membership::appraisal::{
     Appraisal, Appraised, Policy as AppraisalPolicy, Verifier, Verifiers,
 };
-use permguard_host::membership::record::HostRef;
-use permguard_host::membership::record::{Role, TaskType};
+use permguard_host::membership::record::{Role, SpaceRef, TaskType};
 use permguard_host::membership::{Capabilities, Store};
 use permguard_host::session::Context;
-use permguard_host::session::peers::Peers;
+use permguard_host::spaces::{PlaneId, Space};
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
 use permguard_transport::Surface;
@@ -160,7 +162,7 @@ struct GoldenVerifier;
 impl Verifier for GoldenVerifier {
     fn appraise(
         &self,
-        _member: &HostRef,
+        _member: &SpaceRef,
         _nonce: &[u8; 32],
         evidence: &[u8],
         now: u64,
@@ -195,14 +197,38 @@ fn golden_appraisal() -> Appraisal {
 struct Endpoint {
     /// The Operations API.
     address: SocketAddr,
-    /// The Peer API: the PeerChannel the members reach.
-    peer: SocketAddr,
+    /// The Peer API: where its Control Plane's members reach it, `https://localhost:<port>`.
+    peer: String,
     host_id: String,
     fingerprint: String,
+    /// The Control Plane it runs, and the registrations that Control Plane holds.
+    control: permguard_core::identifier::Identifier,
+    registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
 }
 
-fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) -> Endpoint {
+/// The Control Plane a member Host's Data Plane follows: where, which, and the registrations it
+/// keeps, where the member registers before any session.
+struct Follows {
+    url: String,
+    control: permguard_core::identifier::Identifier,
+    registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
+}
+
+/// A Host on its own runtime: its Operations API over `certificate`, its Control Plane `stem`
+/// served on its Peer API by the Control Plane's attestation under `trusted`'s CA, its Data Plane
+/// following `follows` when given, registered there before any session.
+fn launch_host(
+    root: PathBuf,
+    certificate: PathBuf,
+    key: PathBuf,
+    role: Role,
+    trusted: &Arc<members::Trusted>,
+    stem: &str,
+    follows: Option<Follows>,
+) -> Endpoint {
     let (ready, started) = std::sync::mpsc::channel();
+    let trusted = Arc::clone(trusted);
+    let stem = stem.to_owned();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -272,6 +298,7 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                 ring
             };
             let rings = vec![open_ring(HOST_OPERATIONS), open_ring(DATA_ATTEST)];
+            let data_ring = Arc::clone(&rings[1]);
             audit.seal_with(Arc::clone(&rings[0])
                 as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
             let keys = Arc::new(permguard_host::keys::registry::Registry::new(
@@ -287,25 +314,35 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                     .expect("the task handler registers"),
                 ..permguard_host::membership::task::Tasks::default()
             });
-            let peers = Arc::new(Peers::new(
-                Arc::new(
-                    permguard_host::session::peers::files::FileSeen::open(&volume)
-                        .expect("the peers open"),
-                ),
-                &[],
-            ));
-            peers.with_source(
-                Arc::clone(&members) as Arc<dyn permguard_host::session::peers::PinSource>
+            // The Host's spaces and their attestations under the test Authority Plane's CA.
+            let control = Space::new(
+                PlaneId::from_bytes([0x25; 16]),
+                members::control_plane(&stem),
+            )
+            .expect("a space");
+            let data = Space::new(
+                PlaneId::from_bytes(identity.host_id()),
+                members::data_plane(&stem),
+            )
+            .expect("a space");
+            let attestations = root.join("attestation");
+            let host_attestation = trusted.attest(
+                &attestations,
+                "host",
+                &members::host_identifier(&identity),
+                false,
             );
-            let context = Context {
-                identity: Arc::clone(&identity),
-                peers,
-                time: Arc::clone(&time),
-                declared_assurance: AssuranceProfile::Production,
-                audit: None,
-                metrics: permguard_core::Metrics::none(),
-                service: Some(Arc::new(
-                    permguard_host::membership::service::Coordinating {
+            let control_attestation =
+                trusted.attest(&attestations, "control", control.identifier(), true);
+            let data_attestation = trusted.attest(&attestations, "data", data.identifier(), false);
+            let (coordinating, registrations) = members::coordinating(
+                &trusted,
+                members::Coordinator {
+                    volume: &volume,
+                    space: &control,
+                    attestation: &control_attestation,
+                    service: Arc::new(permguard_host::membership::service::Coordinating {
+                        space: control.clone(),
                         store: Arc::clone(&members),
                         mutations: Arc::clone(&mutations) as _,
                         identity: Arc::clone(&identity),
@@ -313,19 +350,17 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                         capabilities: capabilities.clone(),
                         time: Arc::clone(&time),
                         tasks: Arc::clone(&tasks),
-                    },
-                )),
-            };
+                    }),
+                    sessions: Arc::clone(&tasks.live)
+                        as Arc<dyn permguard_host::membership::registration::registrar::Sessions>,
+                    mutations: Arc::clone(&mutations),
+                    time: Arc::clone(&time),
+                },
+            );
+            let connector = Arc::new(trusted.connector(&host_attestation, &data_attestation))
+                as Arc<dyn permguard_host::membership::member::Connector>;
             let settings = TlsSettings::new(&certificate, &key)
                 .with_client_auth(permguard_core::ClientAuth::Attestation);
-            let connector = permguard_server::host_api::peer::member_client(Some(&settings))
-                .expect("the peer client builds")
-                .map(|tls| {
-                    Arc::new(permguard_server::host_api::peer::PeerConnector::new(
-                        context.clone(),
-                        tls,
-                    )) as Arc<dyn permguard_host::membership::member::Connector>
-                });
             let api = Arc::new(
                 HostApi::new(Composition {
                     authorization: Arc::new(Authorization::closed()),
@@ -358,18 +393,29 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                     trail: "test".to_owned(),
                     mutations: Some(Arc::clone(&mutations) as _),
                     identity: Some(Arc::clone(&identity)),
-                    time,
+                    time: Arc::clone(&time),
                     peer_sessions: PeerSessions {
                         report: SERVED,
-                        context: Some(context),
+                        context: Some(Context {
+                            time,
+                            audit: None,
+                            metrics: permguard_core::Metrics::none(),
+                        }),
+                        spaces: vec![coordinating],
                     },
                     listeners: Vec::new(),
                     audit: Some(audit),
                     memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
-                        space: permguard_host::membership::sides::testing::space(),
+                        space: data.clone(),
+                        control: follows.as_ref().map(|follows| {
+                            permguard_core::planes::settings::FollowedControl {
+                                url: follows.url.clone(),
+                                identifier: follows.control.clone(),
+                            }
+                        }),
                         store: members,
                         capabilities,
-                        connector,
+                        connector: Some(connector),
                         appraisal: golden_appraisal(),
                         live: Arc::clone(&tasks.live),
                         streams: None,
@@ -425,24 +471,28 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
             .start()
             .await
             .expect("the Host listener binds");
-            // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs).
-            let peer = Surface::listener(
-                "peer-api",
-                "127.0.0.1:0",
-                permguard_server::host_api::peer_routes(api, Disclosure::Full),
-            )
-            .tls(Some(&settings))
-            .authenticator(Some(Arc::new(MutualTlsAdmin)))
-            .streaming([permguard_server::host_api::peer::channel_path()])
-            .start()
-            .await
-            .expect("the Peer API binds");
+            // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs): the
+            // Control Plane's attestation shown, every call under its caller's token.
+            let peer = members::peer_api(api, &trusted, &control_attestation, "127.0.0.1:0").await;
+            // A Data Plane registers at the Control Plane it follows before any session.
+            if let Some(follows) = &follows {
+                members::register(
+                    &follows.registrations,
+                    &identity,
+                    &data,
+                    &data_attestation,
+                    &data_ring,
+                )
+                .expect("registered");
+            }
             ready
                 .send(Endpoint {
                     address: surface.address(),
-                    peer: peer.address(),
+                    peer: format!("https://localhost:{}", peer.address().port()),
                     host_id: identity.host_id_text(),
                     fingerprint: identity.first_fingerprint().to_owned(),
+                    control: control.identifier().clone(),
+                    registrations,
                 })
                 .expect("the test waits");
             std::future::pending::<()>().await;
@@ -452,6 +502,19 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
         });
     });
     started.recv().expect("the Host listener starts")
+}
+
+/// A Host that follows no Control Plane, under a test Authority Plane of its own.
+fn launch_alone(root: PathBuf, certificate: PathBuf, key: PathBuf) -> Endpoint {
+    launch_host(
+        root,
+        certificate,
+        key,
+        Role::Coordinator,
+        &members::Trusted::new(),
+        "alone",
+        None,
+    )
 }
 
 struct OperatorTls {
@@ -500,30 +563,6 @@ fn call(workdir: &Path, endpoint: &str, tls: &OperatorTls, args: &[String]) -> V
     serde_json::from_slice(&output.stdout).expect("the CLI answers JSON")
 }
 
-fn call_local(workdir: &Path, args: &[String]) -> Value {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("PERMGUARD_") {
-            command.env_remove(name);
-        }
-    }
-    let output = command
-        .current_dir(workdir)
-        .env("PERMGUARD_CONFIG", workdir.join("cli-config.yml"))
-        .args(["-o", "json", "-w"])
-        .arg(workdir)
-        .args(args)
-        .output()
-        .expect("the local CLI runs");
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("the local CLI answers JSON")
-}
-
 fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
@@ -547,26 +586,39 @@ fn lifecycle(scheme: &str) {
     };
     let (coordinator_certificate, coordinator_key) = pki.issue("coordinator", "127.0.0.1");
     let (member_certificate, member_key) = pki.issue("member", "127.0.0.1");
+    // One test Authority Plane for both Hosts: the coordinator's Control Plane attested under its
+    // CA, the member's Data Plane following it.
+    let trusted = members::Trusted::new();
     let coordinator = launch_host(
         root.join("coordinator"),
         coordinator_certificate,
         coordinator_key,
         Role::Coordinator,
+        &trusted,
+        "coordinator",
+        None,
     );
     let member = launch_host(
         root.join("member"),
         member_certificate,
         member_key,
         Role::Member,
+        &trusted,
+        "member",
+        Some(Follows {
+            url: coordinator.peer.clone(),
+            control: coordinator.control.clone(),
+            registrations: Arc::clone(&coordinator.registrations),
+        }),
     );
     let coordinator_endpoint = format!("{scheme}://127.0.0.1:{}", coordinator.address.port());
     let member_endpoint = format!("{scheme}://127.0.0.1:{}", member.address.port());
-    let coordinator_peer = format!("https://127.0.0.1:{}", coordinator.peer.port());
+    let coordinator_peer = coordinator.peer.clone();
+    let control = coordinator.control.to_string();
 
-    // The public document alone is not the answer: the member Host initiates a fresh
-    // connection-bound proof. Its administrative request rides each scheme in this fixture,
-    // while the peer channel is always canonical HTTPS. Completing it sends no enrollment Task
-    // frame and therefore creates no pending membership.
+    // The public document alone is not the answer: the member Host opens a `prove` session with
+    // its own token, and the Control Plane's attestation and first-contact proof name the
+    // identifier asked for. Completing it sends no enrollment and creates no pending membership.
     let proved = call(
         &root,
         &member_endpoint,
@@ -576,13 +628,32 @@ fn lifecycle(scheme: &str) {
             "identity",
             "verify",
             &coordinator_peer,
+            "--identifier",
+            &control,
             "--fingerprint",
             &coordinator.fingerprint,
         ]),
     );
+    assert_eq!(proved["identifier"], control.as_str());
     assert_eq!(proved["host_id"], coordinator.host_id);
-    assert_eq!(proved["fingerprint"], coordinator.fingerprint);
+    assert_eq!(proved["first_fingerprint"], coordinator.fingerprint);
     assert_eq!(proved["verified"], true);
+    // Another identifier at that address is never proved, whatever Host answers there.
+    let other = members::control_plane("elsewhere").to_string();
+    let refused = cli(
+        &root,
+        &member_endpoint,
+        &tls,
+        &words(&[
+            "host",
+            "identity",
+            "verify",
+            &coordinator_peer,
+            "--identifier",
+            &other,
+        ]),
+    );
+    assert_ne!(refused.status.code(), Some(0), "{refused:?}");
     let untouched = call(
         &root,
         &coordinator_endpoint,
@@ -639,113 +710,13 @@ fn lifecycle(scheme: &str) {
             &member.fingerprint,
             "--min-assurance",
             "production",
-            "--coordinator-address",
-            &coordinator_peer,
         ]),
     );
     assert_eq!(invited["version"], 1);
-    assert_eq!(invited["coordinator"]["host_id"], coordinator.host_id);
-    assert_eq!(
-        invited["coordinator"]["address"],
-        coordinator_peer.as_str(),
-        "the Peer API, where the members reach the Host"
-    );
-    // The command reaches the Operations API, which serves no member: without the Peer API's
-    // address, no invitation is made.
-    let unaddressed = cli(
-        &root,
-        &coordinator_endpoint,
-        &tls,
-        &words(&[
-            "host",
-            "members",
-            "invite",
-            "create",
-            "--selector",
-            "plane/data/*",
-            "--tasks",
-            "tasks.json",
-        ]),
-    );
-    assert_eq!(unaddressed.status.code(), Some(64), "{unaddressed:?}");
-    assert!(
-        String::from_utf8_lossy(&unaddressed.stderr).contains("--coordinator-address"),
-        "{unaddressed:?}"
-    );
-    // TD-5: where the members reach the Host, stated when the operator came through another way.
-    let elsewhere = call(
-        &root,
-        &coordinator_endpoint,
-        &tls,
-        &words(&[
-            "host",
-            "members",
-            "invite",
-            "create",
-            "--selector",
-            "plane/data/*",
-            "--tasks",
-            "tasks.json",
-            "--coordinator-address",
-            "https://iam.internal:5444",
-        ]),
-    );
-    assert_eq!(
-        elsewhere["coordinator"]["address"],
-        "https://iam.internal:5444"
-    );
-    let listed_before = call(
-        &root,
-        &coordinator_endpoint,
-        &tls,
-        &words(&["host", "members", "invite", "list"]),
-    );
-    // BUG-0290: only `https://<host>:<port>` names a listener a member can join; anything else
-    // is a usage error before an invitation is created.
-    for address in [
-        "http://iam.internal:5444",
-        "https://iam.internal:5444/x?y#z",
-        "https://iam.internal:5444/path",
-        "https://user@iam.internal:5444",
-        "https://iam.internal",
-        "https://:5444",
-        "https://iam.internal:0",
-        "https://iam internal:5444",
-    ] {
-        let refused = cli(
-            &root,
-            &coordinator_endpoint,
-            &tls,
-            &words(&[
-                "host",
-                "members",
-                "invite",
-                "create",
-                "--selector",
-                "plane/data/*",
-                "--tasks",
-                "tasks.json",
-                "--coordinator-address",
-                address,
-            ]),
-        );
-        assert_eq!(refused.status.code(), Some(64), "{address}: {refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(
-            stderr.contains("--coordinator-address") && stderr.contains("https://<host>:<port>"),
-            "{address}: {stderr}"
-        );
-    }
-    assert_eq!(
-        call(
-            &root,
-            &coordinator_endpoint,
-            &tls,
-            &words(&["host", "members", "invite", "list"]),
-        ),
-        listed_before,
-        "nothing is created for an address no member could reach"
-    );
+    // The handoff names no address and no Host: the member joins the Control Plane its Data Plane
+    // follows, which proves its identifier.
+    assert!(invited["coordinator"].get("address").is_none(), "{invited}");
+    assert!(invited["coordinator"].get("host_id").is_none(), "{invited}");
     let token = invited["token"].as_str().expect("the one-time token");
     let listed = call(
         &root,
@@ -770,40 +741,7 @@ fn lifecycle(scheme: &str) {
         std::fs::set_permissions(&handoff, std::fs::Permissions::from_mode(0o600))
             .expect("the handoff is private");
     }
-    let peer_address = invited["coordinator"]["address"]
-        .as_str()
-        .expect("a coordinator address");
-    if scheme == "grpcs" {
-        let pinned = call_local(
-            &root,
-            &words(&[
-                "host",
-                "identity",
-                "pin",
-                "add",
-                peer_address,
-                "--host-id",
-                &coordinator.host_id,
-                "--fingerprint",
-                &coordinator.fingerprint,
-            ]),
-        );
-        assert_eq!(pinned["pins"][0]["host_id"], coordinator.host_id);
-    }
-    let mut join = words(&[
-        "--token-file",
-        "invitation.json",
-        "host",
-        "members",
-        "join",
-        peer_address,
-    ]);
-    if scheme == "https" {
-        join.extend([
-            "--pin-fingerprint".to_owned(),
-            coordinator.fingerprint.clone(),
-        ]);
-    }
+    let join = words(&["--token-file", "invitation.json", "host", "members", "join"]);
     let joined = call(&root, &member_endpoint, &tls, &join);
     assert_eq!(
         (joined["status"].as_str(), joined["role"].as_str()),
@@ -1179,7 +1117,7 @@ fn the_stream_commands_answer_the_same_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
+    let host = launch_alone(root.join("host"), certificate, key);
     let resource = "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
     let mut answers: Vec<Vec<Value>> = Vec::new();
     for scheme in ["https", "grpcs"] {
@@ -1278,7 +1216,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
+    let host = launch_alone(root.join("host"), certificate, key);
     let mut configs = Vec::new();
     let mut refusals = Vec::new();
     let mut first_records = Vec::new();
@@ -1636,7 +1574,7 @@ fn the_backup_commands_drive_a_snapshot_over_both_transports() {
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
     let host_root = root.join("host");
-    let host = launch_host(host_root.clone(), certificate, key, Role::Coordinator);
+    let host = launch_alone(host_root.clone(), certificate, key);
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
@@ -1856,7 +1794,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
+    let host = launch_alone(root.join("host"), certificate, key);
     let mut runs = Vec::new();
     let mut plans: Vec<Value> = Vec::new();
     for scheme in ["https", "grpcs"] {
@@ -2090,7 +2028,7 @@ fn the_evidence_anchors_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
+    let host = launch_alone(root.join("host"), certificate, key);
     let mut answers = Vec::new();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
@@ -2197,7 +2135,7 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(root.join("host"), certificate, key, Role::Coordinator);
+    let host = launch_alone(root.join("host"), certificate, key);
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));

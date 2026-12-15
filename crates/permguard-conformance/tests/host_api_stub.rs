@@ -117,7 +117,7 @@ const SHAPED: &[&str] = &[
     "GetMemberRequest",
     "GetMemberResponse",
     "Member",
-    "MembershipHost",
+    "MembershipSpace",
     "LeasePolicy",
     "MembershipScope",
     "ApproveMemberRequest",

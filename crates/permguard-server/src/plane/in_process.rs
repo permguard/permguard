@@ -21,19 +21,19 @@
 //! The same shapes as a call on the Peer API of a coordinator elsewhere (WP-26): only the
 //! transport is left out.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use permguard_client::Endpoint;
-use permguard_client::credentials::{AttestationFiles, Listener};
+use permguard_client::credentials::Listener;
+use permguard_client::registration::SpaceSources;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::TokenSource;
 use permguard_core::PlaneContext;
 use permguard_core::authz::{Actor, Authenticator, ListenerProfile, Presented};
 use permguard_core::codes;
 use permguard_core::identifier::Identifier;
-use permguard_host::attestation::{KeyAt, Source, SpaceAttestation, SpaceAttestations};
+use permguard_host::attestation::{SpaceAttestation, SpaceAttestations};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::{InProcess, Registrant};
 use permguard_host::membership::registration::keys::AttestationKey;
@@ -65,12 +65,8 @@ pub struct Registrants {
     platform: Arc<HeldPlatform>,
     anchor: Arc<PlatformAnchor>,
     attestations: Arc<SpaceAttestations>,
-    sources: Mutex<HashMap<Option<PlaneId>, Made>>,
+    sources: SpaceSources,
 }
-
-/// One registrant's source, the Host's own under `None`, with the Authority Plane's address it was
-/// made for: a new address the record publishes makes a new one.
-type Made = (String, Arc<TokenSource>);
 
 impl std::fmt::Debug for Registrants {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,10 +134,14 @@ impl Registrants {
             .ok_or("the Host read no attestation")?;
         Ok(Self {
             authenticator,
+            sources: SpaceSources::new(
+                Arc::clone(&platform),
+                Arc::clone(&anchor),
+                Arc::clone(&attestations),
+            ),
             platform,
             anchor,
             attestations,
-            sources: Mutex::new(HashMap::new()),
         })
     }
 
@@ -160,53 +160,7 @@ impl Registrants {
     /// The tokens of the attestation of the space `space`, the Host's own under `None`, at the
     /// Authority Plane the platform record names now, proved under `platform.anchor` (D-236).
     pub fn source(&self, space: Option<PlaneId>) -> Result<Arc<TokenSource>, String> {
-        let record = self
-            .platform
-            .current()
-            .ok_or("the Host holds no platform record yet")?;
-        let url = record.authority().url.clone();
-        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((made_for, source)) = sources.get(&space)
-            && *made_for == url
-        {
-            return Ok(Arc::clone(source));
-        }
-        let attestation = self
-            .attestations
-            .0
-            .iter()
-            .find(|attestation| attestation.space == space)
-            .ok_or("the space has no attestation")?;
-        let files = match &attestation.source {
-            Source::Files {
-                certificate,
-                key: KeyAt::File(key),
-            } => AttestationFiles::new(certificate.clone(), key.clone()),
-            Source::Files {
-                certificate,
-                key: KeyAt::Held(key),
-            } => AttestationFiles::held(certificate.clone(), Arc::clone(key)),
-            Source::Svid { socket, id } => AttestationFiles::svid(socket, Some(id))?,
-        };
-        let tls = TlsOptions {
-            server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(
-                Arc::clone(&self.anchor),
-                record.authority().identifier.clone(),
-            )))),
-            ..TlsOptions::default()
-        };
-        let source = Arc::new(
-            TokenSource::new(
-                AuthorityPlane::of_record(&record),
-                Credentials::Attestation(files),
-                None,
-                Renewal::Workload,
-                tls,
-            )
-            .map_err(|failure| failure.detail)?,
-        );
-        sources.insert(space, (url, Arc::clone(&source)));
-        Ok(source)
+        self.sources.source(space)
     }
 
     /// A client of the Authority Plane the platform record names, proved under `platform.anchor`,

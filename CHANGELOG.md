@@ -19,6 +19,14 @@ is cut.
 
 ### Changed
 
+- **Hosts call each other with a token: the pins between Hosts are gone.**
+  A membership session on the PeerChannel carries the access token of the Data Plane it acts for, toward the Control Plane its `dataPlane.control` names, on a connection that shows the Data Plane's attestation; the Control Plane resolves the member from the token's `sub` and the key registration it holds for that space, and answers with its first-contact proof, which binds its identifier to its Host identity.
+  The hello, challenge and proof handshake is removed, and so are `host identity pin add|list|remove`, `--pin-fingerprint`, `host.peers` (`PERMGUARD_HOST_PEERS`), `host.join.pin_fingerprint` (`PERMGUARD_HOST_JOIN_PIN_FINGERPRINT`) and `invite create --coordinator-address`: each is refused, naming what replaces it.
+  `host members join` and `host members control replace` take no address: the coordinator is the Control Plane the Data Plane follows, `--space` naming the Data Plane on a Host that runs several.
+  `host identity verify <url> --identifier <identifier>` proves the Control Plane at a Peer API and prints the Host identity it binds; `--fingerprint` compares it.
+  A membership's manifest names each side's space, its identifier and plane id beside its Host, and a lease names both plane ids; a session reaches only the memberships of its own space, a lease request under another boot than the space's registration is refused as a clone, and another boot of a space beside a live session is refused `registration_clone`.
+  PostgreSQL migration 42 drops `permguard_seen_peers` and keys the open task sessions by the member's space.
+
 - **`restore reconcile` brings a Server restored as `dr` back into service.**
   It reads, at the Audit Plane the Platform Plane names and at each one of its history, every trail of each space the restore left awaiting, verifies them by their seals with the Host's keys, and replays the security mutations past the snapshot in `security_seq` order; the Authority and Control Planes serve once their space is `reconciled`.
   A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the other spaces are still settled; an Audit Plane restored or unreachable leaves it `recovery_uncertain`, which only `--accept-risk` with `--operator` settles, as `risk_accepted`, never as reconciled, and refused under `regulated`.

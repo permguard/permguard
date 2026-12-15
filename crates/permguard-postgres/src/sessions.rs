@@ -115,7 +115,8 @@ fn held(
     Ok(unit
         .query(
             &format!(
-                "SELECT task_id, epoch, member_boot_id, coordinator_boot_id, opened_at, expires_at
+                "SELECT task_id, epoch, member_plane_id, member_boot_id, coordinator_boot_id,
+                        opened_at, expires_at
                  FROM permguard_task_sessions
                  WHERE plane_id = $4 AND membership = $1 AND expires_at > $2 AND {PRESENT}"
             ),
@@ -125,10 +126,11 @@ fn held(
         .map(|row| Live {
             task_id: row.get(0),
             epoch: u64::try_from(row.get::<_, i64>(1)).unwrap_or(0),
-            member_boot_id: boot(&row.get::<_, Vec<u8>>(2)),
-            coordinator_boot_id: boot(&row.get::<_, Vec<u8>>(3)),
-            opened_at: u64::try_from(row.get::<_, i64>(4)).unwrap_or(0),
-            expires_at: u64::try_from(row.get::<_, i64>(5)).unwrap_or(0),
+            member_plane_id: boot(&row.get::<_, Vec<u8>>(2)),
+            member_boot_id: boot(&row.get::<_, Vec<u8>>(3)),
+            coordinator_boot_id: boot(&row.get::<_, Vec<u8>>(4)),
+            opened_at: u64::try_from(row.get::<_, i64>(5)).unwrap_or(0),
+            expires_at: u64::try_from(row.get::<_, i64>(6)).unwrap_or(0),
         })
         .collect())
 }
@@ -173,8 +175,8 @@ impl SessionStore for PostgresSessions {
                     .query_one(
                         "INSERT INTO permguard_task_sessions
                              (plane_id, membership, session, task_id, epoch, member_boot_id,
-                              coordinator_boot_id, opened_at, expires_at)
-                         VALUES ($8, $1, gen_random_uuid()::text, $2, $3, $4, $5, $6, $7)
+                              coordinator_boot_id, opened_at, expires_at, member_plane_id)
+                         VALUES ($8, $1, gen_random_uuid()::text, $2, $3, $4, $5, $6, $7, $9)
                          RETURNING session",
                         &[
                             &membership_id.as_slice(),
@@ -185,6 +187,7 @@ impl SessionStore for PostgresSessions {
                             &number(live.opened_at),
                             &number(live.expires_at),
                             &space,
+                            &live.member_plane_id.as_slice(),
                         ],
                     )?
                     .get(0);
@@ -223,6 +226,31 @@ impl SessionStore for PostgresSessions {
             .write(|unit| held(unit, self.space(), membership_id, now, &self.presences()))
             .unwrap_or_default()
     }
+
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16], now: u64) -> bool {
+        let space = self.space();
+        let presences = self.presences();
+        self.database
+            .write(|unit| {
+                unit.query_one(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM permguard_task_sessions
+                         WHERE plane_id = $4 AND member_plane_id = $1 AND member_boot_id = $5
+                           AND expires_at > $2 AND {PRESENT})"
+                    ),
+                    &[
+                        &plane_id.as_slice(),
+                        &number(now),
+                        &presences,
+                        &space,
+                        &boot_id.as_slice(),
+                    ],
+                )
+                .map(|row| row.get::<_, bool>(0))
+            })
+            // A store that cannot say is a session that may be live: no other boot replaces it.
+            .unwrap_or(true)
+    }
 }
 
 #[cfg(test)]
@@ -234,11 +262,14 @@ mod tests {
 
     /// The coordinating space the sessions of a test are of.
     const SPACE: PlaneId = PlaneId::from_bytes([0x51; 16]);
+    /// The member's space its sessions name.
+    const MEMBER: [u8; 16] = [0x24; 16];
 
     fn live(task: &str, boot: u8) -> Live {
         Live {
             task_id: task.to_owned(),
             epoch: 1,
+            member_plane_id: MEMBER,
             member_boot_id: [boot; 16],
             coordinator_boot_id: [9; 16],
             opened_at: 100,
@@ -265,6 +296,12 @@ mod tests {
             .open(&membership, &live("decisions", 1), 100, 2)
             .expect("opened");
         assert_eq!(other.of(&membership, 100), vec![live("decisions", 1)]);
+        // The member space's boot is live at both instances, another boot of it at neither, and
+        // past the lease neither is (SEC-007: what the coordinating space's registrations read).
+        assert!(other.live(&MEMBER, &[1; 16], 100));
+        assert!(!other.live(&MEMBER, &[2; 16], 100));
+        assert!(!one.live(&[0x25; 16], &[1; 16], 100));
+        assert!(!one.live(&MEMBER, &[1; 16], 200));
         // Another incarnation, at the other instance: the clone alarm's case.
         assert_eq!(
             other.open(&membership, &live("decisions", 2), 100, 2),

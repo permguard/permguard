@@ -132,7 +132,9 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     let asked = asked_format(&args);
     // A removed setting is refused with what replaces it, never ignored or met with a generic
     // parse error (`req1-iam-community.md`, CL Configuration).
-    if let Some(removed) = removed_setting(&args, |name| std::env::var_os(name).is_some()) {
+    if let Some(removed) = removed_setting(&args, |name| std::env::var_os(name).is_some())
+        .or_else(|| removed_form(&args))
+    {
         return ExitCode::from(Failure::usage(removed).report(asked));
     }
     // Parsed by hand so that a wrong command line exits `EX_USAGE` rather than clap's default of
@@ -210,6 +212,55 @@ fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -
     }
     is_set("PERMGUARD_AUTHORITY_ENDPOINT")
         .then(|| format!("`PERMGUARD_AUTHORITY_ENDPOINT` is removed: {replaced}"))
+}
+
+/// A form the target removed with the pins between Hosts (`req1-iam-community.md` What goes away,
+/// CL CLI): `host identity pin`, `--pin-fingerprint`, a coordinator's address given to
+/// `host members join` or to `invite create`; the message that names what replaces it.
+fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
+    let words: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .take_while(|arg| *arg != "--")
+        .collect();
+    let follows = |command: &[&str]| {
+        words
+            .windows(command.len())
+            .position(|window| window == command)
+            .map(|at| &words[at + command.len()..])
+    };
+    let proved = "the Control Plane a space follows is the one `dataPlane.control` names, proved by \
+                  its attestation under the authorities the Authority Plane publishes, and each \
+                  session carries the space's token";
+    if follows(&["host", "identity", "pin"]).is_some() {
+        return Some(format!(
+            "`host identity pin` is removed: Hosts trust no pin, {proved}; \
+             `permguard host identity verify <url> --identifier <identifier>` proves one"
+        ));
+    }
+    if words
+        .iter()
+        .any(|arg| *arg == "--pin-fingerprint" || arg.starts_with("--pin-fingerprint="))
+    {
+        return Some(format!("`--pin-fingerprint` is removed: {proved}"));
+    }
+    if words
+        .iter()
+        .any(|arg| *arg == "--coordinator-address" || arg.starts_with("--coordinator-address="))
+    {
+        return Some(format!(
+            "`--coordinator-address` is removed: an invitation names no address, {proved}"
+        ));
+    }
+    follows(&["host", "members", "join"])
+        .filter(|rest| rest.iter().any(|arg| arg.contains("://")))
+        .map(|_| {
+            format!(
+                "`host members join` takes no address: {proved}; `permguard --token-file \
+                 <handoff> host members join [--space <identifier>]`"
+            )
+        })
 }
 
 /// What clap says, where the binary would have said it: help and version on the output, a wrong
@@ -622,9 +673,6 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
                 | HostAction::Audit {
                     action: crate::args::AuditAction::Copy { .. },
                 } => Class::Volume,
-                HostAction::Identity {
-                    action: IdentityAction::Pin { .. },
-                } => Class::Local,
                 HostAction::Identity { .. }
                 | HostAction::Members { .. }
                 | HostAction::Streams { .. }

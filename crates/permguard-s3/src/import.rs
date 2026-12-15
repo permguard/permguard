@@ -219,17 +219,6 @@ fn host(
         carried
     };
     imported.carried("memberships", members);
-    let seen = pg::peers::PostgresSeen::new(database.clone())
-        .import(
-            &permguard_host::session::peers::files::FileSeen::open(volume)
-                .map_err(said)?
-                .export()
-                .map_err(said)?,
-        )
-        .map_err(said)
-        .context("importing the peers seen")?;
-    imported.carried("peers seen", seen);
-
     let witnesses = pg::witnesses::PostgresWitnesses::new(database.clone())
         .import(
             &permguard_host::secrets::files::FileWitnesses::open(volume)

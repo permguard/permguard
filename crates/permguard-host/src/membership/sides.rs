@@ -21,11 +21,7 @@ use std::sync::Arc;
 
 use permguard_core::identifier::{Identifier, Kind};
 
-use super::record::Role;
-use super::service::Coordinating;
 use super::{Held, Store};
-use crate::session::record::Operation as SessionOperation;
-use crate::session::{Refusal, Service, Session, TaskSession};
 use crate::spaces::{PlaneId, Space};
 
 /// Whether a space of `kind` keeps a side of memberships.
@@ -132,15 +128,6 @@ impl Sides {
     }
 }
 
-/// The peers the sessions accept: those a membership of any side pins.
-impl crate::session::peers::PinSource for Sides {
-    fn pin(&self, host_id: &[u8; 16], operation: Option<SessionOperation>) -> Option<String> {
-        self.0
-            .iter()
-            .find_map(|side| side.store.pin(host_id, operation))
-    }
-}
-
 /// The memberships a Host holds as a member, on every side.
 impl crate::authz::bootstrap::Joined for Sides {
     fn memberships(&self) -> usize {
@@ -148,74 +135,6 @@ impl crate::authz::bootstrap::Joined for Sides {
             .iter()
             .map(|side| crate::authz::bootstrap::Joined::memberships(side.store.as_ref()))
             .sum()
-    }
-}
-
-/// The coordinating sides of a Host, as its sessions serve them: a session reaches the side that
-/// holds what it names, its membership or, for an enrollment, its invitation. One side serves
-/// every session alone, as a Host coordinating one Control Plane did.
-pub struct CoordinatingSides(pub Vec<Arc<Coordinating>>);
-
-impl CoordinatingSides {
-    fn side(&self, session: &Session, request: &[u8]) -> Result<&Coordinating, Refusal> {
-        if let [only] = self.0.as_slice() {
-            return Ok(only);
-        }
-        let found = match session.operation {
-            SessionOperation::Enroll => super::record::EnrollRequest::decode(request)
-                .ok()
-                .and_then(|enroll| {
-                    self.0.iter().find(|side| {
-                        side.store
-                            .invitations(side.time.now_secs())
-                            .iter()
-                            .any(|(invitation, _)| invitation.invite_id == enroll.invite_id)
-                    })
-                }),
-            SessionOperation::Membership | SessionOperation::Task => {
-                session.membership_id.as_deref().and_then(|named| {
-                    self.0.iter().find(|side| {
-                        side.store.memberships().iter().any(|(id, held)| {
-                            held.role == Role::Coordinator
-                                && crate::identity::record::uuid_text(id) == named
-                        })
-                    })
-                })
-            }
-        };
-        found.map(AsRef::as_ref).ok_or_else(|| Refusal {
-            code: permguard_core::codes::host::MEMBERSHIP_UNKNOWN,
-            reason: "no space of this Host coordinates what the session names".to_owned(),
-        })
-    }
-}
-
-impl Service for CoordinatingSides {
-    fn established(&self, session: &Session) -> Result<(), Refusal> {
-        self.0.iter().try_for_each(|side| side.established(session))
-    }
-
-    fn serve(
-        &self,
-        session: &Session,
-        peer: &crate::identity::Verified,
-        presentation: &[u8],
-        exporter: &[u8; crate::session::record::EXPORTER_BYTES],
-        request: &[u8],
-    ) -> Result<Vec<u8>, Refusal> {
-        self.side(session, request)?
-            .serve(session, peer, presentation, exporter, request)
-    }
-
-    fn open_task(
-        &self,
-        session: &Session,
-        peer: &crate::identity::Verified,
-        exporter: &[u8; crate::session::record::EXPORTER_BYTES],
-        request: &[u8],
-    ) -> Result<(Vec<u8>, Box<dyn TaskSession>), Refusal> {
-        self.side(session, request)?
-            .open_task(session, peer, exporter, request)
     }
 }
 

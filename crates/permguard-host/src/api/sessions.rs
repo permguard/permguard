@@ -1,22 +1,28 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Peer Host sessions on the Host listener (WP-2.3): the `IdentityService.PeerChannel` stream
-//! gets a [`Responder`] here, or the reason this listener serves none.
+//! Membership sessions on the Peer API (`req1-iam-community.md` APIs, Memberships, Transport): the
+//! `IdentityService.PeerChannel` stream gets a [`Responder`] here, or the reason this listener
+//! serves none.
 //!
-//! A peer Host is not an operator: no grant is asked. The channel is admitted by the listener's
-//! mutual TLS, `client_auth: attestation`, and the session by the proof and the peer's pin (owner
-//! decision of 2026-10-08). The REST `sessions/hello` and `sessions/prove` routes are refused:
-//! peer sessions are never independent stateless POSTs.
+//! The stream is authenticated by its access token, verified by the transport for the
+//! Certificate profile on the mutual TLS listener: the token's `aud` picks the space that answers,
+//! a Control Plane space of this Host that coordinates, and any other `aud` is refused `forbidden`
+//! before any space reads a frame. The REST `sessions` routes are refused: a session is bound to
+//! one connection and never runs as stateless requests.
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use permguard_core::api::ErrorClass;
-use permguard_core::{ChannelBinding, PeerIdentity, PeerSessionsReport, codes};
+use permguard_core::authz::Actor;
+use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, PeerSessionsReport, codes};
 
 use super::{HostApi, Refusal};
-use crate::session::record::Role;
-use crate::session::{Context, Known, Responder};
+use crate::membership::registration::control::ControlRegistrations;
+use crate::membership::registration::keys::AttestationKey;
+use crate::session::{Context, CoordinatingSpace, Known, Responder};
 
 /// Whether the listener serves peer sessions, as `GET /host/v1/status` answers it: `reason` is
 /// always present, `null` when there is nothing to say.
@@ -35,13 +41,16 @@ impl From<PeerSessionsReport> for PeerSessionsView {
     }
 }
 
-/// What the composition hands the facade for peer sessions.
+/// What the composition hands the facade for membership sessions and registrations.
 #[derive(Clone)]
 pub struct PeerSessions {
     /// What the configuration amounts to.
     pub report: PeerSessionsReport,
-    /// The identity, pins, time and audit a session needs; without an identity, none.
+    /// The time, audit and metrics a session needs; without them, none is served.
     pub context: Option<Context>,
+    /// The Control Plane spaces of this Host that coordinate, by their identifier: what a
+    /// session and a registration reach by their token's `aud`.
+    pub spaces: Vec<CoordinatingSpace>,
 }
 
 impl PeerSessions {
@@ -53,6 +62,7 @@ impl PeerSessions {
                 reason: Some(PeerSessionsReport::NO_LISTENER),
             },
             context: None,
+            spaces: Vec::new(),
         }
     }
 }
@@ -66,47 +76,86 @@ fn unserveable(message: impl Into<String>) -> Refusal {
 }
 
 impl HostApi {
-    /// The responder of one `PeerChannel` stream, on a connection that presented `peer`'s
-    /// certificate and exported `binding`; refused when the listener serves no peer sessions,
-    /// the connection is not mutual TLS 1.3, or no identity is open.
+    /// The Control Plane space of this Host `actor`'s token is for: a token for no space that
+    /// coordinates is refused `forbidden`, before any space reads anything of the call.
+    pub(super) fn coordinating_space(&self, actor: &Actor) -> Result<&CoordinatingSpace, Refusal> {
+        let Actor::Authenticated(context) = actor else {
+            return Err(AccessDenial::unauthenticated("an access token is required").into());
+        };
+        let audience = context
+            .audience()
+            .ok_or_else(|| AccessDenial::unauthenticated("an access token is required"))?;
+        self.peer_sessions
+            .spaces
+            .iter()
+            .find(|space| space.identifier.to_string() == audience)
+            .ok_or_else(|| {
+                AccessDenial::forbidden(format!(
+                    "`{audience}` is no Control Plane of this Host that coordinates memberships"
+                ))
+                .into()
+            })
+    }
+
+    /// The registrations of the Control Plane `actor`'s token is for, once its Plane opened them:
+    /// `unavailable` before, sent again.
+    pub(super) fn registrations_for(
+        &self,
+        actor: &Actor,
+    ) -> Result<Arc<ControlRegistrations>, Refusal> {
+        let space = self.coordinating_space(actor)?;
+        space.registrations.get().ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::Unavailable,
+                codes::common::UNAVAILABLE,
+                format!(
+                    "the registrations of `{}` are not open yet: send it again",
+                    space.identifier
+                ),
+            )
+        })
+    }
+
+    /// The responder of one `PeerChannel` stream opened with `actor`'s token, on a connection that
+    /// presented `peer`'s certificate and exported `binding`: refused when the listener serves no
+    /// peer sessions, the connection is not mutual TLS 1.3, no identity is open, or the token is
+    /// for no Control Plane space of this Host that coordinates.
     pub fn peer_responder(
         &self,
+        actor: &Actor,
         peer: Option<&PeerIdentity>,
         binding: Option<&ChannelBinding>,
     ) -> Result<Responder, Refusal> {
         let sessions = &self.peer_sessions;
-        let unserveable = |reason: String| {
-            let code = codes::host::PEER_SESSIONS_UNSERVEABLE;
+        let refused = |refusal: Refusal| {
             // Refused before any frame is read, and recorded and counted all the same.
-            if let Some(context) = &sessions.context {
+            if let (Some(context), Some(error)) = (&sessions.context, refusal.error()) {
                 context.refused(
-                    Role::Responder,
                     &Known::default(),
                     &crate::session::Refusal {
-                        code,
-                        reason: reason.clone(),
+                        code: error.code(),
+                        reason: error.message().to_owned(),
                     },
                 );
             }
-            Refusal::new(ErrorClass::Unavailable, code, reason)
+            refusal
         };
         if !sessions.report.served {
-            return Err(unserveable(format!(
+            return Err(refused(unserveable(format!(
                 "this listener serves no peer sessions: {}",
                 sessions.report.reason.unwrap_or("not configured")
+            ))));
+        }
+        let Some(certificate) = peer.and_then(|peer| peer.chain().first()) else {
+            return Err(refused(unserveable(
+                "a peer session needs a client certificate on the connection",
             )));
-        }
-        if peer.is_none() {
-            return Err(unserveable(
-                "a peer session needs a client certificate on the connection".to_owned(),
-            ));
-        }
+        };
         let Some(binding) = binding else {
-            return Err(unserveable(
+            return Err(refused(unserveable(
                 "a peer session needs a TLS 1.3 connection, end to end: this one exports no \
-                 channel binding"
-                    .to_owned(),
-            ));
+                 channel binding",
+            )));
         };
         let Some(context) = &sessions.context else {
             return Err(Refusal::new(
@@ -115,25 +164,35 @@ impl HostApi {
                 "no Host identity is open on this process",
             ));
         };
-        if context.identity.is_retired() {
-            return Err(unserveable(
-                "the Host identity was reset: this process proves nothing with it".to_owned(),
-            ));
-        }
-        // One proof exchange authenticates one connection: a second channel on it is refused.
+        self.host_identity()?;
+        let space = self.coordinating_space(actor).map_err(refused)?;
+        let attestation = AttestationKey::of_certificate(certificate).map_err(|why| {
+            refused(
+                AccessDenial::forbidden(format!(
+                    "the connection's certificate does not read: {why}"
+                ))
+                .into(),
+            )
+        })?;
+        // One exchange authenticates one connection: a second channel on it is refused.
         if !binding.claim() {
-            return Err(unserveable(
-                "this connection already carried a peer session: one proof exchange \
-                 authenticates one connection"
-                    .to_owned(),
-            ));
+            return Err(refused(unserveable(
+                "this connection already carried a peer session: one exchange authenticates one \
+                 connection",
+            )));
         }
-        Ok(Responder::new(context.clone(), *binding.exporter()))
+        Ok(Responder::new(
+            context.clone(),
+            space.clone(),
+            Arc::clone(&self.keys),
+            actor.clone(),
+            attestation,
+            *binding.exporter(),
+        ))
     }
 
     /// `POST /host/v1/sessions/hello` and `…/sessions/prove` over REST: refused, whoever asks.
-    /// A session is bound to one connection and runs on the `PeerChannel` stream only (owner
-    /// decision of 2026-10-08).
+    /// A session is bound to one connection and runs on the `PeerChannel` stream only.
     pub fn session_over_rest(&self) -> Refusal {
         unserveable(
             "peer sessions run on the `permguard.host.v1.IdentityService/PeerChannel` stream, \
@@ -148,146 +207,4 @@ impl HostApi {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::api::testing::{facade, reopen, scratch};
-    use crate::session::peers::Peers;
-
-    fn refused_with(refusal: Refusal) -> &'static str {
-        refusal.error().expect("an error").code()
-    }
-
-    fn peer() -> PeerIdentity {
-        PeerIdentity::new("CN=peer", Some("peer".to_owned()), "00", "01")
-    }
-
-    #[test]
-    fn a_listener_that_serves_no_peer_sessions_refuses_the_channel_and_says_why() {
-        let api = facade("sessions-none");
-        assert_eq!(
-            api.peer_sessions(),
-            PeerSessionsView {
-                served: false,
-                reason: Some("no_listener".to_owned())
-            }
-        );
-        let refused = api
-            .peer_responder(Some(&peer()), Some(&ChannelBinding::new([1; 32])))
-            .err()
-            .expect("refused");
-        assert_eq!(
-            refused_with(refused),
-            codes::host::PEER_SESSIONS_UNSERVEABLE
-        );
-    }
-
-    #[test]
-    fn a_served_channel_needs_a_client_certificate_a_binding_and_an_identity() {
-        let root = scratch("sessions-served");
-        let (mut api, _, volume) = reopen(&root, Vec::new());
-        let counted = Arc::new(Refusals::default());
-        let served = PeerSessionsReport {
-            served: true,
-            reason: None,
-        };
-        let context = Context {
-            identity: Arc::clone(api.identity.as_ref().expect("an identity")),
-            peers: Arc::new(Peers::new(
-                Arc::new(crate::session::peers::files::FileSeen::open(&volume).expect("the peers")),
-                &[],
-            )),
-            time: Arc::clone(&api.time),
-            declared_assurance: permguard_core::assurance::AssuranceProfile::Development,
-            audit: None,
-            metrics: permguard_core::Metrics::new(
-                Arc::clone(&counted) as Arc<dyn permguard_core::metrics::Recorder>
-            ),
-            service: None,
-        };
-        api.peer_sessions = PeerSessions {
-            report: served,
-            context: Some(context),
-        };
-        let binding = ChannelBinding::new([1; 32]);
-        api.peer_responder(Some(&peer()), Some(&binding))
-            .map(|_| ())
-            .expect("a responder for a mutual TLS 1.3 connection");
-        // One proof exchange per connection: the same binding a second time is refused, and
-        // every request of the connection shares it.
-        assert_eq!(
-            refused_with(
-                api.peer_responder(Some(&peer()), Some(&binding.clone()))
-                    .err()
-                    .expect("a second session on one connection")
-            ),
-            codes::host::PEER_SESSIONS_UNSERVEABLE
-        );
-        api.peer_responder(Some(&peer()), Some(&ChannelBinding::new([1; 32])))
-            .map(|_| ())
-            .expect("another connection, another session");
-        for refused in [
-            api.peer_responder(None, Some(&binding)).err(),
-            api.peer_responder(Some(&peer()), None).err(),
-        ] {
-            assert_eq!(
-                refused_with(refused.expect("refused")),
-                codes::host::PEER_SESSIONS_UNSERVEABLE
-            );
-        }
-        // Every refusal at the gate is counted (and recorded) like a refused session: the
-        // second channel, the connection without a certificate, the one without a binding.
-        assert_eq!(
-            *counted.0.lock().expect("the counts"),
-            vec![codes::host::PEER_SESSIONS_UNSERVEABLE; 3]
-        );
-        api.peer_sessions.context = None;
-        assert_eq!(
-            refused_with(
-                api.peer_responder(Some(&peer()), Some(&binding))
-                    .err()
-                    .expect("refused")
-            ),
-            codes::host::IDENTITY_UNAVAILABLE
-        );
-    }
-
-    #[test]
-    fn the_rest_session_routes_are_refused() {
-        assert_eq!(
-            refused_with(facade("sessions-rest").session_over_rest()),
-            codes::host::PEER_SESSIONS_UNSERVEABLE
-        );
-    }
-
-    /// The reason of every refused session counted.
-    #[derive(Debug, Default)]
-    struct Refusals(std::sync::Mutex<Vec<&'static str>>);
-
-    impl permguard_core::metrics::Recorder for Refusals {
-        fn record(
-            &self,
-            metric: &permguard_core::Metric,
-            labels: &[permguard_core::Label<'_>],
-            _value: f64,
-        ) {
-            if metric.name() == crate::session::SESSIONS.name()
-                && let Some((_, reason)) = labels.iter().find(|(name, _)| name.as_str() == "reason")
-            {
-                let reason = codes::all()
-                    .into_iter()
-                    .map(|(_, code)| code)
-                    .find(|code| code == reason)
-                    .expect("a registered code");
-                self.0.lock().expect("the counts").push(reason);
-            }
-        }
-
-        fn snapshot(&self) -> Vec<permguard_core::Sample> {
-            Vec::new()
-        }
-    }
-}
+mod tests;

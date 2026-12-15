@@ -196,6 +196,72 @@ impl Builder {
     }
 }
 
+/// Publishes, once the Host is composed, the Control Plane its Data Plane follows
+/// (`dataPlane.control`), on that Control Plane's Peer API: the Host registers the Data Plane's
+/// keys there with its token before any membership session (`req1-iam-community.md` Memberships,
+/// step 3; Key registration), its server proved by its attestation as `control.identifier`.
+#[cfg(feature = "membership")]
+struct Following;
+
+#[cfg(feature = "membership")]
+impl permguard_core::Service for Following {
+    fn name(&self) -> &'static str {
+        "data-plane-control-followed"
+    }
+
+    fn start<'a>(
+        &'a self,
+        context: &'a permguard_core::ServerContext<'a>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            follow(context)
+                .map_err(anyhow::Error::msg)
+                .context("the Control Plane the Data Plane follows")
+        })
+    }
+}
+
+/// Publishes the Control Plane the Data Plane of `context` follows, when it follows one.
+#[cfg(feature = "membership")]
+fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
+    use permguard_client::registration::{PeerCoordinator, SpaceSources};
+    use permguard_host::attestation::SpaceAttestations;
+    use permguard_host::authz::AuthorityTrust;
+    use permguard_host::authz::server::UnderPublished;
+    use permguard_host::membership::registration::host::Followed;
+
+    let Some(followed) = context.extension::<Followed>() else {
+        return Ok(());
+    };
+    let config = context
+        .plane_instance(PLANE)
+        .map_or(context.config(), |instance| &*instance.config);
+    let Some(control) = permguard_core::planes::settings::followed_control(config)
+        .map_err(|error| format!("{error:#}"))?
+    else {
+        return Ok(());
+    };
+    let own = context
+        .identifier(PLANE)
+        .ok_or("the Data Plane has no identifier")?;
+    let space = context
+        .extension::<SpaceAttestations>()
+        .and_then(|attestations| attestations.of(own).and_then(|held| held.space))
+        .ok_or("the Data Plane has no space of its own")?;
+    let trust = context
+        .extension::<AuthorityTrust>()
+        .ok_or("the Host holds no published authorities")?;
+    let sources = Arc::new(SpaceSources::of(context.config(), context)?);
+    let coordinator = PeerCoordinator::new(
+        control.identifier.clone(),
+        &control.url,
+        Arc::new(move |space| sources.source(space)),
+        Arc::new(UnderPublished::new(trust, control.identifier)),
+    )?;
+    followed.publish(space, Arc::new(coordinator));
+    Ok(())
+}
+
 /// A Host composed for the application, with the Data Plane and the shared Planes it composes.
 pub struct Embedded {
     composition: Composition,
@@ -328,26 +394,23 @@ impl Embedded {
         })
     }
 
-    /// Composes the membership side's connector: this Host joins the coordinator its configured
-    /// invitation names and opens every session itself, over the client identity of `admin.tls`,
-    /// proving the coordinator's key and checking its certificate's dates, on TLS 1.3, its
-    /// identity proved by the pinned session.
+    /// Composes the membership side's connector: the Data Plane joins the Control Plane its
+    /// configuration follows, `dataPlane.control`, and this Host opens every session itself, on
+    /// TLS 1.3, showing the Data Plane's attestation and carrying its token toward that Control
+    /// Plane, whose attestation and first-contact proof must name `control.identifier`.
     /// Its policies are then mirrored, and its decisions and events shipped, over the tasks of
     /// that membership, and what it still owes is shipped when it stops, or the stop is reported
     /// incomplete. No listener is bound, and nobody enrolls with this Host.
     ///
-    /// Without it, as without a mutual `admin.tls`, a configured `host.join` refuses the start.
+    /// Without it a configured `host.join` refuses the start.
     #[cfg(feature = "membership")]
     pub fn with_membership(self) -> Self {
         self.compose(|composition| {
             composition
-                .with_peer_connector(|config, session| {
-                    permguard_client::peer::connector(
-                        config.admin_tls().as_ref(),
-                        session,
-                        config.host_coordinator_endpoints(),
-                    )
-                })
+                .with_peer_connector(permguard_client::peer::connector)
+                // The Control Plane the Data Plane follows, where the Host registers its keys
+                // before any session.
+                .with_service(Box::new(Following))
                 // What this Host owes its coordinator is shipped before it stops, or the stop
                 // says it was not: registered after the Plane, so it drains once the Plane did.
                 .with_service(Box::new(permguard_runtime::shipping::EvidenceDrain))

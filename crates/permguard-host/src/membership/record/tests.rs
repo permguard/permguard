@@ -8,11 +8,15 @@ use permguard_objects::cbor::{self, Value};
 
 use super::*;
 
-fn host(byte: u8) -> HostRef {
+fn host(byte: u8) -> SpaceRef {
     let mut host_id = [byte; 16];
     host_id[6] = (host_id[6] & 0x0F) | 0x70;
     host_id[8] = (host_id[8] & 0x3F) | 0x80;
-    HostRef {
+    SpaceRef {
+        identifier: crate::membership::sides::testing::space()
+            .identifier()
+            .clone(),
+        plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
         host_id,
         epoch: 1,
         fingerprint: format!("sha256:{}", "ab".repeat(32)),
@@ -170,6 +174,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let enroll_answer = EnrollAnswer {
         membership_id: host(0x44).host_id,
         status: Status::Pending,
+        coordinator: host(0x11),
     };
 
     let manifest = manifest(2);
@@ -543,6 +548,8 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         epoch: 1,
         coordinator: host(0x11).host_id,
         member: host(0x22).host_id,
+        coordinator_plane_id: [0xA0; 16],
+        member_plane_id: [0xA1; 16],
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),

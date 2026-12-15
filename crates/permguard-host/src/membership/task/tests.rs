@@ -148,16 +148,28 @@ async fn a_lease_is_issued_only_for_an_active_membership_its_peer_its_epoch_and_
             .expect("refused");
         assert_eq!(code_of(&refused), code, "{task} {resource}");
     }
-    // Suspended: the coordinator pins its member for `membership` sessions only (WP-4.1), so a
-    // task session is refused at its hello; the member, synced, does not even ask.
+    // Suspended: the coordinator refuses the member's lease at its stale epoch; the member syncs,
+    // adopts the suspension, and opens no task, then or after.
     move_to(&c, &id, Status::Suspended, 51);
     let refused = member
         .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
         .await
         .err()
         .expect("suspended");
-    assert_eq!(code_of(&refused), codes::host::SESSION_REFUSED);
-    member.sync(who(), &id).await.expect("synced");
+    assert!(
+        matches!(
+            refused,
+            MembershipError::Transition {
+                from: Status::Suspended,
+                ..
+            }
+        ),
+        "{refused}"
+    );
+    assert_eq!(
+        m.host.store.membership(&id).expect("held").status,
+        Status::Suspended
+    );
     assert!(matches!(
         member
             .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
@@ -279,13 +291,17 @@ async fn an_unknown_epoch_holds_the_membership_until_it_is_revoked() {
         .open_task(
             Target {
                 address: "https://coordinator:7443".to_owned(),
-                host_id: c.host.identity.host_id(),
-                fingerprint: c.host.identity.first_fingerprint().to_owned(),
+                identifier: c.host.control_space().identifier().clone(),
+                space: Some(m.host.data_space().plane_id()),
+                coordinator: Some(c.host.identity.host_id()),
             },
             TaskOpen {
                 membership_id: id,
                 task_id: "decisions".to_owned(),
-                request: request.encode().expect("encodes"),
+                build: {
+                    let request = request.encode().expect("encodes");
+                    Box::new(move |_, _| Ok(request))
+                },
             },
         )
         .await
@@ -773,7 +789,8 @@ async fn a_lease_granted_under_a_backup_barrier_is_written_once_it_lowers() {
 #[tokio::test]
 async fn a_sync_answered_by_another_host_marks_the_membership_until_its_coordinator_answers() {
     let (c, m) = (Side::new("changed-c", true), Side::new("changed-m", false));
-    let other = Side::new("changed-o", true);
+    // The same Control Plane, attested as it, on another Host identity.
+    let other = Side::of(Host::serving_as("changed-o", &c.host), true);
     let id = active(&c, &m, None).await;
     assert!(m.host.store.coordinators_changed().is_empty());
 
@@ -893,29 +910,43 @@ async fn a_lease_carries_the_binding_digest_and_an_appraisal_at_the_session_revi
     );
 }
 
-/// The coordinator's service, called as a proven session would call it: its own guards, past
-/// the hello's.
+/// A task session of `peer`'s Data Plane space for `id` and `task`, as the coordinator admitted it:
+/// its registration the space's, its token standing until `expires_at`.
+pub(crate) fn session_of(peer: &Host, id: &[u8; 16], task: &str, expires_at: u64) -> Session {
+    let member = peer.member();
+    Session {
+        principal: permguard_core::authz::Principal::Identifier {
+            issuer: crate::session::testing::ISSUER.to_owned(),
+            identifier: member.identifier.clone(),
+        },
+        registration: Some(member),
+        declared_assurance: permguard_core::assurance::AssuranceProfile::Production,
+        operation: crate::session::record::Operation::Task,
+        membership_id: Some(crate::identity::record::uuid_text(id)),
+        task: Some(task.to_owned()),
+        expires_at,
+        stands: Arc::new(|| Ok(())),
+    }
+}
+
+/// The coordinator's service, called as an admitted session would call it: its own guards, past
+/// the admission's.
 fn direct(
     coordinator: &Side,
     peer: &Host,
     id: &[u8; 16],
     request: &LeaseRequest,
 ) -> Result<Vec<u8>, Refusal> {
-    let session = Session {
-        role: crate::session::record::Role::Responder,
-        peer: peer.identity.host_id(),
-        peer_epoch: peer.identity.epoch(),
-        peer_declared_assurance: permguard_core::assurance::AssuranceProfile::Production,
-        operation: crate::session::record::Operation::Task,
-        membership_id: Some(crate::identity::record::uuid_text(id)),
-        task: Some(request.task_id.clone()),
-        request_digest: None,
-    };
+    // A token standing past any clock a test moves: only a test of the token's bound meets it.
+    let session = session_of(
+        peer,
+        id,
+        &request.task_id,
+        permguard_core::time::unix_now() + 10 * 365 * 86_400,
+    );
     coordinator
-        .context
+        .coordinating()
         .service
-        .as_ref()
-        .expect("a coordinator")
         .open_task(
             &session,
             &peer.verified(),
@@ -941,10 +972,10 @@ async fn the_coordinators_own_guards_refuse_another_peer_a_pending_or_suspended_
  {
     let (c, m) = (Side::new("guards-c", true), Side::new("guards-m", true));
     let id = active(&c, &m, None).await;
-    // Another Host, whatever its proof, is no member of this membership.
+    // Another Host's space, whatever its registration, never reaches this membership (SEC-025).
     let stranger = Host::new("guards-stranger");
     let refused = direct(&c, &stranger, &id, &lease_request(&m, &id, 1)).expect_err("a stranger");
-    assert_eq!(refused.code, codes::host::MEMBERSHIP_UNKNOWN);
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
     // The member's own service refuses its coordinator: the coordinator never dials.
     let refused = direct(&m, &c.host, &id, &lease_request(&m, &id, 1)).expect_err("reverse");
     assert_eq!(refused.code, codes::host::MEMBERSHIP_UNKNOWN);
@@ -1180,17 +1211,15 @@ async fn no_lease_is_answered_that_the_security_trail_did_not_record() {
 async fn a_lease_request_naming_another_membership_or_task_than_its_session_is_refused() {
     let (c, m) = (Side::new("scope-c", true), Side::new("scope-m", false));
     let id = active(&c, &m, None).await;
-    let session = |membership: &[u8; 16], task: &str| Session {
-        role: crate::session::record::Role::Responder,
-        peer: m.host.identity.host_id(),
-        peer_epoch: m.host.identity.epoch(),
-        peer_declared_assurance: permguard_core::assurance::AssuranceProfile::Production,
-        operation: crate::session::record::Operation::Task,
-        membership_id: Some(crate::identity::record::uuid_text(membership)),
-        task: Some(task.to_owned()),
-        request_digest: None,
+    let session = |membership: &[u8; 16], task: &str| {
+        session_of(
+            &m.host,
+            membership,
+            task,
+            permguard_core::time::unix_now() + 600,
+        )
     };
-    let service = c.context.service.as_ref().expect("a coordinator");
+    let service = &c.coordinating().service;
     let request = lease_request(&m, &id, 1).encode().expect("encodes");
     for (membership, task) in [([0x99; 16], "decisions"), (id, "events")] {
         let refused = service
@@ -1412,6 +1441,13 @@ struct Forging<'a> {
 }
 
 impl Connector for Forging<'_> {
+    fn prove(
+        &self,
+        target: Target,
+    ) -> permguard_core::BoxFuture<'_, Result<crate::membership::member::ProvedPeer, Refusal>> {
+        self.inner.prove(target)
+    }
+
     fn exchange(
         &self,
         target: Target,
@@ -2685,4 +2721,143 @@ async fn a_data_planes_side_follows_its_control_plane_beside_a_control_planes_si
         vec![held],
         "the Control Plane's side follows none"
     );
+}
+
+/// The lease a coordinator's answer carries.
+fn lease_of(answer: &[u8]) -> Lease {
+    let answer = LeaseAnswer::decode(answer).expect("an answer");
+    let sign1 = Sign1::decode(&answer.lease).expect("COSE");
+    Lease::decode(sign1.payload_unverified()).expect("a lease")
+}
+
+/// SEC-005, Grants and delegation (Lease bound): a lease ends no later than the token it is issued
+/// under, nor the membership above it; under a token that has already expired none is issued.
+#[tokio::test]
+async fn sec_005_a_lease_never_outlives_the_token_it_is_issued_under() {
+    let (c, m) = (Side::new("bound-c", true), Side::new("bound-m", false));
+    let id = active(&c, &m, None).await;
+    let now = permguard_core::time::unix_now();
+    let service = &c.coordinating().service;
+    let request = lease_request(&m, &id, 1).encode().expect("encodes");
+    let (answer, open) = service
+        .open_task(
+            &session_of(&m.host, &id, "decisions", now + 120),
+            &m.host.verified(),
+            &EXPORTER,
+            &request,
+        )
+        .expect("leased");
+    let lease = lease_of(&answer);
+    assert!(lease.expires_at <= now + 120, "cut at the token's `exp`");
+    assert!(lease.expires_at > lease.issued_at);
+    let manifest = c
+        .host
+        .store
+        .membership(&id)
+        .and_then(|held| held.manifest)
+        .expect("active")
+        .0;
+    assert!(lease.expires_at <= manifest.not_after);
+    // The lease names both spaces, the member's as its registration does.
+    assert_eq!(lease.member_plane_id, m.host.member().plane_id);
+    assert_eq!(
+        lease.coordinator_plane_id,
+        *c.host.control_space().plane_id().as_bytes()
+    );
+    drop(open);
+
+    let refused = service
+        .open_task(
+            &session_of(&m.host, &id, "decisions", now.saturating_sub(1)),
+            &m.host.verified(),
+            &EXPORTER,
+            &request,
+        )
+        .map(|_| ())
+        .expect_err("the token expired");
+    assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
+    assert!(c.tasks.live.of(&id).is_empty(), "no session either");
+}
+
+/// SEC-007, Restore and clone: a lease request naming another boot than the session's
+/// registration is a copy of the space running beside it, refused as a clone; and while a task
+/// session of the registered boot is live, the Control Plane's registrations refuse another boot
+/// of the space as `registration_clone`, the live sessions being what they read.
+#[tokio::test]
+async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
+    let (c, m) = (Side::new("boot-c", true), Side::new("boot-m", false));
+    let id = active(&c, &m, None).await;
+    let service = &c.coordinating().service;
+    let session = session_of(
+        &m.host,
+        &id,
+        "decisions",
+        permguard_core::time::unix_now() + 600,
+    );
+    let request = LeaseRequest {
+        member_boot_id: [0x77; 16],
+        ..lease_request(&m, &id, 1)
+    };
+    let refused = service
+        .open_task(
+            &session,
+            &m.host.verified(),
+            &EXPORTER,
+            &request.encode().expect("encodes"),
+        )
+        .map(|_| ())
+        .expect_err("another boot");
+    assert_eq!(refused.code, codes::host::CLONE_SUSPECTED);
+
+    // A live session of the registered boot: a copy's registration is a clone, whatever its
+    // generation.
+    let connector = loopback(&m, &c);
+    let task = member(&m, &connector)
+        .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+        .await
+        .expect("leased");
+    let copy = m.host.copy("boot-copy");
+    let registrations = c.registrations();
+    let registry = registrations.registrar().registry().expect("read");
+    let held = registry
+        .spaces
+        .get(&crate::identity::record::uuid_text(
+            m.host.data_space().plane_id().as_bytes(),
+        ))
+        .cloned()
+        .expect("the registration held");
+    let (attesting, key) = copy.attestation("data");
+    let data = crate::membership::registration::host::RingKey(
+        copy.rings
+            .iter()
+            .find(|ring| ring.id() == crate::keys::ring::testing::DATA_ATTEST)
+            .cloned()
+            .expect("the data ring"),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    let register = || {
+        crate::session::testing::register(
+            &registrations,
+            &copy.identity,
+            &copy.data_space(),
+            &attesting,
+            &key,
+            &[&data],
+            crate::membership::registration::record::Generation::Claim(held.generation + 1),
+            Some(permguard_objects::digest::Digest::parse(&held.digest).expect("a digest")),
+            permguard_core::time::unix_now(),
+        )
+    };
+    let refused = register().expect_err("beside a live session");
+    assert_eq!(
+        match refused {
+            crate::api::Refusal::Api(error) | crate::api::Refusal::Conflict { error, .. } =>
+                error.code(),
+            crate::api::Refusal::Denied(denial) => denial.code(),
+        },
+        codes::iam::REGISTRATION_CLONE
+    );
+    // Once the session ended, the next boot continues the chain.
+    drop(task);
+    register().expect("no session of the boot held is live");
 }

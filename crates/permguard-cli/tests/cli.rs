@@ -2205,7 +2205,6 @@ fn the_host_identity_members_and_authority_command_families_are_complete() {
     let dir = scratch("host-command-families");
     for path in [
         &["host", "identity", "verify", "--help"][..],
-        &["host", "identity", "pin", "add", "--help"],
         &["host", "members", "invite", "create", "--help"],
         &["host", "members", "join", "--help"],
         &["host", "members", "pending", "--help"],
@@ -2402,9 +2401,6 @@ fn host_members_join_rejects_insecure_transports_before_reading_the_invitation()
                 "host",
                 "members",
                 "join",
-                &endpoint,
-                "--pin-fingerprint",
-                "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             ],
         );
         let why = stderr(&output);
@@ -2414,111 +2410,88 @@ fn host_members_join_rejects_insecure_transports_before_reading_the_invitation()
     }
 }
 
+/// What goes away (Host pins), CL CLI: `host identity pin`, `--pin-fingerprint` and a
+/// coordinator's address given to `host members join` are refused before anything is read or
+/// sent, each with the form that replaces it; no pin store is written.
 #[test]
-fn host_members_join_uses_only_an_explicit_fingerprint_or_an_exact_local_pin() {
+fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_them() {
     const URL: &str = "https://127.0.0.1:1";
-    const OTHER_URL: &str = "https://127.0.0.1:2";
-    const HOST: &str = "0198f2aa-0000-7000-8000-000000000001";
-    const OTHER_HOST: &str = "0198f2aa-0000-7000-8000-000000000002";
     const FINGERPRINT: &str =
         "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const OTHER_FINGERPRINT: &str =
-        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-
-    let handoff = |dir: &Path| {
-        let path = dir.join("invitation.json");
-        std::fs::write(
-            &path,
-            format!(
-                "{{\"version\":1,\"coordinator\":{{\"address\":\"{URL}\",\"host_id\":\"{HOST}\",\"fingerprint\":\"{FINGERPRINT}\"}},\"invite_id\":\"0198f2aa-0000-7000-8000-000000000003\",\"token\":\"private-token\",\"requested\":{{\"selector\":\"plane/data/*\",\"tasks\":[]}},\"expires\":\"2030-01-01T00:00:00Z\"}}"
-            ),
-        )
-        .expect("the handoff writes");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the handoff is private");
-        }
-    };
-    let add = |dir: &Path, url: &str, host: &str, fingerprint: &str| {
-        let output = run(
-            dir,
-            &[
+    let dir = scratch("join-pins-removed");
+    for (args, said) in [
+        (
+            vec![
                 "host",
                 "identity",
                 "pin",
                 "add",
-                url,
+                URL,
                 "--host-id",
-                host,
+                "0198f2aa-0000-7000-8000-000000000001",
                 "--fingerprint",
-                fingerprint,
+                FINGERPRINT,
             ],
-        );
-        assert!(output.status.success(), "{}", stderr(&output));
-    };
-    let join = |dir: &Path, explicit: Option<&str>| {
-        let mut args = vec![
-            "--host-endpoint",
-            URL,
-            "--token-file",
-            "invitation.json",
-            "host",
-            "members",
-            "join",
-            URL,
-        ];
-        if let Some(fingerprint) = explicit {
-            args.extend(["--pin-fingerprint", fingerprint]);
-        }
-        run(dir, &args)
-    };
-
-    for (tag, pin) in [
-        ("absent", None),
-        ("url-mismatch", Some((OTHER_URL, HOST, FINGERPRINT))),
-        ("host-mismatch", Some((URL, OTHER_HOST, FINGERPRINT))),
+            "host identity verify <url> --identifier <identifier>",
+        ),
+        (
+            vec!["host", "identity", "pin", "list"],
+            "Hosts trust no pin",
+        ),
+        (
+            vec![
+                "--host-endpoint",
+                URL,
+                "--token-file",
+                "invitation.json",
+                "host",
+                "members",
+                "join",
+                "--pin-fingerprint",
+                FINGERPRINT,
+            ],
+            "`--pin-fingerprint` is removed",
+        ),
+        (
+            vec![
+                "--host-endpoint",
+                URL,
+                "--token-file",
+                "invitation.json",
+                "host",
+                "members",
+                "join",
+                URL,
+            ],
+            "host members join [--space <identifier>]",
+        ),
+        (
+            vec![
+                "--host-endpoint",
+                URL,
+                "host",
+                "members",
+                "invite",
+                "create",
+                "--selector",
+                "plane/data/*",
+                "--tasks",
+                "tasks.json",
+                "--coordinator-address",
+                URL,
+            ],
+            "`--coordinator-address` is removed",
+        ),
     ] {
-        let dir = scratch(&format!("join-pin-{tag}"));
-        handoff(&dir);
-        if let Some((url, host, fingerprint)) = pin {
-            add(&dir, url, host, fingerprint);
-        }
-        let output = join(&dir, None);
-        assert_eq!(output.status.code(), Some(64), "{tag}: {}", stderr(&output));
-        assert!(
-            stderr(&output).contains("exact local pin"),
-            "{tag}: {}",
-            stderr(&output)
-        );
+        let output = run(&dir, &args);
+        let why = stderr(&output);
+        assert_eq!(output.status.code(), Some(64), "{args:?}: {why}");
+        assert!(why.contains(said), "{args:?}: {why}");
+        assert!(why.contains("dataPlane.control"), "{args:?}: {why}");
     }
-
-    let mismatch = scratch("join-pin-fingerprint-mismatch");
-    handoff(&mismatch);
-    add(&mismatch, URL, HOST, OTHER_FINGERPRINT);
-    let output = join(&mismatch, None);
-    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
-    assert!(stderr(&output).contains("differs from the invitation"));
-
-    let exact = scratch("join-pin-exact");
-    handoff(&exact);
-    add(&exact, URL, HOST, FINGERPRINT);
-    let output = join(&exact, None);
-    assert_eq!(output.status.code(), Some(69), "{}", stderr(&output));
-
-    // Choice 3A is an OR: an explicitly supplied out-of-band fingerprint is authoritative for
-    // this invocation. It neither changes nor implicitly replaces a conflicting local pin.
-    let explicit = scratch("join-pin-explicit");
-    handoff(&explicit);
-    add(&explicit, URL, HOST, OTHER_FINGERPRINT);
-    let before = std::fs::read(explicit.join("host-pins.json")).expect("the pin store reads");
-    let output = join(&explicit, Some(FINGERPRINT));
-    assert_eq!(output.status.code(), Some(69), "{}", stderr(&output));
-    assert_eq!(
-        std::fs::read(explicit.join("host-pins.json")).expect("the pin store reads"),
-        before,
-        "join records no pin implicitly"
+    assert!(
+        !dir.join("host-pins.json").exists(),
+        "no pin store is written"
     );
 }
 
@@ -2545,9 +2518,6 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
             "host",
             "members",
             "join",
-            "https://127.0.0.1:1",
-            "--pin-fingerprint",
-            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ],
     );
     let why = stderr(&output);
@@ -2674,82 +2644,6 @@ fn a_failed_verification_exits_two() {
         "{}",
         stderr(&output)
     );
-}
-
-#[test]
-fn host_identity_pins_are_canonical_private_idempotent_and_conflict_safe() {
-    const HOST: &str = "0198f2aa-0000-7000-8000-000000000001";
-    const FIRST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
-    const OTHER: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
-    let dir = scratch("host-pins");
-    let add = |fingerprint: &str| {
-        run(
-            &dir,
-            &[
-                "-o",
-                "json",
-                "host",
-                "identity",
-                "pin",
-                "add",
-                "https://COORDINATOR.EXAMPLE:9443",
-                "--host-id",
-                HOST,
-                "--fingerprint",
-                fingerprint,
-            ],
-        )
-    };
-
-    let added = add(FIRST);
-    assert!(added.status.success(), "{}", stderr(&added));
-    let path = dir.join("host-pins.json");
-    let first = std::fs::read(&path).expect("the store was published");
-    let parsed: serde_json::Value = serde_json::from_slice(&first).expect("the store is JSON");
-    assert_eq!(parsed["version"], 1);
-    assert_eq!(parsed["pins"][0]["url"], "https://coordinator.example:9443");
-    assert_eq!(parsed["pins"][0]["host_id"], HOST);
-    assert_eq!(parsed["pins"][0]["fingerprint"], FIRST);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path)
-                .expect("the store metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-    }
-
-    let replay = add(FIRST);
-    assert!(replay.status.success(), "{}", stderr(&replay));
-    assert_eq!(std::fs::read(&path).expect("the store reads"), first);
-
-    let conflict = add(OTHER);
-    assert_eq!(conflict.status.code(), Some(64), "{}", stderr(&conflict));
-    assert!(stderr(&conflict).contains("different fingerprint"));
-    assert_eq!(std::fs::read(&path).expect("the store reads"), first);
-
-    let removed = run(
-        &dir,
-        &[
-            "-o",
-            "json",
-            "host",
-            "identity",
-            "pin",
-            "remove",
-            "https://coordinator.example:9443",
-            "--host-id",
-            HOST,
-        ],
-    );
-    assert!(removed.status.success(), "{}", stderr(&removed));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&removed)).expect("the answer is JSON");
-    assert_eq!(parsed["pins"].as_array().expect("pins").len(), 0);
 }
 
 /// BUG-0257: `validate` reports the engine's warnings with their stable codes, and the workspace

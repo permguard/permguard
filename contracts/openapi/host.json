@@ -444,7 +444,7 @@
       "post": {
         "operationId": "verifyHostIdentity",
         "summary": "Prove a peer Host identity on a live channel",
-        "description": "Under `identity.read` on the local Host. The local Host opens the peer's `PeerChannel`, verifies the pinned identity chain and both fresh proofs bound to that TLS 1.3 connection, and sends no membership or task request.",
+        "description": "Under `identity.read` on the local Host. The local Host opens a `prove` session on the Peer API at `address`, checks the server's attestation and the first-contact proof for its own challenge as the Control Plane `identifier`, and answers the Host identity the proof bound to it; it sends no membership or task request.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8181,33 +8181,31 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "The canonical HTTPS peer-session endpoint.",
+            "description": "The Peer API's address, `https://<host>:<port>`.",
             "x-grpc-field": "address"
           },
-          "host_id": {
+          "identifier": {
             "type": "string",
-            "format": "uuid",
-            "description": "The Host identity expected on the peer channel.",
-            "x-grpc-field": "host_id"
-          },
-          "fingerprint": {
-            "type": "string",
-            "description": "The pinned epoch-1 identity fingerprint.",
-            "x-grpc-field": "fingerprint"
+            "description": "The Control Plane whose attestation and first-contact proof must answer there.",
+            "x-grpc-field": "identifier"
           }
         },
         "required": [
           "address",
-          "host_id",
-          "fingerprint"
+          "identifier"
         ],
         "additionalProperties": false,
-        "description": "A pinned peer to prove on a fresh PeerChannel.",
+        "description": "The Control Plane to prove by a `prove` session at a Peer API address.",
         "x-grpc-message": "permguard.host.v1.VerifyIdentityRequest"
       },
       "IdentityVerified": {
         "type": "object",
         "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "The Control Plane the proof named.",
+            "x-grpc-field": "identifier"
+          },
           "host_id": {
             "type": "string",
             "format": "uuid",
@@ -8230,11 +8228,12 @@
           },
           "first_fingerprint": {
             "type": "string",
-            "description": "The epoch-1 key's fingerprint: the pin the request named.",
+            "description": "The epoch-1 key's fingerprint.",
             "x-grpc-field": "first_fingerprint"
           }
         },
         "required": [
+          "identifier",
           "host_id",
           "epoch",
           "fingerprint",
@@ -8242,7 +8241,7 @@
           "first_fingerprint"
         ],
         "additionalProperties": false,
-        "description": "A peer identity proved on the connection that answered.",
+        "description": "The Control Plane proved on the connection that answered, and the Host identity its proof bound to it.",
         "x-grpc-message": "permguard.host.v1.VerifyIdentityResponse"
       },
       "RotateIdentityBody": {
@@ -9046,9 +9045,21 @@
         "description": "The invitations.",
         "x-grpc-message": "permguard.host.v1.ListInvitesResponse"
       },
-      "MembershipHost": {
+      "MembershipSpace": {
         "type": "object",
         "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "The space's identifier: the Control Plane's for the coordinator, the member's registration's for the member.",
+            "x-grpc-field": "identifier"
+          },
+          "plane_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36,
+            "description": "The space's plane id on its Host.",
+            "x-grpc-field": "plane_id"
+          },
           "host_id": {
             "type": "string",
             "minLength": 36,
@@ -9059,23 +9070,25 @@
           "epoch": {
             "type": "integer",
             "minimum": 1,
-            "description": "Its identity epoch when it entered the membership.",
+            "description": "Its Host identity's epoch when the party was named.",
             "x-grpc-field": "epoch"
           },
           "fingerprint": {
             "type": "string",
-            "description": "Its first fingerprint: the pin.",
+            "description": "The fingerprint of its Host identity's first key.",
             "x-grpc-field": "fingerprint"
           }
         },
         "required": [
+          "identifier",
+          "plane_id",
           "host_id",
           "epoch",
           "fingerprint"
         ],
         "additionalProperties": false,
-        "description": "A Host as a membership pins it.",
-        "x-grpc-message": "permguard.host.v1.MembershipHost"
+        "description": "A membership's party: a space, by its identifier and plane id, on its Host.",
+        "x-grpc-message": "permguard.host.v1.MembershipSpace"
       },
       "LeasePolicy": {
         "type": "object",
@@ -9173,12 +9186,12 @@
             "x-grpc-field": "revision"
           },
           "coordinator": {
-            "$ref": "#/components/schemas/MembershipHost",
+            "$ref": "#/components/schemas/MembershipSpace",
             "description": "The coordinator.",
             "x-grpc-field": "coordinator"
           },
           "member": {
-            "$ref": "#/components/schemas/MembershipHost",
+            "$ref": "#/components/schemas/MembershipSpace",
             "description": "The member.",
             "x-grpc-field": "member"
           },
@@ -10351,36 +10364,14 @@
       "MembershipCoordinator": {
         "type": "object",
         "properties": {
-          "address": {
-            "type": "string",
-            "description": "Where the coordinator's Host listener is: `https://<host>:<port>`.",
-            "x-grpc-field": "address"
-          },
-          "host_id": {
-            "type": "string",
-            "minLength": 36,
-            "maxLength": 36,
-            "description": "The coordinator's host id.",
-            "x-grpc-field": "host_id"
-          },
-          "fingerprint": {
-            "type": "string",
-            "description": "The coordinator's first fingerprint: the pin its session must prove.",
-            "x-grpc-field": "fingerprint"
-          },
           "authority": {
             "$ref": "#/components/schemas/MembershipAuthority",
             "x-grpc-field": "authority",
             "description": "The Authority Plane the coordinator trusts, as its invitation named it (iteration 05); absent from an older coordinator."
           }
         },
-        "required": [
-          "address",
-          "host_id",
-          "fingerprint"
-        ],
         "additionalProperties": false,
-        "description": "Where and who the coordinator is, from its operator out of band.",
+        "description": "What an invitation says of its coordinator: where and who it is are the Control Plane the joining space follows, `dataPlane.control`.",
         "x-grpc-message": "permguard.host.v1.MembershipCoordinator"
       },
       "MembershipAuthority": {
@@ -10554,7 +10545,7 @@
             "x-grpc-field": "status"
           },
           "peer": {
-            "$ref": "#/components/schemas/MembershipHost",
+            "$ref": "#/components/schemas/MembershipSpace",
             "description": "The other Host.",
             "x-grpc-field": "peer"
           },
@@ -10870,7 +10861,7 @@
             "x-grpc-field": "membership_id"
           },
           "coordinator": {
-            "$ref": "#/components/schemas/MembershipHost",
+            "$ref": "#/components/schemas/MembershipSpace",
             "description": "The coordinator that must revoke it out of band.",
             "x-grpc-field": "coordinator"
           },
@@ -13476,14 +13467,12 @@
     },
     {
       "message": "permguard.host.v1.PeerFrame",
-      "note": "a frame of the peer channel: each member the canonical CBOR bytes `contracts/cbor/session.json` defines, never a REST body",
+      "note": "a frame of the membership session: each member the canonical CBOR bytes `contracts/cbor/session.json` defines, never a REST body",
       "fields": [
-        "identity",
-        "hello",
-        "challenge",
-        "proof",
         "task",
-        "refusal"
+        "refusal",
+        "open",
+        "proved"
       ]
     },
     {

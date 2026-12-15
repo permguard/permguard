@@ -31,9 +31,10 @@ event-evidence = ["permguard-data-plane/event-evidence"]
 # The Authority Plane's key set and status lists, fetched over REST or gRPC by the scheme of its
 # URL, for an application whose callers present access tokens.
 authority-refresh = ["dep:permguard-client", "permguard-client/authority-refresh"]
-# The membership side: this Host joins a coordinator from an invitation and reaches it over peer
-# sessions it opens itself, to mirror its policies and ship its decisions and events. It binds no
-# listener; the Host listener's TLS block, `admin.tls`, is the client identity it dials out with.
+# The membership side: the Data Plane joins the Control Plane it follows, `dataPlane.control`, from
+# an invitation, and this Host reaches it over sessions it opens itself, each with the Data Plane's
+# attestation and token, to mirror its policies and ship its decisions and events. It binds no
+# listener.
 membership = ["dep:permguard-client", "permguard-client/peer"]
 # The remote custodies of the Host's keys.
 kms = ["permguard-offline/kms"]

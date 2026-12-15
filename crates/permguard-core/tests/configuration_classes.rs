@@ -120,8 +120,6 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_HOST_JOIN_GROUPS,
             SETTING_HOST_JOIN_INVITATION_FILE,
             SETTING_HOST_JOIN_NAME,
-            SETTING_HOST_JOIN_PIN_FINGERPRINT,
-            SETTING_HOST_PEERS,
             SETTING_ISSUER,
             SETTING_KEYS_KEK_REF,
             SETTING_KEYS_KMS_ADDRESS,
@@ -238,6 +236,12 @@ fn a_retired_listener_variable_fails_startup_naming_what_replaces_it() {
         ),
         ("PERMGUARD_DATA_GRPC_TLS_ALLOW", "authorization_details"),
         ("PERMGUARD_ADMIN_ALLOW", "authorization_details"),
+        // What goes away, Host pins: Hosts pin nothing, a join reaches `dataPlane.control`.
+        ("PERMGUARD_HOST_PEERS", "dataPlane.control.identifier"),
+        (
+            "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT",
+            "dataPlane.control.identifier",
+        ),
     ] {
         let refused = config
             .check_environment([variable])

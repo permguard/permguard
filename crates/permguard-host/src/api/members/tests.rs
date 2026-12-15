@@ -59,7 +59,41 @@ struct DownConnector {
     calls: std::sync::atomic::AtomicUsize,
 }
 
+impl DownConnector {
+    fn down<T>(&self) -> permguard_core::BoxFuture<'_, Result<T, crate::session::Refusal>>
+    where
+        T: Send + 'static,
+    {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(Err(crate::session::Refusal {
+            code: codes::common::UNAVAILABLE,
+            reason: "the coordinator is down".to_owned(),
+        })))
+    }
+}
+
 impl Connector for DownConnector {
+    fn prove(
+        &self,
+        _target: crate::membership::member::Target,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+    > {
+        self.down()
+    }
+
+    fn open_task(
+        &self,
+        _target: crate::membership::member::Target,
+        _open: crate::membership::member::TaskOpen,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::TaskOpened, crate::session::Refusal>,
+    > {
+        self.down()
+    }
+
     fn exchange(
         &self,
         _target: crate::membership::member::Target,
@@ -68,11 +102,7 @@ impl Connector for DownConnector {
         '_,
         Result<crate::membership::member::Exchanged, crate::session::Refusal>,
     > {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(std::future::ready(Err(crate::session::Refusal {
-            code: codes::common::UNAVAILABLE,
-            reason: "the coordinator is down".to_owned(),
-        })))
+        self.down()
     }
 }
 
@@ -201,7 +231,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             .first()
             .expect("memberships")
             .store
-            .satisfy_verification(&id_of(&id).expect("an id"), &member.identity.host_id(),)
+            .satisfy_verification(&id_of(&id).expect("an id"), &member.member())
             .expect("consumed")
     );
     let consumed_replay = api
@@ -308,6 +338,8 @@ async fn enrolled_asking(
         .check_enroll(
             &coordinator,
             &Enrolling {
+                member: &member.member(),
+                space: &crate::membership::sides::testing::space(),
                 peer: &member.verified(),
                 presentation: &member.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -776,7 +808,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
         .answer(
             &coordinator,
             &membership_id,
-            &member.identity.host_id(),
+            &member.member(),
             Some(0),
             None,
         )
@@ -893,12 +925,7 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
 
     let join = JoinMembership {
         idempotency: permguard_core::idempotency::Idempotency::keyed("gate-2".to_owned()),
-        coordinator: CoordinatorView {
-            address: "https://coordinator:7443".to_owned(),
-            host_id: uuid_text(&[0x33; 16]),
-            fingerprint: format!("sha256:{}", "ab".repeat(32)),
-            authority: None,
-        },
+        coordinator: CoordinatorView { authority: None },
         invite_id: uuid_text(&[0x44; 16]),
         token: URL_SAFE_NO_PAD.encode([7u8; 32]),
         requested: NarrowView {
@@ -1836,6 +1863,7 @@ async fn the_live_sessions_of_a_membership_name_their_boot_ids() {
             crate::membership::task::Live {
                 task_id: "decisions".to_owned(),
                 epoch: 1,
+                member_plane_id: [0x24; 16],
                 member_boot_id: [0xB1; 16],
                 coordinator_boot_id: [0xB0; 16],
                 opened_at: 1_800_000_000,
@@ -1872,6 +1900,7 @@ async fn the_live_sessions_of_a_membership_name_their_boot_ids() {
             crate::membership::task::Live {
                 task_id: "decisions".to_owned(),
                 epoch: 1,
+                member_plane_id: [0x24; 16],
                 member_boot_id: [0xB2; 16],
                 coordinator_boot_id: [0xB0; 16],
                 opened_at: 1_000,
@@ -1981,6 +2010,8 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                 rings: api.keys.rings(),
             },
             &Enrolling {
+                member: &member.member(),
+                space: &crate::membership::sides::testing::space(),
                 peer: &member.verified(),
                 presentation: &member.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -2206,6 +2237,8 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
                 rings: api.keys.rings(),
             },
             &Enrolling {
+                member: &member.member(),
+                space: &crate::membership::sides::testing::space(),
                 peer: &member.verified(),
                 presentation: &member.presentation(),
                 declared_assurance: AssuranceProfile::Production,
@@ -2967,6 +3000,8 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
             epoch: manifest.epoch,
             coordinator: manifest.coordinator.host_id,
             member: manifest.member.host_id,
+            coordinator_plane_id: manifest.coordinator.plane_id,
+            member_plane_id: manifest.member.plane_id,
             coordinator_boot_id: [0x0c; 16],
             member_boot_id: boot_id,
             selector: task.selector.clone(),
@@ -3198,12 +3233,7 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         .connector = Some(down.clone());
     let join = JoinMembership {
         idempotency: permguard_core::idempotency::Idempotency::keyed("floor-join".to_owned()),
-        coordinator: CoordinatorView {
-            address: "https://coordinator:7443".to_owned(),
-            host_id: uuid_text(&[0x33; 16]),
-            fingerprint: format!("sha256:{}", "ab".repeat(32)),
-            authority: None,
-        },
+        coordinator: CoordinatorView { authority: None },
         invite_id: uuid_text(&[0x44; 16]),
         token: URL_SAFE_NO_PAD.encode([7u8; 32]),
         requested: NarrowView {
@@ -3302,6 +3332,7 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
         store: Arc::clone(&billing_store),
         capabilities: data.capabilities.clone(),
         connector: None,
+        control: None,
         appraisal: crate::membership::appraisal::tests::appraisal(),
         live: Arc::default(),
         streams: None,

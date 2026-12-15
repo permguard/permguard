@@ -183,64 +183,6 @@ impl fmt::Debug for ChannelBinding {
     }
 }
 
-/// One `host.peers[]` entry (WP-2.3): a peer Host this one opens sessions with, by its `host_id`
-/// and its first identity fingerprint, pinned out of band. Written `<host_id> sha256:<hex>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinnedPeer {
-    host_id: [u8; 16],
-    fingerprint: String,
-}
-
-impl PinnedPeer {
-    /// The peer's `host_id`.
-    pub fn host_id(&self) -> [u8; 16] {
-        self.host_id
-    }
-
-    /// The peer's first identity fingerprint, `sha256:<hex>`.
-    pub fn fingerprint(&self) -> &str {
-        &self.fingerprint
-    }
-}
-
-impl FromStr for PinnedPeer {
-    type Err = anyhow::Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let Some((host_id, fingerprint)) = value.trim().split_once(char::is_whitespace) else {
-            bail!("a pinned peer is `<host_id> sha256:<hex>`");
-        };
-        let bytes = host_id_of(host_id)?;
-        let fingerprint = fingerprint.trim();
-        let digest = fingerprint.strip_prefix("sha256:").unwrap_or_default();
-        if digest.len() != 64
-            || !digest
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
-            bail!(
-                "`{fingerprint}` is not an identity fingerprint: `sha256:` and 64 lowercase hex \
-                 characters"
-            );
-        }
-        Ok(Self {
-            host_id: bytes,
-            fingerprint: fingerprint.to_owned(),
-        })
-    }
-}
-
-impl fmt::Display for PinnedPeer {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} {}",
-            host_id_text(&self.host_id),
-            self.fingerprint
-        )
-    }
-}
-
 /// A Host id as configuration writes it: a lowercase UUIDv7.
 fn host_id_of(text: &str) -> Result<[u8; 16]> {
     let hex: String = text.chars().filter(|c| *c != '-').collect();

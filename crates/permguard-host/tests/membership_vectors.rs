@@ -11,8 +11,8 @@ use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
 use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
 use permguard_host::membership::record::{
-    EnrollRequest, Entry, HostRef, Invitation, Kind, LeasePolicy, Limits, Manifest, Pending,
-    RingPin, RingStatement, Role, Status, Task, TaskType, chain, manifest_digest, request_digest,
+    EnrollAnswer, EnrollRequest, Entry, Invitation, Kind, LeasePolicy, Limits, Manifest, Pending,
+    RingPin, RingStatement, Role, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
 };
 use permguard_host::membership::{token_proof, token_public};
 
@@ -24,7 +24,6 @@ fn capability() -> Capability {
         role: ContractRole::Provider,
     }
 }
-use permguard_host::session::record::{Hello, Operation, Role as SessionRole, Transcript};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -57,6 +56,30 @@ fn text(value: &Value) -> String {
 
 const AT: u64 = 1_800_000_000;
 
+/// The membership's parties: the Control Plane's space and the Data Plane's, each on its Host.
+fn parties(v: &Value) -> (SpaceRef, SpaceRef) {
+    let identifier = |value: &Value| {
+        permguard_core::identifier::Identifier::parse(&text(value)).expect("an identifier")
+    };
+    let p = &v["parties"];
+    (
+        SpaceRef {
+            identifier: identifier(&p["control_plane"]),
+            host_id: id(&v["coordinator"]["host_id"]),
+            plane_id: id(&p["coordinator_plane_id"]),
+            epoch: 1,
+            fingerprint: text(&v["coordinator"]["fingerprint"]),
+        },
+        SpaceRef {
+            identifier: identifier(&p["data_plane"]),
+            host_id: id(&v["member"]["host_id"]),
+            plane_id: id(&p["member_plane_id"]),
+            epoch: 1,
+            fingerprint: text(&v["member"]["fingerprint"]),
+        },
+    )
+}
+
 fn task() -> Task {
     Task {
         version: 1,
@@ -79,16 +102,7 @@ fn task() -> Task {
 #[test]
 fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let v = vectors();
-    let coordinator = HostRef {
-        host_id: id(&v["coordinator"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["coordinator"]["fingerprint"]),
-    };
-    let member = HostRef {
-        host_id: id(&v["member"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["member"]["fingerprint"]),
-    };
+    let (coordinator, member) = parties(&v);
     let invite_id = id(&v["invite_id"]);
     let membership_id = id(&v["membership_id"]);
     let token = hex(&v["token"]);
@@ -142,29 +156,20 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let request_bytes = request.encode().expect("encodes");
     assert_eq!(request_bytes, hex(&v["request"]["bytes"]));
     assert_eq!(
-        request_digest(&request_bytes).to_string(),
-        text(&v["request"]["digest"])
-    );
-    assert_eq!(
         EnrollRequest::decode(&request_bytes).expect("decodes"),
         request
     );
 
-    // The hello and transcript of an enrollment session carry the request's digest.
-    let hello = Hello::decode(&hex(&v["hello"])).expect("the hello decodes");
-    assert_eq!(hello.operation, Operation::Enroll);
-    assert_eq!(hello.request_digest, Some(request_digest(&request_bytes)));
-    assert_eq!(hello.encode().expect("encodes"), hex(&v["hello"]));
-    let transcript =
-        Transcript::decode(&hex(&v["transcript_initiator"])).expect("the transcript decodes");
+    // The coordinator's answer names the party it records for itself.
+    let answer = EnrollAnswer {
+        membership_id,
+        status: Status::Pending,
+        coordinator: coordinator.clone(),
+    };
+    assert_eq!(answer.encode().expect("encodes"), hex(&v["enroll_answer"]));
     assert_eq!(
-        transcript.request_digest,
-        Some(request_digest(&request_bytes))
-    );
-    assert_eq!(transcript.signer, SessionRole::Initiator);
-    assert_eq!(
-        transcript.encode().expect("encodes"),
-        hex(&v["transcript_initiator"])
+        EnrollAnswer::decode(&hex(&v["enroll_answer"])).expect("decodes"),
+        answer
     );
 
     let ring_digest: [u8; 32] = hex(&v["ring_statement"]["digest"])
@@ -316,16 +321,7 @@ fn the_assurance_records_are_the_bytes_the_independent_generator_computed() {
 
     let v = vectors();
     let a = &v["assurance"];
-    let coordinator = HostRef {
-        host_id: id(&v["coordinator"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["coordinator"]["fingerprint"]),
-    };
-    let member = HostRef {
-        host_id: id(&v["member"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["member"]["fingerprint"]),
-    };
+    let (coordinator, member) = parties(&v);
     let membership_id = id(&v["membership_id"]);
     let operator = "spiffe://acme/operators/root";
 
@@ -483,6 +479,8 @@ fn the_task_session_records_are_the_bytes_the_independent_generator_computed() {
         epoch: 1,
         coordinator: id(&v["coordinator"]["host_id"]),
         member: id(&v["member"]["host_id"]),
+        coordinator_plane_id: id(&v["parties"]["coordinator_plane_id"]),
+        member_plane_id: id(&v["parties"]["member_plane_id"]),
         coordinator_boot_id: coordinator_boot,
         member_boot_id: member_boot,
         selector: Selector::parse("plane/data/*").expect("a selector"),

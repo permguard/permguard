@@ -126,15 +126,26 @@ fn coordinator(status: &str) -> Router {
     let host_id = shipped["host_id"].as_str().unwrap().to_owned();
     let pin = shipped["pin"].as_str().unwrap().to_owned();
     let producer = shipped["host_id_hex"].as_str().unwrap().to_owned();
-    let host = |id: &str, fingerprint: &str| json!({ "host_id": id, "epoch": 1, "fingerprint": fingerprint });
+    // Each side of the membership is a space: its identifier and plane id, beside its Host.
+    let space = |identifier: &str, plane_id: &str, id: &str, fingerprint: &str| json!({ "identifier": identifier, "plane_id": plane_id, "host_id": id, "epoch": 1, "fingerprint": fingerprint });
     let members = json!({ "members": [{
         "membership_id": "0198f2aa-0000-7000-8000-000000000009",
         "role": "coordinator",
         "status": status,
         "epoch": 1,
         "revision": 1,
-        "coordinator": host("0198f2aa-0000-7000-8000-000000000001", "sha256:11"),
-        "member": host(&host_id, &pin),
+        "coordinator": space(
+            "permguard://localhost/global/local/control-plane/billing",
+            "0198f2aa-0000-7000-8000-000000000025",
+            "0198f2aa-0000-7000-8000-000000000001",
+            "sha256:11",
+        ),
+        "member": space(
+            "permguard://localhost/global/local/data-plane/billing-1",
+            "0198f2aa-0000-7000-8000-000000000026",
+            &host_id,
+            &pin,
+        ),
         "selector": "plane/data/*",
         "tasks": [],
         "member_assurance": "production",

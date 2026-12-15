@@ -218,6 +218,12 @@ impl Composition {
             ) else {
                 return;
             };
+            // The live task sessions of the memberships this plane's space coordinates: another
+            // boot of a space beside one is a clone (SEC-007). Composed with the registrations'
+            // slot, so a Host that composed one composed both.
+            let Some(sessions) = registration.sessions() else {
+                return unserved(&"the Host composes no live sessions for this plane's space");
+            };
             let shared = context.extension::<SharedRegistrations>();
             let registrar =
                 match registrar::of_plane(&registration, shared.as_deref(), registrar::DOMAIN) {
@@ -228,6 +234,7 @@ impl Composition {
             let served = std::sync::Arc::new(ControlRegistrations::new(
                 own,
                 registrar,
+                sessions,
                 registration.authorization(),
                 std::sync::Arc::new(permguard_host::time::TimeGuard::system(
                     config.time_max_clock_skew(),

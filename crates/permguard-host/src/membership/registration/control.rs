@@ -18,12 +18,10 @@
 //! signatures, `previous`, the challenge and the generation are the [`Registrar`]'s, the same at
 //! every coordinator.
 //!
-//! No task session of the Control Plane carries a registration yet: its sessions are pinned peer
-//! sessions until the session on tokens (WP-24d2) binds a member's session to the registration it
-//! holds. So no registration has a live session here ([`NoSessions`]), which is true until then:
-//! another boot of a space under the claim generation held is taken as its owner started again
-//! (D-668), and a copy running beside the original is refused as a clone only once WP-24d2 gives
-//! the registrar the live sessions.
+//! The same registrations admit the Control Plane's membership sessions
+//! ([`ControlRegistrations::admit`]): a session acts for the space whose registration its token's
+//! `sub` and its connection's attestation key name, and the live sessions of the Control Plane's
+//! side of the memberships are what tells another boot of a space from a clone (SEC-007).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,12 +30,18 @@ use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::identifier::Identifier;
 use permguard_core::{AccessDenial, ErrorClass, codes};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use super::keys::AttestationKey;
+use super::record::{Enrollment, Registration};
 use super::registrar::{Caller, Registered, Registrar, Sessions};
 use super::revocations::{Freshness, Learnt, Revoked};
 use crate::api::Refusal;
 use crate::authz::Authorization;
-use crate::session;
+use crate::identity::record::uuid_text;
+use crate::session::record::{Operation, Presentation};
+use crate::session::{self, Admitted, Member};
 use crate::time::TimeGuard;
 
 /// The operation a Host enrolls under.
@@ -47,19 +51,12 @@ pub const JOIN: &str = "members.join";
 /// The Plane whose resource the operations are asked on.
 const PLANE: &str = "control";
 
-/// The live sessions of a Control Plane's registrations: none, since no session carries one yet.
-pub struct NoSessions;
-
-impl Sessions for NoSessions {
-    fn live(&self, _plane_id: &[u8; 16], _boot_id: &[u8; 16]) -> bool {
-        false
-    }
-}
-
 /// A Control Plane's registrations, as its Host's Peer API serves them.
 pub struct ControlRegistrations {
     own: Identifier,
     registrar: Registrar,
+    /// The live sessions of the Control Plane's side of the memberships, by space and boot.
+    sessions: Arc<dyn Sessions>,
     authorization: Arc<Authorization>,
     time: Arc<TimeGuard>,
     /// When the Authority Plane's revocations were last read here: degraded before the first read
@@ -89,12 +86,14 @@ fn refused(refusal: session::Refusal) -> Refusal {
 }
 
 impl ControlRegistrations {
-    /// The registrations of the Control Plane `own`, kept by `registrar`, its calls authorized by
-    /// `authorization` at the time `time` reads: degraded until the first read of the Authority
-    /// Plane's revocations, then `max_staleness` after the last one.
+    /// The registrations of the Control Plane `own`, kept by `registrar`, another boot beside a
+    /// live session of `sessions` refused as a clone, its calls authorized by `authorization` at
+    /// the time `time` reads: degraded until the first read of the Authority Plane's revocations,
+    /// then `max_staleness` after the last one.
     pub fn new(
         own: Identifier,
         registrar: Registrar,
+        sessions: Arc<dyn Sessions>,
         authorization: Arc<Authorization>,
         time: Arc<TimeGuard>,
         max_staleness: Duration,
@@ -102,6 +101,7 @@ impl ControlRegistrations {
         Self {
             own,
             registrar,
+            sessions,
             authorization,
             time,
             revocations: Freshness::new(max_staleness),
@@ -190,7 +190,7 @@ impl ControlRegistrations {
                     stands: Some(&stands),
                 },
                 registration,
-                &NoSessions,
+                self.sessions.as_ref(),
                 self.time.now_secs(),
             )
             .map_err(refused)
@@ -199,7 +199,7 @@ impl ControlRegistrations {
     /// Whether `actor`'s token holds `operation` anywhere under `plane/control`, toward this
     /// Control Plane: a Host's `hosts.enroll@plane/control/*`, a Data Plane's `members.join` on
     /// the zones its rights name.
-    fn authorize(&self, actor: &Actor, operation: &str) -> Result<(), Refusal> {
+    fn authorize(&self, actor: &Actor, operation: &str) -> Result<(), AccessDenial> {
         self.authorization
             .may_act_under(actor, operation, &Resource::plane(PLANE))?;
         match actor {
@@ -207,17 +207,117 @@ impl ControlRegistrations {
                 Ok(())
             }
             _ => Err(AccessDenial::forbidden(format!(
-                "a registration at `{}` is made with a token for it",
+                "a call at `{}` is made with a token for it",
                 self.own
-            ))
-            .into()),
+            ))),
         }
+    }
+
+    /// Admits a membership session of `operation`, opened with `actor`'s token on a connection
+    /// whose client certificate proves `attestation` (`req1-iam-community.md` Memberships; Key
+    /// registration, step 3): `members.join` held under `plane/control`, or for `prove`
+    /// `members.join` or `hosts.enroll`; the token toward this Control Plane, still standing, and
+    /// the Authority Plane's revocations read within `revocation.max_staleness`; then, for any
+    /// operation but `prove`, the registration held here whose `identifier` is the token's `sub`
+    /// and whose attestation key the connection proves, its Host enrolled and neither revoked
+    /// (SEC-002: a space that holds none registers first). Answers that registration with the Host
+    /// identity its enrollment here proved, and that identity's presentation; `None` for `prove`.
+    pub fn admit(
+        &self,
+        actor: &Actor,
+        attestation: &AttestationKey,
+        operation: Operation,
+    ) -> Result<Option<Admitted>, session::Refusal> {
+        let authorized = match operation {
+            Operation::Prove => self
+                .authorize(actor, JOIN)
+                .or_else(|_| self.authorize(actor, ENROLL)),
+            Operation::Enroll | Operation::Membership | Operation::Task => {
+                self.authorize(actor, JOIN)
+            }
+        };
+        authorized.map_err(|denial| session::Refusal {
+            code: denial.code(),
+            reason: denial.message().to_owned(),
+        })?;
+        self.stands(actor)?;
+        if operation == Operation::Prove {
+            return Ok(None);
+        }
+        let subject = match actor {
+            Actor::Authenticated(context) => match context.authorization_principal() {
+                Principal::Identifier { identifier, .. } => identifier.clone(),
+                _ => {
+                    return Err(session::Refusal::forbidden(
+                        "a membership session is opened with a workload's token",
+                    ));
+                }
+            },
+            _ => {
+                return Err(session::Refusal::forbidden(
+                    "a membership session is opened with an access token",
+                ));
+            }
+        };
+        let registry = self.registrar.registry()?;
+        let unreadable = |why: String| session::Refusal {
+            code: codes::common::UNAVAILABLE,
+            reason: format!("a registration held here does not read: {why}"),
+        };
+        let mut held = None;
+        for registration in registry.spaces.values() {
+            if registration.identifier != subject.to_string() {
+                continue;
+            }
+            let registration = Registration::decode(&registration.bytes().map_err(unreadable)?)
+                .map_err(|error| unreadable(error.0))?;
+            if registration.body().attestation == attestation.thumbprint() {
+                held = Some(registration.body().clone());
+                break;
+            }
+        }
+        let body = held.ok_or_else(|| {
+            session::Refusal::forbidden(format!(
+                "`{subject}` holds no registration here under the key its connection proves: the \
+                 space registers first"
+            ))
+        })?;
+        if registry.revoked(&body.plane_id).map_err(unreadable)? {
+            return Err(session::Refusal::forbidden(
+                "the space's registration is revoked here: its Host or its attestation key",
+            ));
+        }
+        let host = registry
+            .hosts
+            .get(&uuid_text(&body.host_id))
+            .ok_or_else(|| session::Refusal::forbidden("the space's Host is not enrolled here"))?;
+        let enrollment = URL_SAFE_NO_PAD
+            .decode(&host.enrollment)
+            .map_err(|_| unreadable("an enrollment held is not base64url".to_owned()))
+            .and_then(|bytes| Enrollment::decode(&bytes).map_err(|error| unreadable(error.0)))?;
+        let presentation = Presentation {
+            document: enrollment.body().document.clone(),
+            successions: enrollment.body().successions.clone(),
+            first_public_key: enrollment.body().first_public_key.clone(),
+        }
+        .encode()
+        .map_err(|error| unreadable(error.0))?;
+        Ok(Some(Admitted {
+            member: Member {
+                identifier: body.identifier,
+                host_id: body.host_id,
+                plane_id: body.plane_id,
+                boot_id: body.boot_id,
+            },
+            host: enrollment.identity().clone(),
+            presentation,
+        }))
     }
 
     /// Refuses a call once its token no longer stands, or the Authority Plane's revocations have
     /// not been read since start or within `revocation.max_staleness`: asked at acceptance and in
-    /// the commit.
-    fn stands(&self, actor: &Actor) -> Result<(), session::Refusal> {
+    /// the commit, and at every frame of a membership session.
+    pub(crate) fn stands(&self, actor: &Actor) -> Result<(), session::Refusal> {
         self.authorization
             .token_stands(actor)
             .map_err(|denial| session::Refusal {
@@ -256,8 +356,8 @@ mod tests {
     use super::super::report::{self, KeyReport, KeyReports};
     use super::super::revocations::Revoked;
     use super::super::testing::{
-        DATA_PLANE, ISSUER, NOW, TestHost, TestSpace, body, coordinator_on, data_space, identifier,
-        scratch, signed,
+        DATA_PLANE, ISSUER, Live, NOW, TestHost, TestSpace, body, coordinator_on, data_space,
+        identifier, scratch, signed,
     };
     use super::*;
     use crate::spaces::PlaneId;
@@ -275,6 +375,8 @@ mod tests {
     /// A Control Plane's registrations on a volume of their own, at a clock the test moves.
     struct Coordinating {
         control: ControlRegistrations,
+        /// The live sessions its registrations read.
+        live: Arc<Live>,
         clock: Arc<ManualClock>,
         monotonic: Arc<ManualMonotonic>,
         _engine: Arc<crate::operations::mutation::Mutations>,
@@ -299,10 +401,13 @@ mod tests {
                 Duration::from_secs(30),
             ));
             let (registrar, engine) = coordinator_on(root, SPACE);
+            let live = Arc::new(Live::default());
             Self {
+                live: Arc::clone(&live),
                 control: ControlRegistrations::new(
                     identifier(CONTROL_PLANE),
                     registrar,
+                    Arc::clone(&live) as Arc<dyn Sessions>,
                     Arc::new(Authorization::closed()),
                     time,
                     MAX_STALENESS,
@@ -557,13 +662,12 @@ mod tests {
         );
     }
 
-    /// SEC-007, as far as a Control Plane holds it before its sessions carry registrations
-    /// (WP-24d2): another boot of the space under the claim generation held is the owner started
-    /// again, no session of the held boot being live here ([`NoSessions`]), and continues the
-    /// chain; a lower generation, a generation of the other kind and a registration that does not
-    /// continue the one held are refused stale, so a copy of the volume taken before the held
-    /// registration never takes over. The clone beside a live session is refused once WP-24d2
-    /// gives the registrar the Control Plane's live sessions (D-WP83-1).
+    /// SEC-007: a copied volume never takes over by itself. Another boot of the space under the
+    /// claim generation held is the owner started again (D-668) while no session of the held boot
+    /// is live here, and continues the chain; beside a live task session of the boot held it is a
+    /// clone, whatever its generation; a lower generation, a generation of the other kind and a
+    /// registration that does not continue the one held are refused stale, so a copy of the volume
+    /// taken before the held registration never takes over.
     #[test]
     fn sec_007_at_the_control_plane_a_restart_continues_the_chain_and_a_stale_copy_is_refused() {
         let root = scratch("control-sec-007");
@@ -629,6 +733,36 @@ mod tests {
             .register(&space_token(), Some(&space.key), restarted.bytes())
             .expect("a restart under the claim held, the chain continued");
         assert_eq!(registered.digest, restarted.digest().to_string());
+
+        // While the registration held has a live task session at this Control Plane, another
+        // boot is a clone whatever its generation: the registrar reads the live sessions.
+        let live = (*space.plane_id.as_bytes(), [0xc2; 16]);
+        coordinating
+            .live
+            .0
+            .lock()
+            .expect("the live sessions")
+            .insert(live);
+        let cloned = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(5),
+            Some(restarted.digest()),
+            Some([0xc4; 16]),
+        );
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), cloned.bytes())
+            .expect_err("another boot beside a live session");
+        assert_eq!(code(&refused), codes::iam::REGISTRATION_CLONE);
+        coordinating
+            .live
+            .0
+            .lock()
+            .expect("the live sessions")
+            .remove(&live);
+
         // A takeover, the claim raised once the old writer is fenced, continues it too.
         let taken_over = registration(
             &coordinating.control,

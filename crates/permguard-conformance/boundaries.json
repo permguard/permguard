@@ -616,37 +616,27 @@
       "item": "Presentation::decode",
       "entry": "permguard_host::session::record::Presentation::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling",
+      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the coordinator Host identity's presentation a `proved` frame carries, inside the gRPC decoding ceiling",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
     {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Hello::decode",
-      "entry": "permguard_host::session::record::Hello::decode",
+      "item": "Open::decode",
+      "entry": "permguard_host::session::record::Open::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling",
+      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the member's first frame on the PeerChannel, inside the gRPC decoding ceiling, read only once the connection's token reached a coordinating space",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
     {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Challenge::decode",
-      "entry": "permguard_host::session::record::Challenge::decode",
+      "item": "Proved::decode",
+      "entry": "permguard_host::session::record::Proved::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling",
-      "enforced_at_decoder": true,
-      "fuzz": "peer_session"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Transcript::decode",
-      "entry": "permguard_host::session::record::Transcript::decode",
-      "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling; the session itself compares the signed bytes with the ones it built and decodes none",
+      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the coordinator's answer a member reads on the PeerChannel, inside the gRPC decoding ceiling; its proof is then bounded by `first_contact::MAX_PROOF_BYTES`",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
@@ -1954,11 +1944,6 @@
     },
     {
       "source": "crates/permguard-core/src/peer.rs",
-      "item": "PinnedPeer::from_str",
-      "reason": "a configuration value the operator sets: `host.peers[]` (WP-2.3)"
-    },
-    {
-      "source": "crates/permguard-core/src/peer.rs",
       "item": "PeerSessions::from_str",
       "reason": "a configuration value the operator sets: `admin.peer_sessions` (WP-2.3)"
     },
@@ -1970,22 +1955,7 @@
     {
       "source": "crates/permguard-host/src/session/record.rs",
       "item": "Operation::from_str",
-      "reason": "a text member already read by `Hello::decode` or `Transcript::decode`, which are the boundary"
-    },
-    {
-      "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Role::from_str",
-      "reason": "a text member already read by `Transcript::decode`, which is the boundary"
-    },
-    {
-      "source": "crates/permguard-host/src/session/peers.rs",
-      "item": "Seen::decode",
-      "reason": "`host/peers/<host_id>.cbor` on the Host's own volume (WP-2.3): four labels this process wrote; one naming another Host refuses the peer"
-    },
-    {
-      "source": "crates/permguard-host/src/session/peers/files.rs",
-      "item": "FileSeen::open",
-      "reason": "the pinned peers' directory on the Host's own volume (WP-2.3); each seen file is read through `Seen::decode`"
+      "reason": "a text member already read by `Open::decode`, which is the boundary"
     },
     {
       "source": "crates/permguard-host/src/secrets/mod.rs",

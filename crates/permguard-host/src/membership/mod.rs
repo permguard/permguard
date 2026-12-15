@@ -73,13 +73,12 @@ use crate::keys::ring::{
 };
 use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Domain, Observed};
-use crate::session::record::Operation as SessionOperation;
 
 use store::{Doc, MemberStore};
 
 use record::{
-    EnrollRequest, Entry, HostRef, Invitation, Kind, LeasePolicy, Manifest, OperatorApproval,
-    Pending, RingPin, RingStatement, Role, Status, Task, TaskType, chain, manifest_digest,
+    EnrollRequest, Entry, Invitation, Kind, LeasePolicy, Manifest, OperatorApproval, Pending,
+    RingPin, RingStatement, Role, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
 };
 
 pub use sides::{Side, Sides, keeps_a_side};
@@ -527,12 +526,13 @@ fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8;
 }
 
 /// The live `control` membership a member's join of `coordinator` for `tasks` conflicts with
-/// (iteration 05, decision C3): one naming another coordinator Host, or one granting a task of the
+/// (iteration 05, decision C3; Memberships, Uniqueness): one naming another Control Plane, the
+/// one coordinator of the space, or one granting a task of the
 /// same type over a selector that overlaps, one containing the other's prefix. The answer names
 /// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
 fn control_conflict(
     state: &State,
-    coordinator: &[u8; 16],
+    coordinator: &permguard_core::identifier::Identifier,
     tasks: &[Task],
     ending: &std::collections::BTreeSet<[u8; 16]>,
 ) -> Option<String> {
@@ -546,13 +546,13 @@ fn control_conflict(
             return None;
         }
         let granted = held.granted();
-        let holder = held.request.coordinator.host_id;
-        if &holder != coordinator {
+        let holder = &held.request.coordinator.identifier;
+        if holder != coordinator {
             return Some(format!(
-                "this Host is the member of the `control` membership {} of the coordinator {}: a \
-                 Host has one `control` coordinator",
+                "this space is the member of the `control` membership {} of the coordinator {}: a \
+                 space has one `control` coordinator",
                 uuid_text(id),
-                uuid_text(&holder)
+                holder
             ));
         }
         granted
@@ -567,7 +567,7 @@ fn control_conflict(
                     "the `control` membership {} of the coordinator {} grants `{}` over `{}` \
                      already",
                     uuid_text(id),
-                    uuid_text(&holder),
+                    holder,
                     task.task_type.as_str(),
                     task.selector
                 )
@@ -679,9 +679,17 @@ pub struct Coordinator<'a> {
 }
 
 impl Coordinator<'_> {
-    fn host_ref(&self) -> HostRef {
-        HostRef {
+    /// This Host as the coordinating party of a membership of its Control Plane space
+    /// `identifier`, `plane_id`: its identity's epoch now, and its first fingerprint.
+    fn party(
+        &self,
+        identifier: &permguard_core::identifier::Identifier,
+        plane_id: [u8; 16],
+    ) -> SpaceRef {
+        SpaceRef {
+            identifier: identifier.clone(),
             host_id: self.identity.host_id(),
+            plane_id,
             epoch: self.identity.epoch(),
             fingerprint: self.identity.first_fingerprint().to_owned(),
         }
@@ -851,7 +859,7 @@ fn random<const N: usize>() -> Result<[u8; N], MembershipError> {
 /// The name a member gets when neither its invitation, its request nor its approval named one:
 /// `member-` and the twelve hex digits of its Host id's random tail. Never its leading digits: a
 /// UUIDv7 begins with its time, which Hosts made in the same second share.
-fn default_member_name(member: &HostRef) -> String {
+fn default_member_name(member: &SpaceRef) -> String {
     format!("member-{}", hex(&member.host_id[10..]))
 }
 
@@ -1327,9 +1335,12 @@ pub struct NewInvite {
     pub groups: Option<Vec<String>>,
 }
 
-/// What an enrolling peer brings: its verified chain, its declared profile and the connection's
-/// exporter, all from the proven session.
+/// What an enrolling member brings: the space its session's registration names, its Host's
+/// identity as its enrollment at this Control Plane proved it, its declared profile and the
+/// connection's exporter, all from the session; and the Control Plane's space it enrolls with.
 pub struct Enrolling<'a> {
+    pub member: &'a crate::session::Member,
+    pub space: &'a crate::spaces::Space,
     pub peer: &'a identity::Verified,
     /// The presentation `peer` was verified from, kept with the pending membership.
     pub presentation: &'a [u8],
@@ -2502,17 +2513,18 @@ impl Store {
         })
     }
 
-    /// Consumes a scheduled verification only after the exact member completed a proven session.
+    /// Consumes a scheduled verification only after the exact member, the space its session's
+    /// registration names, opened a session.
     pub fn satisfy_verification(
         &self,
         id: &[u8; 16],
-        peer: &[u8; 16],
+        member: &crate::session::Member,
     ) -> Result<bool, MembershipError> {
         let Some(_) = self.verification_scheduled(id)? else {
             return Ok(false);
         };
         let held = self.held(id)?;
-        if held.role != Role::Coordinator || &held.request.member.host_id != peer {
+        if held.role != Role::Coordinator || !held.request.member.is(member) {
             return Ok(false);
         }
         self.store.remove(&Doc::Verification { membership: id })
@@ -2526,23 +2538,6 @@ impl Store {
     /// The manifests of `id`, oldest first.
     pub fn history(&self, id: &[u8; 16]) -> Vec<Vec<u8>> {
         self.read().history.get(id).cloned().unwrap_or_default()
-    }
-
-    /// The pins memberships hold of their peers that are not terminal: `(host_id, first
-    /// fingerprint)`, what a session accepts a peer by.
-    pub fn pins(&self) -> Vec<([u8; 16], String)> {
-        self.read()
-            .memberships
-            .values()
-            .filter(|held| !held.status.is_terminal())
-            .map(|held| {
-                let peer = match held.role {
-                    Role::Coordinator => &held.request.member,
-                    Role::Member => &held.request.coordinator,
-                };
-                (peer.host_id, peer.fingerprint.clone())
-            })
-            .collect()
     }
 
     /// The sequence of the journal's last entry: where a bundle's frontier fixes the memberships.
@@ -2742,11 +2737,13 @@ impl Store {
         if self.host_revoked(&peer.host_id) {
             return Err(refused("the Authority Plane revoked this Host"));
         }
-        if request.member.host_id != peer.host_id
+        if !request.member.is(enrolling.member)
             || request.member.epoch != peer.epoch
             || request.member.fingerprint != peer.first_fingerprint()
         {
-            return Err(refused("the request names another Host than the session's"));
+            return Err(refused(
+                "the request names another space or Host than the session's registration",
+            ));
         }
         if let Some(expected) = &invitation.expected_fingerprint
             && !expected.eq_ignore_ascii_case(peer.first_fingerprint())
@@ -2828,7 +2825,10 @@ impl Store {
         Ok(Pending {
             membership_id: fresh_id(now)?,
             invite_id: request.invite_id,
-            coordinator: coordinator.host_ref(),
+            coordinator: coordinator.party(
+                enrolling.space.identifier(),
+                *enrolling.space.plane_id().as_bytes(),
+            ),
             member: request.member.clone(),
             selector: request.selector.clone(),
             tasks: request.tasks.clone(),
@@ -2911,7 +2911,7 @@ impl Store {
     }
 
     /// Every live member this Host coordinates, once each.
-    pub fn live_members(&self) -> Vec<(record::MemberRecord, HostRef)> {
+    pub fn live_members(&self) -> Vec<(record::MemberRecord, SpaceRef)> {
         let mut seen = BTreeSet::new();
         self.read()
             .memberships
@@ -3126,7 +3126,10 @@ impl Store {
         Ok((
             Manifest {
                 membership_id: *id,
-                coordinator: coordinator.host_ref(),
+                coordinator: coordinator.party(
+                    &held.request.coordinator.identifier,
+                    held.request.coordinator.plane_id,
+                ),
                 member: held.request.member.clone(),
                 selector,
                 tasks,
@@ -3333,7 +3336,10 @@ impl Store {
                 let (pins, _) = self.pins_for(coordinator, &held.request, &[])?;
                 Ok(Manifest {
                     membership_id: *id,
-                    coordinator: coordinator.host_ref(),
+                    coordinator: coordinator.party(
+                        &held.request.coordinator.identifier,
+                        held.request.coordinator.plane_id,
+                    ),
                     member: held.request.member.clone(),
                     selector: held.request.selector.clone(),
                     tasks: held.request.tasks.clone(),
@@ -3613,15 +3619,16 @@ impl Store {
         Ok((next, outcome.approvals))
     }
 
-    /// What a `membership` session answers its member: the status, the manifests after
-    /// `held_epoch` and the coordinator's statements of its pinned rings. When the member showed
-    /// its Authority Plane, `shown`, it is compared and the answer shows this Host's (iteration
-    /// 05, decision C7).
+    /// What a `membership` session answers its member, the space its registration names: the
+    /// status, the manifests after `held_epoch` and the coordinator's statements of its pinned
+    /// rings. Another space's membership is never answered, even of the same Host, nor an orphaned
+    /// one. When the member showed its Authority Plane, `shown`, it is compared and the answer
+    /// shows this Host's (iteration 05, decision C7).
     pub fn answer(
         &self,
         coordinator: &Coordinator<'_>,
         id: &[u8; 16],
-        peer: &[u8; 16],
+        member: &crate::session::Member,
         held_epoch: Option<u64>,
         shown: Option<&record::Authority>,
     ) -> Result<record::MembershipAnswer, MembershipError> {
@@ -3636,7 +3643,10 @@ impl Store {
         let held = state.memberships.get(id).ok_or_else(|| {
             MembershipError::Unknown("no membership of that id names this member".to_owned())
         })?;
-        if held.role != Role::Coordinator || held.request.member.host_id != *peer {
+        if held.role != Role::Coordinator
+            || !held.request.member.is(member)
+            || held.status == Status::Orphaned
+        {
             return Err(MembershipError::Unknown(
                 "no membership of that id names this member".to_owned(),
             ));
@@ -3714,7 +3724,7 @@ impl Store {
         }
         if let Some(conflict) = self.conflict(
             &state,
-            &pending.coordinator.host_id,
+            &pending.coordinator.identifier,
             &pending.tasks,
             &std::collections::BTreeSet::new(),
         ) {
@@ -3735,7 +3745,11 @@ impl Store {
 
     /// Why this Host, as a member, cannot join `coordinator` for `tasks`, if it cannot: the
     /// `control` rule of iteration 05 (decision C3) against the memberships held now.
-    pub fn control_conflict(&self, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+    pub fn control_conflict(
+        &self,
+        coordinator: &permguard_core::identifier::Identifier,
+        tasks: &[Task],
+    ) -> Option<String> {
         self.control_conflict_ending(coordinator, tasks, &std::collections::BTreeSet::new())
     }
 
@@ -3743,7 +3757,7 @@ impl Store {
     /// before it ends them (iteration 05, decision C10).
     pub fn control_conflict_ending(
         &self,
-        coordinator: &[u8; 16],
+        coordinator: &permguard_core::identifier::Identifier,
         tasks: &[Task],
         ending: &std::collections::BTreeSet<[u8; 16]>,
     ) -> Option<String> {
@@ -3754,7 +3768,7 @@ impl Store {
     fn conflict(
         &self,
         state: &State,
-        coordinator: &[u8; 16],
+        coordinator: &permguard_core::identifier::Identifier,
         tasks: &[Task],
         ending: &std::collections::BTreeSet<[u8; 16]>,
     ) -> Option<String> {
@@ -3806,6 +3820,8 @@ impl Store {
             // The manifest pins the two Hosts the member enrolled as, byte for byte.
             if manifest.membership_id != *id
                 || manifest.member != held.request.member
+                || manifest.coordinator.identifier != held.request.coordinator.identifier
+                || manifest.coordinator.plane_id != held.request.coordinator.plane_id
                 || manifest.coordinator.host_id != held.request.coordinator.host_id
                 || manifest.coordinator.fingerprint != held.request.coordinator.fingerprint
             {
@@ -4193,50 +4209,6 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
     state.seq = entry.seq;
     state.last = Some(bytes.to_vec());
     Ok(())
-}
-
-/// The peers the memberships pin, for the sessions (WP-4.1): a membership that is not terminal
-/// pins its peer's first fingerprint.
-impl crate::session::peers::PinSource for Store {
-    /// An active membership pins its peer for every session; a pending or suspended one only for
-    /// a `membership` session; one that ended (revoked, rejected, expired) pins its member only
-    /// for a `membership` session, on which the coordinator answers the manifest that ended it:
-    /// the member's receipt. An orphaned membership pins nobody.
-    fn pin(&self, host_id: &[u8; 16], operation: Option<SessionOperation>) -> Option<String> {
-        let pinned = self.pinned(host_id, operation);
-        if pinned.is_some() {
-            return pinned;
-        }
-        // A membership another instance made or approved a moment ago pins its peer at once:
-        // asked of the store at most once a second for the same peer (WP-29.1).
-        self.catch_up_missing(host_id);
-        self.pinned(host_id, operation)
-    }
-}
-
-impl Store {
-    /// The pin of `host_id` the memberships held give for `operation`.
-    fn pinned(&self, host_id: &[u8; 16], operation: Option<SessionOperation>) -> Option<String> {
-        self.read().memberships.values().find_map(|held| {
-            let peer = match held.role {
-                Role::Coordinator => &held.request.member,
-                Role::Member => &held.request.coordinator,
-            };
-            let reading = operation == Some(SessionOperation::Membership);
-            let reachable = match held.status {
-                // An active membership pins its peer for every session.
-                Status::Active => true,
-                // One not yet approved, or suspended, only to read its manifests.
-                Status::Pending | Status::Suspended => reading,
-                // One that ended lets its member read how it ended, and nothing else.
-                Status::Revoked | Status::Rejected | Status::Expired => {
-                    reading && held.role == Role::Coordinator
-                }
-                Status::Orphaned => false,
-            };
-            (peer.host_id == *host_id && reachable).then(|| peer.fingerprint.clone())
-        })
-    }
 }
 
 /// Signs `manifest` under `operations`, the coordinator's `host.operations` ring.

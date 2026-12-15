@@ -13,8 +13,6 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
 use permguard_core::assurance::AssuranceProfile;
@@ -30,13 +28,13 @@ use permguard_host::storage::volume::Volume;
 
 use crate::args::{
     Globals, HoldsAction, HostAction, IdentityAction, InviteAction, MemberChangeArgs,
-    MemberControlAction, MemberRevokeAction, MembersAction, PinAction, ResetAction,
+    MemberControlAction, MemberRevokeAction, MembersAction, ResetAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::output::Report;
 use crate::session::render;
 use crate::trace::Trace;
-use permguard_host::api::host_input::{IdentityPin, InvitationHandoff, PinStore};
+use permguard_host::api::host_input::InvitationHandoff;
 
 /// The `--volume` target an offline command works on (TC-1): stated, never guessed.
 pub(crate) fn volume_of(globals: &Globals) -> Result<std::path::PathBuf, Failure> {
@@ -798,24 +796,29 @@ fn identity(
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&identity, globals, trace)?;
         }
-        IdentityAction::Verify { url, fingerprint } => {
-            let identity = online_host_at(globals, trace, &url, false)?
-                .identity()
-                .map_err(|failure| Failure::from_client(&failure))?;
-            let verified = verify_identity(&identity)?;
-            if verified.first_fingerprint() != fingerprint {
-                return Err(Failure::usage(format!(
-                    "the peer identity fingerprint is {}, not {fingerprint}",
-                    verified.first_fingerprint()
-                )));
-            }
+        IdentityAction::Verify {
+            url,
+            identifier,
+            fingerprint,
+        } => {
+            let identifier = permguard_core::identifier::Identifier::parse(&identifier)
+                .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
             let answer = online_host(globals, trace, false)?
                 .verify_identity(&permguard_host::api::VerifyIdentity {
                     address: peer_address(&url)?,
-                    host_id: permguard_host::identity::record::uuid_text(&verified.host_id),
-                    fingerprint,
+                    identifier: identifier.to_string(),
                 })
                 .map_err(|failure| Failure::from_client(&failure))?;
+            // The fingerprint an operator was given out of band, compared with the one proved:
+            // nothing is kept.
+            if let Some(fingerprint) = fingerprint
+                && answer.first_fingerprint != fingerprint
+            {
+                return Err(Failure::usage(format!(
+                    "`{identifier}` is proved by the Host identity {}, not {fingerprint}",
+                    answer.first_fingerprint
+                )));
+            }
             render_json(&answer, globals, trace)?;
         }
         IdentityAction::Rotate { expected_epoch } => {
@@ -827,7 +830,6 @@ fn identity(
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
-        IdentityAction::Pin { action } => pin(globals, action, trace)?,
         IdentityAction::Reset { action } => reset(globals, server_config, action, trace)?,
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -885,16 +887,6 @@ pub(super) fn online_host_toward(
         trace,
     )?;
     online_host_with_store(globals, trace, &url, &store, false, Some(resource))
-}
-
-fn online_host_at(
-    globals: &Globals,
-    trace: &Trace,
-    url: &str,
-    invitation_token: bool,
-) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
-    let store = crate::session::open_store(globals, trace)?;
-    online_host_with_store(globals, trace, url, &store, invitation_token, None)
 }
 
 fn online_host_with_store(
@@ -1073,28 +1065,16 @@ pub(super) fn rooted_file(globals: &Globals, path: &Path) -> std::path::PathBuf 
     }
 }
 
-fn verify_identity(
-    identity: &permguard_host::api::IdentityView,
-) -> Result<permguard_host::identity::Verified, Failure> {
-    let decode = |text: &str| {
-        URL_SAFE_NO_PAD
-            .decode(text)
-            .map_err(|_| Failure::usage("the Host returned identity bytes that are not base64url"))
-    };
-    let document = decode(&identity.document)?;
-    let first = decode(&identity.first_public_key)?;
-    let successions = identity
-        .successions
-        .iter()
-        .map(|item| decode(item))
-        .collect::<Result<Vec<_>, _>>()?;
-    permguard_host::identity::verify_published(&document, &successions, &first)
-        .map_err(|error| Failure::usage(format!("the Host identity proof is invalid: {error}")))
-}
-
 /// The Host-to-Host session endpoint corresponding to an administrative Host endpoint.
 fn peer_address(address: &str) -> Result<String, Failure> {
     permguard_host::membership::peer_address(address).map_err(Failure::usage)
+}
+
+/// The space `--space` names, a Data Plane's identifier: what a membership call's token is asked
+/// for, and so the side the Host answers from.
+fn space_identifier(space: &str) -> Result<permguard_core::identifier::Identifier, Failure> {
+    permguard_core::identifier::Identifier::parse(space)
+        .map_err(|error| Failure::usage(format!("--space: {error}")))
 }
 
 fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<ExitCode, Failure> {
@@ -1114,24 +1094,10 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 min_assurance,
                 name,
                 groups,
-                coordinator_address,
             } => {
                 let tasks: Vec<TaskView> =
                     read_json(&rooted_file(globals, &tasks), "membership tasks")?;
-                // Checked before anything is created: an invitation whose handoff cannot name
-                // where its member goes would be issued and never shown.
-                let coordinator_address = peer_address(&coordinator_address).map_err(|_| {
-                    Failure::usage(format!(
-                        "--coordinator-address `{coordinator_address}` is not where a member \
-                         reaches this Host's Peer API: https://<host>:<port>"
-                    ))
-                })?;
-                let backend = online_host(globals, trace, false)?;
-                let identity = backend
-                    .identity()
-                    .map_err(|failure| Failure::from_client(&failure))?;
-                let verified = verify_identity(&identity)?;
-                let created = backend
+                let created = online_host(globals, trace, false)?
                     .create_invite(&CreateInvite {
                         idempotency: idempotency(),
                         selector: selector.clone(),
@@ -1147,10 +1113,9 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 render_json(
                     &InvitationHandoff {
                         version: 1,
+                        // Where and who the coordinator is are the Control Plane the joining space
+                        // follows, `dataPlane.control`: the handoff names neither.
                         coordinator: permguard_host::api::members::CoordinatorView {
-                            address: coordinator_address,
-                            host_id: permguard_host::identity::record::uuid_text(&verified.host_id),
-                            fingerprint: verified.first_fingerprint().to_owned(),
                             authority: created.authority.clone(),
                         },
                         invite_id: created.invite_id,
@@ -1176,14 +1141,14 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             }
         },
         MembersAction::Join {
-            coordinator_url,
-            pin_fingerprint,
+            space,
             name,
             groups,
         } => {
-            // Resolve and classify both channels before opening the secret handoff. In
-            // particular, a misspelled or clear-text target must not become an oracle for a
-            // token file's existence or contents.
+            // Resolve and classify the channel before opening the secret handoff. In particular,
+            // a misspelled or clear-text target must not become an oracle for a token file's
+            // existence or contents.
+            let space = space.as_deref().map(space_identifier).transpose()?;
             let store = crate::session::open_store(globals, trace)?;
             let member_url = crate::session::resolve_endpoint_url(
                 "host.endpoint",
@@ -1193,7 +1158,6 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             )?;
             let skipping = crate::target::skip_verify(globals)?;
             require_verified_tls_endpoint(&member_url, skipping)?;
-            require_verified_tls_endpoint(&coordinator_url, skipping)?;
             let token_file = globals.token_file.as_deref().ok_or_else(|| {
                 Failure::usage("host members join reads its invitation handoff from --token-file")
             })?;
@@ -1202,46 +1166,34 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             if handoff.version != 1 {
                 return Err(Failure::usage("the invitation handoff version is not 1"));
             }
-            if handoff.coordinator.address != coordinator_url {
-                return Err(Failure::usage(
-                    "the coordinator URL differs from the invitation handoff",
-                ));
-            }
-            let fingerprint =
-                pinned_fingerprint(&store, &handoff, pin_fingerprint, "host members join")?;
-            if handoff.coordinator.fingerprint != fingerprint {
-                // A pin is the coordinator's epoch-1 fingerprint, which `host identity show`
-                // prints as `first_fingerprint` after a rotation as before it (BUG-0224).
-                return Err(Failure::usage(format!(
-                    "the coordinator fingerprint differs from the invitation handoff, which pins                      {}: pass the coordinator's first fingerprint (`host identity show` prints                      it as `first_fingerprint`), not the current one",
-                    handoff.coordinator.fingerprint
-                )));
-            }
-            let answer = online_host_with_store(globals, trace, &member_url, &store, true, None)?
-                .join(&JoinMembership {
-                    idempotency: idempotency(),
-                    coordinator: handoff.coordinator,
-                    invite_id: handoff.invite_id,
-                    token: handoff.token,
-                    requested: handoff.requested,
-                    name,
-                    groups: (!groups.is_empty()).then_some(groups),
-                })
-                .map_err(|failure| Failure::from_client(&failure))?;
+            // The token is asked for the space that joins, which the Host reads the side from.
+            let answer =
+                online_host_with_store(globals, trace, &member_url, &store, true, space.as_ref())?
+                    .join(&JoinMembership {
+                        idempotency: idempotency(),
+                        coordinator: handoff.coordinator,
+                        invite_id: handoff.invite_id,
+                        token: handoff.token,
+                        requested: handoff.requested,
+                        name,
+                        groups: (!groups.is_empty()).then_some(groups),
+                    })
+                    .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Control { action } => match action {
             MemberControlAction::Replace {
                 invitation,
-                pin_fingerprint,
+                space,
                 reason,
                 drain_timeout,
                 abandon_unshipped,
                 name,
                 groups,
             } => {
-                // Both channels resolved and classified before the secret handoff is opened, as a
+                // The channel resolved and classified before the secret handoff is opened, as a
                 // join does.
+                let space = space.as_deref().map(space_identifier).transpose()?;
                 let store = crate::session::open_store(globals, trace)?;
                 let member_url = crate::session::resolve_endpoint_url(
                     "host.endpoint",
@@ -1256,36 +1208,27 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 if handoff.version != 1 {
                     return Err(Failure::usage("the invitation handoff version is not 1"));
                 }
-                require_verified_tls_endpoint(&handoff.coordinator.address, skipping)?;
-                let fingerprint = pinned_fingerprint(
+                let answer = online_host_with_store(
+                    globals,
+                    trace,
+                    &member_url,
                     &store,
-                    &handoff,
-                    pin_fingerprint,
-                    "host members control replace",
-                )?;
-                if handoff.coordinator.fingerprint != fingerprint {
-                    return Err(Failure::usage(format!(
-                        "the coordinator fingerprint differs from the invitation handoff, which \
-                         pins {}: pass the coordinator's first fingerprint (`host identity show` \
-                         prints it as `first_fingerprint`), not the current one",
-                        handoff.coordinator.fingerprint
-                    )));
-                }
-                let answer =
-                    online_host_with_store(globals, trace, &member_url, &store, true, None)?
-                        .replace_control(&ReplaceControl {
-                            idempotency: idempotency(),
-                            reason,
-                            coordinator: handoff.coordinator,
-                            invite_id: handoff.invite_id,
-                            token: handoff.token,
-                            requested: handoff.requested,
-                            name,
-                            groups: (!groups.is_empty()).then_some(groups),
-                            drain_timeout_seconds: drain_timeout,
-                            abandon_unshipped,
-                        })
-                        .map_err(|failure| Failure::from_client(&failure))?;
+                    true,
+                    space.as_ref(),
+                )?
+                .replace_control(&ReplaceControl {
+                    idempotency: idempotency(),
+                    reason,
+                    coordinator: handoff.coordinator,
+                    invite_id: handoff.invite_id,
+                    token: handoff.token,
+                    requested: handoff.requested,
+                    name,
+                    groups: (!groups.is_empty()).then_some(groups),
+                    drain_timeout_seconds: drain_timeout,
+                    abandon_unshipped,
+                })
+                .map_err(|failure| Failure::from_client(&failure))?;
                 render_json(&answer, globals, trace)?;
             }
             MemberControlAction::Release { reason } => {
@@ -1479,139 +1422,6 @@ fn change_member(
         )
         .map_err(|failure| Failure::from_client(&failure))?;
     render_json(&answer, globals, trace)
-}
-
-fn canonical_url(url: &str) -> Result<String, Failure> {
-    let endpoint = permguard_client::Endpoint::parse(url).map_err(Failure::usage)?;
-    let scheme = match (endpoint.is_grpc(), endpoint.is_tls()) {
-        (false, false) => "http",
-        (false, true) => "https",
-        (true, false) => "grpc",
-        (true, true) => "grpcs",
-    };
-    Ok(format!(
-        "{scheme}://{}",
-        endpoint.authority().to_lowercase()
-    ))
-}
-
-/// The coordinator fingerprint `command` pins for `handoff`: `pin` when given, else the exact
-/// local pin of its coordinator's URL and Host id.
-fn pinned_fingerprint(
-    store: &crate::settings::Store,
-    handoff: &InvitationHandoff,
-    pin: Option<String>,
-    command: &str,
-) -> Result<String, Failure> {
-    if let Some(fingerprint) = pin {
-        return Ok(fingerprint);
-    }
-    let pins = read_pin_store(&pin_store_path(store))?;
-    let url = canonical_url(&handoff.coordinator.address)?;
-    pins.pins
-        .iter()
-        .find(|pin| pin.url == url && pin.host_id == handoff.coordinator.host_id)
-        .map(|pin| pin.fingerprint.clone())
-        .ok_or_else(|| {
-            Failure::usage(format!(
-                "{command} needs --pin-fingerprint or an exact local pin for the coordinator URL \
-                 and Host id"
-            ))
-        })
-}
-
-fn pin_store_path(store: &crate::settings::Store) -> std::path::PathBuf {
-    store
-        .path()
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("host-pins.json")
-}
-
-fn read_pin_store(path: &Path) -> Result<PinStore, Failure> {
-    let pins = if path.is_file() {
-        read_json::<PinStore>(path, "Host identity pin store")?
-    } else {
-        PinStore {
-            version: 1,
-            pins: Vec::new(),
-        }
-    };
-    if pins.version != 1 {
-        return Err(Failure::usage(
-            "the Host identity pin store version is not 1",
-        ));
-    }
-    Ok(pins)
-}
-
-fn pin(globals: &Globals, action: PinAction, trace: &Trace) -> Result<(), Failure> {
-    let store = crate::session::open_store(globals, trace)?;
-    let path = pin_store_path(&store);
-    let mut pins = read_pin_store(&path)?;
-    match action {
-        PinAction::Add {
-            url,
-            host_id,
-            fingerprint,
-        } => {
-            let url = canonical_url(&url)?;
-            format!("{host_id} {fingerprint}")
-                .parse::<permguard_core::peer::PinnedPeer>()
-                .map_err(Failure::usage)?;
-            if let Some(existing) = pins
-                .pins
-                .iter()
-                .find(|pin| pin.url == url && pin.host_id == host_id)
-            {
-                if existing.fingerprint != fingerprint {
-                    return Err(Failure::usage(
-                        "that endpoint and Host id are pinned to a different fingerprint",
-                    ));
-                }
-            } else {
-                pins.pins.push(IdentityPin {
-                    url,
-                    host_id,
-                    fingerprint,
-                });
-                pins.pins.sort_by(|left, right| {
-                    (&left.url, &left.host_id).cmp(&(&right.url, &right.host_id))
-                });
-                write_pin_store(&path, &pins)?;
-            }
-            render_json(&pins, globals, trace)?;
-        }
-        PinAction::List => render_json(&pins, globals, trace)?,
-        PinAction::Remove { url, host_id } => {
-            let url = canonical_url(&url)?;
-            let before = pins.pins.len();
-            pins.pins
-                .retain(|pin| !(pin.url == url && pin.host_id == host_id));
-            if pins.pins.len() == before {
-                return Err(Failure::usage("that endpoint and Host id are not pinned"));
-            }
-            write_pin_store(&path, &pins)?;
-            render_json(&pins, globals, trace)?;
-        }
-    }
-    Ok(())
-}
-
-fn write_pin_store(path: &Path, pins: &PinStore) -> Result<(), Failure> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .map_err(|error| Failure::unavailable(format!("creating the pin directory: {error}")))?;
-    let directory = permguard_host::storage::Dir::open(parent)
-        .map_err(|error| Failure::unavailable(format!("opening the pin directory: {error}")))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Failure::usage("the Host identity pin store needs a UTF-8 file name"))?;
-    let mut bytes = serde_json::to_vec_pretty(pins).map_err(Failure::internal)?;
-    bytes.push(b'\n');
-    permguard_host::storage::write::replace_bytes(&directory, name, &bytes)
-        .map_err(|error| Failure::unavailable(format!("publishing {}: {error}", path.display())))
 }
 
 /// What an offline reset's plan step answers (WP-4.1, WP-3.9): the receipt it wrote binds the
@@ -2496,8 +2306,6 @@ mod wp_4_8_tests {
         let handoff: InvitationHandoff =
             serde_json::from_value(vector["invitation_handoff"].clone())
                 .expect("the invitation handoff has the closed versioned shape");
-        let pins: PinStore = serde_json::from_value(vector["pin_store"].clone())
-            .expect("the pin store has the closed versioned shape");
         let tasks: Vec<permguard_host::api::members::TaskView> =
             serde_json::from_value(vector["membership_tasks"].clone())
                 .expect("the independent tasks have the closed non-empty shape");
@@ -2509,15 +2317,12 @@ mod wp_4_8_tests {
                 .expect("the independent assurance result has approvals and evidence");
 
         assert_eq!(handoff.version, 1);
-        assert_eq!(pins.version, 1);
-        assert_eq!(pins.pins.len(), 1);
         assert!(!tasks.is_empty());
         assert_eq!(narrow.tasks, tasks);
         assert!(!assurance.approvals.is_empty());
         assert!(!assurance.evidence.is_empty());
         assert_eq!(handoff.requested, narrow);
-        assert_eq!(handoff.coordinator.host_id, pins.pins[0].host_id);
-        assert_eq!(handoff.coordinator.fingerprint, pins.pins[0].fingerprint);
+        assert_eq!(handoff.coordinator.authority, None);
         for (bytes, digest, shape) in [
             (
                 include_bytes!(concat!(
@@ -2574,6 +2379,10 @@ mod wp_4_8_tests {
             .expect("the independent malformed cases")
         {
             let refused = match name.as_str() {
+                // Where and who the coordinator is are never an invitation's to say.
+                "handoff_coordinator" => {
+                    serde_json::from_value::<InvitationHandoff>(malformed.clone()).is_err()
+                }
                 "tasks_limits" => serde_json::from_value::<
                     Vec<permguard_host::api::members::TaskView>,
                 >(malformed.clone())

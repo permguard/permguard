@@ -28,6 +28,16 @@ task = {
 
 tasks = [task]
 narrowing = {"selector": "plane/data/*", "tasks": tasks}
+# The coordinator is the Control Plane the joining space follows, `dataPlane.control`: a handoff
+# names neither its address nor its Host.
+handoff = {
+    "version": 1,
+    "coordinator": {},
+    "invite_id": "0198f2aa-0000-7000-8000-000000000002",
+    "token": "aW52aXRhdGlvbi10b2tlbg",
+    "requested": narrowing,
+    "expires": "2026-10-16T12:00:00Z",
+}
 assurance_result = {
     "approvals": [
         {
@@ -56,35 +66,19 @@ vector = {
             "peer": "https://coordinator.example:9443",
         },
     ],
-    "invitation_handoff": {
-        "version": 1,
-        "coordinator": {
-            "address": "https://coordinator.example:9443",
-            "host_id": "0198f2aa-0000-7000-8000-000000000001",
-            "fingerprint": "sha256:" + "11" * 32,
-        },
-        "invite_id": "0198f2aa-0000-7000-8000-000000000002",
-        "token": "aW52aXRhdGlvbi10b2tlbg",
-        "requested": {
-            "selector": "plane/data/*",
-            "tasks": tasks,
-        },
-        "expires": "2026-10-16T12:00:00Z",
-    },
-    "pin_store": {
-        "version": 1,
-        "pins": [
-            {
-                "url": "https://coordinator.example:9443",
-                "host_id": "0198f2aa-0000-7000-8000-000000000001",
-                "fingerprint": "sha256:" + "11" * 32,
-            }
-        ],
-    },
+    "invitation_handoff": handoff,
     "membership_tasks": tasks,
     "membership_narrowing": narrowing,
     "assurance_result": assurance_result,
     "unknown_nested_fields": {
+        "handoff_coordinator": {
+            **handoff,
+            "coordinator": {
+                "address": "https://coordinator.example:9443",
+                "host_id": "0198f2aa-0000-7000-8000-000000000001",
+                "fingerprint": "sha256:" + "11" * 32,
+            },
+        },
         "tasks_limits": [
             {
                 **task,

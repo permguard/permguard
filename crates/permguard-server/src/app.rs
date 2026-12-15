@@ -76,8 +76,8 @@ impl std::ops::Deref for App {
 
 impl App {
     /// Composes a server from the identity it presents and the collaborators it always needs: the
-    /// kit, with no process ownership. It publishes its listeners and, as a member, reaches its
-    /// coordinators over the Host listener's own certificate; it installs no signal handler, parses
+    /// kit, with no process ownership. It publishes its listeners and, as a member, reaches the
+    /// Control Planes its spaces follow with their tokens; it installs no signal handler, parses
     /// no command line and opens no client of its own. Whoever assembles it says when it stops
     /// ([`Self::with_shutdown_signal`]) and adds what its program selects.
     ///
@@ -92,16 +92,10 @@ impl App {
     ) -> Self {
         Self {
             composition: Composition::new(identity, build_settings, server, storage, audit)
-                // How this Host, as a member, reaches its coordinators: over the Host listener's
-                // own certificate, proving its key on theirs; without `client_auth: attestation`,
-                // a join is refused.
-                .with_peer_connector(|config, session| {
-                    permguard_client::peer::connector(
-                        config.admin_tls().as_ref(),
-                        session,
-                        config.host_coordinator_endpoints(),
-                    )
-                })
+                // How this Host, as a member, reaches the Control Planes its spaces follow: each
+                // session with the token of the space it acts for, the server proved by its
+                // attestation as the identifier the space's configuration names.
+                .with_peer_connector(permguard_client::peer::connector)
                 // Every listener and what it demands of its clients (WP-2.11).
                 .with_listeners(crate::plane::listeners::listeners),
             #[cfg(feature = "cli")]

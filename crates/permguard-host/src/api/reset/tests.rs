@@ -52,8 +52,12 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
                 capabilities: crate::membership::tests::member_capabilities(),
                 membership_id,
                 invite_id: [0x6c; 16],
-                coordinator: coordinator.host_ref(),
-                member: crate::membership::record::HostRef {
+                coordinator: coordinator.coordinator_ref(),
+                member: crate::membership::record::SpaceRef {
+                    identifier: crate::membership::sides::testing::space()
+                        .identifier()
+                        .clone(),
+                    plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
                     host_id: identity.host_id(),
                     epoch: identity.epoch(),
                     fingerprint: identity.first_fingerprint().to_owned(),
