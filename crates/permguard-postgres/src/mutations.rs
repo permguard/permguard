@@ -60,6 +60,8 @@ pub const WINDOW: Duration = permguard_host::operations::mutation::WINDOW;
 /// is written beside.
 struct Running {
     action: &'static str,
+    /// Its mutation domain: a space's own when qualified by its plane id.
+    domain: &'static str,
     initiator: Initiator,
     target: Option<String>,
     operation_id: OperationId,
@@ -73,8 +75,11 @@ thread_local! {
     static RUNNING: std::cell::RefCell<Option<Running>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The audit event of an operation's phase.
+/// The audit event of an operation's phase, in the domain `domain`: kept in the trails of the
+/// space whose domain applies it when the domain is a space's own, as the file engine keeps it, so
+/// the records of two Planes of one kind never meet in one trail.
 fn phase_event<'a>(
+    domain: &str,
     action: &'a str,
     initiator: &'a Initiator,
     operation_id: &'a OperationId,
@@ -92,8 +97,12 @@ fn phase_event<'a>(
             AuditPhase::Failed => AuditOutcome::Failed,
             AuditPhase::Intent | AuditPhase::Applied | AuditPhase::Reconciled => AuditOutcome::Ok,
         });
-    match target {
+    let event = match target {
         Some(target) => event.on(target),
+        None => event,
+    };
+    match permguard_host::spaces::qualified_space(domain) {
+        Some(space) => event.in_space(*space.as_bytes()),
         None => event,
     }
 }
@@ -220,6 +229,7 @@ impl PostgresMutations {
     ) -> Result<(), Attempted> {
         self.projection
             .project(&phase_event(
+                begin.domain,
                 begin.action,
                 &begin.initiator,
                 operation_id,
@@ -312,6 +322,7 @@ impl PostgresMutations {
 
         RUNNING.with(|running| {
             *running.borrow_mut() = Some(Running {
+                domain: begin.domain,
                 action: begin.action,
                 initiator: begin.initiator.clone(),
                 target: begin.target.clone(),
@@ -564,6 +575,7 @@ impl Engine for PostgresMutations {
                 .map(|running| {
                     running.intent = true;
                     (
+                        running.domain,
                         running.action,
                         running.initiator.clone(),
                         running.target.clone(),
@@ -571,8 +583,9 @@ impl Engine for PostgresMutations {
                     )
                 })
         });
-        if let Some((action, initiator, target, operation_id)) = intent {
+        if let Some((domain, action, initiator, target, operation_id)) = intent {
             self.projection.project(&phase_event(
+                domain,
                 action,
                 &initiator,
                 &operation_id,

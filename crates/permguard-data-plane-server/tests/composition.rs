@@ -497,9 +497,22 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
             working.to_str().expect("a path"),
         ),
     ]);
+    // The Data Plane's space on the volume, where its temporal index is kept.
+    let (space, _) = permguard_host::spaces::testing::registered(
+        &working,
+        "permguard://localhost/global/local/data-plane/history",
+    )
+    .expect("the Data Plane's space");
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &working,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume");
     let registration = Host::builder()
         .streams(Arc::new(MemoryEngine(Arc::default())))
         .host_id([1; 16])
+        .volume(&volume)
+        .space("data", space)
         .build()
         .register(permguard_data_plane_server::module().declaration(&serving))
         .expect("registers");
@@ -523,5 +536,8 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
         "the legacy files are never opened nor written"
     );
     assert!(!working.join("data/events/pull").exists());
+    // Files on the volume: the index is the space's, `spaces/<plane_id>/data/temporal`, made as
+    // its first ledger is, and the volume keeps no `planes/`.
+    assert!(!working.join("planes").exists(), "no planes/");
     let _ = std::fs::remove_dir_all(&working);
 }

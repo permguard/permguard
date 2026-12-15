@@ -1427,6 +1427,27 @@ pub const MIGRATIONS: &[Migration] = &[
         );
     ",
     },
+    Migration {
+        version: 38,
+        name: "the operations of the accounts by tenant",
+        // The operation that changed an account is kept with the account's tenant in its key, as a
+        // volume keeps it in that tenant's own journal of accounts (`req1-iam-community.md` Tenants
+        // on the volume, Every backend: `tenant` beside `plane_id` in the key of every row of tenant
+        // data): removing a tenant's rows removes its operations too. Made again, as a first setup
+        // holds none (S-001); an operation is still found by its id alone, which recovery reads.
+        statements: "
+        DROP TABLE permguard_authority_account_operations;
+        CREATE TABLE permguard_authority_account_operations (
+            plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+            tenant text NOT NULL,
+            operation_id bytea NOT NULL CHECK (octet_length(operation_id) = 16),
+            revision bigint NOT NULL,
+            account text NOT NULL CHECK (starts_with(account, tenant || '/')),
+            PRIMARY KEY (plane_id, tenant, operation_id),
+            UNIQUE (plane_id, operation_id)
+        );
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

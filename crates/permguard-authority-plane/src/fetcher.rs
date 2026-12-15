@@ -397,6 +397,55 @@ fn jittered(wait: u64) -> u64 {
     wait - fifth + (fifth * 2 * u64::from(byte[0])) / 255
 }
 
+/// How many fetches run at once: [`PER_OWNER`] an owner, [`PER_PLANE`] in all. A fetch runs only
+/// while it holds both permits, given back when it ends.
+#[derive(Debug)]
+pub(crate) struct Limits {
+    plane: Arc<tokio::sync::Semaphore>,
+    owners: BTreeMap<String, Arc<tokio::sync::Semaphore>>,
+}
+
+/// What one fetch holds while it runs: its share of the Authority Plane and of its owner.
+pub(crate) type Permits = (
+    tokio::sync::OwnedSemaphorePermit,
+    tokio::sync::OwnedSemaphorePermit,
+);
+
+/// Why no fetch could start now.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Full {
+    /// The Authority Plane runs [`PER_PLANE`] already: no other fetch starts this tick.
+    Plane,
+    /// This owner runs [`PER_OWNER`] already: another owner's may start.
+    Owner,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            plane: Arc::new(tokio::sync::Semaphore::new(PER_PLANE)),
+            owners: BTreeMap::new(),
+        }
+    }
+}
+
+impl Limits {
+    /// The permits of one more fetch of an authority of `owner`, when both limits leave room.
+    pub(crate) fn admit(&mut self, owner: &str) -> Result<Permits, Full> {
+        let plane = Arc::clone(&self.plane)
+            .try_acquire_owned()
+            .map_err(|_| Full::Plane)?;
+        let owner = self
+            .owners
+            .entry(owner.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(PER_OWNER)));
+        let owner = Arc::clone(owner)
+            .try_acquire_owned()
+            .map_err(|_| Full::Owner)?;
+        Ok((plane, owner))
+    }
+}
+
 /// The fetcher's loop: every second, the material due of every `active` authority is read, one
 /// fetch at a time an authority, [`PER_OWNER`] an owner and [`PER_PLANE`] in all; what is read is
 /// stored as a change of the authorities, and a failure touches its own authority only.
@@ -405,8 +454,7 @@ where
     A: AsRef<crate::authority::Authority> + Clone + Send + Sync + 'static,
 {
     let schedule = Arc::new(Schedule::default());
-    let plane = Arc::new(tokio::sync::Semaphore::new(PER_PLANE));
-    let mut owners: BTreeMap<String, Arc<tokio::sync::Semaphore>> = BTreeMap::new();
+    let mut limits = Limits::default();
     loop {
         tokio::time::sleep(TICK).await;
         let planning = authority.clone();
@@ -429,14 +477,10 @@ where
             if !schedule.due(&due.authority, now) {
                 continue;
             }
-            let Ok(plane_permit) = Arc::clone(&plane).try_acquire_owned() else {
-                break;
-            };
-            let owner = owners
-                .entry(due.authority.owner.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(PER_OWNER)));
-            let Ok(owner_permit) = Arc::clone(owner).try_acquire_owned() else {
-                continue;
+            let permits = match limits.admit(&due.authority.owner) {
+                Ok(permits) => permits,
+                Err(Full::Plane) => break,
+                Err(Full::Owner) => continue,
             };
             if !schedule.start(&key) {
                 continue;
@@ -447,7 +491,7 @@ where
                 Arc::clone(&schedule),
             );
             tokio::spawn(async move {
-                let _permits = (plane_permit, owner_permit);
+                let _permits = permits;
                 let outcome = match due.read(fetcher.as_ref()).await {
                     Ok(read) => tokio::task::spawn_blocking(move || {
                         authority.as_ref().keep_fetched(&due.authority, read)

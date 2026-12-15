@@ -897,3 +897,121 @@ fn an_add_the_trail_does_not_record_is_refused() {
     );
     assert!(store.list().expect("lists").is_empty());
 }
+
+/// Every file below `root`, whatever its depth.
+fn every_file(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("lists").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// SEC-048 and ARCH-010 on a volume (`req1-iam-community.md` Resource profile; Release gate): a
+/// resource persisted in a hold, its audit record and the mutation's journal keeps the canonical
+/// `profile/native` segment as text, no file or directory of the volume is a profile, and a
+/// resource with no profile, or another, is refused before anything is written. The same on
+/// `postgresql-s3`: `permguard-s3` `tests/profile.rs`.
+#[test]
+fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_profile_on_a_volume()
+{
+    let root = scratch("profile");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("a test volume");
+    let store = FileHolds::open(&volume).expect("the holds open");
+    let time = Arc::new(TimeGuard::new(
+        Arc::new(ManualClock::at(NOW as i64)),
+        Arc::new(ManualMonotonic::default()),
+        Duration::from_secs(30),
+    ));
+    let stamp = crate::audit::Stamp {
+        host_id: [1; 16],
+        boot_id: [2; 16],
+        build: "9.9.9".to_owned(),
+        config_revision: permguard_objects::digest::Digest::compute(b"settings"),
+    };
+    let audit = Arc::new(
+        crate::audit::Engine::open(&volume, stamp, Arc::clone(&time), None).expect("opens"),
+    );
+    let mutations = Mutations::open(&volume, Arc::clone(&audit) as Arc<dyn Projection>, time)
+        .expect("the journal opens");
+    let added = add(
+        &mutations,
+        &store,
+        Initiator::System("cli".to_owned()),
+        new_hold(ledger(), Deadline::Expires(NOW + 60)),
+        NOW,
+    )
+    .expect("added");
+    assert_eq!(added.resource, ledger());
+
+    let files = every_file(&root);
+    let written = files.len();
+    let mut kept = Vec::new();
+    for path in &files {
+        let relative = path.strip_prefix(&root).expect("below the volume");
+        assert!(
+            relative
+                .components()
+                .all(|part| !matches!(part.as_os_str().to_str(), Some("profile" | "native"))),
+            "a profile dimension: {}",
+            relative.display()
+        );
+        let text =
+            String::from_utf8_lossy(&crate::storage::testing::read_held(path).expect("reads"))
+                .into_owned();
+        assert!(
+            !text.contains(&format!("tenant/application/zone/{ZONE}")),
+            "{} keeps a zone without its profile",
+            relative.display()
+        );
+        if text.contains(&ledger()) {
+            kept.push(relative.to_path_buf());
+        }
+    }
+    let kept_in = |part: &str| {
+        kept.iter()
+            .any(|path| path.components().any(|piece| piece.as_os_str() == part))
+    };
+    assert!(
+        kept_in(DIRECTORY),
+        "the hold keeps its resource whole: {kept:?}"
+    );
+    assert!(
+        kept_in("trails"),
+        "its audit record keeps it whole: {kept:?}"
+    );
+
+    // No profile where a zone follows, another profile, or `profile/*`: refused, nothing written.
+    for refused in [
+        format!("plane/control/tenant/application/zone/{ZONE}/ledger/{LEDGER}"),
+        format!("plane/control/tenant/application/profile/iam/zone/{ZONE}/ledger/{LEDGER}"),
+        "plane/control/tenant/application/profile/*".to_owned(),
+    ] {
+        let answer = add(
+            &mutations,
+            &store,
+            Initiator::System("cli".to_owned()),
+            new_hold(refused.clone(), Deadline::Expires(NOW + 60)),
+            NOW,
+        );
+        assert!(
+            matches!(answer, Err(MutationError::Refused(HoldError::Invalid(_)))),
+            "{refused}: {answer:?}"
+        );
+    }
+    assert_eq!(
+        every_file(&root).len(),
+        written,
+        "a refused hold writes nothing"
+    );
+    assert_eq!(store.list().expect("lists"), vec![added]);
+    let _ = std::fs::remove_dir_all(root);
+}

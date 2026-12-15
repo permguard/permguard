@@ -254,11 +254,18 @@ fn write(
         }
     }
     if let Some(operation) = &operation {
+        let (tenant, _) = split(key)?;
         unit.execute(
             "INSERT INTO permguard_authority_account_operations
-                 (operation_id, revision, account, plane_id)
-             VALUES ($1, $2, $3, $4)",
-            &[&operation.as_bytes().as_slice(), &revision, &key, &plane],
+                 (operation_id, revision, account, plane_id, tenant)
+             VALUES ($1, $2, $3, $4, $5)",
+            &[
+                &operation.as_bytes().as_slice(),
+                &revision,
+                &key,
+                &plane,
+                &tenant.to_string(),
+            ],
         )?;
     }
     Ok(account)
@@ -324,15 +331,17 @@ impl PostgresAccounts {
                 insert(unit, plane, account, kept(account.revision)?, by)?;
             }
             for (operation, revision, name) in &exported.operations {
+                let (tenant, _) = split(name)?;
                 unit.execute(
                     "INSERT INTO permguard_authority_account_operations
-                         (operation_id, revision, account, plane_id)
-                     VALUES ($1, $2, $3, $4)",
+                         (operation_id, revision, account, plane_id, tenant)
+                     VALUES ($1, $2, $3, $4, $5)",
                     &[
                         &operation.as_bytes().as_slice(),
                         &kept(*revision)?,
                         name,
                         &plane,
+                        &tenant.to_string(),
                     ],
                 )?;
             }
@@ -582,6 +591,96 @@ mod tests {
             Arc::new(PostgresAccounts::new(database, plane))
         };
         crate::accounts::suite::run(&fresh, &|work| cases.operate(crate::accounts::DOMAIN, work));
+    }
+
+    /// Tenants on the volume (Every backend), D-351: the operation that changed an account is kept
+    /// under that account's tenant, as a volume keeps it in the tenant's own journal, so the rows
+    /// of a tenant removed by `(plane_id, tenant)` take its operations with them and leave every
+    /// other tenant's.
+    #[test]
+    fn sec_023_an_accounts_operation_is_kept_under_its_tenant_on_postgresql() {
+        let Some(server) =
+            server("sec_023_an_accounts_operation_is_kept_under_its_tenant_on_postgresql")
+        else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!(
+            "pg-authority-accounts-tenants-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        let dir = permguard_host::storage::dir::Dir::open(&root).expect("a directory");
+        let (files, _) = crate::accounts::files::FileAccounts::open(
+            &dir,
+            permguard_host::storage::journal::Options::default(),
+        )
+        .expect("opens");
+        let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000009").expect("a tenant");
+        let operating = crate::bench::Operating::new("accounts-tenants");
+        for tenant in [Tenant::Application, other] {
+            operating.run(crate::accounts::DOMAIN, &mut |applying| {
+                files
+                    .create(
+                        Some(applying),
+                        Account::new(tenant, "billing", "a service", 10),
+                        "admin",
+                        10,
+                    )
+                    .expect("created");
+            });
+        }
+        let cases = Cases::new(server);
+        let database = cases.next();
+        let plane = crate::state::postgres::space(&database);
+        let target = PostgresAccounts::new(database.clone(), plane);
+        let exported = files.export().expect("exported");
+        target.import(&exported).expect("imported");
+        let kept: Vec<(String, String)> = database
+            .write(|unit| {
+                Ok(unit
+                    .query(
+                        "SELECT tenant, account FROM permguard_authority_account_operations
+                         WHERE plane_id = $1 ORDER BY tenant",
+                        &[&plane.as_bytes().as_slice()],
+                    )?
+                    .iter()
+                    .map(|row| (row.get(0), row.get(1)))
+                    .collect())
+            })
+            .expect("read");
+        assert_eq!(
+            kept,
+            [
+                (other.to_string(), format!("{other}/billing")),
+                ("application".to_owned(), "application/billing".to_owned()),
+            ]
+        );
+
+        // The other tenant removed, as its rows go: by the space and the tenant.
+        database
+            .write(|unit| {
+                for table in [
+                    "permguard_authority_accounts",
+                    "permguard_authority_account_operations",
+                ] {
+                    unit.execute(
+                        &format!("DELETE FROM {table} WHERE plane_id = $1 AND tenant = $2"),
+                        &[&plane.as_bytes().as_slice(), &other.to_string()],
+                    )?;
+                }
+                Ok(())
+            })
+            .expect("removed");
+        for (operation, revision, name) in &exported.operations {
+            let answered = target.operation(operation).expect("read");
+            if name.starts_with("application/") {
+                assert_eq!(answered, Some((*revision, name.clone())));
+            } else {
+                assert_eq!(answered, None, "{name}: its operation went with its tenant");
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The accounts a volume held, read back on PostgreSQL as they were: every account, its

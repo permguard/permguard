@@ -336,3 +336,156 @@ fn a_space_s_trails_are_kept_and_settled_under_its_plane_id() {
     assert!(trail::verify(view.as_ref()).expect("one chain") > 0);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// SEC-018 on `postgresql-s3` (`req1-iam-community.md` Host Space Capabilities: two Planes never
+/// share trails, even two of the same kind): the spaces of a kind the Host runs several Planes of
+/// are kept apart, each by its plane id, as `FileTrails::apart` keeps them on a volume. Two Control
+/// Planes record the same resource each in its own trail; neither lists, settles or reads the
+/// other's, nor the Host's, and the Host's trails list neither.
+#[test]
+fn sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3() {
+    let test = "sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (server(test), permguard_s3::testing::scratch(test)) else {
+        return;
+    };
+    let database = scratch(&server);
+    let root =
+        std::env::temp_dir().join(format!("permguard-s3-apart-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ring, _) = ring(&root.join("volume"));
+    let (billing, payments) = ([0x0b; 16], [0x0c; 16]);
+    for (space, identifier) in [
+        (
+            billing,
+            "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        ),
+        (
+            payments,
+            "permguard://acme.com/global/eu-west-1/control-plane/payments",
+        ),
+    ] {
+        database
+            .database
+            .write(|unit| {
+                unit.execute(
+                    "INSERT INTO permguard_spaces (plane_id, kind, identifier) VALUES ($1, $2, $3)",
+                    &[&space.as_slice(), &"control-plane", &identifier],
+                )
+            })
+            .expect("a space");
+    }
+    let trails =
+        PostgresTrails::new((*database.database).clone()).with_objects(Arc::new(bucket.clone()));
+    let apart = trails.apart().expect("read");
+    assert_eq!(
+        apart.keys().copied().collect::<Vec<_>>(),
+        [billing, payments],
+        "each Control Plane's trails apart"
+    );
+    let resource = "plane/control/tenant/application";
+    assert_eq!(
+        trails.space_of(resource),
+        None,
+        "a resource names a kind, never which of its Planes"
+    );
+
+    for (space, target) in [(billing, "b"), (payments, "p")] {
+        let in_space = |at: u64, target: &str| AuditRecord {
+            trail: format!("security:{resource}"),
+            plane_id: Some(space),
+            component: "control-plane".to_owned(),
+            resource: resource.to_owned(),
+            ..record(at, target)
+        };
+        for day in 0..2u64 {
+            apart[&space]
+                .hold(Class::Security, resource, None, &mut |trail| {
+                    let new_day = trail
+                        .append(in_space(DAY_1 + day * DAY, &format!("{target}{day}")))
+                        .expect("appended");
+                    if new_day {
+                        let today = trail.last_day().expect("a day").to_owned();
+                        trail
+                            .seal_before(&today, ring.as_ref(), [1; 16], DAY_1 + day * DAY)
+                            .expect("sealed");
+                    }
+                    true
+                })
+                .expect("held");
+        }
+    }
+    trails
+        .hold(Class::Security, HOST, None, &mut |trail| {
+            trail.append(record(DAY_1, "h")).expect("appended");
+            true
+        })
+        .expect("held");
+
+    // Each lists its own trail; the Host's trails list only the Host's.
+    let listed = |trails: &dyn Trails| -> Vec<String> {
+        trails
+            .held()
+            .expect("listed")
+            .into_iter()
+            .map(|(_, _, resource)| resource.expect("a resource"))
+            .collect()
+    };
+    assert_eq!(listed(&trails), [HOST.to_owned()]);
+    assert_eq!(listed(apart[&billing].as_ref()), [resource.to_owned()]);
+    assert_eq!(listed(apart[&payments].as_ref()), [resource.to_owned()]);
+    let rows = |space: [u8; 16]| -> i64 {
+        database
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_one(
+                        "SELECT count(*) FROM permguard_audit_records WHERE plane_id = $1",
+                        &[&space.as_slice()],
+                    )?
+                    .get(0))
+            })
+            .expect("counted")
+    };
+    assert_eq!(
+        (rows(billing), rows(payments)),
+        (2, 2),
+        "each its own records"
+    );
+    // Each chain is its own: billing's never reads payments' record.
+    let first = |space: [u8; 16]| {
+        let view = apart[&space]
+            .view(Class::Security, resource)
+            .expect("answered")
+            .expect("held");
+        let day = view.days().expect("days")[0].clone();
+        trail::read_day(view.as_ref(), &day).expect("read")[0]
+            .target
+            .clone()
+    };
+    assert_eq!(first(billing).as_deref(), Some("b0"));
+    assert_eq!(first(payments).as_deref(), Some("p0"));
+
+    // Each settles its own sealed day below its plane id; the Host's settle none of theirs.
+    assert_eq!(trails.settle().expect("settled"), 0);
+    assert_eq!(apart[&billing].settle().expect("settled"), 1);
+    assert_eq!(apart[&payments].settle().expect("settled"), 1);
+    let mut keys: Vec<String> = bucket
+        .list("")
+        .expect("listed")
+        .into_iter()
+        .map(|object| object.key)
+        .collect();
+    keys.sort();
+    let digest = trail::resource_digest(resource);
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    for (key, space) in keys.iter().zip([billing, payments]) {
+        assert!(
+            key.starts_with(&format!(
+                "{}/audit/trails/security/{digest}/",
+                permguard_host::spaces::PlaneId::from_bytes(space)
+            )),
+            "{key}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

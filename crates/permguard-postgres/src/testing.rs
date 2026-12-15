@@ -8,8 +8,10 @@
 //! string such as `host=127.0.0.1 port=5432 user=permguard password=… dbname=permguard`;
 //! `scripts/test-postgres.sh` starts a disposable one and runs them. Without the variable
 //! [`server`] says the test was skipped and the test passes: a build with no database at hand
-//! stays green, and the pipeline that has one runs them. Every test works in a schema of its
-//! own and drops it.
+//! stays green, and the pipeline that has one runs them. A run whose script set its servers up
+//! names them in `PERMGUARD_TEST_SERVERS` ([`SERVERS`]), and there a test that would skip fails
+//! instead ([`skipped`]): a backend run is never green by skipping. Every test works in a schema
+//! of its own and drops it.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -21,6 +23,22 @@ use crate::{Config, Database, Tls, schema};
 
 pub const VARIABLE: &str = "PERMGUARD_TEST_POSTGRES";
 
+/// The servers the run's scripts set up, `postgres` and `s3`, space separated: set by
+/// `scripts/test-postgres.sh` and `scripts/test-s3.sh`, read by every test that needs a server.
+pub const SERVERS: &str = "PERMGUARD_TEST_SERVERS";
+
+/// Says that `test` was skipped because `why`; in a run whose script set its servers up
+/// ([`SERVERS`]) the test fails instead, since a test that skips there proves nothing.
+pub fn skipped(test: &str, why: &str) {
+    if let Ok(servers) = std::env::var(SERVERS) {
+        panic!(
+            "{test}: {why}, in a run that set up its servers ({SERVERS}={servers}): a backend \
+             run never passes a test by skipping it"
+        );
+    }
+    eprintln!("{test}: skipped, {why}");
+}
+
 /// Where the test server is.
 #[derive(Debug, Clone)]
 pub struct Server(postgres::Config);
@@ -30,7 +48,7 @@ pub fn server(test: &str) -> Option<Server> {
     match std::env::var(VARIABLE) {
         Ok(text) => Some(Server(text.parse().expect("a connection string"))),
         Err(_) => {
-            eprintln!("{test}: skipped, {VARIABLE} names no PostgreSQL");
+            skipped(test, &format!("{VARIABLE} names no PostgreSQL"));
             None
         }
     }

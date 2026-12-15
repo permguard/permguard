@@ -755,7 +755,11 @@ pub fn pending_from(
 }
 
 /// What the export allows retention to delete (WP-5.9, owner decision): while a required task
-/// exports a trail, the last checkpoint every such task acknowledged.
+/// exports a trail, the last checkpoint every such task acknowledged. A trail a space keeps apart,
+/// beside another Plane of its kind, is one a task would export by its resource, yet no checkpoint
+/// of it can be told from its sibling's at the coordinator, which keeps a member's trails by class
+/// and resource: it is never exported, so while a required task takes its resource retention
+/// deletes none of its days, none being acknowledged.
 pub struct ExportFloor {
     pub store: Arc<Store>,
 }
@@ -767,10 +771,6 @@ impl EgressFloor for ExportFloor {
         class: Class,
         resource: &str,
     ) -> Option<Option<String>> {
-        // A task exports the Host's trails by resource: never one a space keeps apart.
-        if apart.is_some() {
-            return None;
-        }
         let trail = format!("{}:{resource}", class.as_str());
         let required: Vec<_> = self
             .store
@@ -780,6 +780,9 @@ impl EgressFloor for ExportFloor {
             .collect();
         if required.is_empty() {
             return None;
+        }
+        if apart.is_some() {
+            return Some(None);
         }
         // The least acknowledged of the required tasks; nothing while one acknowledged nothing,
         // or its acknowledgements cannot be read.

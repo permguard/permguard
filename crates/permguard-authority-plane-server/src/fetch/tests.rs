@@ -359,3 +359,139 @@ async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
         Read::Crl(_) => panic!("a bundle was asked"),
     }
 }
+
+/// What a TLS endpoint that asks for a client certificate saw of a fetch: whether a certificate
+/// came, and the request's head.
+#[derive(Default)]
+struct Seen {
+    certificate: std::sync::Mutex<Option<bool>>,
+    head: std::sync::Mutex<String>,
+}
+
+/// An HTTPS endpoint on 127.0.0.1 that asks every client for a certificate, without requiring
+/// one, and answers `{}` once it read a request's head; or, when `silent`, never answers.
+async fn asking(
+    ca: &Ca,
+    certificate: Vec<u8>,
+    key: &rcgen::KeyPair,
+    silent: bool,
+) -> (SocketAddr, Arc<Seen>) {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(ca.der()))
+        .expect("a root");
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        permguard_tls::provider(),
+    )
+    .allow_unauthenticated()
+    .build()
+    .expect("a verifier");
+    let config = rustls::ServerConfig::builder_with_provider(permguard_tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            vec![rustls::pki_types::CertificateDer::from(certificate)],
+            rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).expect("a key"),
+        )
+        .expect("a server");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bound");
+    let address = listener.local_addr().expect("an address");
+    let seen = Arc::new(Seen::default());
+    let kept = Arc::clone(&seen);
+    tokio::spawn(async move {
+        let Ok((tcp, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(mut stream) = acceptor.accept(tcp).await else {
+            return;
+        };
+        *kept.certificate.lock().expect("held") =
+            Some(stream.get_ref().1.peer_certificates().is_some());
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => request.extend_from_slice(&buffer[..read]),
+            }
+        }
+        *kept.head.lock().expect("held") = String::from_utf8_lossy(&request).into_owned();
+        if silent {
+            // The connection held open, nothing answered: the fetch's bound ends it.
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            return;
+        }
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+            .await;
+        let _ = stream.shutdown().await;
+    });
+    (address, seen)
+}
+
+/// SEC-034, `req1-iam-community.md` The bundle: an endpoint or a fixed root (Credentials): a fetch
+/// sends no credential, no client certificate even to an endpoint that asks for one, no token and
+/// no cookie.
+#[tokio::test]
+async fn sec_034_a_fetch_sends_no_credential() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = web_certificate(&ca);
+    let (address, seen) = asking(&ca, certificate, &key, false).await;
+    let read = HttpFetch::new(loopback(), web_roots(&ca))
+        .fetch(
+            &format!("https://{address}/bundle"),
+            "application/json",
+            &Endpoint::Web,
+        )
+        .await
+        .expect("answered");
+    assert_eq!(read, b"{}");
+    assert_eq!(
+        *seen.certificate.lock().expect("held"),
+        Some(false),
+        "no client certificate, though the endpoint asked for one"
+    );
+    let head = seen.head.lock().expect("held").to_ascii_lowercase();
+    assert!(head.starts_with("get /bundle "), "{head}");
+    for header in ["authorization:", "cookie:", "proxy-authorization:", "dpop:"] {
+        assert!(!head.contains(header), "{header} sent: {head}");
+    }
+}
+
+/// SEC-034, the Limits: a fetch takes 10 seconds at most, the connection, the handshake and the
+/// answer together: an endpoint that takes the request and never answers fails that fetch at its
+/// bound, and only it.
+#[tokio::test]
+async fn sec_034_a_fetch_ends_within_ten_seconds() {
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = web_certificate(&ca);
+    let (address, seen) = asking(&ca, certificate, &key, true).await;
+    let started = std::time::Instant::now();
+    let refused = HttpFetch::new(loopback(), web_roots(&ca))
+        .fetch(
+            &format!("https://{address}/bundle"),
+            "application/json",
+            &Endpoint::Web,
+        )
+        .await
+        .expect_err("no answer");
+    let took = started.elapsed();
+    assert_eq!(FETCH_TIMEOUT, std::time::Duration::from_secs(10));
+    assert!(
+        took >= FETCH_TIMEOUT && took < FETCH_TIMEOUT + std::time::Duration::from_secs(3),
+        "{took:?}"
+    );
+    assert!(
+        matches!(&refused, Refused::Failed(why) if why.contains("within 10s")),
+        "{refused}"
+    );
+    assert!(
+        seen.head.lock().expect("held").starts_with("GET /bundle "),
+        "the request reached the endpoint, which never answered"
+    );
+}

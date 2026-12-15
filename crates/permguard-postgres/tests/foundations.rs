@@ -776,7 +776,10 @@ fn a_verified_connection_is_encrypted_and_an_unknown_authority_is_refused() {
         return;
     };
     let Ok(authority) = std::env::var("PERMGUARD_TEST_POSTGRES_CA") else {
-        eprintln!("{test}: skipped, PERMGUARD_TEST_POSTGRES_CA names no certificate authority");
+        permguard_postgres::testing::skipped(
+            test,
+            "PERMGUARD_TEST_POSTGRES_CA names no certificate authority",
+        );
         return;
     };
     use rustls::pki_types::CertificateDer;
@@ -1010,9 +1013,10 @@ fn a_transaction_scope_held_past_the_bound_is_refused() {
         .expect("let go, the scope is taken");
 }
 
-/// ARCH-010 and SEC-048 on this backend: the resource profile is a namespace, never a storage
-/// dimension: no table and no column of the schema names a profile, while the rows that keep a
-/// selector or a reference keep it whole, `profile/native` inside it.
+/// ARCH-010 on this backend: the resource profile is a namespace, never a storage dimension: no
+/// table and no column of the migrated schema names a profile. That the rows and objects which
+/// keep a selector or a resource keep it whole, `profile/native` inside it, is asserted where
+/// they are written: `permguard-s3` `tests/profile.rs`.
 #[test]
 fn arch_010_no_table_or_column_of_the_shared_backend_is_a_profile() {
     let Some(server) = server("arch_010_no_table_or_column_of_the_shared_backend_is_a_profile")

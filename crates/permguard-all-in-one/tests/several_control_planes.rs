@@ -10,7 +10,9 @@
 //! listeners. Each answers as its own identifier: a zone created on one is held by it alone, in its
 //! own space, with its own audit trails, and a token for one is refused by the other. The Peer API,
 //! one listener, shows each space's attestation by the server name asked. On the volume no
-//! directory names a resource profile.
+//! directory names a resource profile. The same Host on `postgresql-s3` keeps each Control Plane's
+//! catalog and trails under its own plane id in the shared state; that test needs both servers,
+//! as `permguard_postgres::testing` and `permguard_s3::testing` say.
 
 #![allow(clippy::expect_used)]
 
@@ -105,7 +107,8 @@ fn public(port: u16, cert: &str, client_auth: &str) -> String {
 
 /// Writes the configuration: the Platform and Authority Planes, and the Control Planes `control`
 /// names, a list with one entry per space; none on the first start, which provisions the volume.
-fn configure(dir: &Path, ports: Ports, control: bool) {
+/// `storage` is the backend's section: none on a volume.
+fn configure(dir: &Path, ports: Ports, control: bool, storage: &str) {
     // The Peer API serves the spaces that coordinate memberships: none before the Control Planes.
     let (planes, peer) = if control {
         (
@@ -137,6 +140,7 @@ fn configure(dir: &Path, ports: Ports, control: bool) {
              {peer}\
              public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
              runtime:\n  planes: {planes}\n\
+             {storage}\
              {platform}\
              authorityPlane:\n  public:\n    {authority}\n\
              {control}",
@@ -403,16 +407,18 @@ fn directories(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The zones each Control Plane created: billing's, then payments'.
+struct Served {
+    invoices: String,
+    salaries: String,
+}
+
+/// Runs two Control Planes on one Host over `dir`, its state where `storage` keeps it, and proves
+/// end to end that each answers as its own identifier and serves its own state: one Peer API
+/// listener showing each space's attestation by the server name asked, a zone created on each held
+/// by it alone, and a token for one refused by the other. Answers the zones, the process stopped.
 #[cfg(unix)]
-#[test]
-fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
-    let dir = std::env::temp_dir().join(format!(
-        "permguard-several-control-planes-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-    let _scratch = Scratch(dir.clone());
+fn two_control_planes(dir: &Path, storage: &str) -> Served {
     let ports = Ports {
         platform: free_port(),
         authority: free_port(),
@@ -422,20 +428,19 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
     };
     // The first start provisions the volume and its local authority; each Control Plane is then
     // given an attestation of its own under it, as an operator gives each space its certificate.
-    configure(&dir, ports, false);
-    start(&dir).stop();
-    attest(&dir, "billing", BILLING);
-    attest(&dir, "payments", PAYMENTS);
-    configure(&dir, ports, true);
-    let running = start(&dir);
-
+    configure(dir, ports, false, storage);
+    start(dir).stop();
+    attest(dir, "billing", BILLING);
+    attest(dir, "payments", PAYMENTS);
+    configure(dir, ports, true, storage);
+    let running = start(dir);
     // One Peer API listener, every space: the attestation shown is the space the name asks.
     assert_eq!(
-        shown(&dir, ports.peer, "billing.localhost").as_deref(),
+        shown(dir, ports.peer, "billing.localhost").as_deref(),
         Some(BILLING)
     );
     assert_eq!(
-        shown(&dir, ports.peer, "payments.localhost").as_deref(),
+        shown(dir, ports.peer, "payments.localhost").as_deref(),
         Some(PAYMENTS)
     );
 
@@ -453,16 +458,16 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
             "--scope",
             "zone-manager@plane/control/*",
         ];
-        let mut set = cli(&dir, ports, &line);
+        let mut set = cli(dir, ports, &line);
         if set.status != 0 && set.code == "unauthenticated" {
-            set = cli(&dir, ports, &line);
+            set = cli(dir, ports, &line);
         }
         assert_eq!(set.status, 0, "{control}: {}", set.said);
     }
 
     // A zone on each, through its own listener and a token for it alone.
     let created = toward(
-        &dir,
+        dir,
         ports,
         BILLING,
         ports.billing,
@@ -475,7 +480,7 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
         .expect("the zone's id")
         .to_owned();
     let created = toward(
-        &dir,
+        dir,
         ports,
         PAYMENTS,
         ports.payments,
@@ -489,12 +494,12 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
         .to_owned();
 
     // Each holds its own zone alone.
-    let listed = toward(&dir, ports, BILLING, ports.billing, &["zones", "list"]);
+    let listed = toward(dir, ports, BILLING, ports.billing, &["zones", "list"]);
     assert_eq!(listed.status, 0, "{}", listed.said);
     let billing_zones = listed.report.to_string();
     assert!(billing_zones.contains(&invoices), "{billing_zones}");
     assert!(!billing_zones.contains(&salaries), "{billing_zones}");
-    let listed = toward(&dir, ports, PAYMENTS, ports.payments, &["zones", "list"]);
+    let listed = toward(dir, ports, PAYMENTS, ports.payments, &["zones", "list"]);
     assert_eq!(listed.status, 0, "{}", listed.said);
     let payments_zones = listed.report.to_string();
     assert!(payments_zones.contains(&salaries), "{payments_zones}");
@@ -502,10 +507,24 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
 
     // A token for one Control Plane reaches nothing at the other, whose identifier is not its
     // audience: refused before any route reads it.
-    let crossed = toward(&dir, ports, BILLING, ports.payments, &["zones", "list"]);
+    let crossed = toward(dir, ports, BILLING, ports.payments, &["zones", "list"]);
     assert_ne!(crossed.status, 0, "{}", crossed.report);
     assert_eq!(crossed.code, "unauthenticated", "{}", crossed.said);
     running.stop();
+    Served { invoices, salaries }
+}
+
+#[cfg(unix)]
+#[test]
+fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-several-control-planes-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let Served { invoices, salaries } = two_control_planes(&dir, "");
 
     // On the volume: two spaces of one kind in the registry, each with its own data and trails.
     let (billing, billing_data) =
@@ -550,6 +569,151 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
         })
         .collect();
     assert!(profiled.is_empty(), "{profiled:?}");
+}
+
+/// The `storage` section of a Host on the test's PostgreSQL schema and its bucket's prefix, and the
+/// secrets it names, written to the volume's secret directory, owner-only: the database's password,
+/// the bucket's secret, and the key-encryption key that seals the Host's keys in the database.
+#[cfg(unix)]
+fn shared_storage(
+    dir: &Path,
+    database: &permguard_postgres::Config,
+    bucket: &permguard_s3::Config,
+) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let secrets = dir.join("operations/secrets");
+    std::fs::create_dir_all(&secrets).expect("the secret directory");
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).expect("owner-only");
+    let mut kek = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut kek).expect("random");
+    for (name, value) in [
+        (
+            "postgres-password",
+            database.password.clone().unwrap_or_default().into_bytes(),
+        ),
+        ("s3-secret", bucket.secret.as_bytes().to_vec()),
+        ("kek", kek.to_vec()),
+    ] {
+        let path = secrets.join(name);
+        std::fs::write(&path, value).expect("a secret");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only");
+    }
+    let (scheme, ca) = match std::env::var("PERMGUARD_TEST_S3_CA") {
+        Ok(ca) => ("https", format!("    ca: {ca}\n")),
+        Err(_) => ("http", String::new()),
+    };
+    format!(
+        "storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    port: {port}\n    \
+         database: {name}\n    user: {user}\n    password_ref: postgres-password\n    \
+         schema: {schema}\n    tls: disabled\n  s3:\n    endpoint: {scheme}://{s3host}:{s3port}\n    \
+         region: {region}\n    bucket: {bucket_name}\n    prefix: {prefix}\n    \
+         access_key: {access}\n    secret_ref: s3-secret\n    encryption: none\n{ca}\
+         operations:\n  secrets: {{ provider: directory }}\n  keys: {{ custody: file, kek_ref: kek }}\n",
+        host = database.host,
+        port = database.port,
+        name = database.database,
+        user = database.user,
+        schema = database
+            .schema
+            .as_deref()
+            .expect("a schema of the test's own"),
+        s3host = bucket.host,
+        s3port = bucket.port,
+        region = bucket.region,
+        bucket_name = bucket.bucket,
+        prefix = bucket.prefix,
+        access = bucket.access_key,
+    )
+}
+
+/// SEC-018 on `postgresql-s3` (`req1-iam-community.md` Instances: every Plane's state in the
+/// database, one `plane_id` per Plane; Host Space Capabilities, Today and target: several Planes of
+/// one kind, told apart by their plane id): the same two Control Planes, their Host's state in a
+/// database and a bucket. Each serves its own state, and the shared state keeps each one's
+/// catalog and audit trails under its own plane id, never the other's.
+#[cfg(unix)]
+#[test]
+fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3() {
+    let test =
+        "sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (
+        permguard_postgres::testing::server(test),
+        permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
+    ) else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-several-control-planes-shared-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    // A schema of the test's own, which the process migrates, and a prefix of its own.
+    let schema = permguard_postgres::testing::scratch_with(&server, 2, false);
+    let database = permguard_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+    let bucket = permguard_s3::Config {
+        prefix: format!("several-{}-{}/", std::process::id(), schema.schema),
+        ..bucket
+    };
+    let storage = shared_storage(&dir, &database, &bucket);
+    let Served { invoices, salaries } = two_control_planes(&dir, &storage);
+
+    // The shared state: two spaces of one kind in the registry, each with its own catalog and its
+    // own security trail, by its plane id.
+    let rows = |statement: &str| -> Vec<(Vec<u8>, String)> {
+        schema
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query(statement, &[])?
+                    .iter()
+                    .map(|row| (row.get(0), row.get(1)))
+                    .collect())
+            })
+            .expect("read")
+    };
+    let spaces = rows(
+        "SELECT plane_id, identifier FROM permguard_spaces WHERE kind = 'control-plane'
+         ORDER BY identifier",
+    );
+    let space = |identifier: &str| {
+        spaces
+            .iter()
+            .find(|(_, held)| held == identifier)
+            .map(|(plane_id, _)| plane_id.clone())
+            .unwrap_or_else(|| panic!("{identifier} has no space: {spaces:?}"))
+    };
+    let (billing, payments) = (space(BILLING), space(PAYMENTS));
+    assert_ne!(billing, payments);
+    let zones = rows("SELECT plane_id, id FROM permguard_zones ORDER BY id");
+    assert_eq!(zones.len(), 2, "{zones:?}");
+    assert!(
+        zones.contains(&(billing.clone(), invoices.clone())),
+        "{zones:?}"
+    );
+    assert!(
+        zones.contains(&(payments.clone(), salaries.clone())),
+        "{zones:?}"
+    );
+    let trails =
+        rows("SELECT plane_id, resource FROM permguard_audit_trails WHERE class = 'security'");
+    for (name, plane_id) in [("billing", &billing), ("payments", &payments)] {
+        assert!(
+            trails.iter().any(|(held, _)| held == plane_id),
+            "{name}: the space's own security trail, under its plane id: {trails:?}"
+        );
+    }
+    // Every Plane's state is in the database: the volume keeps no `data/` and no `spaces/`.
+    assert!(!dir.join("data").exists(), "the volume keeps no data/");
+    assert!(
+        std::fs::read_dir(dir.join("spaces"))
+            .map(|mut held| held.next().is_none())
+            .unwrap_or(true),
+        "no space's state on the volume"
+    );
 }
 
 /// The start refused under `body`, a configuration whose kind sections are as written, with what

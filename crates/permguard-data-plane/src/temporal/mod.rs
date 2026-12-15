@@ -72,9 +72,11 @@ use permguard_events::journal::Bounds;
 use streams::Streams;
 use submit::Submitter;
 
-/// Where the plane keeps what it remembers of each ledger on the Host's event stream, below the
-/// working directory (WP-6.2a).
-pub const PLANE_DIRECTORY: &str = "planes/data/temporal";
+/// Where the plane keeps what it remembers of each ledger on the Host's event stream, below its
+/// data in its space, `spaces/<plane_id>/data/temporal` (WP-6.2a; `req1-iam-community.md` Files on
+/// the volume: every Plane's files under `spaces/<plane_id>/`): backed up and retired with the
+/// space, and never shared by two Data Planes of one Host.
+pub const TEMPORAL_DIRECTORY: &str = "temporal";
 
 /// The one submitter this process has.
 ///
@@ -111,6 +113,12 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                 unavailable("the Host composes no identity to name the event stream with");
                 return None;
             };
+            let Some(directory) =
+                crate::handles::data_dir(context).map(|data| data.join(TEMPORAL_DIRECTORY))
+            else {
+                unavailable("the Host gives this plane no space on a volume to keep its index in");
+                return None;
+            };
             // What a bound does not do, said where an operator sets it (BUG-0215).
             for (key, _, _) in config.supplied_settings() {
                 if let Some(note) = permguard_host::api::config::note_of(key) {
@@ -125,7 +133,7 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                 crate::authz::decider(context),
                 Arc::new(
                     match Streams::with_group_commit(
-                        config.working_dir().join(PLANE_DIRECTORY),
+                        directory.clone(),
                         streams::HostSide { producer, host_id },
                         bounds_of(config),
                         config.events_group_commit_delay(),
@@ -155,22 +163,20 @@ pub fn submitter(context: &PlaneContext<'_>) -> Option<Arc<Submitter>> {
                 consistency.is_shared(),
                 crate::handles::event_consumer(context),
             ) {
-                (true, Some(consumer)) => match imported::Imported::new(
-                    consumer,
-                    host_id,
-                    config.working_dir().join(PLANE_DIRECTORY),
-                ) {
-                    Ok(imported) => {
-                        // The local half of the logical index reads this plane's own stream
-                        // (WP-6.4b).
-                        let local = Arc::clone(submitter.streams()) as Arc<dyn imported::Local>;
-                        submitter.with_imported(Arc::new(imported.with_local(local)))
+                (true, Some(consumer)) => {
+                    match imported::Imported::new(consumer, host_id, directory) {
+                        Ok(imported) => {
+                            // The local half of the logical index reads this plane's own stream
+                            // (WP-6.4b).
+                            let local = Arc::clone(submitter.streams()) as Arc<dyn imported::Local>;
+                            submitter.with_imported(Arc::new(imported.with_local(local)))
+                        }
+                        Err(error) => {
+                            unavailable(&error.to_string());
+                            return None;
+                        }
                     }
-                    Err(error) => {
-                        unavailable(&error.to_string());
-                        return None;
-                    }
-                },
+                }
                 (true, None) => {
                     // Said once: no history is imported, so none is ever fresh.
                     tracing::warn!(

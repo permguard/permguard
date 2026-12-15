@@ -121,3 +121,7 @@ required-features = ["backend"]
 [[test]]
 name = "prefix"
 required-features = ["backend"]
+
+[[test]]
+name = "profile"
+required-features = ["backend"]

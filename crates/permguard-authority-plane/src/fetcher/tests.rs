@@ -202,3 +202,38 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_authority_only() {
         read_at + (next_update - read_at) / 2
     );
 }
+
+/// SEC-034, the Refresh's concurrency: four fetches at a time an owner, the platform or a tenant,
+/// and 32 at a time an Authority Plane; a fetch that ends gives its room back.
+#[test]
+fn sec_034_four_fetches_an_owner_and_thirty_two_an_authority_plane() {
+    assert_eq!((PER_OWNER, PER_PLANE), (4, 32));
+    let mut limits = Limits::default();
+    let platform: Vec<Permits> = (0..PER_OWNER)
+        .map(|_| limits.admit(crate::state::PLATFORM).expect("room"))
+        .collect();
+    assert_eq!(
+        limits.admit(crate::state::PLATFORM).err(),
+        Some(Full::Owner),
+        "a fifth of one owner waits"
+    );
+    // Other owners take what is left of the Plane's 32, four each.
+    let tenants: Vec<String> = (0..7).map(|tenant| format!("tenant-{tenant}")).collect();
+    let mut running: Vec<Permits> = Vec::new();
+    for tenant in &tenants {
+        for _ in 0..PER_OWNER {
+            running.push(limits.admit(tenant).expect("room"));
+        }
+    }
+    assert_eq!(platform.len() + running.len(), PER_PLANE);
+    assert_eq!(
+        limits.admit("another").err(),
+        Some(Full::Plane),
+        "the 33rd fetch of the Authority Plane waits, whatever its owner"
+    );
+    // One ends: its owner, and the Plane, have room again.
+    drop(platform.into_iter().next());
+    let _again = limits
+        .admit(crate::state::PLATFORM)
+        .expect("room given back");
+}

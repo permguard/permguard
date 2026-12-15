@@ -37,6 +37,26 @@ fn instance(database: &permguard_postgres::Database, rings: &AuthorityRings) -> 
     instance_feeding(database, rings, None, None)
 }
 
+/// [`writer`], keeping the successions of the partition's Audit and Inventory Plane in the state.
+fn following(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
+    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let mut parts = parts(
+        database,
+        rings,
+        None,
+        Some(
+            permguard_host::composition::MutationHandle::over(engine, crate::successions::DOMAIN)
+                .in_subsystem(PLANE),
+        ),
+    );
+    parts.successions = Some(Arc::new(PostgresTable::new(
+        database.clone(),
+        crate::state::postgres::space(database),
+        crate::successions::STORE,
+    )));
+    Authority::new(parts).expect("the Authority is made")
+}
+
 /// [`instance`], its changes run by a mutation engine over `database`: one that writes.
 fn writer(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
     let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
@@ -58,6 +78,16 @@ fn instance_feeding(
     trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
     mutations: Option<permguard_host::composition::MutationHandle>,
 ) -> Authority {
+    Authority::new(parts(database, rings, trust, mutations)).expect("the Authority is made")
+}
+
+/// What [`instance_feeding`] makes its Authority Plane of.
+fn parts(
+    database: &permguard_postgres::Database,
+    rings: &AuthorityRings,
+    trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
+    mutations: Option<permguard_host::composition::MutationHandle>,
+) -> Parts {
     let registration = Host::builder()
         .ring(
             AUTHORITY_TOKENS,
@@ -107,7 +137,7 @@ fn instance_feeding(
             .expect("declared")
             .expect("presented"),
     };
-    Authority::new(Parts {
+    Parts {
         own: permguard_core::identifier::Identifier::parse(
             "permguard://acme.com/global/eu-west-1/authority-plane",
         )
@@ -171,8 +201,7 @@ fn instance_feeding(
         max_clock_skew: 30,
         dual_control: false,
         max_staleness: 300,
-    })
-    .expect("the Authority is made")
+    }
 }
 
 /// What a signed list says: its `iat` and its bits.
@@ -792,4 +821,106 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
         ),
         (1, 0)
     );
+}
+
+/// Changing the Audit Plane, step 4, on `postgresql-s3` (D-448): the succession rows are written
+/// and read back. The first record read names the active Audit and Inventory Plane; a successor
+/// the record declares is one row more, from the Plane the state held; another instance over the
+/// same database reads the same rows and, following the same record, writes none.
+#[test]
+fn a_succession_is_written_and_read_back_on_postgresql() {
+    use crate::state::Table as _;
+    use crate::successions::Held;
+    use permguard_core::identifier::Identifier;
+    use permguard_core::platform::{AuthorityPlane, PlatformRecord, Predecessor, SharedPlane};
+
+    let Some(server) = server("a_succession_is_written_and_read_back_on_postgresql") else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-successions-{}", std::process::id())),
+    );
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let id = |text: &str| Identifier::parse(text).expect("an identifier");
+    let record = |active: &str, history: &[&str]| -> PlatformRecord {
+        let shared = |active: &str, history: &[&str]| SharedPlane {
+            identifier: id(active),
+            peer: "https://peer.acme.internal:5445".to_owned(),
+            url: "https://audit.acme.com".to_owned(),
+            history: history
+                .iter()
+                .map(|before| Predecessor {
+                    identifier: id(before),
+                    url: "https://audit-old.acme.com".to_owned(),
+                })
+                .collect(),
+        };
+        permguard_host::platform::document::sealed(
+            id(&format!("{planes}/platform-plane")),
+            AuthorityPlane {
+                identifier: id(&format!("{planes}/authority-plane")),
+                url: "https://authority.example:8443".to_owned(),
+                issuer: "https://authority.example:8443".to_owned(),
+            },
+            shared(active, history),
+            shared(&format!("{planes}/inventory-plane"), &[]),
+        )
+        .expect("a record")
+    };
+    let audit = format!("{planes}/audit-plane");
+    let successor = format!("{planes}/audit-plane/2027");
+    let one = following(&database, &rings);
+    one.follow_platform(&record(&audit, &[]), true)
+        .expect("the first record");
+    one.follow_platform(&record(&successor, &[&audit]), true)
+        .expect("the succession");
+
+    let table = PostgresTable::<Held>::new(
+        database.clone(),
+        crate::state::postgres::space(&database),
+        crate::successions::STORE,
+    );
+    let read = || -> Vec<(String, Option<String>, String)> {
+        let mut rows: Vec<_> = table
+            .all()
+            .expect("read")
+            .iter()
+            .filter_map(Held::succession)
+            .map(|row| {
+                (
+                    row.kind.clone(),
+                    row.from.as_ref().map(ToString::to_string),
+                    row.to.to_string(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let expected = vec![
+        ("audit-plane".to_owned(), None, audit.clone()),
+        (
+            "audit-plane".to_owned(),
+            Some(audit.clone()),
+            successor.clone(),
+        ),
+        (
+            "inventory-plane".to_owned(),
+            None,
+            format!("{planes}/inventory-plane"),
+        ),
+    ];
+    assert_eq!(read(), expected);
+    let revision = table.revision().expect("the table's revision row");
+    assert_eq!(revision, 2, "one change a record that declared something");
+
+    // Another instance of the Host: the same rows, and the same record writes nothing more.
+    let other = following(&database, &rings);
+    other
+        .follow_platform(&record(&successor, &[&audit]), true)
+        .expect("read again");
+    assert_eq!(read(), expected);
+    assert_eq!(table.revision().expect("read"), revision);
 }

@@ -2202,7 +2202,7 @@ impl Composition {
             (None, None) => unreachable!("a process is on a volume or on a shared backend"),
         };
         // Each Plane under its key and in its space: several of one kind, each in its own.
-        let placed = placed(&attested, &registry, shared.is_some())?;
+        let placed = placed(&attested, &registry)?;
         // Several Control Planes beside a Data Plane need the Data Plane to follow one of them by
         // its own membership, which the Host routes by space with WP-24.
         if placed
@@ -2507,24 +2507,28 @@ impl Composition {
             }
             (_, _, None) => None,
         };
-        // Beside other Control Planes, each keeps its catalog in its own space.
+        // Beside other Control Planes, each keeps its catalog in its own space, on a volume and
+        // in the shared state alike.
         let mut catalogs: std::collections::BTreeMap<&'static str, Arc<dyn Catalog>> =
             std::collections::BTreeMap::new();
-        if let Some(volume) = &volume {
-            for placed in &placed {
-                if placed.attested.plane != "control" || placed.key == "control" {
-                    continue;
-                }
-                let space = &placed.space;
-                if let Some(catalog) = self.catalog_for(
+        for placed in &placed {
+            if placed.attested.plane != "control" || placed.key == "control" {
+                continue;
+            }
+            let space = &placed.space;
+            let catalog = match (&shared, &volume) {
+                (Some(shared), _) => Some((shared.catalog)(space.plane_id())),
+                (None, Some(volume)) => self.catalog_for(
                     &placed.attested.config,
                     &volume
                         .root()
                         .join(space.directory())
                         .join(permguard_host::spaces::DATA),
-                )? {
-                    catalogs.insert(placed.key, catalog);
-                }
+                )?,
+                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+            };
+            if let Some(catalog) = catalog {
+                catalogs.insert(placed.key, catalog);
             }
         }
         // Which stream runs this Host keeps of what it receives: the Plane that receives them, its
@@ -4171,13 +4175,11 @@ struct Placed<'a> {
 }
 
 /// The Planes `attested` names, each given its key and its space in `registry`. Several Planes of
-/// one kind are told apart by their plane id alone; on the shared backend, `shared`, they are
-/// refused, since its audit trails keep one space a kind, reached by the resources its records
-/// name, and keep no two Planes of one kind apart yet.
+/// one kind are told apart by their plane id alone, on a volume and on the shared backend alike:
+/// each keeps its state, and its audit trails, under its own plane id.
 fn placed<'a>(
     attested: &'a [Attested],
     registry: &permguard_host::spaces::Spaces,
-    shared: bool,
 ) -> Result<Vec<Placed<'a>>> {
     let planes: Vec<&Attested> = attested
         .iter()
@@ -4200,18 +4202,10 @@ fn placed<'a>(
                 .filter(|other| other.plane == attested.plane)
                 .count()
                 > 1;
-            let key = match (several, shared) {
-                (false, _) => attested.plane,
-                (true, false) => {
-                    permguard_host::spaces::qualified(attested.plane, space.plane_id())
-                }
-                (true, true) => bail!(
-                    "{} is configured as a list, several Planes of one kind: on `postgresql-s3` \
-                     each Plane keeps its audit trails under its own plane id, which the shared \
-                     backend's trails do not do yet for two Planes of one kind, so give the \
-                     section one mapping",
-                    attested.space.what
-                ),
+            let key = if several {
+                permguard_host::spaces::qualified(attested.plane, space.plane_id())
+            } else {
+                attested.plane
             };
             Ok(Placed {
                 attested,
@@ -4901,18 +4895,18 @@ mod tests {
         (attested, registry)
     }
 
-    /// SEC-018, Instances (`req1-iam-community.md`): on a volume two Planes of one kind are each
-    /// kept under its own plane id; on `postgresql-s3`, whose stores do not keep each Plane's state
-    /// under its plane id yet, a list is refused at start, so no two Planes share one state.
+    /// SEC-018, Instances (`req1-iam-community.md`): two Planes of one kind are each kept under its
+    /// own plane id, on a volume and on `postgresql-s3` alike, and one Plane of a kind keeps the
+    /// kind's key.
     #[test]
-    fn sec_018_several_planes_of_one_kind_are_kept_apart_or_refused_on_the_shared_backend() {
+    fn sec_018_several_planes_of_one_kind_are_each_kept_under_its_plane_id() {
         let root = std::env::temp_dir().join(format!("pg-placed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a folder");
         let (attested, registry) = two_control_planes(&root);
-        let on_volume = placed(&attested, &registry, false).expect("kept apart on a volume");
-        let keys: Vec<_> = on_volume.iter().map(|placed| placed.key).collect();
-        for (placed, key) in on_volume.iter().zip(&keys) {
+        let kept = placed(&attested, &registry).expect("kept apart");
+        let keys: Vec<_> = kept.iter().map(|placed| placed.key).collect();
+        for (placed, key) in kept.iter().zip(&keys) {
             assert_eq!(
                 *key,
                 permguard_host::spaces::qualified("control", placed.space.plane_id()),
@@ -4920,16 +4914,8 @@ mod tests {
             );
         }
         assert_ne!(keys[0], keys[1]);
-        let refused = placed(&attested, &registry, true)
-            .err()
-            .expect("refused on the shared backend")
-            .to_string();
-        assert!(
-            refused.contains("postgresql-s3") && refused.contains("plane id"),
-            "{refused}"
-        );
-        // One Plane of a kind keeps the kind's key on either backend.
-        let one = placed(&attested[..1], &registry, true).expect("one Plane of a kind");
+        // One Plane of a kind keeps the kind's key.
+        let one = placed(&attested[..1], &registry).expect("one Plane of a kind");
         assert_eq!(one[0].key, "control");
         let _ = std::fs::remove_dir_all(root);
     }

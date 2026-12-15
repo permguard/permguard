@@ -1215,7 +1215,8 @@ impl Engine {
     }
 
     /// [`Engine::over`] with `registry`: the process's registry and the actions its Planes
-    /// register ([`registry_with`]), or a test's own.
+    /// register ([`registry_with`]), or a test's own. The trails of each space of a kind the Host
+    /// runs several Planes of are the ones `trails` keeps apart ([`Trails::apart`]).
     pub fn over_registry(
         trails: Arc<dyn Trails>,
         lost: Vec<String>,
@@ -1224,9 +1225,10 @@ impl Engine {
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,
     ) -> Result<Self, Refused> {
+        let apart = trails.apart().map_err(Refused::Storage)?;
         let engine = Self::over_with_queue(
             trails,
-            BTreeMap::new(),
+            apart,
             lost,
             registry,
             stamp,

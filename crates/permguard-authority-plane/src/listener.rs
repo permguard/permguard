@@ -231,4 +231,117 @@ mod tests {
         assert!(trust.verify(&[leaf], now).is_err(), "revoked by its CRL");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// CL-AUTHOR-32, `req1-iam-community.md` Federation rules: the listener asks a certificate of
+    /// every active SPIFFE trust domain too, an X.509-SVID verified under that trust domain's roots
+    /// only, a fixed root or the bundle the fetcher holds; an SVID of another trust domain signed
+    /// by the same roots, one no root of the trust domain signs, and a bundle not read yet attest
+    /// nothing.
+    #[test]
+    fn the_listener_verifies_an_svid_under_its_trust_domains_roots_only() {
+        use crate::authorities::{BundleEndpoint, Fetched, Profile, SPIFFE, Spiffe};
+
+        let root =
+            std::env::temp_dir().join(format!("pg-authority-listener-svid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        let dir = permguard_host::storage::Dir::open(&root).expect("a directory");
+        let (table, _) = crate::state::files::FileTable::<Trusted>::open(
+            &dir,
+            crate::authorities::DIRECTORY,
+            permguard_host::storage::journal::Options::default(),
+        )
+        .expect("opens");
+        let now = permguard_core::time::unix_now();
+        let (fixed, rotating, stranger) = (
+            Ca::new("acme SPIRE root", None),
+            Ca::new("payments SPIRE", None),
+            Ca::new("evil SPIRE", None),
+        );
+        let spiffe = |id: &str, trust_domain: &str, ca: &Ca, endpoint: bool| Trusted {
+            owner: crate::state::PLATFORM.to_owned(),
+            id: id.to_owned(),
+            state: State::Active,
+            format: SPIFFE.to_owned(),
+            anchors: if endpoint { Vec::new() } else { vec![ca.pem()] },
+            crl: None,
+            prefixes: vec![Key::parse("permguard://acme.com/global/").expect("a prefix")],
+            spiffe: Some(Spiffe {
+                trust_domain: trust_domain.to_owned(),
+                bundle: endpoint.then(|| BundleEndpoint {
+                    url: format!("https://spire.{trust_domain}/bundle"),
+                    profile: Profile::HttpsWeb,
+                    endpoint_spiffe_id: None,
+                    max_age: None,
+                }),
+                map: Vec::new(),
+            }),
+            fetched: None,
+        };
+        let pending = spiffe("payments", "payments.acme.com", &rotating, true);
+        table
+            .change(
+                None,
+                vec![
+                    Written::put(spiffe("acme", "acme.com", &fixed, false)),
+                    Written::put(pending.clone()),
+                ],
+                "test",
+                now,
+            )
+            .expect("set");
+        let trust = ListenerTrust::default();
+        trust.follow(&*table).expect("read");
+
+        let svid = |ca: &Ca, id: &str| ca.attest(id).0;
+        trust
+            .verify(
+                &[svid(
+                    &fixed,
+                    "spiffe://acme.com/ns/payments/sa/payments-dp-01",
+                )],
+                now,
+            )
+            .expect("an SVID of the trust domain, under its fixed root");
+        assert!(
+            trust
+                .verify(&[svid(&fixed, "spiffe://evil.com/ns/payments/sa/x")], now)
+                .is_err(),
+            "another trust domain's SVID, though the same root signs it"
+        );
+        assert!(
+            trust
+                .verify(
+                    &[svid(&stranger, "spiffe://acme.com/ns/payments/sa/x")],
+                    now
+                )
+                .is_err(),
+            "a root the trust domain does not hold"
+        );
+        let payments = svid(&rotating, "spiffe://payments.acme.com/ns/billing/sa/dp");
+        assert!(
+            trust.verify(std::slice::from_ref(&payments), now).is_err(),
+            "a bundle not read yet attests nothing"
+        );
+
+        // The fetcher keeps the bundle: the listener follows it at the next revision.
+        let read = Trusted {
+            fetched: Some(Fetched {
+                at: now,
+                roots: vec![rotating.pem()],
+                sequence: Some(1),
+                refresh_hint: Some(300),
+                crl: None,
+            }),
+            ..pending
+        };
+        table
+            .change(None, vec![Written::put(read)], "test", now)
+            .expect("fetched");
+        assert!(trust.follow(&*table).expect("read"));
+        trust
+            .verify(&[payments], now)
+            .expect("an SVID under the bundle held");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

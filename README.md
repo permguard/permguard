@@ -83,7 +83,7 @@ Every caller is a **service account** of the cluster's one Authority Plane: a pr
 An account holds scopes, operations on a resource selector, and at most two live access keys; with one it obtains a short-lived RFC 9068 access token at `POST /authority/v1/token`, and every plane and the Host check that token themselves, offline, against the keys and the status lists the Authority Plane publishes.
 A revoked token, a suspended account or a deleted key reaches every plane at its next refresh of those lists.
 
-The Authority Plane's first start makes the service account `admin` and writes its access key and secret key to `planes/authority/admin.key` on the volume, readable by its owner alone: move it somewhere safe.
+The Authority Plane's first start makes the service account `admin` and writes its access key and secret key to `spaces/<plane_id>/data/admin.key` on the volume, in the Authority Plane's space, readable by its owner alone: move it somewhere safe.
 The command line acts as an account with `--access-key` and `--secret-key-file`, obtains and renews its own token, and administers accounts, scopes, keys and tokens with `permguard authority`.
 The shipped development configurations also declare public grants, so the [Five minutes](#five-minutes) need no credential; a production deployment declares none.
 `task run:all` starts the Control and Data Planes; `task run:all PLANES=authority,control,data` adds the Authority Plane beside them.

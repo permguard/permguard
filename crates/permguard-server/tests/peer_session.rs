@@ -3827,6 +3827,17 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
             .is_some_and(|acked| acked.is_some()),
         "retention may now go up to the acknowledged seal"
     );
+    // D-505: a trail a space keeps apart beside another Plane of its kind, of the same resource,
+    // is never acknowledged by the export: none of its days goes.
+    assert_eq!(
+        floor.acknowledged(Some([7; 16]), Class::Security, HOST),
+        Some(None)
+    );
+    assert_eq!(
+        not_exported.acknowledged(Some([7; 16]), Class::Security, HOST),
+        None,
+        "no task exports it: retention as configured"
+    );
     let trail = format!("security:{HOST}");
     assert_eq!(
         coordinator

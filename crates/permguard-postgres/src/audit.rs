@@ -30,7 +30,9 @@
 //! Every row names the space its trail is kept in, as a volume keeps each space's trails under
 //! `spaces/<plane_id>/audit/`: the plane id of the Plane its resource names, as the Host's space
 //! registry holds it, and the nil plane id for the Host's own (`req1-iam-community.md` Host Space
-//! Capabilities, Tenants on the volume).
+//! Capabilities, Tenants on the volume). The spaces of a kind the Host runs several Planes of are
+//! kept apart, each by its plane id ([`Trails::apart`]), as `FileTrails` keeps them: a resource
+//! names a kind, never which of its Planes acted.
 //!
 //! A sealed day takes no record again, and is settled: its bytes are published to the object
 //! store under `audit/trails/<class>/<resource digest>/<day>` for the Host's own trails and
@@ -43,7 +45,7 @@
 //! loses one. Settling runs at the engine's sweeps, outside every trail's hold and every
 //! mutation's transaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -81,9 +83,19 @@ pub struct PostgresTrails {
     database: Database,
     /// Where the sealed days are settled; none, and they stay in their rows.
     objects: Option<Arc<dyn Objects>>,
-    /// The spaces of the registry, by the Plane their resources name, as last read: the
-    /// registry only grows, so a Plane found once keeps its space.
+    /// The one space every trail of these is kept in, when these are the trails a space keeps
+    /// apart beside another Plane of its kind ([`Trails::apart`]).
+    pinned: Option<[u8; 16]>,
+    /// The spaces of the registry a kind has one of, by the Plane their resources name, as last
+    /// read: the registry only grows, so a Plane found once keeps its space.
     spaces: Arc<Mutex<BTreeMap<String, [u8; 16]>>>,
+}
+
+/// The Host's space registry as the trails read it: the space of each kind it runs one Plane of,
+/// by the Plane its resources name, and the spaces of the kinds it runs several of.
+struct Registry {
+    single: BTreeMap<String, [u8; 16]>,
+    several: BTreeSet<[u8; 16]>,
 }
 
 /// The key a settled day is kept under: the Host's below `audit/`, a space's below its plane id.
@@ -134,6 +146,7 @@ impl PostgresTrails {
         Self {
             database,
             objects: None,
+            pinned: None,
             spaces: Arc::default(),
         }
     }
@@ -145,10 +158,47 @@ impl PostgresTrails {
         self
     }
 
-    /// The plane id the trails of `resource` are kept under: its Plane's space, or the Host's.
-    /// Two spaces of one kind refuse, as on a volume: a record names its Plane by its resource,
-    /// so one kind is one space.
+    /// The Host's space registry, as it is now.
+    fn registry(&self) -> Result<Registry, String> {
+        let rows = self
+            .database
+            .write(|unit| unit.query("SELECT plane_id, kind FROM permguard_spaces", &[]))
+            .map_err(|error| error.to_string())?;
+        let mut by_kind: BTreeMap<String, Vec<[u8; 16]>> = BTreeMap::new();
+        for row in &rows {
+            let kind: &str = row.get(1);
+            let Some(named) = kind.strip_suffix("-plane") else {
+                continue;
+            };
+            let plane_id: [u8; 16] = row
+                .get::<_, Vec<u8>>(0)
+                .try_into()
+                .map_err(|_| "the space registry holds a plane id of another length".to_owned())?;
+            by_kind.entry(named.to_owned()).or_default().push(plane_id);
+        }
+        let mut registry = Registry {
+            single: BTreeMap::new(),
+            several: BTreeSet::new(),
+        };
+        for (plane, spaces) in by_kind {
+            match spaces.as_slice() {
+                [one] => {
+                    registry.single.insert(plane, *one);
+                }
+                several => registry.several.extend(several.iter().copied()),
+            }
+        }
+        Ok(registry)
+    }
+
+    /// The plane id the trails of `resource` are kept under: these trails' own space when they are
+    /// a space's kept apart; else its Plane's space, when the Host runs one Plane of its kind, or
+    /// the Host's. A record of a kind the Host runs several Planes of is kept apart by the plane id
+    /// it names ([`Trails::apart`]), never by its resource.
     fn space(&self, resource: &str) -> Result<[u8; 16], String> {
+        if let Some(pinned) = self.pinned {
+            return Ok(pinned);
+        }
         let Some(plane) = plane_of(resource) else {
             return Ok(HOST);
         };
@@ -160,30 +210,27 @@ impl PostgresTrails {
         {
             return Ok(*found);
         }
-        let rows = self
-            .database
-            .write(|unit| unit.query("SELECT plane_id, kind FROM permguard_spaces", &[]))
-            .map_err(|error| error.to_string())?;
-        let mut spaces = BTreeMap::new();
-        for row in &rows {
-            let kind: &str = row.get(1);
-            let Some(named) = kind.strip_suffix("-plane") else {
-                continue;
-            };
-            let plane_id: [u8; 16] = row
-                .get::<_, Vec<u8>>(0)
-                .try_into()
-                .map_err(|_| "the space registry holds a plane id of another length".to_owned())?;
-            if spaces.insert(named.to_owned(), plane_id).is_some() {
-                return Err(format!(
-                    "two spaces of the kind `{kind}`: a record names its Plane by its resource, \
-                     `plane/{named}`, so one kind is one space"
-                ));
-            }
-        }
+        let spaces = self.registry()?.single;
         let found = spaces.get(plane).copied().unwrap_or(HOST);
         *self.spaces.lock().unwrap_or_else(PoisonError::into_inner) = spaces;
         Ok(found)
+    }
+
+    /// Whether the rows of the space `plane_id` are these trails': the one space of trails kept
+    /// apart; else every space but those kept apart.
+    fn keeps(&self, plane_id: &[u8; 16], several: &BTreeSet<[u8; 16]>) -> bool {
+        match self.pinned {
+            Some(pinned) => *plane_id == pinned,
+            None => !several.contains(plane_id),
+        }
+    }
+
+    /// The spaces kept apart, read now: none for the trails of one space.
+    fn several(&self) -> Result<BTreeSet<[u8; 16]>, String> {
+        if self.pinned.is_some() {
+            return Ok(BTreeSet::new());
+        }
+        Ok(self.registry()?.several)
     }
 
     fn of(&self, class: Class, resource: &str) -> Result<PostgresTrail, String> {
@@ -518,14 +565,22 @@ impl Trails for PostgresTrails {
                 )
             })
             .map_err(|error| error.to_string())?;
+        let several = self.several()?;
         let mut settled = 0;
         for row in &sealed {
             let plane_id: [u8; 16] = row
                 .get::<_, Vec<u8>>(3)
                 .try_into()
                 .map_err(|_| "a day held names a plane id of another length".to_owned())?;
+            if !self.keeps(&plane_id, &several) {
+                continue;
+            }
             self.settle_day(objects, plane_id, row.get(0), row.get(1), row.get(2))?;
             settled += 1;
+        }
+        // The objects retention named for removal are every space's: the Host's trails take them.
+        if self.pinned.is_some() {
+            return Ok(settled);
         }
         // The objects of the days retention deleted, now that no hold keeps their rows.
         let doomed = self
@@ -546,11 +601,12 @@ impl Trails for PostgresTrails {
     }
 
     fn held(&self) -> Result<Vec<Listed>, String> {
+        let several = self.several()?;
         let rows = self
             .database
             .write(|unit| {
                 unit.query(
-                    "SELECT class, digest, resource FROM permguard_audit_trails
+                    "SELECT class, digest, resource, plane_id FROM permguard_audit_trails
                      ORDER BY plane_id, class, digest",
                     &[],
                 )
@@ -558,6 +614,10 @@ impl Trails for PostgresTrails {
             .map_err(|error| error.to_string())?;
         Ok(rows
             .into_iter()
+            .filter(|row| {
+                <[u8; 16]>::try_from(row.get::<_, Vec<u8>>(3))
+                    .is_ok_and(|plane_id| self.keeps(&plane_id, &several))
+            })
             .filter_map(|row| {
                 let class = Class::parse(row.get(0))?;
                 let digest: String = row.get(1);
@@ -577,6 +637,26 @@ impl Trails for PostgresTrails {
         self.space(resource)
             .ok()
             .filter(|plane_id| *plane_id != HOST)
+    }
+
+    fn apart(&self) -> Result<BTreeMap<[u8; 16], Arc<dyn Trails>>, String> {
+        if self.pinned.is_some() {
+            return Ok(BTreeMap::new());
+        }
+        Ok(self
+            .registry()?
+            .several
+            .into_iter()
+            .map(|plane_id| {
+                let trails: Arc<dyn Trails> = Arc::new(Self {
+                    database: self.database.clone(),
+                    objects: self.objects.clone(),
+                    pinned: Some(plane_id),
+                    spaces: Arc::default(),
+                });
+                (plane_id, trails)
+            })
+            .collect())
     }
 }
 

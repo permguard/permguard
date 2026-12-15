@@ -71,6 +71,16 @@ pub trait Trails: Send + Sync {
     fn settle(&self) -> Result<usize, String> {
         Ok(0)
     }
+
+    /// The trails of each space of a kind the Host runs several Planes of, by plane id, as the
+    /// Host's space registry holds them when the engine opens (`req1-iam-community.md` Host Space
+    /// Capabilities: two Planes never share trails, even two of the same kind): a record of such a
+    /// space is kept in its own by the plane id it names, never by its resource, which names its
+    /// kind only. These trails are the Host's and every other space's. None on a backend that runs
+    /// no space.
+    fn apart(&self) -> Result<BTreeMap<[u8; 16], Arc<dyn Trails>>, String> {
+        Ok(BTreeMap::new())
+    }
 }
 
 /// Copies every trail `trails` holds into the directory `into`, laid out as the file backend
@@ -203,12 +213,6 @@ impl FileTrails {
         ))
     }
 
-    /// The trails of each space of a kind the Host runs several Planes of, by plane id: a record
-    /// of such a space reaches its own by the plane id it names, never by its resource.
-    pub fn apart(&self) -> &BTreeMap<[u8; 16], Arc<FileTrails>> {
-        &self.apart
-    }
-
     /// The trails a record of `resource` is kept with.
     fn root_of(&self, resource: &str) -> &Root {
         plane_of(resource)
@@ -289,6 +293,14 @@ impl Trails for FileTrails {
         plane_of(resource)
             .and_then(|plane| self.spaces.get(plane))
             .map(|(plane_id, _)| *plane_id)
+    }
+
+    fn apart(&self) -> Result<BTreeMap<[u8; 16], Arc<dyn Trails>>, String> {
+        Ok(self
+            .apart
+            .iter()
+            .map(|(space, apart)| (*space, Arc::clone(apart) as Arc<dyn Trails>))
+            .collect())
     }
 }
 
@@ -377,11 +389,7 @@ impl Engine {
         let (trails, found_lost) = FileTrails::open(volume, &trail::day_name(time.now_secs()))
             .map_err(|error| Refused::Storage(error.to_string()))?;
         let trails = Arc::new(trails);
-        let apart = trails
-            .apart()
-            .iter()
-            .map(|(space, apart)| (*space, Arc::clone(apart) as Arc<dyn Trails>))
-            .collect();
+        let apart = Trails::apart(trails.as_ref()).map_err(Refused::Storage)?;
         #[cfg(test)]
         let files = Some(Arc::clone(&trails));
         #[allow(unused_mut)]
