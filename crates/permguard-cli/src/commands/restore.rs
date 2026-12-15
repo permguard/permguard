@@ -1552,13 +1552,28 @@ fn ran_shared(
         }
         Mode::Clone => {
             consume()?;
-            let members = permguard_host::membership::Store::open_in(
-                std::sync::Arc::clone(&host.shared.members),
-                None,
-            )
-            .map_err(|error| Failure::unavailable(format!("opening the memberships: {error}")))?;
+            // Every side the registry names, each space's memberships ended or orphaned.
+            let sides = permguard_host::membership::Sides::new(
+                spaces
+                    .iter()
+                    .filter(|space| permguard_host::membership::keeps_a_side(space.kind()))
+                    .map(|space| {
+                        permguard_host::membership::Store::open_in(
+                            (host.shared.members)(space.plane_id()),
+                            None,
+                        )
+                        .map(|store| permguard_host::membership::Side {
+                            space: space.clone(),
+                            store,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| {
+                        Failure::unavailable(format!("opening the memberships: {error}"))
+                    })?,
+            );
             let done = emergency(
-                &members,
+                &sides,
                 host.mutations.as_ref(),
                 &host.identity,
                 &rings,

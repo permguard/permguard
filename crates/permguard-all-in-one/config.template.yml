@@ -165,9 +165,14 @@ log:
 #   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
 
 # The revocation and DPoP bounds every Plane keeps: the status lists and keys read every
-# `refresh`, degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed
-# every `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them. A DPoP
-# proof names the listener's `public_url` and the operation's path: set it behind a gateway.
+# `refresh`, degraded mode past `max_staleness`, which is longer. The Control, Audit and Inventory
+# Planes also read the Hosts the Authority Plane revoked every `refresh`, each with its own token:
+# give `…/control-plane/`, `…/audit-plane` and `…/inventory-plane` `key-reporter@plane/authority`
+# toward `…/authority-plane`, or past `max_staleness` each fails closed (the Control Plane's Host
+# admits no enrollment and no lease, the Audit and Inventory Planes no write). A development
+# Authority Plane gives them at its first start. A replica's DPoP nonce renewed every
+# `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them. A DPoP proof
+# names the listener's `public_url` and the operation's path: set it behind a gateway.
 # revocation:
 #   refresh: "30s"                     # the default
 #   max_staleness: "5m"                # the default

@@ -385,6 +385,24 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 .map(|(token, _)| format!("authorization: Bearer {token}"))
                 .ok_or(format!("no token: {issued}"))
         };
+        // A token toward the Audit or Inventory Plane is issued once the Authority Plane has
+        // recorded the one the platform record names, which it does when it first reads the record,
+        // after the process started: until then it answers `invalid_target` saying so.
+        let issue_once_named = |resource: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                match issue(Some(resource)) {
+                    Err(refused)
+                        if refused.contains("holds no")
+                            && refused.contains("once it reads it")
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    answered => return answered,
+                }
+            }
+        };
         let own = issue(None)?;
         // Each listener, its administrator's token, and what it serves a caller with neither a
         // certificate nor a token: every open route in the clear; over TLS the probes, the
@@ -399,7 +417,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             (
                 "audit",
                 format!("https://localhost:{audit}"),
-                issue(Some("permguard://localhost/global/local/audit-plane"))?,
+                issue_once_named("permguard://localhost/global/local/audit-plane")?,
                 None,
             ),
             (
@@ -419,7 +437,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             (
                 "inventory",
                 format!("http://127.0.0.1:{inventory}"),
-                issue(Some("permguard://localhost/global/local/inventory-plane"))?,
+                issue_once_named("permguard://localhost/global/local/inventory-plane")?,
                 None,
             ),
             (

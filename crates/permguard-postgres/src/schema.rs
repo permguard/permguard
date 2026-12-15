@@ -1469,7 +1469,7 @@ pub const MIGRATIONS: &[Migration] = &[
     ",
     },
     Migration {
-        version: 41,
+        version: 39,
         name: "the memberships and task sessions by space",
         // Each space keeps its own side of its memberships, as a volume keeps it under
         // `spaces/<plane_id>/members/` (`req1-iam-community.md` Files on the volume, Host Space

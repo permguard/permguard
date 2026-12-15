@@ -321,7 +321,7 @@ impl Change {
             Self::Enrolled { .. } => "enrolled",
             Self::Registered { .. } => "registered",
             Self::HostRevoked { .. } => "host_revoked",
-            Self::KeyRevoked { .. } => "key_revoked",
+            Self::KeyRevoked { .. } => codes::host::KEY_REVOKED,
             Self::Reported { .. } => "reported",
         }
     }

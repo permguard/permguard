@@ -195,7 +195,8 @@ impl Snapshot {
     }
 
     /// What a start of an instance does: its identity opened, which records its start; every ring
-    /// given its first key, `authority.tokens` among them; the spaces of `identifiers` registered.
+    /// given its first key, the Authority Plane space's `tokens` set among them; the spaces of
+    /// `identifiers` registered.
     /// Answers the registry.
     fn start(&self, identifiers: &[&str]) -> Spaces {
         use permguard_host::identity::{self, Home, Identity};
@@ -249,19 +250,30 @@ impl Snapshot {
             .expect("configured")
             .maintain_now()
             .expect("its first key");
-        permguard_offline::factories::authority_tokens_keys_for(&config, &opener)
-            .expect("authority.tokens")
-            .maintain_now()
-            .expect("its first key");
         let configured: Vec<Identifier> = identifiers.iter().map(|text| identifier(text)).collect();
         let store = (shared.spaces)();
-        permguard_host::spaces::open(
+        let spaces = permguard_host::spaces::open(
             store.as_ref(),
             &configured,
             permguard_core::time::unix_now() * 1000,
         )
         .expect("the spaces open")
-        .spaces
+        .spaces;
+        // The Authority Plane's space signs its tokens with its own set.
+        for authority in spaces
+            .iter()
+            .filter(|space| space.kind() == permguard_core::identifier::Kind::AuthorityPlane)
+        {
+            permguard_offline::factories::authority_tokens_keys_for(
+                &config,
+                &opener,
+                authority.plane_id(),
+            )
+            .expect("authority.tokens")
+            .maintain_now()
+            .expect("its first key");
+        }
+        spaces
     }
 
     /// The Host the identity the database holds names.

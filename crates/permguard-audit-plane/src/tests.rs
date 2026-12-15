@@ -492,7 +492,10 @@ impl World {
     /// own attestation.
     fn register(&self) {
         self.enroll();
-        let operations = RingKey(Arc::clone(&self.ring));
+        let operations = RingKey(
+            Arc::clone(&self.ring),
+            permguard_host::composition::HOST_OPERATIONS.as_str(),
+        );
         let own = self.registration(&self.own, &[&operations], None, 1);
         self.plane
             .register_keys(
@@ -742,7 +745,10 @@ fn sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing() {
     w.write();
     w.pass(&record);
     // The Host's next registration, asked while this Audit Plane is still the active one.
-    let operations = RingKey(Arc::clone(&w.ring));
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
     let held = w
         .plane
         .registrar()
@@ -1037,7 +1043,10 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
     // The Host registers keys of another ring: its seals verify under none.
     let stranger = world("stranger", AUDIT, record.clone());
     w.enroll();
-    let other = RingKey(Arc::clone(&stranger.ring));
+    let other = RingKey(
+        Arc::clone(&stranger.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
     let own = w.registration(&w.own, &[&other], None, 1);
     w.plane
         .register_keys(
@@ -1121,7 +1130,10 @@ fn a_registration_is_its_callers_own_and_a_space_follows_its_host() {
         "the Host first"
     );
     w.enroll();
-    let operations = RingKey(Arc::clone(&w.ring));
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
     let own = w.registration(&w.own, &[&operations], None, 1);
     let expired = actor(
         &w.host_subject(),
@@ -1197,7 +1209,10 @@ fn under_regulated_a_space_of_the_audit_planes_own_host_is_refused() {
             |store| store,
         );
         w.enroll();
-        let operations = RingKey(Arc::clone(&w.ring));
+        let operations = RingKey(
+            Arc::clone(&w.ring),
+            permguard_host::composition::HOST_OPERATIONS.as_str(),
+        );
         let own = w.registration(&w.own, &[&operations], None, 1);
         let as_host = actor(
             &w.host_subject(),
@@ -2034,7 +2049,10 @@ fn sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token() 
     renew(&w);
     w.enroll();
 
-    let operations = RingKey(Arc::clone(&w.ring));
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
     let own = w.registration(&w.own, &[&operations], None, 1);
     *late.0.lock().unwrap() = Some(Arc::clone(&w.wall));
     assert_eq!(
@@ -2454,7 +2472,10 @@ fn the_audit_planes_writes_hold_with_the_backup_barrier() {
         before,
         "not even a contact"
     );
-    let operations = RingKey(Arc::clone(&w.ring));
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
     let held = w.plane.registrar().registry().unwrap().spaces
         [&permguard_host::spaces::PlaneId::HOST.to_string()]
         .digest

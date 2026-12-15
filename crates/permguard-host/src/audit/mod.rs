@@ -464,9 +464,9 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
     numbered(AUDIT_AUTHORITY_TRUSTED, HOST),
     // Key registration at a coordinating space (`req1-iam-community.md` Key registration): each
-    // enrollment, registration, Host revoked and report acknowledged, recorded at each phase, and
-    // the change whole with the coordinator space's `security_seq`, which `restore reconcile`
-    // replays.
+    // enrollment, registration, Host revoked, key revoked and report acknowledged, recorded at each
+    // phase, and the change whole with the coordinator space's `security_seq`, which `restore
+    // reconcile` replays.
     mutation(
         crate::membership::registration::registrar::AUDIT_ENROLLED,
         HOST,
@@ -477,6 +477,10 @@ pub const REGISTRY: &[ActionSchema] = &[
     ),
     mutation(
         crate::membership::registration::registrar::AUDIT_HOST_REVOKED,
+        HOST,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_KEY_REVOKED,
         HOST,
     ),
     mutation(
@@ -592,13 +596,13 @@ pub const REGISTRY: &[ActionSchema] = &[
     // migration's own record.
     mutation("host.migrate.planned", HOST),
     // The key rings (WP-3.1): every journal entry an `operations` record, an operator's
-    // rotation and revocation each a mutation.
+    // rotation and revocation each a mutation. A space's set is named `<plane_id>.<kind>`.
     ActionSchema {
         action: "host.keys.transition",
         class: Class::Operations,
         root: HOST,
         facts: &[
-            ("ring", FactType::Text(32)),
+            ("ring", FactType::Text(128)),
             ("kind", FactType::Text(16)),
             ("epoch", FactType::Uint),
             ("reason", FactType::Text(256)),

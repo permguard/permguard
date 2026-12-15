@@ -288,14 +288,6 @@ mod tests {
             Ok(vec![self.der.clone()])
         }
 
-        fn svid_and_key(
-            &self,
-            _socket: &str,
-            _id: &str,
-        ) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String> {
-            Err("not read here".to_owned())
-        }
-
         fn published(
             &self,
             _url: &str,

@@ -3633,3 +3633,32 @@ mod shipping {
         }
     }
 }
+
+/// A ring transition of a space's key set is recorded (`req1-iam-community.md` Keys; D-WP24b-1):
+/// the set is named `<plane_id>.<kind>`, longer than a ring named by its kind alone, and the
+/// `operations` record of its transition takes it whole.
+#[test]
+fn a_space_rings_transition_is_recorded_whole() {
+    let schema = REGISTRY
+        .iter()
+        .find(|schema| schema.action == crate::keys::ring::AUDIT_TRANSITION)
+        .expect("the transition's schema");
+    let ring = crate::keys::ring::in_space(
+        crate::spaces::PlaneId::from_bytes([0x01; 16]),
+        crate::keys::ring::AUTHORITY_TRUST,
+    );
+    let facts = facts_of(
+        schema,
+        &[
+            ("ring", Fact::Text(ring)),
+            ("kind", Fact::Text("activated")),
+            ("epoch", Fact::Uint(2)),
+        ],
+    )
+    .expect("the space's set is taken whole");
+    assert_eq!(
+        facts.get("ring"),
+        Some(&FactValue::Text(ring.to_owned())),
+        "{facts:?}"
+    );
+}

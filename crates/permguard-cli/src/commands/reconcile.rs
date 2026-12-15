@@ -31,6 +31,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
 use permguard_core::authz::Resource;
+use permguard_core::codes;
 use permguard_core::identifier::{Kind, Tenant};
 use permguard_core::security::{MutationRegistry, SecuritySeq};
 use permguard_host::audit::checkpoint::Keys;
@@ -225,7 +226,12 @@ pub fn reconcile_command(
                 reports.push(report("reconciled", watermark, proved.len(), None));
             }
             Outcome::NotReady(why) => {
-                reports.push(report("not_ready", awaiting.last, 0, Some(why)));
+                reports.push(report(
+                    codes::client::NOT_READY,
+                    awaiting.last,
+                    0,
+                    Some(why),
+                ));
             }
             Outcome::Uncertain(why) => match &accepting {
                 None => reports.push(report("recovery_uncertain", awaiting.last, 0, Some(why))),
@@ -267,7 +273,9 @@ pub fn reconcile_command(
     drop(held);
     let unsettled: Vec<String> = reports
         .iter()
-        .filter(|report| matches!(report.state, "not_ready" | "recovery_uncertain"))
+        .filter(|report| {
+            report.state == codes::client::NOT_READY || report.state == "recovery_uncertain"
+        })
         .map(|report| {
             format!(
                 "{} {}: {}",

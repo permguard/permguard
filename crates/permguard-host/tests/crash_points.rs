@@ -1861,7 +1861,6 @@ mod ringing {
     use permguard_host::keys::migration::VolumeHome;
     use permguard_host::keys::record::State;
     use permguard_host::keys::registry::Opener;
-    use permguard_host::keys::ring::testing::DATA_ATTEST;
     use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::keys::slots::files::FileSlots;
     use permguard_host::keys::slots::{Kind, SlotStore as _};
@@ -1870,6 +1869,8 @@ mod ringing {
     use permguard_host::time::TimeGuard;
     use permguard_objects::crypto::suite::Suite;
 
+    /// The `attest` set of the test's Data Plane space, `<plane_id>.data.attest`.
+    const DATA_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000002.data.attest";
     const START: u64 = 1_800_000_000;
     const AHEAD: u64 = 600;
     const ROTATE: u64 = 3_600;
@@ -2272,6 +2273,10 @@ mod membering {
 
     const NOW: u64 = 1_800_000_000;
 
+    /// The space whose side of its memberships the test keeps.
+    const MEMBERS_SPACE: permguard_host::spaces::PlaneId =
+        permguard_host::spaces::PlaneId::from_bytes([0x24; 16]);
+
     fn root() -> PathBuf {
         PathBuf::from(std::env::var(DIRECTORY).expect("the parent names the volume"))
     }
@@ -2280,8 +2285,7 @@ mod membering {
     #[ignore = "started by its parent, with a crash point"]
     fn child_invite() {
         let volume = claim_volume(&root());
-        let store = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
-            .expect("the memberships open");
+        let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open");
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
         mutations
             .run(
@@ -2354,8 +2358,7 @@ mod membering {
                 "{point}: the child died of the abort there"
             );
             let volume = claim_volume(&path);
-            let store = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
-                .expect("the memberships open again");
+            let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open again");
             let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
             let recovered = mutations.recover(&Memberships(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");

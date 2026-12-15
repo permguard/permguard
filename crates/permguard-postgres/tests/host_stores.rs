@@ -307,6 +307,60 @@ fn the_key_slots_keep_their_contract_on_postgresql() {
     });
 }
 
+/// SEC-018 (Host Space Capabilities: two Planes never share keys; D-WP24b-3, D-WP24c-3): the
+/// slots of a key set are its ring's, and a space's ring is named `<plane_id>.<kind>`, so two
+/// spaces of one kind on one shared Host each keep their own slots, as each keeps its own
+/// `spaces/<plane_id>/keys/<set>/private/` on a volume.
+#[test]
+fn sec_018_each_space_keeps_the_key_slots_of_its_own_ring_on_postgresql() {
+    use permguard_host::keys::slots::{Kind, SlotStore as _};
+
+    let Some(server) =
+        server("sec_018_each_space_keeps_the_key_slots_of_its_own_ring_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let ring_of = |byte| {
+        permguard_host::keys::ring::in_space(
+            permguard_host::spaces::PlaneId::from_bytes([byte; 16]),
+            permguard_host::keys::ring::DATA_ATTEST,
+        )
+    };
+    let (first, second) = (
+        PostgresSlots::new(database.clone(), ring_of(1)),
+        PostgresSlots::new(database, ring_of(2)),
+    );
+    first
+        .fill(Kind::Key, "k1", b"the first space's key")
+        .expect("filled");
+    second
+        .fill(Kind::Key, "k1", b"the second space's key")
+        .expect("one name in another ring is another slot");
+    assert_eq!(
+        first.read(Kind::Key, "k1").expect("read").as_deref(),
+        Some(&b"the first space's key"[..])
+    );
+    assert_eq!(
+        second.read(Kind::Key, "k1").expect("read").as_deref(),
+        Some(&b"the second space's key"[..])
+    );
+    second
+        .fill(Kind::Key, "k2", b"only the second space's")
+        .expect("filled");
+    assert_eq!(
+        first.slots(Kind::Key).expect("listed"),
+        vec!["k1".to_owned()]
+    );
+    first.empty(Kind::Key, "k1").expect("emptied");
+    assert_eq!(
+        second.read(Kind::Key, "k1").expect("read").as_deref(),
+        Some(&b"the second space's key"[..]),
+        "emptying one space's slot leaves the other's"
+    );
+}
+
 #[test]
 fn the_delivered_keys_keep_their_contract_sealed_on_postgresql() {
     let Some(server) = server("the_delivered_keys_keep_their_contract_sealed_on_postgresql") else {

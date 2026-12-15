@@ -622,16 +622,15 @@ pub struct Store {
     /// Host or under a key no pin names: kept in memory, found again at the next pass after a
     /// restart (BUG-0164).
     coordinator_changed: Mutex<BTreeSet<[u8; 16]>>,
-    /// The tenant fences a new invitation, enrollment or approval is held to (Tenants): none on a
-    /// Host whose Planes keep no fence.
+    /// The tenant fences a new invitation, enrollment or approval is held to (Tenants): those of
+    /// the Control Plane whose side this is; none on a side that coordinates nothing.
     fences: RwLock<Option<Arc<crate::composition::FenceGate>>>,
     /// The Hosts the Authority Plane revoked, as the last reading of its revocations found them
     /// (Revocation, Host compromised): no enrollment of theirs is taken.
     revoked_hosts: RwLock<BTreeSet<[u8; 16]>>,
-    /// The bound past which the revocations read last are too old to admit anything, with the
-    /// instant they were last read, or the bound was set: `None` on a Host whose memberships no
-    /// Plane reads the revocations for.
-    revocations_read: Mutex<Option<(std::time::Duration, std::time::Instant)>>,
+    /// When the revocations this side's memberships are held to were last read, against
+    /// `revocation.max_staleness`: `None` on a side no Plane reads them for.
+    revocations: RwLock<Option<Arc<registration::revocations::Freshness>>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
@@ -1396,61 +1395,69 @@ impl Store {
             coordinator_changed: Mutex::new(BTreeSet::new()),
             fences: RwLock::new(None),
             revoked_hosts: RwLock::new(BTreeSet::new()),
-            revocations_read: Mutex::new(None),
+            revocations: RwLock::new(None),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
-    /// Holds `hosts`, the Hosts the Authority Plane revoked as its revocations read now, as those
-    /// whose enrollments are refused (Revocation, Host compromised). A revocation is never undone,
-    /// so the Hosts held before stay held.
-    pub fn hold_revoked_hosts(&self, hosts: &BTreeSet<[u8; 16]>) {
-        self.revoked_hosts
+    /// Holds `hosts`, the Hosts the Authority Plane revoked as its revocations read whole at `now`,
+    /// as those whose enrollments and leases are refused (Revocation, Host compromised), and the
+    /// read as fresh; answers how many it holds now that it did not before. A revocation is never
+    /// undone, so the Hosts held before stay held.
+    pub fn hold_revoked_hosts(&self, hosts: &BTreeSet<[u8; 16]>, now: u64) -> usize {
+        let mut held = self
+            .revoked_hosts
             .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(hosts.iter().copied());
-        if let Some((_, read)) = self
-            .revocations_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            *read = std::time::Instant::now();
-        }
-    }
-
-    /// Holds every enrollment and lease to revocations read within `max_staleness`
-    /// (`revocation.max_staleness`): the Plane that reads them reads them every
-    /// `revocation.refresh`, and past the bound with no successful read this coordinator admits
-    /// nothing, as a Plane holding a status list past it serves nothing but decisions (Revocation,
-    /// bounds). The bound runs from now until the first read.
-    pub fn require_revocations(&self, max_staleness: std::time::Duration) {
-        *self
-            .revocations_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) =
-            Some((max_staleness, std::time::Instant::now()));
-    }
-
-    /// Refused `unavailable` when the revocations this coordinator is held to were last read
-    /// longer ago than their bound.
-    pub fn revocations_stand(&self) -> Result<(), MembershipError> {
-        let held = *self
-            .revocations_read
-            .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match held {
-            Some((bound, read)) if read.elapsed() > bound => {
-                Err(MembershipError::Unavailable(format!(
-                    "the Authority Plane's revocations were last read {}s ago, past \
-                     `revocation.max_staleness` ({}s): no enrollment or lease is admitted until \
-                     they are read again",
-                    read.elapsed().as_secs(),
-                    bound.as_secs()
-                )))
-            }
-            _ => Ok(()),
+        let before = held.len();
+        held.extend(hosts.iter().copied());
+        let learnt = held.len() - before;
+        drop(held);
+        if let Some(freshness) = self
+            .revocations
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            freshness.read(now);
+        }
+        learnt
+    }
+
+    /// Holds every enrollment and lease to the revocations `freshness` says were read within
+    /// `revocation.max_staleness`: the Plane that reads them reads them every `revocation.refresh`,
+    /// and past the bound with no successful read, since the last one or since start, this
+    /// coordinator admits nothing (Revocation, bounds; the one rule of
+    /// `registration::revocations`).
+    pub fn require_revocations(&self, freshness: Arc<registration::revocations::Freshness>) {
+        *self
+            .revocations
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(freshness);
+    }
+
+    /// Whether this side runs degraded at `now`: its revocations not read within their bound.
+    pub fn revocations_degraded(&self, now: u64) -> bool {
+        self.revocations
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|freshness| freshness.degraded(now))
+    }
+
+    /// Refused `unavailable`, retryably, while this side runs degraded at `now`.
+    pub fn revocations_stand(&self, now: u64) -> Result<(), MembershipError> {
+        match self
+            .revocations
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            Some(freshness) => freshness
+                .stands(now)
+                .map_err(|refusal| MembershipError::Unavailable(refusal.reason)),
+            None => Ok(()),
         }
     }
 
@@ -1462,8 +1469,8 @@ impl Store {
             .contains(host_id)
     }
 
-    /// Holds every new invitation, enrollment and approval to `gate`, the tenant fences a Plane of
-    /// this Host keeps (Tenants).
+    /// Holds every new invitation, enrollment and approval to `gate`, the tenant fences the Control
+    /// Plane whose side this is keeps (Tenants).
     pub fn hold_fences(&self, gate: Arc<crate::composition::FenceGate>) {
         *self.fences.write().unwrap_or_else(PoisonError::into_inner) = Some(gate);
     }
@@ -2672,7 +2679,7 @@ impl Store {
             return Err(refused("the token proof does not verify"));
         }
         let peer = enrolling.peer;
-        self.revocations_stand()?;
+        self.revocations_stand(now)?;
         if self.host_revoked(&peer.host_id) {
             return Err(refused("the Authority Plane revoked this Host"));
         }

@@ -4694,7 +4694,9 @@ fn sec_003_a_revoked_host_enrolls_nowhere() {
         )
     };
     check().expect("enrolls before its revocation");
-    c.store
-        .hold_revoked_hosts(&BTreeSet::from([m.identity.host_id()]));
+    c.store.hold_revoked_hosts(
+        &BTreeSet::from([m.identity.host_id()]),
+        permguard_core::time::unix_now(),
+    );
     assert!(matches!(check(), Err(MembershipError::Enrollment(_))));
 }

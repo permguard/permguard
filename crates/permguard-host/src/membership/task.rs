@@ -895,7 +895,7 @@ impl super::service::Coordinating {
         // A revoked Host gets no lease, before the revocation's reading suspends its memberships;
         // and none while the revocations are too old to say (Revocation, Host compromised).
         self.store
-            .revocations_stand()
+            .revocations_stand(self.time.now_secs())
             .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?;
         if self.store.host_revoked(&peer.host_id) {
             return Err(refusal(

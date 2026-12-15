@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Hosts the Authority Plane revoked, learnt by the Control Plane for the memberships its Host
-//! coordinates (`req1-iam-community.md` Revocation, Host compromised: "Control, Audit and
+//! The Hosts the Authority Plane revoked, learnt by the Control Plane for the memberships its
+//! space coordinates (`req1-iam-community.md` Revocation, Host compromised: "Control, Audit and
 //! Inventory Planes suspend every membership of that `host_id` and refuse every enrollment of it").
 //!
 //! ```text
@@ -12,17 +12,23 @@
 //!                                           leases refused
 //! ```
 //!
-//! A read that fails is tried again at the next tick. The Host's coordinator admits no enrollment
-//! and no lease once the revocations it holds are older than `revocation.max_staleness`, the bound
-//! a Plane holding a status list past it serves under: the read failing for longer fails closed.
+//! The pass itself, retried at every tick, is `permguard_server::plane::revocations`, the one every
+//! coordinator runs; the rule that bounds how long the coordinator may go without a read is
+//! `permguard_host`'s (`membership::registration::revocations::Freshness`): past
+//! `revocation.max_staleness` with no successful read, since the last one or since start, the
+//! space's coordinator admits no enrollment and no lease (D-WP24a-6, D-WP88-1). The Control Plane
+//! holds no registration yet, so it reports no key.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use permguard_core::authz::Principal;
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::RevokedHosts;
-use permguard_server::plane::in_process::{Registrants, revoked_hosts};
+use permguard_host::membership::registration::revocations::Revoked;
+use permguard_server::plane::in_process::{Authority, Parts};
+use permguard_server::plane::revocations::{Learning, Watching, watch};
 
 const COMPONENT: &str = "control-plane";
 
@@ -36,22 +42,43 @@ pub fn host_ids(revoked: &[Identifier]) -> BTreeSet<[u8; 16]> {
         .collect()
 }
 
-/// One reading: the revoked Hosts read and handed to the coordinator; answers how many
-/// memberships it suspended.
-fn pass(
-    registrants: &Registrants,
-    identifier: &Identifier,
-    coordinator: &dyn RevokedHosts,
-) -> Result<usize, String> {
-    let authority = registrants.authority(identifier)?;
-    let revoked = revoked_hosts(&authority)?;
-    Ok(coordinator.revoked(&host_ids(&revoked)))
+/// The Control Plane as it learns the revocations: its identifier, and the coordinator of the
+/// memberships its space coordinates.
+struct Learns {
+    identifier: Identifier,
+    coordinator: Arc<dyn RevokedHosts>,
+}
+
+impl Learning for Learns {
+    fn identifier(&self) -> &Identifier {
+        &self.identifier
+    }
+
+    fn learn(
+        &self,
+        revoked: &Revoked,
+        _authority: &Authority,
+        _initiator: &Principal,
+        _runtime: &tokio::runtime::Handle,
+    ) -> Result<Option<String>, String> {
+        let learnt = self.coordinator.revoked(&host_ids(&revoked.hosts));
+        Ok((learnt.hosts + learnt.memberships > 0).then(|| {
+            format!(
+                "{} Hosts revoked here, {} memberships of theirs suspended",
+                learnt.hosts, learnt.memberships
+            )
+        }))
+    }
+
+    fn degraded(&self) -> bool {
+        self.coordinator.degraded()
+    }
 }
 
 /// The reading, every `revocation.refresh`, while the Plane runs.
 #[derive(Default)]
 pub struct Revocations {
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    watching: Mutex<Option<Watching>>,
 }
 
 impl PlaneTask for Revocations {
@@ -66,72 +93,29 @@ impl PlaneTask for Revocations {
             else {
                 return Ok(());
             };
-            let (registrants, identifier) =
-                match (Registrants::of(context), context.identifier().cloned()) {
-                    (Ok(registrants), Some(identifier)) => (Arc::new(registrants), identifier),
-                    (Err(error), _) => {
-                        tracing::warn!(
-                            event.name = "control.revocations_unread",
-                            component = COMPONENT,
-                            error = %error,
-                            "the Control Plane cannot read the Authority Plane's revocations: its \
-                             Host admits no enrollment or lease once revocation.max_staleness \
-                             passes"
-                        );
-                        return Ok(());
-                    }
-                    (_, None) => return Ok(()),
-                };
-            let every = context.config().revocation_refresh();
-            let task = tokio::spawn(async move {
-                let mut ticks = tokio::time::interval(every);
-                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    ticks.tick().await;
-                    let (registrants, identifier, coordinator) = (
-                        Arc::clone(&registrants),
-                        identifier.clone(),
-                        Arc::clone(&coordinator),
-                    );
-                    let passed = tokio::task::spawn_blocking(move || {
-                        pass(&registrants, &identifier, coordinator.as_ref())
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|passed| passed);
-                    match passed {
-                        Ok(0) => {}
-                        Ok(suspended) => tracing::info!(
-                            event.name = "control.hosts_revoked",
-                            component = COMPONENT,
-                            suspended,
-                            "memberships of Hosts the Authority Plane revoked are suspended"
-                        ),
-                        Err(error) => tracing::warn!(
-                            event.name = "control.revocations_unread",
-                            component = COMPONENT,
-                            error = %error,
-                            "the Authority Plane's revocations were not read: the next tick reads \
-                             them again"
-                        ),
-                    }
-                }
-            });
-            *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+            let Some(identifier) = context.identifier().cloned() else {
+                return Ok(());
+            };
+            let watching = watch(
+                Parts::of(context),
+                Arc::new(Learns {
+                    identifier,
+                    coordinator,
+                }),
+                context.config().revocation_refresh(),
+                COMPONENT,
+            );
+            *self.watching.lock().unwrap_or_else(PoisonError::into_inner) = Some(watching);
             Ok(())
         })
     }
 
     fn stop<'a>(&'a self, _context: &'a PlaneContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            if let Some(task) = self
-                .task
+            self.watching
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .take()
-            {
-                task.abort();
-            }
+                .take();
             Ok(())
         })
     }

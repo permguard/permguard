@@ -144,7 +144,10 @@ working_dir: /var/lib/permguard/control-plane
 #   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
 
 # The revocation and DPoP bounds every Plane keeps: the status lists and keys read every
-# `refresh`, degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed
+# `refresh`, degraded mode past `max_staleness`, which is longer. The Control Plane also reads the
+# Hosts the Authority Plane revoked every `refresh`, with its own token: give `…/control-plane/`
+# `key-reporter@plane/authority` toward `…/authority-plane`, or past `max_staleness` its Host admits
+# no enrollment and no lease of the memberships it coordinates. A replica's DPoP nonce renewed
 # every `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them. A DPoP
 # proof names the listener's `public_url` and the operation's path: set it behind a gateway.
 # revocation:

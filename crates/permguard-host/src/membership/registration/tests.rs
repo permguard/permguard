@@ -1535,7 +1535,10 @@ fn a_key_revoked_revokes_the_registration_that_proved_it() {
     let host = TestHost::new(root.join("host"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&coordinator, &host);
     let make = |space: &TestSpace, previous| {
@@ -1580,7 +1583,7 @@ fn a_key_revoked_revokes_the_registration_that_proved_it() {
             .numbered()
             .last()
             .map(|(change, _, _)| change.as_str()),
-        Some("key_revoked"),
+        Some(codes::host::KEY_REVOKED),
         "a security mutation of the coordinating space"
     );
     let refused = coordinator
@@ -1705,18 +1708,47 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let (der, key) = host.ca.attest(DATA_PLANE);
     let (chain, private) = (testing::pem(&der).into_bytes(), key.serialize_pem());
-    let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reads = Arc::clone(&fetched);
+    /// The Workload API as the client library reads it, counting its reads.
+    struct Workload {
+        held: (Vec<u8>, String),
+        reads: std::sync::atomic::AtomicUsize,
+    }
+    impl crate::first_contact::SvidKeys for Workload {
+        fn read(
+            &self,
+            _socket: &str,
+            _id: &str,
+        ) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok((
+                self.held.0.clone(),
+                zeroize::Zeroizing::new(self.held.1.clone().into_bytes()),
+            ))
+        }
+    }
+    let workload = Arc::new(Workload {
+        held: (chain, private),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let attestation = |plane_id| crate::attestation::SpaceAttestation {
+        space: Some(plane_id),
+        identifier: identifier(DATA_PLANE),
+        source: crate::attestation::Source::Svid {
+            socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
+            id: "spiffe://localhost/data-plane/billing-dp-01".to_owned(),
+        },
+    };
+    let plane_id = PlaneId::from_bytes([2; 16]);
     let space = TestSpace {
         identifier: identifier(DATA_PLANE),
-        plane_id: PlaneId::from_bytes([2; 16]),
-        attesting: Attesting::svid(Arc::new(move || {
-            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok((
-                chain.clone(),
-                zeroize::Zeroizing::new(private.clone().into_bytes()),
-            ))
-        })),
+        plane_id,
+        attesting: Attesting::of(
+            &attestation(plane_id),
+            Some(&crate::first_contact::SvidKeysOf(
+                Arc::clone(&workload) as Arc<dyn crate::first_contact::SvidKeys>
+            )),
+        )
+        .expect("an SVID read through the Workload API"),
         key: AttestationKey::of_certificate(&der).expect("its key"),
     };
     assert_eq!(
@@ -1725,7 +1757,10 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         "the key the SVID holds"
     );
     enroll(&coordinator, &host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let challenge = coordinator
         .registrar
         .challenge(&asker(), NOW)
@@ -1742,14 +1777,12 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
     register(&coordinator, &space, &registration, &Live::default(), NOW)
         .expect("registered under the SVID's key");
     assert!(
-        fetched.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        workload.reads.load(std::sync::atomic::Ordering::SeqCst) > 0,
         "read from the Workload API"
     );
     assert!(
-        Attesting::svid(Arc::new(|| Err("no SVID".to_owned())))
-            .thumbprint()
-            .is_err(),
-        "no SVID, no signature"
+        Attesting::of(&attestation(plane_id), None).is_none(),
+        "no reader of the Workload API, no signature"
     );
     let _ = std::fs::remove_dir_all(root);
 }

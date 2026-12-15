@@ -85,14 +85,6 @@ pub trait SvidClient: permguard_host::first_contact::SvidKeys {
     /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
     fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
 
-    /// The SVID `id` the Workload API at `socket` gives and its key, each PEM: what a space
-    /// attested by it signs its key registrations with.
-    fn svid_and_key(
-        &self,
-        socket: &str,
-        id: &str,
-    ) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String>;
-
     /// The Authority Plane's published authorities, verified at `now`: from the Authority Plane
     /// `record` names, or, with no record held, the one the Platform Plane at `url`, attested as
     /// `platform`, names; each server proved under `anchor`, `platform.anchor`.
@@ -598,26 +590,6 @@ impl Composition {
                 .filter_map(|declare| declare(config))
                 .flat_map(|(_, _, declaration)| declaration.own_operations().to_vec()),
         )
-    }
-
-    /// What signs `attestation`'s key registrations: its files, or the X.509-SVID the Workload API
-    /// gives, read through the binary's client at each registration; `None` for an SVID without
-    /// a client.
-    fn registration_attesting(
-        &self,
-        attestation: &permguard_host::attestation::SpaceAttestation,
-    ) -> Option<permguard_host::first_contact::Attesting> {
-        use permguard_host::first_contact::Attesting;
-        match &attestation.source {
-            permguard_host::attestation::Source::Svid { socket, id } => {
-                let client = self.svid_client.clone()?;
-                let (socket, id) = (socket.clone(), id.clone());
-                Some(Attesting::svid(Arc::new(move || {
-                    client.svid_and_key(&socket, &id)
-                })))
-            }
-            permguard_host::attestation::Source::Files { .. } => Attesting::of(attestation),
-        }
     }
 
     fn runs_plane(&self, config: &Config, id: &str) -> bool {
@@ -2594,12 +2566,29 @@ impl Composition {
         // Which batches of the history each space imports over `events.import` it keeps: the
         // Plane that keeps it, a Data Plane, decides once it registers (Filed on receipt).
         let import_receipts = receipts_of(permguard_core::identifier::Kind::DataPlane);
-        // The tenant fences this Host's memberships are held to: the Plane that keeps them, its
-        // Control Plane, fills the gate once it registers (Tenants).
-        let tenant_fences = Arc::new(permguard_host::composition::FenceGate::default());
-        // The coordinator that suspends the memberships of the Hosts the Authority Plane revoked,
-        // which the Plane that reads the revocations, its Control Plane, hands them to.
-        let revoked_hosts = Arc::new(permguard_host::composition::RevocationSlot::default());
+        // The tenant fences the memberships each Control Plane's space coordinates are held to:
+        // that Control Plane, which keeps them, fills its gate once it registers (Tenants).
+        let fence_gates = placed
+            .iter()
+            .filter(|placed| placed.space.kind() == permguard_core::identifier::Kind::ControlPlane)
+            .map(|placed| {
+                (
+                    placed.space.plane_id(),
+                    Arc::new(permguard_host::composition::FenceGate::default()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // Where each Control Plane hands the Hosts the Authority Plane revoked: the coordinator of
+        // the memberships its space coordinates, which suspends theirs (Revocation).
+        let revocation_slots = fence_gates
+            .keys()
+            .map(|plane_id| {
+                (
+                    *plane_id,
+                    Arc::new(permguard_host::composition::RevocationSlot::default()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         // The Host's rings (WP-3.1): its own under `host/keys`, a legacy `ring.json` directory
         // migrated first, every set bound by the identity and every transition recorded by the
         // audit engine; an operator's rotation or revocation a crash left open resolved now.
@@ -2908,13 +2897,21 @@ impl Composition {
                     )
                 })?;
             // No new invitation, enrollment or approval naming a tenant its fence does not serve
-            // (Tenants).
-            side.store.hold_fences(Arc::clone(&tenant_fences));
+            // (Tenants): the fences of the Control Plane whose side it is.
+            if let Some(gate) = fence_gates.get(&side.space.plane_id()) {
+                side.store.hold_fences(Arc::clone(gate));
+            }
             // The Control Plane reads the Authority Plane's revocations for the memberships it
-            // coordinates: past `revocation.max_staleness` with no successful read, nothing is
-            // admitted.
+            // coordinates: past `revocation.max_staleness` with no successful read, since the last
+            // one or since this start, nothing is admitted (the one rule of
+            // `membership::registration::revocations`).
             if side.coordinates() {
-                side.store.require_revocations(config.revocation_max_staleness());
+                side.store.require_revocations(Arc::new(
+                    permguard_host::membership::registration::revocations::Freshness::new(
+                        config.revocation_max_staleness(),
+                        time.now_secs(),
+                    ),
+                ));
             }
         }
         let members_joined: Arc<dyn permguard_host::authz::bootstrap::Joined> =
@@ -3396,6 +3393,10 @@ impl Composition {
             let mut tasks_of = std::collections::BTreeMap::new();
             for side in sides.coordinating() {
                 let plane_id = side.space.plane_id();
+                // The tenant fences of the Control Plane whose side this is.
+                let fences = fence_gates.get(&plane_id).cloned().with_context(|| {
+                    format!("no tenant fences composed for {}", side.space.identifier())
+                })?;
                 // The Host serves `zone.secrets` itself once it holds a coordinator root (WP-4.7).
                 let handlers = match coordinator.clone() {
                     Some(coordinator) => permguard_host::membership::task::TaskHandlers::default()
@@ -3406,7 +3407,7 @@ impl Composition {
                                 coordinator,
                                 store: Arc::clone(&side.store),
                                 time: Arc::clone(&time),
-                                fences: Arc::clone(&tenant_fences),
+                                fences,
                             }),
                         )
                         .map_err(|error| anyhow::anyhow!("{error}"))?,
@@ -3497,17 +3498,22 @@ impl Composition {
                 tasks_of.insert(plane_id, Arc::clone(&tasks));
                 // What a coordinator serves on a proven session: an enrollment, a manifest fetch,
                 // a revocation asked by its member, and its task sessions.
-                coordinating_sides.push(Arc::new(
-                    permguard_host::membership::service::Coordinating {
-                        store: Arc::clone(&side.store),
-                        mutations: Arc::clone(&mutations),
-                        identity: Arc::clone(&host_identity),
-                        keys: Arc::clone(&key_registry),
-                        capabilities: capabilities.clone(),
-                        time: Arc::clone(&time),
-                        tasks,
-                    },
-                ));
+                let coordinating = Arc::new(permguard_host::membership::service::Coordinating {
+                    store: Arc::clone(&side.store),
+                    mutations: Arc::clone(&mutations),
+                    identity: Arc::clone(&host_identity),
+                    keys: Arc::clone(&key_registry),
+                    capabilities: capabilities.clone(),
+                    time: Arc::clone(&time),
+                    tasks,
+                });
+                // The Hosts its Control Plane learns are revoked, suspended here.
+                if let Some(slot) = revocation_slots.get(&plane_id) {
+                    slot.fill(Arc::clone(&coordinating)
+                        as Arc<dyn permguard_host::composition::RevokedHosts>)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                coordinating_sides.push(coordinating);
             }
             // No ring of this Host activates a prepublished key before every membership pins its
             // epoch (WP-4.5).
@@ -3517,12 +3523,6 @@ impl Composition {
                 }));
             }
             repinning_coordinator.clone_from(&coordinating_sides);
-            for coordinating in &coordinating_sides {
-                revoked_hosts
-                    .fill(Arc::clone(coordinating)
-                        as Arc<dyn permguard_host::composition::RevokedHosts>)
-                    .map_err(anyhow::Error::msg)?;
-            }
             let session_context = permguard_host::session::Context {
                 identity: Arc::clone(&host_identity),
                 peers,
@@ -4179,6 +4179,8 @@ impl Composition {
                 members.serving =
                     own.map(|own| own as Arc<dyn permguard_host::composition::ServingMembers>);
                 members.run_receipts = run_receipts.get(&plane_id).cloned();
+                members.tenant_fences = fence_gates.get(&plane_id).cloned();
+                members.revoked_hosts = revocation_slots.get(&plane_id).cloned();
             } else {
                 let tasks = own.map(|own| own as Arc<dyn permguard_host::composition::MirrorTasks>);
                 members.mirror_tasks = match (&local_mirror, &local_mirror_slot) {
@@ -4198,8 +4200,6 @@ impl Composition {
             }
             host = host.space_members(plane_id, members);
         }
-        host = host.tenant_fences(Arc::clone(&tenant_fences));
-        host = host.revoked_hosts(Arc::clone(&revoked_hosts));
         if let Some(api) = serving {
             host = host
                 // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).

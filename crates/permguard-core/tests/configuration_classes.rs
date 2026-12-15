@@ -107,6 +107,10 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_BACKUP_RECOVERY_KEY,
             SETTING_BACKUP_RECOVERY_KEY_ID,
             SETTING_BACKUP_RETENTION,
+            // Removed: a Plane's key sets are kept in its space, and either is refused at start
+            // when given (D-WP24b-2).
+            SETTING_CONTROL_KEYS_DIRECTORY,
+            SETTING_DATA_KEYS_DIRECTORY,
             // Unset: the address each membership names, alone (WP-28.7).
             SETTING_HOST_COORDINATOR_ENDPOINTS,
             SETTING_HOST_IDENTITY_SUITE,

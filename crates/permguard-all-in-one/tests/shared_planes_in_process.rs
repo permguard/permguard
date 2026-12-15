@@ -8,8 +8,8 @@
 //!
 //! The all-in-one runs the Platform, Authority, Audit, Control, Data and Inventory Planes. The
 //! development administrator gives the rights of the specification's table: the Host toward the
-//! Audit and the Inventory Plane, each Plane's space toward the Audit Plane, and the Audit Plane
-//! toward the Authority Plane. Then, with nothing else done:
+//! Audit and the Inventory Plane, each Plane's space toward the Audit Plane, and the Audit,
+//! Inventory and Control Planes toward the Authority Plane. Then, with nothing else done:
 //!
 //! 1. the Host is enrolled at both Planes, with its own token, and the keys of its own space and of
 //!    every space but the Audit and the Platform Plane's are registered at the Audit Plane, each
@@ -206,8 +206,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     assert_eq!(
         captured.status,
         0,
-        "{args:?}: {}",
-        String::from_utf8_lossy(&captured.stderr)
+        "{args:?}: {}\n{}",
+        String::from_utf8_lossy(&captured.stderr),
+        logged(dir)
     );
     serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
@@ -296,9 +297,10 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     let ports = configure(&dir);
     let _running = start(&dir);
 
-    // The rights of the specification's table (Rights): the Host toward the Audit and the
-    // Inventory Plane, the spaces that ship their trail toward the Audit Plane, and the Audit
-    // Plane toward the Authority Plane, to report a revoked Host's keys.
+    // The rights of the specification's table (Rights), given again through the API as an
+    // administrator gives them: the Host toward the Audit and the Inventory Plane, the spaces that
+    // ship their trail toward the Audit Plane, and the coordinators that read the revocations, the
+    // Audit, Inventory and Control Planes, toward the Authority Plane.
     let host_prefix = format!("{PREFIX}/host/");
     for (identifier, resource, scope) in [
         (
@@ -324,6 +326,13 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         (AUTHORITY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
         (INVENTORY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
         (AUDIT_PLANE, AUTHORITY_PLANE, "key-reporter@plane/authority"),
+        // Every Control Plane reads the Hosts revoked for the memberships it coordinates
+        // (D-WP24a-6).
+        (
+            &format!("{PREFIX}/control-plane/"),
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
         // The Inventory Plane reads the Hosts revoked with its own token (D-WP88-3).
         (
             INVENTORY_PLANE,
@@ -452,6 +461,24 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         assert!(at.pending.is_none(), "{identifier}");
     }
 
+    // Every Plane here runs on the one Host about to be revoked: once the Audit Plane learns it, it
+    // reports every key the Host's spaces registered, the Inventory Plane's own among them, and the
+    // Inventory Plane, its key denied, reads nothing more. So the Audit Plane's read is taken away
+    // first, and given back once the Inventory Plane has learnt the Host revoked: each learns it in
+    // turn, whichever of their passes comes first.
+    cli(
+        &dir,
+        ports,
+        &[
+            "authority",
+            "rights",
+            "delete",
+            AUDIT_PLANE,
+            "--resource",
+            AUTHORITY_PLANE,
+        ],
+    );
+
     // The Host is revoked at the Authority Plane.
     let client = administrator(&dir, ports);
     let endpoint =
@@ -475,6 +502,21 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
             .get(&host_id)
             .is_some_and(|held| held.revoked_at.is_some())
     });
+
+    cli(
+        &dir,
+        ports,
+        &[
+            "authority",
+            "rights",
+            "set",
+            AUDIT_PLANE,
+            "--resource",
+            AUTHORITY_PLANE,
+            "--scope",
+            "key-reporter@plane/authority",
+        ],
+    );
 
     // SEC-003: the Audit Plane learns it, refuses the Host from then on, and reports every
     // attestation key a registration of it proved, until the Authority Plane acknowledges them.

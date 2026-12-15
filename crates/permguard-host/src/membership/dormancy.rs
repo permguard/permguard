@@ -174,10 +174,14 @@ impl Coordinating {
     /// Hosts the Authority Plane revoked, each its own mutation, and refuses their enrollments
     /// from now on (`req1-iam-community.md` Revocation, Host compromised: "Control, Audit and
     /// Inventory Planes suspend every membership of that `host_id` and refuse every enrollment of
-    /// it"). A suspended membership gets no lease, so its task sessions end at their lease. Answers
-    /// how many it suspended; one that fails is logged and tried again at the next reading.
-    pub fn revoked_hosts(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> usize {
-        self.store.hold_revoked_hosts(hosts);
+    /// it"). A suspended membership gets no lease, so its task sessions end at their lease. The
+    /// revocations count as read now. Answers how many Hosts it learnt are revoked and how many
+    /// memberships it suspended; one that fails is logged and tried again at the next reading.
+    pub fn revoked_hosts(
+        &self,
+        hosts: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> crate::composition::HostsRevoked {
+        let learnt = self.store.hold_revoked_hosts(hosts, self.time.now_secs());
         let mut suspended = 0;
         for (id, held) in self.store.memberships() {
             if held.role != Role::Coordinator
@@ -198,7 +202,10 @@ impl Coordinating {
                 ),
             }
         }
-        suspended
+        crate::composition::HostsRevoked {
+            hosts: learnt,
+            memberships: suspended,
+        }
     }
 
     fn suspend_revoked(&self, id: &[u8; 16]) -> Result<(), MembershipError> {
@@ -222,8 +229,15 @@ impl Coordinating {
 }
 
 impl crate::composition::RevokedHosts for Coordinating {
-    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> usize {
+    fn revoked(
+        &self,
+        hosts: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> crate::composition::HostsRevoked {
         self.revoked_hosts(hosts)
+    }
+
+    fn degraded(&self) -> bool {
+        self.store.revocations_degraded(self.time.now_secs())
     }
 }
 

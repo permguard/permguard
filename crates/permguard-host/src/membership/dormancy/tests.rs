@@ -560,7 +560,13 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
     let (id, _) = leased_once(&clocks, &c, &m).await;
     let pass = coordinating(&c);
     let other = [0xAB; 16];
-    assert_eq!(pass.revoked_hosts(&BTreeSet::from([other])), 0);
+    assert_eq!(
+        pass.revoked_hosts(&BTreeSet::from([other])),
+        crate::composition::HostsRevoked {
+            hosts: 1,
+            memberships: 0
+        }
+    );
     assert_eq!(status(&c, &id), Status::Active, "another Host's revocation");
     let revoked = BTreeSet::from([m.host.identity.host_id()]);
     let lease = || async {
@@ -570,7 +576,9 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
             .map(|_| ())
     };
     // Known revoked, not yet suspended: no lease already.
-    c.host.store.hold_revoked_hosts(&revoked);
+    c.host
+        .store
+        .hold_revoked_hosts(&revoked, c.context.time.now_secs());
     assert!(c.host.store.host_revoked(&m.host.identity.host_id()));
     let refused = lease().await.expect_err("revoked");
     assert!(
@@ -578,7 +586,14 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
             if code == codes::host::MEMBERSHIP_TRANSITION_REFUSED),
         "{refused:?}"
     );
-    assert_eq!(pass.revoked_hosts(&revoked), 1);
+    assert_eq!(
+        pass.revoked_hosts(&revoked),
+        crate::composition::HostsRevoked {
+            hosts: 0,
+            memberships: 1
+        },
+        "held already, suspended now"
+    );
     assert_eq!(status(&c, &id), Status::Suspended);
     let by_revocation = c
         .trail
@@ -593,24 +608,43 @@ async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
         })
         .count();
     assert_eq!(by_revocation, 2, "intent and outcome");
-    assert_eq!(pass.revoked_hosts(&revoked), 0, "suspended once");
+    assert_eq!(
+        pass.revoked_hosts(&revoked),
+        crate::composition::HostsRevoked::default(),
+        "suspended once"
+    );
     lease().await.expect_err("suspended: no task session");
 }
 
-/// The rule of the coordinator's revocation reading (Revocation, bounds): past
-/// `revocation.max_staleness` with no successful reading of the Authority Plane's revocations,
-/// no enrollment and no lease is admitted, `unavailable`; a reading admits them again.
+/// The rule of the coordinator's revocation reading (Revocation, bounds; D-WP24a-6, D-WP88-1):
+/// past `revocation.max_staleness` with no successful reading of the Authority Plane's
+/// revocations, since the last one or since start, no enrollment and no lease is admitted,
+/// `unavailable`; a reading admits them again.
 #[tokio::test]
 async fn sec_003_revocations_older_than_max_staleness_admit_no_lease() {
     let m = Side::new("stale-m", false);
     let (clocks, c) = timed_coordinator("stale-c");
     let (id, _) = leased_once(&clocks, &c, &m).await;
-    c.host.store.require_revocations(Duration::ZERO);
-    std::thread::sleep(Duration::from_millis(5));
+    c.host.store.require_revocations(Arc::new(
+        crate::membership::registration::revocations::Freshness::new(
+            Duration::ZERO,
+            c.context.time.now_secs(),
+        ),
+    ));
+    assert!(
+        c.host
+            .store
+            .revocations_stand(c.context.time.now_secs())
+            .is_ok()
+    );
+    clocks.advance(1);
     assert!(matches!(
-        c.host.store.revocations_stand(),
+        c.host.store.revocations_stand(c.context.time.now_secs()),
         Err(MembershipError::Unavailable(_))
     ));
+    assert!(crate::composition::RevokedHosts::degraded(&coordinating(
+        &c
+    )));
     let lease = || async {
         member(&m, &loopback(&m, &c))
             .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
@@ -623,7 +657,9 @@ async fn sec_003_revocations_older_than_max_staleness_admit_no_lease() {
             if code == codes::common::UNAVAILABLE),
         "{refused:?}"
     );
-    c.host.store.require_revocations(Duration::from_secs(300));
     coordinating(&c).revoked_hosts(&BTreeSet::new());
+    assert!(!crate::composition::RevokedHosts::degraded(&coordinating(
+        &c
+    )));
     lease().await.expect("read again: leased");
 }

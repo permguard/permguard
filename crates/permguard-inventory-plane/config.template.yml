@@ -41,7 +41,10 @@ attestation:
 
 # The Host of this process enrolls here in process, at start and every `audit.ship_interval`,
 # with its own token: give its rights at the Authority Plane, `…/host/` toward
-# `…/inventory-plane` as `host-member@plane/inventory/*`.
+# `…/inventory-plane` as `host-member@plane/inventory/*`. Every `revocation.refresh` the Inventory
+# Plane reads the Hosts the Authority Plane revoked with its own token: give `…/inventory-plane`
+# `key-reporter@plane/authority` toward `…/authority-plane`, or past `revocation.max_staleness` it
+# accepts no report, heartbeat or enrollment.
 inventoryPlane:
   # Its own attestation: its identifier, the one the Platform Plane names.
   attestation:

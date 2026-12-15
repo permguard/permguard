@@ -101,12 +101,9 @@ pub const ROOTS: [&str; 3] = ["host", "operations", "spaces"];
 /// snapshot must hold them exactly as inventoried, never a prefix with frames past it (BUG-0184).
 const HELD_BY_THE_BARRIER: [&str; 4] =
     ["host/authz/", "host/keys/", "host/identity/", "host/holds/"];
-/// The same, below `spaces/<plane_id>/`: each space's side of its memberships.
-const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["members/journal.cborseq"];
-
 /// The same, below `spaces/<plane_id>/`: each space's key sets, whose maintenance waits for the
-/// barrier as the Host's rings' does.
-const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["keys/"];
+/// barrier as the Host's rings' does, and the journal of its side of its memberships.
+const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 2] = ["keys/", "members/journal.cborseq"];
 
 /// The stores of a tenant the barrier does not hold, below
 /// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the

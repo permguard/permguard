@@ -3,12 +3,20 @@
 
 //! The development Authority Plane's first start (`req1-iam-community.md` What goes away): the
 //! local CA provisioning wrote, `tls/ca.pem` with its `tls/ca.crl`, registered as the platform's
-//! authority `local`, and the two people it attests given their rights.
+//! authority `local`, the two people it attests given their rights, and the Hosts and Planes it
+//! attests given the member rows of the specification's Rights table, so a development process
+//! that runs the Audit, Inventory and Control Planes registers, ships and reads the revocations
+//! with no step of its own.
 //!
 //! | Identity                                              | Destination                     | Scopes |
 //! | ----------------------------------------------------- | ------------------------------- | ------ |
 //! | `…/authority-plane/tenants/administration/identity/administrator` | the Authority Plane | `authority-admin@plane/authority`, what `authority rights bootstrap` gives |
 //! | `…/authority-plane/tenants/application/identity/developer` | every Plane of the partition | every zone role on `plane/<plane>/tenant/application/…` |
+//! | `…/host/` | the Audit and the Inventory Plane | `host-member@plane/audit/*`, `host-member@plane/inventory/*` |
+//! | `…/control-plane/` | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority` |
+//! | `…/data-plane/`, `…/authority-plane` | the Audit Plane | `audit-member@plane/audit/*` |
+//! | `…/inventory-plane` | the Audit and the Authority Plane | `audit-member@plane/audit/*`, `key-reporter@plane/authority` |
+//! | `…/audit-plane` | the Authority Plane | `key-reporter@plane/authority` |
 //!
 //! Seeded once, through the store, never through the API: the first start is the one whose state
 //! holds no `local` authority. The entries are written first and the authority last, so a start a
@@ -87,6 +95,64 @@ pub fn entries(own: &Identifier) -> [Entry; 2] {
     ]
 }
 
+/// The member rows of the specification's Rights table, for the partition and the region of the
+/// Authority Plane `own`: each Host toward the Audit and the Inventory Plane; each Control Plane,
+/// Data Plane, the Authority and the Inventory Plane toward the Audit Plane, where its space
+/// registers its keys; and each coordinator that reads the revocations, every Control Plane, the
+/// Audit and the Inventory Plane, toward the Authority Plane (D-WP24a-6, D-WP88-3). An entry that
+/// covers a Data Plane names no Control Plane: that is each Data Plane's own exact entry.
+pub fn members(own: &Identifier) -> Vec<Entry> {
+    let base = format!("{SCHEME}{}/{}/{}", own.org(), own.partition(), own.region());
+    let key = |text: String| Key::parse(&text).unwrap_or_else(|_| unreachable!("a canonical key"));
+    let scope = |text: &str| {
+        permguard_core::authz::Scope::parse(text)
+            .map(Written)
+            .unwrap_or_else(|_| unreachable!("a built-in scope reads"))
+    };
+    let toward = |plane: &str, scopes: &[&str]| Grant {
+        resource: key(format!("{base}/{plane}")),
+        scopes: scopes.iter().map(|text| scope(text)).collect(),
+    };
+    let entry = |identifier: &str, grants: Vec<Grant>| Entry {
+        identifier: key(format!("{base}/{identifier}")),
+        grants,
+    };
+    let (audit_member, key_reporter) =
+        ("audit-member@plane/audit/*", "key-reporter@plane/authority");
+    vec![
+        entry(
+            "host/",
+            vec![
+                toward("audit-plane", &["host-member@plane/audit/*"]),
+                toward("inventory-plane", &["host-member@plane/inventory/*"]),
+            ],
+        ),
+        entry(
+            "control-plane/",
+            vec![
+                toward("audit-plane", &[audit_member]),
+                toward("authority-plane", &[key_reporter]),
+            ],
+        ),
+        entry("data-plane/", vec![toward("audit-plane", &[audit_member])]),
+        entry(
+            "authority-plane",
+            vec![toward("audit-plane", &[audit_member])],
+        ),
+        entry(
+            "inventory-plane",
+            vec![
+                toward("audit-plane", &[audit_member]),
+                toward("authority-plane", &[key_reporter]),
+            ],
+        ),
+        entry(
+            "audit-plane",
+            vec![toward("authority-plane", &[key_reporter])],
+        ),
+    ]
+}
+
 /// What the first start seeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seeded {
@@ -97,8 +163,8 @@ pub enum Seeded {
 }
 
 /// Seeds, at the first start of the development Authority Plane `own`, the local authority, the
-/// CA certificate `anchor` with its CRL `crl`, both PEM, attesting the whole partition, and the
-/// two people's entries.
+/// CA certificate `anchor` with its CRL `crl`, both PEM, attesting the whole partition, the two
+/// people's entries and the member rows ([`members`]).
 pub fn seed(
     own: &Identifier,
     rights: &Arc<dyn Table<Entry>>,
@@ -115,7 +181,7 @@ pub fn seed(
         .map_err(|why| StateError::Invalid(format!("the local CA: {why}")))?;
     x509::pem_crl(crl).map_err(|why| StateError::Invalid(format!("the local CRL: {why}")))?;
     let seeding = Rights::new(Arc::clone(rights), own.clone());
-    for entry in entries(own) {
+    for entry in entries(own).into_iter().chain(members(own)) {
         if rights.get(&entry.identifier.to_string())?.is_none() {
             seeding.seed(entry, BY, now)?;
         }
@@ -233,5 +299,74 @@ mod tests {
         );
         assert!(rights.get(&developer.to_string()).expect("read").is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The member rows the development Authority Plane seeds are the specification's Rights table
+    /// for its partition and region: they pass the one check `rights set` runs, and every
+    /// coordinator that reads the revocations, each Control Plane (D-WP24a-6) and the Inventory
+    /// Plane (D-WP88-3) beside the Audit Plane, is given `key-reporter@plane/authority` toward
+    /// the Authority Plane, so none of them fails closed `revocation.max_staleness` after start.
+    #[test]
+    fn the_member_rows_give_every_coordinator_its_read_of_the_revocations() {
+        use crate::rights::check::{Giver, Rules, check};
+        use permguard_core::extension::{FixedTenants, TenantBound};
+
+        let own = Identifier::parse(AP).expect("an identifier");
+        let shared = |kind: &str| permguard_core::platform::SharedPlane {
+            identifier: Identifier::parse(&format!("permguard://localhost/global/local/{kind}"))
+                .expect("an identifier"),
+            peer: "https://localhost:5445".to_owned(),
+            url: "https://localhost".to_owned(),
+            history: Vec::new(),
+        };
+        let record = permguard_core::platform::PlatformRecord::new(
+            permguard_core::platform::PlatformRecord::VERSION,
+            Identifier::parse("permguard://localhost/global/local/platform-plane")
+                .expect("an identifier"),
+            permguard_core::platform::AuthorityPlane {
+                identifier: own.clone(),
+                url: "https://localhost:8443".to_owned(),
+                issuer: "https://localhost:8443".to_owned(),
+            },
+            shared("audit-plane"),
+            shared("inventory-plane"),
+            format!("sha256:{}", "0".repeat(64)),
+        )
+        .expect("a record");
+        let account = |_: Tenant, _: &str| Ok(true);
+        let rules = Rules {
+            own: &own,
+            directory: &FixedTenants,
+            policy: &TenantBound,
+            platform: Some(record),
+            profile: permguard_core::assurance::AssuranceProfile::Development,
+            authorities: &[],
+            account: &account,
+        };
+        let members = members(&own);
+        check(&rules, &Giver::Offline, &[], &members, false).expect("the one check passes");
+
+        let reporter = |identifier: &str| {
+            members
+                .iter()
+                .find(|entry| entry.identifier.to_string() == identifier)
+                .is_some_and(|entry| {
+                    entry.grants.iter().any(|grant| {
+                        grant.resource.to_string() == AP
+                            && grant
+                                .scopes
+                                .iter()
+                                .any(|scope| scope.0.to_string() == "key-reporter@plane/authority")
+                    })
+                })
+        };
+        for coordinator in [
+            "permguard://localhost/global/local/control-plane/",
+            "permguard://localhost/global/local/audit-plane",
+            "permguard://localhost/global/local/inventory-plane",
+        ] {
+            assert!(reporter(coordinator), "{coordinator} reads the revocations");
+        }
+        assert!(!reporter("permguard://localhost/global/local/data-plane/"));
     }
 }
