@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -546,4 +547,83 @@ async fn the_coordinators_outage_is_not_counted_as_a_members_silence() {
             .expect("read"),
         Some(Due::Revoke)
     );
+}
+
+/// SEC-003 (Revocation, Host compromised): once the Authority Plane revoked a member's Host, its
+/// coordinator suspends every membership of that `host_id` at the next reading, recorded as the
+/// system's `revocation`, gives it no new lease and refuses its enrollments; a membership of
+/// another Host is left as it is, and a reading again suspends nothing twice.
+#[tokio::test]
+async fn sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease() {
+    let m = Side::new("revoked-m", false);
+    let (clocks, c) = timed_coordinator("revoked-c");
+    let (id, _) = leased_once(&clocks, &c, &m).await;
+    let pass = coordinating(&c);
+    let other = [0xAB; 16];
+    assert_eq!(pass.revoked_hosts(&BTreeSet::from([other])), 0);
+    assert_eq!(status(&c, &id), Status::Active, "another Host's revocation");
+    let revoked = BTreeSet::from([m.host.identity.host_id()]);
+    let lease = || async {
+        member(&m, &loopback(&m, &c))
+            .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+            .await
+            .map(|_| ())
+    };
+    // Known revoked, not yet suspended: no lease already.
+    c.host.store.hold_revoked_hosts(&revoked);
+    assert!(c.host.store.host_revoked(&m.host.identity.host_id()));
+    let refused = lease().await.expect_err("revoked");
+    assert!(
+        matches!(refused, MembershipError::Remote { ref code, .. }
+            if code == codes::host::MEMBERSHIP_TRANSITION_REFUSED),
+        "{refused:?}"
+    );
+    assert_eq!(pass.revoked_hosts(&revoked), 1);
+    assert_eq!(status(&c, &id), Status::Suspended);
+    let by_revocation = c
+        .trail
+        .events
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|(recorded, subject, target, _)| {
+            recorded == AUDIT_SUSPENDED
+                && subject == &format!("system:{REVOCATION}")
+                && target.as_deref() == Some(uuid_text(&id).as_str())
+        })
+        .count();
+    assert_eq!(by_revocation, 2, "intent and outcome");
+    assert_eq!(pass.revoked_hosts(&revoked), 0, "suspended once");
+    lease().await.expect_err("suspended: no task session");
+}
+
+/// The rule of the coordinator's revocation reading (Revocation, bounds): past
+/// `revocation.max_staleness` with no successful reading of the Authority Plane's revocations,
+/// no enrollment and no lease is admitted, `unavailable`; a reading admits them again.
+#[tokio::test]
+async fn sec_003_revocations_older_than_max_staleness_admit_no_lease() {
+    let m = Side::new("stale-m", false);
+    let (clocks, c) = timed_coordinator("stale-c");
+    let (id, _) = leased_once(&clocks, &c, &m).await;
+    c.host.store.require_revocations(Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(matches!(
+        c.host.store.revocations_stand(),
+        Err(MembershipError::Unavailable(_))
+    ));
+    let lease = || async {
+        member(&m, &loopback(&m, &c))
+            .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
+            .await
+            .map(|_| ())
+    };
+    let refused = lease().await.expect_err("stale");
+    assert!(
+        matches!(refused, MembershipError::Remote { ref code, .. }
+            if code == codes::common::UNAVAILABLE),
+        "{refused:?}"
+    );
+    c.host.store.require_revocations(Duration::from_secs(300));
+    coordinating(&c).revoked_hosts(&BTreeSet::new());
+    lease().await.expect("read again: leased");
 }

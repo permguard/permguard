@@ -376,6 +376,20 @@ impl<'a> FenceHold<'a> {
     }
 }
 
+/// The fences as the Host's memberships are held to them (`permguard-host`
+/// `composition::TenantFences`): each tenant's state, `open` for one never fenced.
+pub struct MembershipFences(pub Arc<dyn FenceStore>);
+
+impl permguard_host::composition::TenantFences for MembershipFences {
+    fn state(&self, tenant: Tenant) -> Result<permguard_core::fence::FenceState, String> {
+        Ok(self
+            .0
+            .get(tenant)?
+            .map(|fence| fence.state)
+            .unwrap_or_default())
+    }
+}
+
 /// Where a Control Plane keeps its fences: on its volume, or in its shared state.
 pub trait FenceStore: Send + Sync {
     /// Holds the fence of `fence.tenant` for a write of the tenant's data, `fence.call`, until the

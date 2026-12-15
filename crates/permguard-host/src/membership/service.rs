@@ -71,6 +71,8 @@ pub fn code_of(error: &MembershipError) -> &'static str {
         MembershipError::AuthorityMismatch(_) => codes::host::AUTHORITY_MISMATCH,
         MembershipError::OutOfOrder(_) => codes::host::REPORT_OUT_OF_ORDER,
         MembershipError::TaskUnserved(_) => codes::host::TASK_UNSERVED,
+        MembershipError::Fenced(_) => codes::iam::TENANT_FENCED,
+        MembershipError::Unavailable(_) => codes::common::UNAVAILABLE,
         _ => codes::common::INVALID_ARGUMENT,
     }
 }

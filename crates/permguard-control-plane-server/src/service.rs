@@ -130,7 +130,10 @@ impl PlaneModule for ControlPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
-        permguard_control_plane::plane::services(&self.composition)
+        let mut services = permguard_control_plane::plane::services(&self.composition);
+        // The Hosts the Authority Plane revoked, their memberships here suspended.
+        services.push(Box::new(crate::revocations::Revocations::default()));
+        services
     }
 
     fn streams(&self, config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {

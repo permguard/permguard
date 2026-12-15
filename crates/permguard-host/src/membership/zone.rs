@@ -741,6 +741,9 @@ pub struct ZoneSecrets {
     pub coordinator: secrets::Coordinator,
     pub store: Arc<Store>,
     pub time: Arc<TimeGuard>,
+    /// The tenant fences a session is held to: no zone key of a tenant its fence does not serve
+    /// (Tenants; `zone.secrets` is a call on the zone it names).
+    pub fences: Arc<crate::composition::FenceGate>,
 }
 
 impl std::fmt::Debug for ZoneSecrets {
@@ -785,6 +788,9 @@ impl ZoneSecrets {
             .ok_or_else(|| invalid("the manifest grants no such task"))?;
         let resource =
             Resource::parse(&context.resource).map_err(|error| invalid(error.to_string()))?;
+        if let Some(tenant) = resource.tenant() {
+            self.fences.serves(tenant, "zone.secrets session")?;
+        }
         grant(&task, &resource, self.coordinator.version().get()).map_err(invalid)
     }
 

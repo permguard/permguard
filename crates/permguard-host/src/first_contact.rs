@@ -33,6 +33,10 @@ use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _, RsaKeyPair};
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::{FromDer as _, X509Certificate};
+/// The key an SVID is read with, zeroized when dropped.
+pub use zeroize::Zeroizing;
+
+use permguard_core::identifier::Identifier;
 
 use crate::attestation::{HeldKey, KeyAt, Source, SpaceAttestation};
 use crate::identity::Suite;
@@ -202,105 +206,121 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
     Ok((claims, chain))
 }
 
-/// A space that proves who it is: its attestation's certificate, read again for every signature,
-/// so a certificate replaced on disk is the one the next one carries, and its key, a file read with
-/// it or a key the Host's custody holds, which signs there; or an X.509-SVID and its key, as the
-/// Workload API gives them at each signature.
+/// What reads a space's X.509-SVID with its key from the Workload API: the client library's, which
+/// the Host crate does not link, handed to the Host's composition as a context extension.
+pub trait SvidKeys: Send + Sync {
+    /// The SVID `id` the Workload API at `socket` gives now: its chain and its key, both PEM.
+    fn read(&self, socket: &str, id: &str) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String>;
+}
+
+/// The context extension that carries [`SvidKeys`].
+#[derive(Clone)]
+pub struct SvidKeysOf(pub Arc<dyn SvidKeys>);
+
+/// A space that proves who it is at first contact: its attestation's certificate, read again for
+/// every proof, so a certificate replaced on disk, or an SVID rotated, is the one the next proof
+/// carries, and its key, a file read with it, a key the Host's custody holds, which signs there,
+/// or the SVID's own key.
 #[derive(Clone)]
 pub struct Attesting {
-    source: Attested,
+    /// The identifier the space proves: for a certificate the one its URI SAN names; for an SVID
+    /// the one the published mapping gives its SPIFFE ID, as the Host read it at start.
+    identifier: Option<Identifier>,
+    material: Material,
 }
 
-/// Where an attestation is read.
 #[derive(Clone)]
-enum Attested {
-    Files { certificate: PathBuf, key: KeyAt },
-    Svid(FetchSvid),
+enum Material {
+    Files {
+        certificate: PathBuf,
+        key: KeyAt,
+    },
+    Svid {
+        socket: String,
+        id: String,
+        keys: Arc<dyn SvidKeys>,
+    },
 }
-
-/// What reads an X.509-SVID from the Workload API: its chain and its key, PEM, the one held until
-/// it is due to be read again.
-pub type FetchSvid =
-    Arc<dyn Fn() -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String> + Send + Sync>;
 
 impl std::fmt::Debug for Attesting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.source {
-            Attested::Files { certificate, key } => f
+        match &self.material {
+            Material::Files { certificate, .. } => f
                 .debug_struct("Attesting")
                 .field("certificate", certificate)
-                .field("key", key)
-                .finish(),
-            Attested::Svid(_) => f.write_str("Attesting(svid)"),
+                .finish_non_exhaustive(),
+            Material::Svid { id, .. } => f
+                .debug_struct("Attesting")
+                .field("svid", id)
+                .finish_non_exhaustive(),
         }
     }
 }
 
-/// The key an attestation signs with, as read.
-enum Key {
-    Pem(zeroize::Zeroizing<Vec<u8>>),
+/// The key a proof signs with, as read now.
+enum KeyRead {
+    Pem(Zeroizing<Vec<u8>>),
     Held(Arc<HeldKey>),
 }
 
 impl Attesting {
-    /// The attestation the Host read for a space at start, from its files: `None` for an SVID,
-    /// whose certificate the Host reads from the Workload API ([`Attesting::svid`]).
-    pub fn of(attestation: &SpaceAttestation) -> Option<Self> {
-        match &attestation.source {
-            Source::Files { certificate, key } => Some(Self {
-                source: Attested::Files {
-                    certificate: certificate.clone(),
-                    key: key.clone(),
-                },
-            }),
-            Source::Svid { .. } => None,
-        }
+    /// The attestation the Host read for a space at start. An SVID proves its identifier only
+    /// when `svids` reads its key from the Workload API: `None` without it.
+    pub fn of(attestation: &SpaceAttestation, svids: Option<&SvidKeysOf>) -> Option<Self> {
+        let material = match &attestation.source {
+            Source::Files { certificate, key } => Material::Files {
+                certificate: certificate.clone(),
+                key: key.clone(),
+            },
+            Source::Svid { socket, id } => Material::Svid {
+                socket: socket.clone(),
+                id: id.clone(),
+                keys: Arc::clone(&svids?.0),
+            },
+        };
+        Some(Self {
+            identifier: matches!(material, Material::Svid { .. })
+                .then(|| attestation.identifier.clone()),
+            material,
+        })
     }
 
     /// The attestation at `certificate` and `key`.
     pub fn at(certificate: PathBuf, key: PathBuf) -> Self {
         Self {
-            source: Attested::Files {
+            identifier: None,
+            material: Material::Files {
                 certificate,
                 key: KeyAt::File(key),
             },
         }
     }
 
-    /// The X.509-SVID `fetch` reads, and its key: a space attested by an SVID signs its key
-    /// registrations with it (`req1-iam-community.md` One SVID per space, Key registration).
-    pub fn svid(fetch: FetchSvid) -> Self {
-        Self {
-            source: Attested::Svid(fetch),
-        }
-    }
-
-    /// The chain, PEM, and the key that signs for it, as they are now.
-    fn read(&self) -> Result<(Vec<u8>, Key), String> {
-        match &self.source {
-            Attested::Files { certificate, key } => {
+    /// The chain, PEM, and the key, as they are now.
+    fn read(&self) -> Result<(Vec<u8>, KeyRead), String> {
+        match &self.material {
+            Material::Files { certificate, key } => {
                 let chain = std::fs::read(certificate)
                     .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
                 let key = match key {
-                    KeyAt::File(path) => Key::Pem(zeroize::Zeroizing::new(
+                    KeyAt::File(path) => KeyRead::Pem(Zeroizing::new(
                         std::fs::read(path)
                             .map_err(|error| format!("reading {}: {error}", path.display()))?,
                     )),
-                    KeyAt::Held(key) => Key::Held(Arc::clone(key)),
+                    KeyAt::Held(key) => KeyRead::Held(Arc::clone(key)),
                 };
                 Ok((chain, key))
             }
-            Attested::Svid(fetch) => {
-                let (chain, key) = fetch()?;
-                Ok((chain, Key::Pem(key)))
+            Material::Svid { socket, id, keys } => {
+                let (chain, key) = keys.read(socket, id)?;
+                Ok((chain, KeyRead::Pem(key)))
             }
         }
     }
 
     /// The proof of the Host `presentation` and the ring `statement` presented beside it, for the
-    /// caller's `challenge`: the identifier the attestation names, the fingerprint of the Host
-    /// identity's epoch-1 key, as a pin names it, and the statement's digest. An SVID proves no
-    /// identifier here: its SPIFFE ID is one only through its authority's mapping.
+    /// caller's `challenge`: the identifier the attestation proves, the fingerprint of the Host
+    /// identity's epoch-1 key, as a pin names it, and the statement's digest.
     pub fn prove(
         &self,
         challenge: &str,
@@ -308,9 +328,6 @@ impl Attesting {
         statement: &[u8],
     ) -> Result<String, String> {
         use crate::session::record::Presentation;
-        let Attested::Files { certificate, .. } = &self.source else {
-            return Err("an SVID proves no identifier at first contact".to_owned());
-        };
         let presented = Presentation::decode(presentation)
             .map_err(|error| format!("the Host presentation does not parse: {error}"))?;
         let identity = crate::identity::verify_published(
@@ -319,7 +336,15 @@ impl Attesting {
             &presented.first_public_key,
         )
         .map_err(|error| format!("the Host identity does not verify: {error}"))?;
-        let identifier = crate::attestation::identifier_of(certificate)?;
+        let identifier = match (&self.identifier, &self.material) {
+            (Some(identifier), _) => identifier.clone(),
+            (None, Material::Files { certificate, .. }) => {
+                crate::attestation::identifier_of(certificate)?
+            }
+            (None, Material::Svid { id, .. }) => {
+                return Err(format!("the SVID {id} names no identifier"));
+            }
+        };
         self.sign(&Claims {
             challenge: challenge.to_owned(),
             identifier: identifier.to_string(),
@@ -328,13 +353,13 @@ impl Attesting {
         })
     }
 
-    /// `claims` signed with the attestation as it is now: its key read with the certificate, or
-    /// its key signing in the custody.
+    /// `claims` signed with the attestation as it is now: its key file read with the certificate,
+    /// its key signing in the custody, or the SVID's key read with it.
     pub(crate) fn sign(&self, claims: &Claims) -> Result<String, String> {
         let (chain, key) = self.read()?;
         match key {
-            Key::Pem(key) => sign(&chain, &key, claims),
-            Key::Held(key) => signed(&chain, claims, |leaf| Signer::held(leaf, &key)),
+            KeyRead::Pem(key) => sign(&chain, &key, claims),
+            KeyRead::Held(key) => signed(&chain, claims, |leaf| Signer::held(leaf, &key)),
         }
     }
 }
@@ -351,8 +376,8 @@ impl Attesting {
         .next()
         .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
         let signer = match key {
-            Key::Pem(key) => Signer::of(&leaf, &key)?,
-            Key::Held(key) => Signer::held(&leaf, &key)?,
+            KeyRead::Pem(key) => Signer::of(&leaf, &key)?,
+            KeyRead::Held(key) => Signer::held(&leaf, &key)?,
         };
         Ok((leaf, signer))
     }
@@ -562,5 +587,62 @@ mod tests {
         short.challenge = URL_SAFE_NO_PAD.encode([0u8; 4]);
         assert!(sign(certificate.as_bytes(), key.as_bytes(), &short).is_err());
         assert!(verify("a.b").is_err());
+    }
+
+    /// The Workload API of a test: the SVIDs it gives, the next one at each read.
+    struct Rotating(std::sync::Mutex<Vec<(String, String)>>);
+
+    impl SvidKeys for Rotating {
+        fn read(&self, _socket: &str, _id: &str) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
+            let (certificate, key) = self.0.lock().expect("held").remove(0);
+            Ok((certificate.into_bytes(), Zeroizing::new(key.into_bytes())))
+        }
+    }
+
+    /// D-510 (CL Memberships, the first-contact proof): a Control Plane attested by an X.509-SVID
+    /// proves, at first contact, the identifier the published mapping gave its space, signed with
+    /// the SVID's own key as the Workload API gives it now, so a rotated SVID signs the next proof;
+    /// without a reader of the Workload API it proves nothing.
+    #[test]
+    fn an_svid_space_proves_its_mapped_identifier_with_the_svid_it_holds_now() {
+        let spiffe = "spiffe://acme.com/eu-west-1/control-plane/billing";
+        let svid = SpaceAttestation {
+            space: None,
+            identifier: Identifier::parse(CONTROL_PLANE).expect("an identifier"),
+            source: Source::Svid {
+                socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
+                id: spiffe.to_owned(),
+            },
+        };
+        assert!(Attesting::of(&svid, None).is_none());
+        let (first, second) = (attestation(spiffe), attestation(spiffe));
+        let keys = SvidKeysOf(Arc::new(Rotating(std::sync::Mutex::new(vec![
+            first.clone(),
+            second.clone(),
+        ]))));
+        let attesting = Attesting::of(&svid, Some(&keys)).expect("an SVID's attestation");
+        assert_eq!(
+            attesting
+                .identifier
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some(CONTROL_PLANE)
+        );
+        let leaf = |pem: &str| crate::x509::pem_certificates(pem).expect("PEM").remove(0);
+        for held in [first, second] {
+            let (verified, chain) =
+                verify(&attesting.sign(&claims()).expect("signed")).expect("the proof verifies");
+            assert_eq!(verified, claims_with(&verified));
+            assert_eq!(chain[0], leaf(&held.0), "signed with the SVID read now");
+        }
+    }
+
+    /// `claims()` with the challenge of `verified`, which `claims()` draws anew.
+    fn claims_with(verified: &Claims) -> Claims {
+        Claims {
+            challenge: verified.challenge.clone(),
+            ..claims()
+        }
     }
 }

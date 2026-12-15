@@ -87,6 +87,10 @@ pub fn declaration() -> Declaration {
         .provides_gc_job(permguard_host::gc::TENANT)
         // Which stream runs the Host keeps of what the Data Planes ship (Tenants on the volume).
         .receives_runs()
+        // The Host's memberships are held to this plane's fences (Tenants).
+        .fences_tenants()
+        // The Hosts the Authority Plane revoked, read for the Host's memberships (Revocation).
+        .learns_revoked_hosts()
         .handles_task(TaskType::PolicyMirror, 1)
         .handles_task(TaskType::EventsImport, 1)
         .uses_task(TaskType::DecisionsShip, 1)

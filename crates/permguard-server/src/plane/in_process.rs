@@ -59,6 +59,47 @@ pub struct Authority {
     pub endpoint: Endpoint,
 }
 
+/// Every Host the Authority Plane revoked, each page of its revocations read under the coordinating
+/// Plane's own token (`GET /authority/v1/revocations`, readable under `keys.report` for the Hosts
+/// revoked: D-578).
+pub fn revoked_hosts(authority: &Authority) -> Result<Vec<Identifier>, String> {
+    const REVOCATIONS: &str = "/authority/v1/revocations";
+    const PAGE: usize = 1000;
+    let mut hosts = Vec::new();
+    let mut page_token = String::new();
+    loop {
+        let path = if page_token.is_empty() {
+            format!("{REVOCATIONS}?page_size={PAGE}")
+        } else {
+            format!("{REVOCATIONS}?page_size={PAGE}&page_token={page_token}")
+        };
+        let answer = authority
+            .client
+            .get(&authority.endpoint, &path)
+            .map_err(|error| error.to_string())?;
+        if answer.status != 200 {
+            return Err(format!(
+                "the Authority Plane answered {}: {}",
+                answer.status, answer.body
+            ));
+        }
+        let page: serde_json::Value = serde_json::from_str(&answer.body)
+            .map_err(|error| format!("the revocations do not read: {error}"))?;
+        for revocation in page["revocations"].as_array().into_iter().flatten() {
+            if revocation["revoked"] == "host"
+                && let Some(identifier) = revocation["identifier"].as_str()
+                && let Ok(identifier) = Identifier::parse(identifier)
+            {
+                hosts.push(identifier);
+            }
+        }
+        match page["next_page_token"].as_str() {
+            Some(next) if !next.is_empty() && next != page_token => page_token = next.to_owned(),
+            _ => return Ok(hosts),
+        }
+    }
+}
+
 /// The Host's and its spaces' calls toward a coordinator of this process.
 pub struct Registrants {
     authenticator: Arc<dyn Authenticator>,

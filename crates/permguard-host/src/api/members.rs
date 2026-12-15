@@ -257,8 +257,16 @@ fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
     )))
 }
 
+/// A membership's or a task's selector, in the native form only (Resource profile): another
+/// profile, none where a zone follows, and `profile/*` are refused `invalid_selector`.
 fn selector(text: &str) -> Result<Selector, Refusal> {
-    Selector::parse(text).map_err(|error| invalid(format!("`{text}`: {error}")))
+    Selector::parse(text).map_err(|error| {
+        Refusal::new(
+            ErrorClass::Validation,
+            error.code(),
+            format!("`{text}`: {error}"),
+        )
+    })
 }
 
 fn tasks(views: &[TaskView]) -> Result<Vec<Task>, Refusal> {
@@ -1499,6 +1507,12 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
                 .with_internal(format!("`{said}`: {reason}")),
         );
     }
+    if let MembershipError::Fenced(message) = &error {
+        return Refusal::Denied(permguard_core::AccessDenial::Forbidden {
+            code: codes::iam::TENANT_FENCED,
+            message: message.clone(),
+        });
+    }
     let class = match &error {
         MembershipError::Unknown(_) => ErrorClass::NotFound,
         MembershipError::Conflict { expected, current } => {
@@ -1515,6 +1529,7 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         | MembershipError::OutOfOrder(_) => ErrorClass::Conflict,
         MembershipError::AssuranceUnavailable(_)
         | MembershipError::Ring(_)
+        | MembershipError::Unavailable(_)
         | MembershipError::Storage(_) => ErrorClass::Unavailable,
         _ => ErrorClass::Validation,
     };

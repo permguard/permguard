@@ -208,6 +208,7 @@ fn fixture(tag: &str) -> Fixture {
             }),
             signer: crate::handles::import_signer_for_tests(Arc::clone(&keys)),
             coordinator: [0xC0; 16],
+            fences: None,
         },
         held,
         keys,
@@ -503,4 +504,45 @@ fn a_checkpoint_past_its_run_bound_is_refused_rather_than_cut() {
         ),
         codes::common::UNAVAILABLE
     );
+}
+
+/// SEC-038 (D-261): an `events.import` session is a call on the ledger it names, held to its
+/// tenant's fence: the history of an `open` tenant is answered, of a tenant fenced `suspended` or
+/// `deleting` none, `tenant_fenced`, whatever the member's task grants.
+#[test]
+fn sec_038_an_import_session_serves_no_history_of_a_fenced_tenant() {
+    use crate::fences::{FenceRecord, FenceStore as _, FileFences};
+    use permguard_core::fence::FenceState;
+    use permguard_core::identifier::Tenant;
+
+    let mut fixture = fixture("fenced");
+    let directory = std::env::temp_dir().join(format!(
+        "permguard-events-import-fences-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let fences = Arc::new(FileFences::new(&directory));
+    fixture.import.fences = Some(Arc::clone(&fences) as Arc<dyn crate::fences::FenceStore>);
+    let origins = || {
+        fixture
+            .import
+            .handle(&session(), &Request::Origins.encode().expect("encodes"))
+    };
+    origins().expect("an open tenant's history is answered");
+    for state in [FenceState::Suspended, FenceState::Deleting] {
+        fences
+            .update(Tenant::Application, &mut |record: &mut FenceRecord| {
+                record.state = state;
+                record.generation += 1;
+                Ok(true)
+            })
+            .expect("fenced");
+        assert_eq!(
+            refused(origins()),
+            permguard_core::codes::iam::TENANT_FENCED,
+            "under `{state}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&directory);
 }

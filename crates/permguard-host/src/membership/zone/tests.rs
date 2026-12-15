@@ -110,6 +110,7 @@ fn serving(tag: &str) -> Side {
                     coordinator: coordinator_of(host),
                     store: Arc::clone(&host.store),
                     time: Arc::clone(time),
+                    fences: Arc::default(),
                 }),
             )
             .expect("one handler")
@@ -207,6 +208,7 @@ fn handler(c: &Side) -> ZoneSecrets {
         coordinator: coordinator_of(&c.host),
         store: Arc::clone(&c.host.store),
         time: Arc::clone(&c.context.time),
+        fences: Arc::default(),
     }
 }
 
@@ -770,6 +772,7 @@ async fn a_member_refuses_an_ungranted_key_and_a_receipt_of_another_transcript()
                             coordinator: coordinator_of(host),
                             store: Arc::clone(&host.store),
                             time: Arc::clone(time),
+                            fences: Arc::default(),
                         },
                         mode,
                     }),
@@ -884,6 +887,7 @@ fn a_contract_takes_one_handler() {
             coordinator: coordinator_of(&host),
             store: Arc::clone(&host.store),
             time: Arc::new(TimeGuard::system(Duration::from_secs(30))),
+            fences: Arc::default(),
         })
     };
     let handlers = TaskHandlers::default()
@@ -1187,6 +1191,7 @@ async fn a_current_member_is_alive_and_receives_a_moved_root_within_one_pass() {
             coordinator: coordinator_at(host, version),
             store: Arc::clone(&host.store),
             time: Arc::clone(time),
+            fences: Arc::default(),
         };
         TaskHandlers::default()
             .register(
@@ -1245,4 +1250,49 @@ async fn a_current_member_is_alive_and_receives_a_moved_root_within_one_pass() {
     moved.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(acting.zone_due(who(), &keys).await, 1);
     assert_eq!(version(&m), 2);
+}
+
+/// The fence of the tenant `application`, as a test sets it.
+struct ApplicationFence(std::sync::Mutex<permguard_core::fence::FenceState>);
+
+impl crate::composition::TenantFences for ApplicationFence {
+    fn state(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<permguard_core::fence::FenceState, String> {
+        assert_eq!(tenant, permguard_core::identifier::Tenant::Application);
+        Ok(*self.0.lock().expect("held"))
+    }
+}
+
+/// SEC-038 (D-261): a `zone.secrets` session is a call on the zone it names, held to its
+/// tenant's fence: an `open` tenant's keys are delivered; under `suspended` and `deleting` neither
+/// a delivery nor the current version is answered, `tenant_fenced`, whatever the task grants.
+#[tokio::test]
+async fn sec_038_a_zone_secrets_session_delivers_no_key_of_a_fenced_tenant() {
+    use permguard_core::fence::FenceState;
+
+    let (c, m) = (serving("fenced-c"), Side::new("fenced-m", false));
+    let id = zoned(&c, &m, zone_task(&[PSEUDONYM])).await;
+    let fence = Arc::new(ApplicationFence(std::sync::Mutex::new(FenceState::Open)));
+    let gate = Arc::new(crate::composition::FenceGate::default());
+    gate.fill(Arc::clone(&fence) as Arc<dyn crate::composition::TenantFences>)
+        .expect("filled");
+    let handler = ZoneSecrets {
+        fences: gate,
+        ..handler(&c)
+    };
+    let at = context(&c, &id, &zone_resource(), [4; 32]);
+    let ask = |request: Request| handler.handle(&at, &request.encode().expect("encodes"));
+    ask(Request::Deliver).expect("an open tenant's keys are delivered");
+    for state in [FenceState::Suspended, FenceState::Deleting] {
+        *fence.0.lock().expect("held") = state;
+        for request in [Request::Deliver, Request::Current] {
+            assert_eq!(
+                ask(request).expect_err("fenced").code,
+                codes::iam::TENANT_FENCED,
+                "under `{state}`"
+            );
+        }
+    }
 }

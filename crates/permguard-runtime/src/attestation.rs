@@ -273,6 +273,16 @@ mod tests {
         der: Vec<u8>,
     }
 
+    impl permguard_host::first_contact::SvidKeys for OneSvid {
+        fn read(
+            &self,
+            _socket: &str,
+            _id: &str,
+        ) -> Result<(Vec<u8>, permguard_host::first_contact::Zeroizing<Vec<u8>>), String> {
+            Err("no key is read here".to_owned())
+        }
+    }
+
     impl SvidClient for OneSvid {
         fn svid(&self, _socket: &str, _id: &str) -> Result<Vec<Vec<u8>>, String> {
             Ok(vec![self.der.clone()])

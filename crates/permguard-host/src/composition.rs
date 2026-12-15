@@ -43,6 +43,7 @@ use permguard_core::{AuditError, AuditEvent, BoxFuture, Subject};
 
 use crate::time::TimeGuard;
 use permguard_core::authz::Resource;
+use permguard_core::fence::{FenceState, FencedCall};
 
 /// A key ring the Host holds, by its registered name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -229,6 +230,8 @@ pub struct Declaration {
     gc_jobs: Vec<&'static str>,
     receives_runs: bool,
     receives_imports: bool,
+    fences_tenants: bool,
+    learns_revoked_hosts: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
 }
@@ -395,6 +398,22 @@ impl Declaration {
         self
     }
 
+    /// Declares that this Plane keeps the tenant fences the Host's memberships are held to
+    /// (Tenants): the work a membership does inside a tenant, and a new grant, request, approval
+    /// or membership naming it, only while its fence serves them.
+    pub fn fences_tenants(mut self) -> Self {
+        self.fences_tenants = true;
+        self
+    }
+
+    /// Declares that this Plane learns from the Authority Plane which Hosts it revoked, and hands
+    /// them to the Host, which suspends their memberships and refuses their enrollments
+    /// (Revocation, Host compromised).
+    pub fn learns_revoked_hosts(mut self) -> Self {
+        self.learns_revoked_hosts = true;
+        self
+    }
+
     /// Declares that this Plane provides the garbage-collection `job` the Host API plans and runs
     /// (WP-7.11b): one of [`crate::gc::JOBS`], provided by one Plane.
     pub fn provides_gc_job(mut self, job: &'static str) -> Self {
@@ -558,6 +577,8 @@ pub struct Host {
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     run_receipts: Option<Arc<RunReceipts>>,
     import_receipts: Option<Arc<RunReceipts>>,
+    tenant_fences: Option<Arc<FenceGate>>,
+    revoked_hosts: Option<Arc<RevocationSlot>>,
     streams: Option<Arc<dyn StreamEngine>>,
     space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
     rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
@@ -624,6 +645,8 @@ pub struct HostBuilder {
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     run_receipts: Option<Arc<RunReceipts>>,
     import_receipts: Option<Arc<RunReceipts>>,
+    tenant_fences: Option<Arc<FenceGate>>,
+    revoked_hosts: Option<Arc<RevocationSlot>>,
     streams: Option<Arc<dyn StreamEngine>>,
     space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
     rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
@@ -830,6 +853,20 @@ impl HostBuilder {
         self
     }
 
+    /// The tenant fences this Host's memberships are held to (Tenants): the Plane that declared it
+    /// keeps them fills the gate.
+    pub fn tenant_fences(mut self, gate: Arc<FenceGate>) -> Self {
+        self.tenant_fences = Some(gate);
+        self
+    }
+
+    /// Where the Plane that learns the revoked Hosts hands them: the coordinator of this Host's
+    /// memberships fills it.
+    pub fn revoked_hosts(mut self, slot: Arc<RevocationSlot>) -> Self {
+        self.revoked_hosts = Some(slot);
+        self
+    }
+
     pub fn build(self) -> Host {
         Host {
             mutations: self.mutations,
@@ -842,6 +879,8 @@ impl HostBuilder {
             gc_jobs: self.gc_jobs,
             run_receipts: self.run_receipts,
             import_receipts: self.import_receipts,
+            tenant_fences: self.tenant_fences,
+            revoked_hosts: self.revoked_hosts,
             streams: self.streams,
             space_streams: self.space_streams,
             rings: self.rings,
@@ -1351,6 +1390,16 @@ impl Host {
                 .receives_imports
                 .then(|| members.import_receipts.clone())
                 .flatten(),
+            tenant_fences: declaration
+                .fences_tenants
+                .then(|| self.tenant_fences.clone())
+                .flatten()
+                .inspect(|gate| gate.claim())
+                .filter(|_| alone),
+            revoked_hosts: declaration
+                .learns_revoked_hosts
+                .then(|| self.revoked_hosts.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1399,6 +1448,8 @@ pub struct Registration {
     declared_gc_jobs: Vec<&'static str>,
     run_receipts: Option<Arc<RunReceipts>>,
     import_receipts: Option<Arc<RunReceipts>>,
+    tenant_fences: Option<Arc<FenceGate>>,
+    revoked_hosts: Option<Arc<RevocationSlot>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     space: Option<crate::spaces::Space>,
@@ -2121,6 +2172,31 @@ impl Registration {
                 first: "an earlier registration".to_owned(),
                 second: self.plane.clone(),
             })
+    }
+
+    /// Holds from now on this Host's memberships to `fences`, the tenant fences this Plane keeps,
+    /// as it declared (Tenants). Answers whether the Host holds memberships to fences at all; one
+    /// that composes no gate does not.
+    pub fn serve_fences(&self, fences: Arc<dyn TenantFences>) -> Result<bool, CompositionError> {
+        let Some(gate) = &self.tenant_fences else {
+            return Ok(false);
+        };
+        gate.fill(fences)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "tenant fences",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// Where this Plane hands the Hosts the Authority Plane revoked, as it declared: `None` for a
+    /// Host that coordinates no membership.
+    pub fn revoked_hosts(&self) -> Option<Arc<dyn RevokedHosts>> {
+        self.revoked_hosts
+            .clone()
+            .map(|slot| slot as Arc<dyn RevokedHosts>)
     }
 
     /// The member side of `policy.mirror` (WP-7.2a): `None` for a Plane that does not consume
@@ -3486,6 +3562,137 @@ pub trait RunReceipt: Send + Sync {
     /// its producer drops the run; `tenant_fenced` under `suspended`, sent again once `open`;
     /// `store_unavailable` when the Plane cannot say now. A refused batch is kept nowhere.
     fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal>;
+}
+
+/// What a coordinator does of the Hosts the Authority Plane revoked (`req1-iam-community.md`,
+/// Revocation, Host compromised): suspends every membership of each and refuses its enrollments.
+pub trait RevokedHosts: Send + Sync {
+    /// Takes `hosts`, every Host revoked as the Authority Plane's revocations read now, by
+    /// `host_id`; answers how many memberships it suspended.
+    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> usize;
+}
+
+/// The coordinator of a Host's memberships, filled once it is composed: what a Plane that learns
+/// the revoked Hosts hands them to. Until it is filled nothing is suspended, and the next reading
+/// hands them again.
+#[derive(Default)]
+pub struct RevocationSlot(std::sync::OnceLock<Arc<dyn RevokedHosts>>);
+
+impl RevocationSlot {
+    /// `coordinator` takes the revoked Hosts from now on; filled once.
+    pub fn fill(&self, coordinator: Arc<dyn RevokedHosts>) -> Result<(), String> {
+        self.0
+            .set(coordinator)
+            .map_err(|_| "a coordinator takes the revoked Hosts already".to_owned())
+    }
+}
+
+impl RevokedHosts for RevocationSlot {
+    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> usize {
+        self.0
+            .get()
+            .map_or(0, |coordinator| coordinator.revoked(hosts))
+    }
+}
+
+/// The tenant fences a coordinating Plane keeps (`req1-iam-community.md`, Tenants): what the work
+/// of a membership inside a tenant, a task session of `zone.secrets` or `events.import`, and a new
+/// grant, request, approval or membership naming the tenant, are held to.
+pub trait TenantFences: Send + Sync {
+    /// The state of `tenant`'s fence now, `open` for a tenant never fenced; `Err` when the Plane
+    /// cannot say now.
+    fn state(&self, tenant: permguard_core::identifier::Tenant) -> Result<FenceState, String>;
+}
+
+/// The fences a Host's memberships are held to, as one Plane of the Host keeps them.
+///
+/// | Gate                                         | A tenant's membership work              |
+/// | -------------------------------------------- | --------------------------------------- |
+/// | no Plane of this Host keeps fences           | served: no fence is kept on this Host   |
+/// | a Plane declared it keeps them, not filled   | refused `unavailable`, never unchecked  |
+/// | filled                                       | served only while the fence is `open`   |
+#[derive(Default)]
+pub struct FenceGate(std::sync::RwLock<Gate>);
+
+#[derive(Default)]
+enum Gate {
+    #[default]
+    Unclaimed,
+    Awaiting,
+    Held(Arc<dyn TenantFences>),
+}
+
+impl FenceGate {
+    /// A Plane declared that it keeps the fences: until it fills the gate, nothing is served.
+    fn claim(&self) {
+        let mut gate = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*gate, Gate::Unclaimed) {
+            *gate = Gate::Awaiting;
+        }
+    }
+
+    /// Tests only: a Plane declared that it keeps the fences and has not filled the gate yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claim_for_tests(&self) {
+        self.claim();
+    }
+
+    /// `fences` decide from now on; one Plane keeps the fences of the Host.
+    pub fn fill(&self, fences: Arc<dyn TenantFences>) -> Result<(), String> {
+        let mut gate = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*gate, Gate::Held(_)) {
+            return Err("a Plane keeps the tenant fences already".to_owned());
+        }
+        *gate = Gate::Held(fences);
+        Ok(())
+    }
+
+    /// `Ok` when the fence of `tenant` serves a membership's work inside it, `call` naming that
+    /// work in a refusal: `tenant_fenced` under `suspended` and `deleting`, `unavailable` when the
+    /// fences cannot be read.
+    pub fn serves(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        call: &str,
+    ) -> Result<(), crate::session::Refusal> {
+        let held = match &*self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Gate::Unclaimed => return Ok(()),
+            Gate::Awaiting => None,
+            Gate::Held(fences) => Some(Arc::clone(fences)),
+        };
+        let unavailable = |reason: String| crate::session::Refusal {
+            code: permguard_core::codes::common::UNAVAILABLE,
+            reason,
+        };
+        let fences = held.ok_or_else(|| {
+            unavailable(
+                "the Plane that keeps this Host's tenant fences is not composed yet".to_owned(),
+            )
+        })?;
+        let state = fences
+            .state(tenant)
+            .map_err(|error| unavailable(format!("the tenant fences did not answer: {error}")))?;
+        if state.serves(FencedCall::Other) {
+            Ok(())
+        } else {
+            Err(crate::session::Refusal {
+                code: permguard_core::codes::iam::TENANT_FENCED,
+                reason: format!(
+                    "the tenant `{tenant}` is fenced `{state}` on this coordinator: it serves no {call} of it"
+                ),
+            })
+        }
+    }
 }
 
 /// The receipt check of the Plane that receives this Host's stream runs, filled when that Plane

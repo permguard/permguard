@@ -892,6 +892,17 @@ impl super::service::Coordinating {
                     "no membership of that id names this member",
                 )
             })?;
+        // A revoked Host gets no lease, before the revocation's reading suspends its memberships;
+        // and none while the revocations are too old to say (Revocation, Host compromised).
+        self.store
+            .revocations_stand()
+            .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?;
+        if self.store.host_revoked(&peer.host_id) {
+            return Err(refusal(
+                codes::host::MEMBERSHIP_TRANSITION_REFUSED,
+                "the Authority Plane revoked this Host: none of its memberships is leased",
+            ));
+        }
         if let Some(seen) = held.held_epoch {
             return Err(refusal(
                 codes::host::MEMBERSHIP_HELD,

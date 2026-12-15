@@ -116,6 +116,9 @@ pub const APPRAISE: &str = "members.appraise";
 pub const DORMANT: &str = "members.dormant";
 /// A membership silent past its `revoke_after`, revoked by the coordinator (WP-4.6).
 pub const REVOKE_DORMANT: &str = "members.revoke.dormant";
+/// A membership of a Host the Authority Plane revoked, suspended by the coordinator
+/// (`req1-iam-community.md`, Revocation: Host compromised).
+pub const SUSPEND_REVOKED_HOST: &str = "members.suspend.revoked_host";
 /// A member renamed, or its groups changed: a successor for each of its live memberships
 /// (iteration 02, WP-10.3).
 pub const MEMBER_RECORD: &str = "members.record";
@@ -241,6 +244,12 @@ pub enum MembershipError {
     /// A `control` membership whose two Hosts trust different Authority Planes (iteration 05,
     /// decision C7).
     AuthorityMismatch(String),
+    /// A tenant the membership names is fenced, and its fence serves no new membership work of it
+    /// (Tenants): `tenant_fenced`.
+    Fenced(String),
+    /// What the change is held to could not be read now, the tenant fences or the Authority
+    /// Plane's revocations: nothing is taken unchecked.
+    Unavailable(String),
 }
 
 impl fmt::Display for MembershipError {
@@ -273,6 +282,7 @@ impl fmt::Display for MembershipError {
             Self::RecordConflict(detail) => write!(f, "member record conflict: {detail}"),
             Self::MembershipConflict(detail) => write!(f, "membership conflict: {detail}"),
             Self::AuthorityMismatch(detail) => write!(f, "authority mismatch: {detail}"),
+            Self::Fenced(detail) | Self::Unavailable(detail) => write!(f, "{detail}"),
             Self::NameTaken(name) => write!(
                 f,
                 "the member name `{name}` is held by another member Host: revoke its memberships \
@@ -295,6 +305,16 @@ impl MembershipError {
     /// recovery.
     pub fn is_indeterminate(&self) -> bool {
         matches!(self, Self::Storage(_))
+    }
+}
+
+/// The tenant a selector names: the tenant of the resource an exact or `/*` selector names, or the
+/// tenant of `…/profile/native/*`; `None` for the Host, a Plane and every tenant, which name none.
+pub fn named_tenant(selector: &Selector) -> Option<permguard_core::identifier::Tenant> {
+    match selector {
+        Selector::Exactly(resource) | Selector::Under(resource) => resource.tenant(),
+        Selector::Native { tenant, .. } => Some(*tenant),
+        Selector::EveryTenant { .. } => None,
     }
 }
 
@@ -602,6 +622,16 @@ pub struct Store {
     /// Host or under a key no pin names: kept in memory, found again at the next pass after a
     /// restart (BUG-0164).
     coordinator_changed: Mutex<BTreeSet<[u8; 16]>>,
+    /// The tenant fences a new invitation, enrollment or approval is held to (Tenants): none on a
+    /// Host whose Planes keep no fence.
+    fences: RwLock<Option<Arc<crate::composition::FenceGate>>>,
+    /// The Hosts the Authority Plane revoked, as the last reading of its revocations found them
+    /// (Revocation, Host compromised): no enrollment of theirs is taken.
+    revoked_hosts: RwLock<BTreeSet<[u8; 16]>>,
+    /// The bound past which the revocations read last are too old to admit anything, with the
+    /// instant they were last read, or the bound was set: `None` on a Host whose memberships no
+    /// Plane reads the revocations for.
+    revocations_read: Mutex<Option<(std::time::Duration, std::time::Instant)>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
@@ -1364,9 +1394,113 @@ impl Store {
             hold: RwLock::new(None),
             deferred_leases: Mutex::new(BTreeMap::new()),
             coordinator_changed: Mutex::new(BTreeSet::new()),
+            fences: RwLock::new(None),
+            revoked_hosts: RwLock::new(BTreeSet::new()),
+            revocations_read: Mutex::new(None),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// Holds `hosts`, the Hosts the Authority Plane revoked as its revocations read now, as those
+    /// whose enrollments are refused (Revocation, Host compromised). A revocation is never undone,
+    /// so the Hosts held before stay held.
+    pub fn hold_revoked_hosts(&self, hosts: &BTreeSet<[u8; 16]>) {
+        self.revoked_hosts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(hosts.iter().copied());
+        if let Some((_, read)) = self
+            .revocations_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            *read = std::time::Instant::now();
+        }
+    }
+
+    /// Holds every enrollment and lease to revocations read within `max_staleness`
+    /// (`revocation.max_staleness`): the Plane that reads them reads them every
+    /// `revocation.refresh`, and past the bound with no successful read this coordinator admits
+    /// nothing, as a Plane holding a status list past it serves nothing but decisions (Revocation,
+    /// bounds). The bound runs from now until the first read.
+    pub fn require_revocations(&self, max_staleness: std::time::Duration) {
+        *self
+            .revocations_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((max_staleness, std::time::Instant::now()));
+    }
+
+    /// Refused `unavailable` when the revocations this coordinator is held to were last read
+    /// longer ago than their bound.
+    pub fn revocations_stand(&self) -> Result<(), MembershipError> {
+        let held = *self
+            .revocations_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match held {
+            Some((bound, read)) if read.elapsed() > bound => {
+                Err(MembershipError::Unavailable(format!(
+                    "the Authority Plane's revocations were last read {}s ago, past \
+                     `revocation.max_staleness` ({}s): no enrollment or lease is admitted until \
+                     they are read again",
+                    read.elapsed().as_secs(),
+                    bound.as_secs()
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the Authority Plane revoked the Host `host_id`, as this Host last read it.
+    pub fn host_revoked(&self, host_id: &[u8; 16]) -> bool {
+        self.revoked_hosts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(host_id)
+    }
+
+    /// Holds every new invitation, enrollment and approval to `gate`, the tenant fences a Plane of
+    /// this Host keeps (Tenants).
+    pub fn hold_fences(&self, gate: Arc<crate::composition::FenceGate>) {
+        *self.fences.write().unwrap_or_else(PoisonError::into_inner) = Some(gate);
+    }
+
+    /// Refused when `selector`, or the selector of one of `tasks`, names a tenant whose fence
+    /// serves no new `what` of it (Tenants: under `suspended` nothing but reads, audit, `gc` and
+    /// the fence itself; under `deleting` "no new grant, request, approval or membership naming the
+    /// tenant"). A selector that covers the tenant among others names none: each call it reaches
+    /// the tenant by meets the fence on its own resource.
+    fn tenants_take(
+        &self,
+        selector: &Selector,
+        tasks: &[Task],
+        what: &str,
+    ) -> Result<(), MembershipError> {
+        let Some(gate) = self
+            .fences
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(());
+        };
+        let named: BTreeSet<permguard_core::identifier::Tenant> = std::iter::once(selector)
+            .chain(tasks.iter().map(|task| &task.selector))
+            .filter_map(named_tenant)
+            .collect();
+        for tenant in named {
+            gate.serves(tenant, what).map_err(|refusal| {
+                if refusal.code == permguard_core::codes::iam::TENANT_FENCED {
+                    MembershipError::Fenced(refusal.reason)
+                } else {
+                    MembershipError::Unavailable(refusal.reason)
+                }
+            })?;
+        }
+        Ok(())
     }
 
     /// Records the coordinator root's version this Host delivers zone keys at (BUG-0097).
@@ -2417,6 +2551,7 @@ impl Store {
         let writing = self.begin();
         self.unfenced()?;
         check_tasks(&new.selector, &new.tasks, None)?;
+        self.tenants_take(&new.selector, &new.tasks, "new invitation")?;
         let expires = new.expires.unwrap_or(now + INVITE_DEFAULT_SECONDS);
         if expires <= now || expires > now + INVITE_MAX_SECONDS {
             return Err(MembershipError::Invalid(format!(
@@ -2537,6 +2672,10 @@ impl Store {
             return Err(refused("the token proof does not verify"));
         }
         let peer = enrolling.peer;
+        self.revocations_stand()?;
+        if self.host_revoked(&peer.host_id) {
+            return Err(refused("the Authority Plane revoked this Host"));
+        }
         if request.member.host_id != peer.host_id
             || request.member.epoch != peer.epoch
             || request.member.fingerprint != peer.first_fingerprint()
@@ -2561,6 +2700,7 @@ impl Store {
             Some((&invitation.selector, &invitation.tasks)),
         )
         .map_err(|error| MembershipError::Enrollment(error.to_string()))?;
+        self.tenants_take(&request.selector, &request.tasks, "membership")?;
         // What the invitation fixes, the request may repeat but never change (WP-10.1).
         if invitation.name.is_some() && request.name.is_some() && invitation.name != request.name {
             return Err(refused("the invitation fixes another member name"));
@@ -2858,6 +2998,7 @@ impl Store {
             }
             None => (held.request.selector.clone(), held.request.tasks.clone()),
         };
+        self.tenants_take(&selector, &tasks, "approval")?;
         // Checked again at approval, against the pair this Host trusts now, for the tasks
         // approved (iteration 05, decision C7).
         if record::MembershipKind::of(&tasks) == Some(record::MembershipKind::Control)

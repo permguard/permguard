@@ -38,6 +38,16 @@ impl SvidReader {
     }
 }
 
+impl permguard_host::first_contact::SvidKeys for SvidReader {
+    fn read(
+        &self,
+        socket: &str,
+        id: &str,
+    ) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), String> {
+        self.api(socket, id)?.fetch()
+    }
+}
+
 impl permguard_runtime::composition::SvidClient for SvidReader {
     fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String> {
         let (chain, _) = self.api(socket, id)?.fetch()?;

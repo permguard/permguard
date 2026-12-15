@@ -1129,7 +1129,8 @@ mod tests {
             key_ring: first_contact::ring_digest(b"statement"),
         };
 
-        let attesting = Attesting::of(&attested(certificate)).expect("a certificate's attestation");
+        let attesting =
+            Attesting::of(&attested(certificate), None).expect("a certificate's attestation");
         let proof = attesting.sign(&claims).expect("signed in the custody");
         let (verified, chain) = first_contact::verify(&proof).expect("the proof verifies");
         assert_eq!(verified, claims);
@@ -1138,7 +1139,7 @@ mod tests {
         let other = permguard_objects::crypto::suite::SigningKey::generate_pkcs8(suite)
             .expect("another key");
         let stranger = certificate_of_key(&dir, "stranger", &other, BILLING);
-        let refused = Attesting::of(&attested(stranger))
+        let refused = Attesting::of(&attested(stranger), None)
             .expect("a certificate's attestation")
             .sign(&claims)
             .expect_err("a certificate of another key");

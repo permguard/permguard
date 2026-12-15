@@ -3224,3 +3224,54 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         "the coordinator is not reached"
     );
 }
+
+/// SEC-048 (Resource profile, task selectors): a task file's selector is read in the native form
+/// alone. `mirror.json` of the specification, its zone under `profile/native`, is a task; the same
+/// zone with no profile, another profile, or `profile/*` is refused `invalid_selector` and never
+/// read as native.
+#[test]
+fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
+    let task = |selector: &str| {
+        serde_json::from_value::<TaskView>(serde_json::json!({
+            "version": 1,
+            "task_id": "policy-mirror",
+            "type": "policy.mirror",
+            "provider_role": "coordinator",
+            "consumer_role": "member",
+            "selector": selector,
+            "resource_types": ["policy"],
+            "required": true,
+            "limits": {
+                "max_body_bytes": 1_048_576,
+                "max_concurrency": 4,
+                "max_rate_per_minute": 600,
+                "max_batch_records": 1000,
+                "retention_seconds": 86_400
+            },
+            "assurance_requirements": []
+        }))
+        .expect("a task view")
+        .task()
+    };
+    let zone = "0198f2aa-0000-7000-8000-000000000010";
+    let native = format!("plane/control/tenant/application/profile/native/zone/{zone}/*");
+    assert_eq!(
+        task(&native).expect("the native form").selector.to_string(),
+        native
+    );
+    for refused in [
+        format!("plane/control/tenant/application/zone/{zone}/*"),
+        format!("plane/control/tenant/application/profile/iam/zone/{zone}/*"),
+        "plane/control/tenant/application/profile/*".to_owned(),
+        format!("plane/control/zone/{zone}/*"),
+    ] {
+        match task(&refused) {
+            Err(Refusal::Api(error)) => assert_eq!(
+                error.code(),
+                permguard_core::codes::host::INVALID_SELECTOR,
+                "{refused}"
+            ),
+            other => panic!("`{refused}` is refused invalid_selector, not {other:?}"),
+        }
+    }
+}

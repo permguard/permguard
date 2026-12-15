@@ -4569,3 +4569,131 @@ fn sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail() {
     assert_eq!(dropped.facts.get("through"), Some(&FactValue::Uint(7)));
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// The fences of one tenant, as a test sets them.
+struct OneFence(Mutex<permguard_core::fence::FenceState>);
+
+impl crate::composition::TenantFences for OneFence {
+    fn state(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<permguard_core::fence::FenceState, String> {
+        Ok(
+            if tenant == permguard_core::identifier::Tenant::Application {
+                *self.0.lock().expect("held")
+            } else {
+                permguard_core::fence::FenceState::Open
+            },
+        )
+    }
+}
+
+/// SEC-039, SEC-038 (Tenants: under `deleting` "no new grant, request, approval or membership
+/// naming the tenant"; under `suspended` nothing but reads, audit, `gc` and the fence): a new
+/// invitation, enrollment or approval whose selector, or a task's, names a tenant whose fence is
+/// not `open` is refused `tenant_fenced`; one that names no tenant, or another, is taken; a
+/// coordinator whose fences cannot be read takes nothing naming a tenant.
+#[test]
+fn sec_039_no_new_invitation_enrollment_or_approval_names_a_fenced_tenant() {
+    use permguard_core::fence::FenceState;
+
+    let (c, m) = (Host::new("fenced-c"), Host::new("fenced-m"));
+    let fence = Arc::new(OneFence(Mutex::new(FenceState::Open)));
+    let gate = Arc::new(crate::composition::FenceGate::default());
+    gate.fill(Arc::clone(&fence) as Arc<dyn crate::composition::TenantFences>)
+        .expect("filled");
+    c.store.hold_fences(gate);
+    let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
+    let other = "plane/data/tenant/0198f2aa-0000-7000-8000-000000000099/profile/native/zone/z1/*";
+    let invite = |selector: &str| {
+        c.store.invite(
+            &Applying::for_tests(7),
+            NewInvite {
+                selector: Selector::parse(selector).expect("a selector"),
+                tasks: vec![decisions(selector)],
+                expires: None,
+                expected_fingerprint: None,
+                min_assurance: None,
+                groups: None,
+                name: None,
+            },
+            "operator",
+            permguard_core::time::unix_now(),
+        )
+    };
+    let id = enroll(&c, &m).membership_id;
+    let approve = |selector: &str| {
+        c.store.check_approve(
+            &c.coordinator(),
+            &capabilities(),
+            &id,
+            Some(&Narrow {
+                selector: Selector::parse(selector).expect("a selector"),
+                tasks: vec![decisions(selector)],
+                groups: None,
+                name: None,
+            }),
+            None,
+            &offered_nothing(),
+            None,
+            permguard_core::time::unix_now(),
+        )
+    };
+    for state in [FenceState::Suspended, FenceState::Deleting] {
+        *fence.0.lock().expect("held") = state;
+        assert!(
+            matches!(invite(zone), Err(MembershipError::Fenced(_))),
+            "an invitation under `{state}`"
+        );
+        assert!(
+            matches!(approve(zone), Err(MembershipError::Fenced(_))),
+            "an approval under `{state}`"
+        );
+        assert_eq!(
+            service::code_of(&approve(zone).expect_err("refused")),
+            permguard_core::codes::iam::TENANT_FENCED
+        );
+        // Another tenant's selector, and one that names no tenant, are taken.
+        invite(other).expect("another tenant is not fenced");
+        invite("plane/data/*").expect("a selector naming no tenant names none");
+        approve(other).expect("another tenant's approval");
+    }
+    *fence.0.lock().expect("held") = FenceState::Open;
+    invite(zone).expect("an open tenant takes an invitation");
+    approve(zone).expect("and an approval");
+
+    // A Plane declared it keeps the fences and has not filled the gate: nothing naming a
+    // tenant is taken unchecked.
+    let awaiting = Arc::new(crate::composition::FenceGate::default());
+    awaiting.claim_for_tests();
+    c.store.hold_fences(awaiting);
+    assert!(matches!(invite(zone), Err(MembershipError::Unavailable(_))));
+    invite("plane/data/*").expect("a selector naming no tenant needs no fence");
+}
+
+/// SEC-003 (Revocation, Host compromised: "refuse every enrollment of it"): a Host the Authority
+/// Plane revoked enrolls nowhere, whatever invitation it holds.
+#[test]
+fn sec_003_a_revoked_host_enrolls_nowhere() {
+    let (c, m) = (Host::new("revoked-enroll-c"), Host::new("revoked-enroll-m"));
+    let (invitation, token) = invite_for(&c, &m);
+    let request = request(&c, &m, &invitation, &token, &EXPORTER);
+    let verified = m.verified();
+    let check = || {
+        c.store.check_enroll(
+            &c.coordinator(),
+            &Enrolling {
+                peer: &verified,
+                presentation: &m.presentation(),
+                declared_assurance: AssuranceProfile::Production,
+                exporter: &EXPORTER,
+            },
+            &request,
+            permguard_core::time::unix_now(),
+        )
+    };
+    check().expect("enrolls before its revocation");
+    c.store
+        .hold_revoked_hosts(&BTreeSet::from([m.identity.host_id()]));
+    assert!(matches!(check(), Err(MembershipError::Enrollment(_))));
+}

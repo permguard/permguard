@@ -171,6 +171,9 @@ impl Composition {
                 }),
                 signer,
                 coordinator,
+                fences: self
+                    .fences(context)
+                    .map(|fences| std::sync::Arc::clone(&fences.store)),
             });
             if let Err(error) = registration.serve_task(
                 permguard_host::membership::record::TaskType::EventsImport,
@@ -210,6 +213,19 @@ impl Composition {
                     error = %error,
                     "this plane cannot decide which stream runs the Host keeps: every run is \
                      refused until it does"
+                );
+            }
+            // The Host's memberships are held to the same fences: no `zone.secrets` session, and
+            // no new invitation, enrollment or approval, naming a tenant they do not serve.
+            if let Err(error) = registration.serve_fences(std::sync::Arc::new(
+                crate::fences::MembershipFences(std::sync::Arc::clone(&facade.fences.store)),
+            )) {
+                tracing::error!(
+                    event.name = "fence.memberships_unheld",
+                    component = COMPONENT,
+                    error = %error,
+                    "this plane cannot hold the Host's memberships to its fences: every \
+                     membership change naming a tenant is refused until it does"
                 );
             }
             let consumers = [
@@ -744,14 +760,20 @@ fn notp_facade(
         .identifier()
         .zip(context.extension::<permguard_host::attestation::SpaceAttestations>())
         .and_then(|(identifier, held)| {
-            held.of(identifier)
-                .and_then(permguard_host::first_contact::Attesting::of)
+            held.of(identifier).and_then(|attestation| {
+                permguard_host::first_contact::Attesting::of(
+                    attestation,
+                    context
+                        .extension::<permguard_host::first_contact::SvidKeysOf>()
+                        .as_deref(),
+                )
+            })
         });
     if attesting.is_none() {
         tracing::warn!(
             event.name = "notp.unattested",
             component = COMPONENT,
-            "the Control Plane has no attestation read from files: it proves no identifier at \
+            "the Control Plane has no attestation it can sign with: it proves no identifier at \
              first contact"
         );
     }
