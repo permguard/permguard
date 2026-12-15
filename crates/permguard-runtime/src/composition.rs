@@ -1798,6 +1798,20 @@ impl Composition {
                 )
                 .map_err(anyhow::Error::msg)?;
             }
+            // A Data Plane follows a Control Plane of its own org and partition, in any region
+            // (`req1-iam-community.md` Run a Plane with its attestation, Memberships).
+            if space.kind == permguard_core::identifier::Kind::DataPlane
+                && let Some(control) = permguard_core::planes::settings::followed_control(&config)?
+                && (control.identifier.org() != identifier.org()
+                    || control.identifier.partition() != identifier.partition())
+            {
+                bail!(
+                    "`dataPlane.control.identifier` is `{}`, of another org or partition than \
+                     the Data Plane `{identifier}`: a Data Plane follows a Control Plane of its \
+                     own org and partition",
+                    control.identifier
+                );
+            }
             // No private key is readable by anyone but its owner, on every platform (SEC-015).
             if let Some(report) = check_key(&config, &space, config.assurance().profile())
                 .map_err(anyhow::Error::msg)?
@@ -2589,6 +2603,21 @@ impl Composition {
                 )
             })
             .collect::<std::collections::BTreeMap<_, _>>();
+        // Where each Control Plane hands the registrations its space coordinates, which the Peer
+        // API serves by the space the token's `aud` names (Key registration).
+        let registration_slots = placed
+            .iter()
+            .filter(|placed| placed.space.kind() == permguard_core::identifier::Kind::ControlPlane)
+            .map(|placed| {
+                (
+                    placed.space.plane_id(),
+                    (
+                        placed.space.identifier().clone(),
+                        Arc::new(permguard_host::composition::RegistrationSlot::default()),
+                    ),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         // The Host's rings (WP-3.1): its own under `host/keys`, a legacy `ring.json` directory
         // migrated first, every set bound by the identity and every transition recorded by the
         // audit engine; an operator's rotation or revocation a crash left open resolved now.
@@ -3192,6 +3221,16 @@ impl Composition {
         );
         context =
             context.with_extension(Arc::clone(&in_process) as Arc<dyn std::any::Any + Send + Sync>);
+        // The Control Plane each space follows, on its Peer API, each published by the Plane of
+        // its space once composed: the Host registers the space's keys there (`registering`).
+        let followed =
+            Arc::new(permguard_host::membership::registration::host::Followed::default());
+        context =
+            context.with_extension(Arc::clone(&followed) as Arc<dyn std::any::Any + Send + Sync>);
+        // The authorities the Authority Plane publishes, as this Host holds them: what proves a
+        // peer server to be the identifier expected (Who the server is).
+        context =
+            context.with_extension(Arc::clone(&trust) as Arc<dyn std::any::Any + Send + Sync>);
         // The SVIDs' keys, read from the Workload API by the client library: what a space attested
         // by an X.509-SVID signs its first-contact proof and its registrations with.
         let svid_keys = self.svid_client.as_ref().map(|client| {
@@ -3684,6 +3723,13 @@ impl Composition {
             let api = api.with_authority(Arc::clone(&trust));
             // Each space's attestation (`permguard host attestation show`).
             let api = api.with_attestations(space_attestations.clone());
+            // The registrations each Control Plane's space coordinates, served on the Peer API.
+            let api = api.with_registrations(
+                registration_slots
+                    .values()
+                    .map(|(identifier, slot)| (identifier.clone(), Arc::clone(slot)))
+                    .collect(),
+            );
             // The application-consistent snapshot's barrier (WP-7.8).
             let api = api.with_backend(config.storage_backend());
             let api = match (&backups, &file_mutations) {
@@ -3782,11 +3828,14 @@ impl Composition {
             Arc::clone(&time),
         );
         // The Host enrolled at the Inventory Plane, and its spaces' keys registered at the Audit
-        // Plane, when either runs in this process: at once each is published, then every
-        // `audit.ship_interval`. An embedded Host publishes no coordinator, its Planes being
-        // facades its application calls (D-584): it runs no pass that could find none.
+        // Plane, when either runs in this process, and each Data Plane's at the Control Plane it
+        // follows: at once each is published, then every `audit.ship_interval`. An embedded Host
+        // publishes no coordinator, its Planes being facades its application calls (D-584): it
+        // runs no pass that could find none.
         let _registering = (!config.is_embedded()
-            && (self.runs_plane(config, "audit") || self.runs_plane(config, "inventory")))
+            && (self.runs_plane(config, "audit")
+                || self.runs_plane(config, "inventory")
+                || self.runs_plane(config, "data")))
         .then(|| -> Result<crate::registering::Driven> {
             use crate::registering::{Driving, Registers};
             use permguard_host::membership::registration::host::Registrant;
@@ -3843,6 +3892,7 @@ impl Composition {
                 store,
                 jobs: jobs.clone(),
                 coordinators: Arc::clone(&in_process),
+                followed: Arc::clone(&followed),
                 spaces,
                 every: config.audit_ship_interval(),
                 time: Arc::clone(&time),
@@ -4180,6 +4230,9 @@ impl Composition {
                 members.run_receipts = run_receipts.get(&plane_id).cloned();
                 members.tenant_fences = fence_gates.get(&plane_id).cloned();
                 members.revoked_hosts = revocation_slots.get(&plane_id).cloned();
+                members.registrations = registration_slots
+                    .get(&plane_id)
+                    .map(|(_, slot)| Arc::clone(slot));
             } else {
                 let tasks = own.map(|own| own as Arc<dyn permguard_host::composition::MirrorTasks>);
                 members.mirror_tasks = match (&local_mirror, &local_mirror_slot) {

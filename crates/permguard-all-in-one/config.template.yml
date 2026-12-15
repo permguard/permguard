@@ -504,6 +504,13 @@ dataPlane:
   #   cert: /etc/permguard/attestation/data-plane.pem
   #   key: /etc/permguard/attestation/data-plane.key
   #   chain: /etc/permguard/attestation/chain.pem
+  # The Control Plane it follows (target): `url` its Peer API, where to connect, `identifier` who
+  # must answer there, proved by its attestation under the authorities the Authority Plane
+  # publishes. The Host registers this plane's keys there with this plane's own token, at start,
+  # at every rotation and every `audit.ship_interval`; of the Host's own org and partition.
+  # control:
+  #   url: "https://cp.billing.acme.internal:5445"
+  #   identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
   # The plane's signing ring: it will sign the decision responses this plane returns. Part of
   # the model, like the control plane's ring — its own keys, never the operations ring that
   # seals the audit trail. Published as JWKS at /data-plane/v1/keys and named by

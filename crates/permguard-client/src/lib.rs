@@ -13,6 +13,7 @@
 //! | [`remote`], [`catalog`] | what can be asked: the six NOTP verbs, and the zone/ledger catalog |
 //! | [`host`] | the Host listener over REST and gRPC: status and identity today (TC-1) |
 //! | [`credentials`], [`dpop`], `token_source` | what a connection shows and a request carries: the client's attestation, its key's DPoP proofs, and the tokens it gets per destination and listener profile |
+//! | `registration` | a Host's Key registration at the Control Plane a space follows, on its Peer API, its server proved under the published authorities |
 //! | [`store`], [`objects`], [`checkpoint`] | where the local half lives, and what it holds |
 //! | [`verify`], [`pull`] | the proof discipline, and the fetch cycle that respects it |
 //!
@@ -124,6 +125,8 @@ pub mod inventory;
 pub mod pdp;
 #[cfg(feature = "peer")]
 pub mod peer;
+#[cfg(all(feature = "authority", feature = "http"))]
+pub mod registration;
 #[cfg(all(feature = "notp", feature = "http"))]
 pub mod remote_http;
 #[cfg(feature = "temporal")]

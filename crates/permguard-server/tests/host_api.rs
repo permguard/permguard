@@ -3380,10 +3380,45 @@ const OPEN_ROUTES: &[(&str, Open, &str)] = &[
 
 /// Routes whose resource lies outside the administrator's selector, `under(host)`, in this facade:
 /// it is refused there for what it names, as anybody would be, which is the point.
-const OUTSIDE_THE_ADMINISTRATOR: &[(&str, &str)] = &[(
-    "POST /host/v1/gc/{job}/plan",
-    "without `resource` the sweep covers the whole Plane, `plane/control`, outside `host`",
-)];
+const OUTSIDE_THE_ADMINISTRATOR: &[(&str, &str)] = &[
+    (
+        "POST /host/v1/gc/{job}/plan",
+        "without `resource` the sweep covers the whole Plane, `plane/control`, outside `host`",
+    ),
+    (
+        "POST /host/v1/registrations/challenge",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "POST /host/v1/registrations/enroll",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "POST /host/v1/registrations/register",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.RegistrationService/Challenge",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.RegistrationService/Enroll",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.RegistrationService/Register",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+];
+
+/// Why the administrator is refused Key registration: it is the Host's and its spaces' own, at a
+/// Control Plane its token's `aud` names, and an operator's token toward the Host names none.
+const REGISTRATION_IS_NO_OPERATORS: &str =
+    "Key registration is made with a token toward a Control Plane of the Host, never the Host's";
+
+/// The services `host.proto` states that the Peer API alone serves (`req1-iam-community.md`
+/// APIs): walked on its router, not the Operations API's.
+const PEER_API_SERVICES: [&str; 1] = ["RegistrationService"];
 
 /// The offence, if any, of an open route's three answers. `refused` are the codes that turn a
 /// caller away for who it is.
@@ -3418,6 +3453,9 @@ fn open_offence(
 #[tokio::test(flavor = "multi_thread")]
 async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator() {
     let router = host_api::routes(facade("walk"), Disclosure::Minimal)
+        .layer(ActorLayer::new(Arc::new(Bearers)));
+    // What the Peer API alone serves is walked on its own router.
+    let peer = host_api::peer_routes(facade("walk-peer"), Disclosure::Minimal)
         .layer(ActorLayer::new(Arc::new(Bearers)));
     let root = permguard_conformance::contracts::root();
     let document: Value = serde_json::from_slice(
@@ -3491,10 +3529,17 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
                 (!schema.is_null()).then(|| walk_body(&document, schema, *seed))
             };
             walked += 1;
+            let router = if operation["x-permguard-endpoint"]["category"] == "peer"
+                && operation["x-permguard-endpoint"]["credential"] == "access token"
+            {
+                &peer
+            } else {
+                &router
+            };
             let nobody =
-                walk_rest(&router, &method, &concrete, body(&mut seed).as_ref(), None).await;
+                walk_rest(router, &method, &concrete, body(&mut seed).as_ref(), None).await;
             let stranger = walk_rest(
-                &router,
+                router,
                 &method,
                 &concrete,
                 body(&mut seed).as_ref(),
@@ -3502,7 +3547,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             )
             .await;
             let admin = walk_rest(
-                &router,
+                router,
                 &method,
                 &concrete,
                 body(&mut seed).as_ref(),
@@ -3587,9 +3632,14 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             let message = walk_message(messages.get(input).map_or(&[][..], Vec::as_slice));
             let rpc = format!("{package}.{service}/{method}");
             rpcs += 1;
-            let nobody = walk_grpc(&router, &rpc, &message, None).await;
-            let stranger = walk_grpc(&router, &rpc, &message, Some(STRANGER)).await;
-            let admin = walk_grpc(&router, &rpc, &message, Some(ADMIN)).await;
+            let router = if PEER_API_SERVICES.contains(&service.as_str()) {
+                &peer
+            } else {
+                &router
+            };
+            let nobody = walk_grpc(router, &rpc, &message, None).await;
+            let stranger = walk_grpc(router, &rpc, &message, Some(STRANGER)).await;
+            let admin = walk_grpc(router, &rpc, &message, Some(ADMIN)).await;
             // A service the contract states ahead of its handlers answers nobody: UNIMPLEMENTED,
             // 12, to every caller, the administrator included, until its package serves it.
             if NOT_SERVED_YET.contains(&service.as_str()) {
@@ -3622,7 +3672,10 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
                     "{rpc}: a stranger answered {stranger:?}, not PERMISSION_DENIED"
                 ));
             }
-            if [16, 7].contains(&admin.0) {
+            let outside = OUTSIDE_THE_ADMINISTRATOR
+                .iter()
+                .any(|(outside, _)| *outside == rpc);
+            if admin.0 == 16 || (admin.0 == 7 && !outside) {
                 offences.push(format!("{rpc}: the administrator answered {admin:?}"));
             }
         }
@@ -3928,6 +3981,86 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
         .await
         .expect("answered");
     assert_eq!(rest.status(), StatusCode::NOT_FOUND, "no operator route");
+}
+
+/// One gRPC call of `path` through `router`, with an empty message: the `grpc-status` it answers.
+async fn grpc_status_at(router: axum::Router, path: &str) -> Option<String> {
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .body(axum::body::Body::from(vec![0u8, 0, 0, 0, 0]))
+        .expect("a request");
+    let response = router.oneshot(request).await.expect("answered");
+    if let Some(status) = response.headers().get("grpc-status") {
+        return status.to_str().ok().map(str::to_owned);
+    }
+    let collected = response.into_body().collect().await.expect("the body");
+    collected
+        .trailers()
+        .and_then(|trailers| trailers.get("grpc-status"))
+        .and_then(|status| status.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// SEC-047 (`req1-iam-community.md` APIs, Key registration): Key registration at a Control Plane
+/// of this Host is served on the Peer API alone, over REST and gRPC, and only to a caller with a
+/// token; the Operations API serves none of it.
+#[tokio::test]
+async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_with_a_token() {
+    let api = facade("registrations");
+    let operations = || {
+        host_api::routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    let peer = || {
+        host_api::peer_routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    for method in ["Challenge", "Enroll", "Register"] {
+        let path = format!("/permguard.host.v1.RegistrationService/{method}");
+        assert_eq!(
+            grpc_status_at(operations(), &path).await.as_deref(),
+            Some("12"),
+            "{method} is no operator's"
+        );
+        // UNAUTHENTICATED: served, to no caller without a token.
+        assert_eq!(
+            grpc_status_at(peer(), &path).await.as_deref(),
+            Some("16"),
+            "{method}"
+        );
+    }
+    for (route, body) in [
+        ("/host/v1/registrations/challenge", "{}"),
+        ("/host/v1/registrations/enroll", r#"{"enrollment":"AA"}"#),
+        (
+            "/host/v1/registrations/register",
+            r#"{"registration":"AA"}"#,
+        ),
+    ] {
+        let request = |router: axum::Router| async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(route)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .expect("a request"),
+                )
+                .await
+                .expect("answered")
+                .status()
+        };
+        assert_eq!(
+            request(operations()).await,
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+        assert_eq!(request(peer()).await, StatusCode::UNAUTHORIZED, "{route}");
+    }
 }
 
 /// The Peer API listener: none without `peer.addr`; with it, refused at start when no space of

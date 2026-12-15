@@ -127,6 +127,11 @@ pub const DATA_ATTESTATION: AttestationKeys = AttestationKeys {
     spiffe_socket: "PERMGUARD_DATA_ATTESTATION_SPIFFE_SOCKET",
     spiffe_id: "PERMGUARD_DATA_ATTESTATION_SPIFFE_ID",
 };
+/// The Control Plane a Data Plane follows (`req1-iam-community.md` Run a Plane with its
+/// attestation): where to connect, its Peer API, and who must answer there.
+pub const SETTING_DATA_CONTROL_URL: &str = "PERMGUARD_DATA_CONTROL_URL";
+pub const SETTING_DATA_CONTROL_IDENTIFIER: &str = "PERMGUARD_DATA_CONTROL_IDENTIFIER";
+
 /// The Authority Plane's own attestation (target): the credential its listener serves as
 /// `…/authority-plane`, never an authority it trusts, which is runtime state.
 pub const AUTHORITY_ATTESTATION: AttestationKeys = AttestationKeys {
@@ -386,6 +391,10 @@ impl PlaneSettingKeys {
         // alone.
         if self.id == "authority" {
             settings.extend([SETTING_AUTHORITY_EGRESS_ALLOW, SETTING_AUTHORITY_OPERATIONS]);
+        }
+        // The Control Plane it follows is the Data Plane's alone.
+        if self.id == "data" {
+            settings.extend([SETTING_DATA_CONTROL_URL, SETTING_DATA_CONTROL_IDENTIFIER]);
         }
         // Where each transport is reached: the documents' links, and the registry's
         // `grpc_endpoint`.
@@ -673,6 +682,23 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
         settings.extend(attestation.settings(keys.attestation));
     }
 
+    if let Some(control) = &section.control {
+        if keys.id != "data" {
+            anyhow::bail!(
+                "`control` belongs to the Data Plane: it names the Control Plane a Data Plane \
+                 follows, and the `{}` plane follows none",
+                keys.id
+            );
+        }
+        settings.extend([
+            (SETTING_DATA_CONTROL_URL.to_owned(), control.url.clone()),
+            (
+                SETTING_DATA_CONTROL_IDENTIFIER.to_owned(),
+                control.identifier.clone(),
+            ),
+        ]);
+    }
+
     if let Some(egress) = &section.egress {
         if keys.id != "authority" {
             anyhow::bail!(
@@ -933,9 +959,54 @@ pub fn authority_egress_allow(config: &Config) -> Result<Vec<Network>> {
         .with_context(|| format!("reading {SETTING_AUTHORITY_EGRESS_ALLOW}"))
 }
 
+/// The Control Plane a Data Plane follows (`req1-iam-community.md` Run a Plane with its
+/// attestation, `dataPlane.control`): the URL says where to connect, its Peer API, the identifier
+/// who must answer there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowedControl {
+    pub url: String,
+    pub identifier: crate::identifier::Identifier,
+}
+
+/// The Control Plane the Data Plane of `config` follows, as `dataPlane.control` states it: `None`
+/// when it names none. Refused when only one of the two is stated, when the identifier is not a
+/// Control Plane's, or when the URL is not `https`.
+pub fn followed_control(config: &Config) -> Result<Option<FollowedControl>> {
+    let (url, identifier) = (
+        config.setting(SETTING_DATA_CONTROL_URL),
+        config.setting(SETTING_DATA_CONTROL_IDENTIFIER),
+    );
+    let (url, identifier) = match (url, identifier) {
+        (None, None) => return Ok(None),
+        (Some(url), Some(identifier)) => (url.trim(), identifier.trim()),
+        _ => anyhow::bail!(
+            "`dataPlane.control` names the Control Plane a Data Plane follows by both its `url` \
+             ({SETTING_DATA_CONTROL_URL}) and its `identifier` ({SETTING_DATA_CONTROL_IDENTIFIER})"
+        ),
+    };
+    let identifier = crate::identifier::Identifier::parse(identifier)
+        .map_err(|error| anyhow::anyhow!("`dataPlane.control.identifier`: {error}"))?;
+    if identifier.kind() != crate::identifier::Kind::ControlPlane {
+        anyhow::bail!(
+            "`dataPlane.control.identifier` is `{identifier}`: a Data Plane follows a Control \
+             Plane, `…/control-plane/<name>`"
+        );
+    }
+    if !url.starts_with("https://") {
+        anyhow::bail!(
+            "`dataPlane.control.url` is `{url}`: the Control Plane's Peer API is reached over \
+             `https`, its attestation proving who answers"
+        );
+    }
+    Ok(Some(FollowedControl {
+        url: url.to_owned(),
+        identifier,
+    }))
+}
+
 /// Refuses, at start, a plane's target settings that cannot be read or that its profile forbids:
-/// its own attestation, the Authority Plane's egress rules, and a Data Plane under `regulated`
-/// without `mirrors.expire_after`.
+/// its own attestation, the Authority Plane's egress rules, a Data Plane under `regulated`
+/// without `mirrors.expire_after`, and the Control Plane a Data Plane follows.
 pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<()> {
     plane_attestation(config, keys)?;
     if keys.id == PlaneSettingKeys::AUTHORITY.id {
@@ -943,6 +1014,7 @@ pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<(
     }
     if keys.id == PlaneSettingKeys::DATA.id {
         regulated_mirrors_bound(config)?;
+        followed_control(config)?;
     }
     Ok(())
 }
@@ -1147,6 +1219,9 @@ pub struct PlaneSectionConfig {
     /// where its trusted authorities live — see [`plane_settings`].
     #[serde(default)]
     attestation: Option<Value>,
+    /// The Control Plane a Data Plane follows (target): Data Plane only.
+    #[serde(default)]
+    control: Option<ControlSection>,
     /// What the Authority Plane's trust fetcher may reach beyond the public network (target).
     #[serde(default)]
     egress: Option<EgressSection>,
@@ -1157,6 +1232,14 @@ pub struct PlaneSectionConfig {
     /// them is refused saying where they live.
     #[serde(default)]
     rights: Option<Value>,
+}
+
+/// `dataPlane.control`: the Control Plane a Data Plane follows, by its Peer API and its identifier.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlSection {
+    url: String,
+    identifier: String,
 }
 
 /// `authorityPlane.egress`: the private destinations the trust fetcher may reach.
@@ -1467,6 +1550,66 @@ mod tests {
             ),
         )
         .expect("the layers build a config")
+    }
+
+    /// Target: a Data Plane names the Control Plane it follows by its Peer API's URL and its
+    /// identifier, both, a Control Plane's, over `https`; no other Plane names one
+    /// (`req1-iam-community.md` Run a Plane with its attestation).
+    #[test]
+    fn a_data_plane_names_the_control_plane_it_follows() {
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        let settings = plane_settings(
+            &value(&format!(
+                "control:\n  url: https://cp.billing.acme.internal:5445\n  identifier: {BILLING}\n"
+            )),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("the section reads");
+        let pairs: Vec<(&str, &str)> = settings
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let followed = followed_control(&config_of(&[PlaneSettingKeys::DATA], &pairs))
+            .expect("read")
+            .expect("named");
+        assert_eq!(followed.url, "https://cp.billing.acme.internal:5445");
+        assert_eq!(followed.identifier.to_string(), BILLING);
+        assert_eq!(
+            followed_control(&config_of(&[PlaneSettingKeys::DATA], &[])).expect("read"),
+            None
+        );
+
+        let refused = plane_settings(
+            &value(&format!(
+                "control:\n  url: https://cp:5445\n  identifier: {BILLING}\n"
+            )),
+            PlaneSettingKeys::CONTROL,
+        )
+        .expect_err("a Control Plane follows none");
+        assert!(
+            refused.to_string().contains("belongs to the Data Plane"),
+            "{refused}"
+        );
+        for (url, identifier, why) in [
+            ("https://cp:5445", "", "both"),
+            ("http://cp:5445", BILLING, "https"),
+            (
+                "https://cp:5445",
+                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+                "follows a Control Plane",
+            ),
+        ] {
+            let mut pairs = vec![(SETTING_DATA_CONTROL_URL, url)];
+            if !identifier.is_empty() {
+                pairs.push((SETTING_DATA_CONTROL_IDENTIFIER, identifier));
+            }
+            let refused = check_plane_settings(
+                &config_of(&[PlaneSettingKeys::DATA], &pairs),
+                PlaneSettingKeys::DATA,
+            )
+            .expect_err("refused at start");
+            assert!(format!("{refused:#}").contains(why), "{refused:#}");
+        }
     }
 
     /// Target: each space states its own attestation in its section, files or an SVID, read back

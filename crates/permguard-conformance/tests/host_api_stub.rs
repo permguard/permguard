@@ -259,6 +259,13 @@ const SHAPED: &[&str] = &[
     "GrantChangeRequest",
     "GrantResponse",
     "ManagementAnswer",
+    // Key registration at a Control Plane of this Host, on the Peer API (`req1-iam-community.md`
+    // Memberships, step 3; Key registration).
+    "RegistrationChallengeResponse",
+    "EnrollHostRequest",
+    "EnrollHostResponse",
+    "RegisterKeysRequest",
+    "RegisterKeysResponse",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

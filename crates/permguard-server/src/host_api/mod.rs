@@ -8,7 +8,7 @@
 //! | API            | Listener                          | Serves                                    |
 //! | -------------- | --------------------------------- | ----------------------------------------- |
 //! | Operations API | `admin`, `5444`: [`HostApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, for operators |
-//! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, key registration, task sessions, audit shipping |
+//! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions, audit shipping; Key registration at a Control Plane: `RegistrationService`, `/host/v1/registrations/…` |
 //!
 //! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
 //! (owner decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth:
@@ -55,16 +55,22 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
 }
 
 /// The Peer API (`req1-iam-community.md` APIs): the PeerChannel, on which membership requests,
-/// joins, key registration, task sessions and audit shipping are each a frame of a peer session,
-/// and the Host identity's document a peer reads to know whom that channel proves; every other
-/// path is the Operations API's, `UNIMPLEMENTED` here.
+/// joins, task sessions and audit shipping are each a frame of a peer session, the Host
+/// identity's document a peer reads to know whom that channel proves, and Key registration at a
+/// Control Plane of this Host, `RegistrationService` and its REST routes, each call under the
+/// token of its caller; every other path is the Operations API's, `UNIMPLEMENTED` here.
 pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     let mut routes = RoutesBuilder::default();
+    let peer_served = grpc::Served::new(Arc::clone(&api), disclosure).on_the_peer_api();
     routes.add_service(
-        v1::identity_service_server::IdentityServiceServer::new(
-            grpc::Served::new(Arc::clone(&api), disclosure).on_the_peer_api(),
-        )
-        .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
+        v1::identity_service_server::IdentityServiceServer::new(peer_served.clone())
+            .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
+    );
+    routes
+        .add_service(v1::registration_service_server::RegistrationServiceServer::new(peer_served));
+    let registration = format!(
+        "/{}",
+        <v1::registration_service_server::RegistrationServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
     );
     let served = [
         peer::channel_path(),
@@ -72,6 +78,9 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
             "/{}/GetIdentity",
             permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
         ),
+        format!("{registration}/Challenge"),
+        format!("{registration}/Enroll"),
+        format!("{registration}/Register"),
     ];
     let grpc = routes
         .routes()
@@ -84,8 +93,8 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
                         return next.run(request).await;
                     }
                     tonic::Status::unimplemented(
-                        "the Peer API serves the PeerChannel and the Host identity alone: \
-                         operators use the Operations API, `admin.addr`",
+                        "the Peer API serves the PeerChannel, the Host identity and Key \
+                         registration alone: operators use the Operations API, `admin.addr`",
                     )
                     .into_http()
                 }

@@ -6664,6 +6664,239 @@
           }
         ]
       }
+    },
+    "/host/v1/registrations/challenge": {
+      "post": {
+        "operationId": "registrationChallenge",
+        "summary": "A single-use challenge for Key registration at a Control Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Memberships, step 3; Key registration). Under `hosts.enroll` or `members.join` toward the Control Plane the token's `aud` names, the space the connection was shown; what an enrollment or a registration signs, usable once, for 300 seconds.",
+        "responses": {
+          "200": {
+            "description": "The challenge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationChallenge"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or one that does not verify on this listener.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is for no Control Plane of this Host that keys are registered at, or holds neither operation toward it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Control Plane's registrations are not open yet, it holds too many challenges, or it is degraded: the Authority Plane's revocations not read within `revocation.max_staleness` (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.RegistrationService/Challenge",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "hosts.enroll | members.join",
+          "target": "plane/control"
+        }
+      }
+    },
+    "/host/v1/registrations/enroll": {
+      "post": {
+        "operationId": "enrollHost",
+        "summary": "A Host's enrollment at a Control Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 1). Under `hosts.enroll` toward the Control Plane the token's `aud` names, with the Host's own token, `sub` `…/host/<host_id>`: its identity key bound to its `host_id`, on a challenge the Control Plane issued, checked against the token at acceptance and again in the commit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollHostBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The Host enrolled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostEnrolled"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the enrollment does not read (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or one that does not verify on this listener.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token holds no `hosts.enroll` toward the Control Plane, is not the Host the enrollment names, the Host is revoked, or it enrolled with another identity key (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The challenge is unknown, used or expired, the enrollment is not valid now, or it names an identity epoch before the one enrolled (`registration_stale`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The registrations are not open yet, or the Control Plane is degraded (`unavailable`): send it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.RegistrationService/Enroll",
+        "x-grpc-body": "$",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "hosts.enroll",
+          "target": "plane/control"
+        }
+      }
+    },
+    "/host/v1/registrations/register": {
+      "post": {
+        "operationId": "registerKeys",
+        "summary": "A space's key registration at a Control Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 2). Under `members.join` toward the Control Plane the token's `aud` names, with the space's own token, on a connection showing the attestation whose key the registration names: the space's keys bound to its enrolled Host, its plane id, its boot and its generation, the body signed by the Host's identity key, the attestation key and every key registered, checked against the token at acceptance and again in the commit. The same registration sent again is answered as held.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterKeysBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The registration held.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeysRegistered"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the registration does not read (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or one that does not verify on this listener.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token holds no `members.join` toward the Control Plane, the registration is for another workload or names another attestation key, its Host is not enrolled or revoked, a signature does not verify, its plane id or a key is another Host's, or its attestation key is revoked (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The registration skips or forks the history, its challenge is unknown, used or expired, it is not valid now, or its generation does not follow (`registration_stale`); another boot beside a live session (`registration_clone`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The registrations are not open yet, or the Control Plane is degraded (`unavailable`): send it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.RegistrationService/Register",
+        "x-grpc-body": "$",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "members.join",
+          "target": "plane/control"
+        }
+      }
     }
   },
   "components": {
@@ -13132,6 +13365,101 @@
         "additionalProperties": false,
         "description": "What a release did.",
         "x-grpc-message": "permguard.host.v1.ReleaseControlResponse"
+      },
+      "RegistrationChallenge": {
+        "type": "object",
+        "properties": {
+          "challenge": {
+            "type": "string",
+            "description": "32 random bytes, unpadded base64url, usable once.",
+            "x-grpc-field": "challenge"
+          }
+        },
+        "required": [
+          "challenge"
+        ],
+        "additionalProperties": false,
+        "description": "A single-use challenge of Key registration.",
+        "x-grpc-message": "permguard.host.v1.RegistrationChallengeResponse"
+      },
+      "EnrollHostBody": {
+        "type": "object",
+        "properties": {
+          "enrollment": {
+            "type": "string",
+            "description": "The COSE_Sign1 `permguard.host.enrollment.v1`, unpadded base64url (`contracts/cbor/registration.json`).",
+            "x-grpc-field": "enrollment"
+          }
+        },
+        "required": [
+          "enrollment"
+        ],
+        "additionalProperties": false,
+        "description": "A Host's enrollment.",
+        "x-grpc-message": "permguard.host.v1.EnrollHostRequest"
+      },
+      "HostEnrolled": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The revision of the registry that holds the enrollment.",
+            "x-grpc-field": "revision"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "The Host enrolled.",
+        "x-grpc-message": "permguard.host.v1.EnrollHostResponse"
+      },
+      "RegisterKeysBody": {
+        "type": "object",
+        "properties": {
+          "registration": {
+            "type": "string",
+            "description": "The COSE_Sign `permguard.host.key-registration.v1`, unpadded base64url (`contracts/cbor/registration.json`).",
+            "x-grpc-field": "registration"
+          }
+        },
+        "required": [
+          "registration"
+        ],
+        "additionalProperties": false,
+        "description": "A space's key registration.",
+        "x-grpc-message": "permguard.host.v1.RegisterKeysRequest"
+      },
+      "KeysRegistered": {
+        "type": "object",
+        "properties": {
+          "plane_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The space the registration is of.",
+            "x-grpc-field": "plane_id"
+          },
+          "digest": {
+            "type": "string",
+            "description": "The registration's digest, `sha256:` and lowercase hex: what the next one names as its `previous`.",
+            "x-grpc-field": "digest"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The revision of the registry that holds it.",
+            "x-grpc-field": "revision"
+          }
+        },
+        "required": [
+          "plane_id",
+          "digest",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "The registration held.",
+        "x-grpc-message": "permguard.host.v1.RegisterKeysResponse"
       }
     }
   },

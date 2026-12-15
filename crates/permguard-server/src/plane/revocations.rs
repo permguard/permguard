@@ -17,14 +17,19 @@
 //! One pass for every coordinator that reads the list: the Audit Plane, the Inventory Plane, a
 //! Control Plane. What it does with what it read is the Plane's ([`Learning`]); the rule that
 //! bounds how long it may go without is `permguard_host`'s
-//! (`membership::registration::revocations`).
+//! (`membership::registration::revocations`). A coordinator that holds registrations, the Audit
+//! Plane and a Control Plane, reports a revoked Host's keys through [`Reporting`] (CL Memberships:
+//! "Control and Audit Planes report a revoked Host's keys with `keys.report`").
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use permguard_core::authz::Principal;
 use permguard_core::identifier::Identifier;
+use permguard_core::{BoxFuture, codes};
+use permguard_host::membership::registration::report::{KeyReport, KeyReports};
 use permguard_host::membership::registration::revocations::Revoked;
+use permguard_host::session::Refusal;
 
 use super::in_process::{Authority, Parts, Registrants};
 
@@ -32,6 +37,43 @@ use super::in_process::{Authority, Parts, Registrants};
 const REVOCATIONS: &str = "/authority/v1/revocations";
 /// The most revocations one page asks for.
 const PAGE: usize = 1000;
+/// Where a revoked Host's keys are reported.
+const REPORT: &str = "/authority/v1/revocations/keys";
+
+/// The Authority Plane, as a coordinator reports a revoked Host's keys to it, with its own token
+/// (`key-reporter@plane/authority`): `POST /authority/v1/revocations/keys`, until acknowledged.
+pub struct Reporting<'a>(pub &'a Authority);
+
+impl KeyReports for Reporting<'_> {
+    fn report<'a>(&'a self, report: &'a KeyReport) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(async move {
+            let unavailable = |reason: String| Refusal {
+                code: codes::common::UNAVAILABLE,
+                reason,
+            };
+            let body =
+                serde_json::to_string(report).map_err(|error| unavailable(error.to_string()))?;
+            // The same report sent again is the same change: its key is its digest, so a retry
+            // after a lost answer is answered with the first result.
+            let key = permguard_core::encoding::hex(
+                ring::digest::digest(&ring::digest::SHA256, body.as_bytes()).as_ref(),
+            );
+            let answer = self
+                .0
+                .client
+                .request_keyed(&self.0.endpoint, "POST", REPORT, Some(&body), &key)
+                .map_err(|error| unavailable(error.to_string()))?;
+            if answer.status == 200 {
+                Ok(())
+            } else {
+                Err(unavailable(format!(
+                    "the Authority Plane answered {}: {}",
+                    answer.status, answer.body
+                )))
+            }
+        })
+    }
+}
 
 /// Every page of the revocations `authority` lists to the caller: the Hosts revoked and, when the
 /// caller reads them, the keys. An item that does not read fails the read, so nothing is taken as

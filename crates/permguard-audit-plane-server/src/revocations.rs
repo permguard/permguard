@@ -23,52 +23,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_audit_plane::{AuditPlane, COMPONENT, Composition};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::Identifier;
-use permguard_core::{BoxFuture, PlaneContext, PlaneTask, codes};
-use permguard_host::membership::registration::report::{self, KeyReport, KeyReports};
+use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
+use permguard_host::membership::registration::report;
 use permguard_host::membership::registration::revocations::Revoked;
-use permguard_host::session::Refusal;
 use permguard_server::plane::in_process::{Authority, Parts};
-use permguard_server::plane::revocations::{Learning, Watching, watch};
-
-/// Where a revoked Host's keys are reported.
-const REPORT: &str = "/authority/v1/revocations/keys";
-
-fn unavailable(reason: impl Into<String>) -> Refusal {
-    Refusal {
-        code: codes::common::UNAVAILABLE,
-        reason: reason.into(),
-    }
-}
-
-/// The Authority Plane, as the Audit Plane reports keys to it.
-struct Reporting<'a>(&'a Authority);
-
-impl KeyReports for Reporting<'_> {
-    fn report<'a>(&'a self, report: &'a KeyReport) -> BoxFuture<'a, Result<(), Refusal>> {
-        Box::pin(async move {
-            let body =
-                serde_json::to_string(report).map_err(|error| unavailable(error.to_string()))?;
-            // The same report sent again is the same change: its key is its digest, so a retry
-            // after a lost answer is answered with the first result.
-            let key = permguard_core::encoding::hex(
-                ring::digest::digest(&ring::digest::SHA256, body.as_bytes()).as_ref(),
-            );
-            let answer = self
-                .0
-                .client
-                .request_keyed(&self.0.endpoint, "POST", REPORT, Some(&body), &key)
-                .map_err(|error| unavailable(error.to_string()))?;
-            if answer.status == 200 {
-                Ok(())
-            } else {
-                Err(unavailable(format!(
-                    "the Authority Plane answered {}: {}",
-                    answer.status, answer.body
-                )))
-            }
-        })
-    }
-}
+use permguard_server::plane::revocations::{Learning, Reporting, Watching, watch};
 
 /// The Audit Plane as it learns the revocations.
 struct Learns(Arc<AuditPlane>);

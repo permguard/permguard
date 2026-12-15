@@ -2567,7 +2567,6 @@ dependencies = [
  "permguard-s3",
  "permguard-server",
  "permguard-transport",
- "ring",
  "serde",
  "serde_json",
  "tokio",

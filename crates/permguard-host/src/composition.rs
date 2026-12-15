@@ -232,6 +232,7 @@ pub struct Declaration {
     receives_imports: bool,
     fences_tenants: bool,
     learns_revoked_hosts: bool,
+    coordinates_registrations: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
 }
@@ -411,6 +412,14 @@ impl Declaration {
     /// (Revocation, Host compromised).
     pub fn learns_revoked_hosts(mut self) -> Self {
         self.learns_revoked_hosts = true;
+        self
+    }
+
+    /// Declares that this Plane's space coordinates Key registration on the Host's Peer API: the
+    /// Hosts of the Data Planes that follow it enroll there, and those spaces register their keys
+    /// there (Memberships, step 3; Key registration).
+    pub fn coordinates_registrations(mut self) -> Self {
+        self.coordinates_registrations = true;
         self
     }
 
@@ -629,6 +638,9 @@ pub struct SpaceMembers {
     /// Where its Control Plane hands the Hosts the Authority Plane revoked: the coordinator of the
     /// memberships the space coordinates fills it (Revocation, Host compromised).
     pub revoked_hosts: Option<Arc<RevocationSlot>>,
+    /// Where its Control Plane hands its registrations, which the Host's Peer API serves to the
+    /// Hosts and spaces that register there (Key registration).
+    pub registrations: Option<Arc<RegistrationSlot>>,
 }
 
 /// Builds the [`Host`] from the collaborators composition resolved.
@@ -1207,6 +1219,7 @@ impl Host {
             zone_keys: None,
             tenant_fences: None,
             revoked_hosts: None,
+            registrations: None,
         };
         let members = own.unwrap_or(&fallback);
         // The hub carries hints by resource, a zone being one Control Plane's: it is the Host's.
@@ -1367,6 +1380,10 @@ impl Host {
                 .learns_revoked_hosts
                 .then(|| members.revoked_hosts.clone())
                 .flatten(),
+            registrations: declaration
+                .coordinates_registrations
+                .then(|| members.registrations.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
@@ -1417,6 +1434,7 @@ pub struct Registration {
     import_receipts: Option<Arc<RunReceipts>>,
     tenant_fences: Option<Arc<FenceGate>>,
     revoked_hosts: Option<Arc<RevocationSlot>>,
+    registrations: Option<Arc<RegistrationSlot>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
     space: Option<crate::spaces::Space>,
@@ -2165,6 +2183,32 @@ impl Registration {
         self.revoked_hosts
             .clone()
             .map(|slot| slot as Arc<dyn RevokedHosts>)
+    }
+
+    /// Hands the Host, once, this Plane's registrations, which its Peer API serves from now on:
+    /// `false` when the Host composes no Peer API slot for the space.
+    pub fn serve_registrations(
+        &self,
+        registrations: Arc<crate::membership::registration::control::ControlRegistrations>,
+    ) -> Result<bool, CompositionError> {
+        let Some(slot) = &self.registrations else {
+            return Ok(false);
+        };
+        slot.fill(registrations)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "registrations",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// This Plane's registrations, once handed to the Host.
+    pub fn registrations_served(
+        &self,
+    ) -> Option<Arc<crate::membership::registration::control::ControlRegistrations>> {
+        self.registrations.as_ref().and_then(|slot| slot.get())
     }
 
     /// The member side of `policy.mirror` (WP-7.2a): `None` for a Plane that does not consume
@@ -3580,6 +3624,33 @@ impl RevokedHosts for RevocationSlot {
         self.0
             .get()
             .is_some_and(|coordinator| coordinator.degraded())
+    }
+}
+
+/// The registrations a Control Plane's space coordinates, filled once its Plane opened them: what
+/// the Host's Peer API serves the Hosts and spaces that register there (`req1-iam-community.md`
+/// Key registration). Until it is filled, a call there is refused `unavailable`.
+#[derive(Default)]
+pub struct RegistrationSlot(
+    std::sync::OnceLock<Arc<crate::membership::registration::control::ControlRegistrations>>,
+);
+
+impl RegistrationSlot {
+    /// `registrations` are served from now on; filled once.
+    pub fn fill(
+        &self,
+        registrations: Arc<crate::membership::registration::control::ControlRegistrations>,
+    ) -> Result<(), String> {
+        self.0
+            .set(registrations)
+            .map_err(|_| "a Plane serves the space's registrations already".to_owned())
+    }
+
+    /// The registrations served, once filled.
+    pub fn get(
+        &self,
+    ) -> Option<Arc<crate::membership::registration::control::ControlRegistrations>> {
+        self.0.get().cloned()
     }
 }
 

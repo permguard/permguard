@@ -34,6 +34,7 @@ pub mod imports;
 pub mod keys;
 pub mod members;
 pub mod plans;
+pub mod registrations;
 pub mod replay;
 pub mod reset;
 pub mod sessions;
@@ -291,6 +292,12 @@ pub struct HostApi {
     authority: Option<Arc<crate::authz::AuthorityTrust>>,
     /// Each space's attestation, the Host's first (`permguard host attestation show`).
     attestations: Vec<crate::attestation::SpaceAttestation>,
+    /// The registrations each Control Plane's space coordinates, by its identifier: what the Peer
+    /// API serves the Hosts and spaces that register there, the token's `aud` naming the space.
+    registrations: Vec<(
+        permguard_core::identifier::Identifier,
+        Arc<crate::composition::RegistrationSlot>,
+    )>,
 }
 
 /// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
@@ -347,7 +354,21 @@ impl HostApi {
             shipping: None,
             authority: None,
             attestations: Vec::new(),
+            registrations: Vec::new(),
         }
+    }
+
+    /// This facade serving, on the Peer API, the registrations each Control Plane's space
+    /// coordinates, by the space's identifier: each slot its Plane fills once it opened them.
+    pub fn with_registrations(
+        mut self,
+        registrations: Vec<(
+            permguard_core::identifier::Identifier,
+            Arc<crate::composition::RegistrationSlot>,
+        )>,
+    ) -> Self {
+        self.registrations = registrations;
+        self
     }
 
     /// This facade listing `attestations`, each space's, the Host's first

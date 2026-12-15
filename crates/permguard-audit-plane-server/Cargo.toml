@@ -54,8 +54,6 @@ permguard-s3 = { workspace = true, optional = true, features = ["backend"] }
 permguard-server.workspace = true
 # The actor a request carries, read where a route authorizes.
 permguard-transport.workspace = true
-# The digest a key report's idempotency key is.
-ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

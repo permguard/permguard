@@ -277,3 +277,153 @@ fn sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator(
     assert_eq!(refused.code, codes::iam::REGISTRATION_STALE, "{refused}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A token of `subject` toward `audience`, holding `operation` on `selector`.
+fn token(
+    subject: &str,
+    audience: &str,
+    operation: &str,
+    selector: &str,
+) -> permguard_core::authz::Actor {
+    use permguard_core::authz::{
+        Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
+    };
+    Actor::Authenticated(ActorContext::of_token(
+        Principal::of_subject(
+            permguard_host::membership::registration::testing::ISSUER,
+            subject,
+        )
+        .expect("a principal"),
+        TokenGrant {
+            details: vec![AuthorizationDetail {
+                selector: Selector::parse(selector).expect("a selector"),
+                actions: [operation.to_owned()].into(),
+            }],
+            tenant: None,
+            audience: audience.to_owned(),
+            confirmation: Confirmation::Bearer,
+            expires_at: NOW + 600,
+            degraded: false,
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        },
+    ))
+}
+
+/// SEC-042, with SEC-019 and SEC-003 (`req1-iam-community.md` Memberships, step 3; Key
+/// registration; Revocation): a Control Plane's registrations on `postgresql-s3` as on a volume.
+/// The Host enrolls with its own token at one instance, its Data Plane registers with its own at
+/// the other, both over the one registry; once the Host is revoked, neither instance takes a
+/// registration of it, and its keys are pending a report.
+#[test]
+fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresql() {
+    use permguard_host::authz::Authorization;
+    use permguard_host::membership::registration::control::{ControlRegistrations, ENROLL, JOIN};
+    use permguard_host::membership::registration::record::Enrollment;
+    use permguard_host::membership::registration::revocations::Revoked;
+    use permguard_host::membership::registration::testing::{DATA_PLANE, identifier};
+    use permguard_host::time::TimeGuard;
+
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let Some(server) = server("sec_042_a_control_planes_registrations_hold_on_postgresql") else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let control = || {
+        ControlRegistrations::new(
+            identifier(CONTROL_PLANE),
+            instance(&database),
+            Arc::new(Authorization::closed()),
+            Arc::new(TimeGuard::fixed(NOW)),
+            Duration::from_secs(300),
+        )
+    };
+    let (first_instance, second_instance) = (control(), control());
+    let root = scratch("sec-042-control");
+    let host = TestHost::new(root.join("host"));
+    let space = data_space(&host);
+    let data = RingKey(
+        Arc::clone(&host.data),
+        permguard_host::composition::DATA_ATTEST.as_str(),
+    );
+    let host_token = token(
+        &host.host_identifier().to_string(),
+        CONTROL_PLANE,
+        ENROLL,
+        "plane/control/*",
+    );
+    let space_token = token(DATA_PLANE, CONTROL_PLANE, JOIN, ZONE);
+
+    let challenge = first_instance.challenge(&host_token).expect("a challenge");
+    let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
+    second_instance
+        .enroll(&host_token, enrollment.bytes())
+        .expect("enrolled at the other instance, on the one registry");
+    let challenge = second_instance
+        .challenge(&space_token)
+        .expect("a challenge");
+    let (held, signers) = body(
+        &host,
+        &space,
+        &[&data],
+        Generation::Lease(3),
+        None,
+        challenge,
+    );
+    let registration = signed(&host, &space, held, &signers);
+    let registered = first_instance
+        .register(&space_token, Some(&space.key), registration.bytes())
+        .expect("registered");
+    assert_eq!(registered.digest, registration.digest().to_string());
+    let registry = second_instance.registrar().registry().expect("read");
+    assert_eq!(
+        registry.spaces[&space.plane_id.to_string()].digest,
+        registered.digest
+    );
+
+    let reporter = permguard_core::authz::Principal::identified(
+        permguard_host::membership::registration::testing::ISSUER.to_owned(),
+        identifier(CONTROL_PLANE),
+    );
+    first_instance
+        .learn(
+            &Revoked {
+                hosts: vec![host.host_identifier()],
+                keys: Vec::new(),
+            },
+            &reporter,
+        )
+        .expect("learnt");
+    let challenge = second_instance
+        .challenge(&space_token)
+        .expect("a challenge");
+    let (next, signers) = body(
+        &host,
+        &space,
+        &[&data],
+        Generation::Lease(3),
+        Some(registration.digest()),
+        challenge,
+    );
+    let next = signed(&host, &space, next, &signers);
+    assert!(
+        second_instance
+            .register(&space_token, Some(&space.key), next.bytes())
+            .is_err(),
+        "a revoked Host's space registers at no instance"
+    );
+    assert_eq!(
+        second_instance
+            .registrar()
+            .pending_reports()
+            .expect("read")
+            .len(),
+        1,
+        "its keys pending a report"
+    );
+}

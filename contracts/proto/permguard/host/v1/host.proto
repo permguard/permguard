@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Host API, `permguard.host.v1`: the five services of the Host API contract, one RPC per
-// operation it names.
+// operation it names, and `RegistrationService`, which the Peer API alone serves.
 //
 // The contract names its operations and their REST paths, not their message fields, so a message
 // gets its fields when the package that serves its operation defines the shape from the
@@ -129,6 +129,21 @@ service GrantService {
   rpc RevokeGrant(GrantChangeRequest) returns (GrantResponse);
 }
 
+// Key registration at a Control Plane of this Host (`req1-iam-community.md` Memberships, step 3;
+// Key registration), served on the Peer API alone, `peer.addr`: the Host enrolls with its own
+// token, then each of its spaces that follows the Control Plane registers its keys there with its
+// own, every call under a token whose `aud` is that Control Plane, on a connection showing the
+// caller's attestation. The refusals are those of every coordinator of Key registration:
+// `forbidden`, `registration_stale`, `registration_clone`, `invalid_argument`, `unavailable`.
+service RegistrationService {
+  // `POST /host/v1/registrations/challenge`, under `hosts.enroll` or `members.join`.
+  rpc Challenge(RegistrationChallengeRequest) returns (RegistrationChallengeResponse);
+  // `POST /host/v1/registrations/enroll`, under `hosts.enroll`, with the Host's own token.
+  rpc Enroll(EnrollHostRequest) returns (EnrollHostResponse);
+  // `POST /host/v1/registrations/register`, under `members.join`, with the space's own token.
+  rpc Register(RegisterKeysRequest) returns (RegisterKeysResponse);
+}
+
 // REST group: keys and secrets.
 service KeyService {
   // `GET /host/v1/keys`.
@@ -223,6 +238,30 @@ message PeerRefusal {
   string code = 1;
 }
 
+message RegistrationChallengeRequest {}
+// A single-use challenge, what an enrollment or a registration signs.
+message RegistrationChallengeResponse {
+  string challenge = 1;
+}
+// A Host's enrollment: the COSE_Sign1 `permguard.host.enrollment.v1`.
+message EnrollHostRequest {
+  bytes enrollment = 1;
+}
+// The Host enrolled: the revision of the registry that holds it.
+message EnrollHostResponse {
+  uint64 revision = 1;
+}
+// A space's registration: the COSE_Sign `permguard.host.key-registration.v1`.
+message RegisterKeysRequest {
+  bytes registration = 1;
+}
+// The registration held: its space, its digest, which the next one names as its `previous`, and
+// the revision of the registry.
+message RegisterKeysResponse {
+  string plane_id = 1;
+  string digest = 2;
+  uint64 revision = 3;
+}
 message GetIdentityRequest {}
 // `GET /host/v1/identity` (WP-2.2): the signed document of the current epoch and every
 // succession record, COSE_Sign1 bytes each; the epoch-1 public key the first fingerprint pins.

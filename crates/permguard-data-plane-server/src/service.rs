@@ -227,7 +227,11 @@ impl PlaneModule for DataPlaneModule {
     /// event loop keeps the history's floors. A plane fed by other means, or one that records
     /// nothing, is a legitimate deployment.
     fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
-        permguard_data_plane::plane::services()
+        let mut services = permguard_data_plane::plane::services();
+        // The Control Plane its space follows, published to its Host, which registers the space's
+        // keys there (Memberships, step 3).
+        services.push(Box::new(permguard_server::plane::following::Follow));
+        services
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {

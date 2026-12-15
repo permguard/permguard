@@ -15,7 +15,7 @@
 //!
 //! | Rule                                   | Here                                                              |
 //! | -------------------------------------- | ----------------------------------------------------------------- |
-//! | toward                                 | the Audit and the Inventory Plane the platform record names ([`Destination`]); a Control Plane through the same calls |
+//! | toward                                 | the Audit and the Inventory Plane the platform record names ([`Destination`]); the Control Plane each space follows, its `control.identifier`, on its Peer API ([`Followed`]) |
 //! | a new registration                     | when the keys, the attestation key, the boot or the generation changed since the one acknowledged |
 //! | `previous`                             | the digest the coordinator acknowledged last, never one it did not |
 //! | kept before it is sent                 | a registration is kept as pending before it leaves, and sent again as it is until answered |
@@ -24,7 +24,7 @@
 //! How a message reaches the coordinator, its Peer API with the right token, is [`Coordinator`]'s.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -526,6 +526,69 @@ impl<'a> Registering<'a> {
             }
         }
         refused
+    }
+
+    /// Registers each space's keys at the Control Plane it follows, the Host enrolled there
+    /// first with its own token: what the Host does at start, at every rotation and at every
+    /// `audit.ship_interval` (`req1-iam-community.md` Memberships, step 3). Every refusal is
+    /// answered, by space, and the others go on.
+    pub async fn at_control_planes(
+        &self,
+        followed: &[(&dyn Coordinator, &Space<'_>)],
+        now: u64,
+    ) -> Vec<(String, Refusal)> {
+        let mut refused = Vec::new();
+        for (coordinator, space) in followed {
+            if let Err(refusal) = self.register(*coordinator, space, now).await {
+                refused.push((space.identifier.to_string(), refusal));
+            }
+        }
+        refused
+    }
+}
+
+/// The Control Plane each space of the Host follows, as its configuration names it
+/// (`dataPlane.control`), reached on its Peer API: published by the Plane of the space once it
+/// composed the calls, the Host registering the space there through it. A context's extension.
+#[derive(Default)]
+pub struct Followed(Mutex<BTreeMap<PlaneId, Arc<dyn Coordinator>>>);
+
+impl std::fmt::Debug for Followed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        f.debug_map()
+            .entries(
+                held.iter()
+                    .map(|(space, coordinator)| (space, coordinator.identifier().to_string())),
+            )
+            .finish()
+    }
+}
+
+impl Followed {
+    /// The space `space` follows `coordinator` from now on.
+    pub fn publish(&self, space: PlaneId, coordinator: Arc<dyn Coordinator>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(space, coordinator);
+    }
+
+    /// The Control Plane the space `space` follows, once published.
+    pub fn of(&self, space: PlaneId) -> Option<Arc<dyn Coordinator>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&space)
+            .cloned()
+    }
+
+    /// Whether no space follows a Control Plane published yet.
+    pub fn is_empty(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
     }
 }
 

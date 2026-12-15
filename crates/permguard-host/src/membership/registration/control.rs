@@ -1,0 +1,756 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! A Control Plane's space as the coordinator of Key registration, as its Host's Peer API serves
+//! it (`req1-iam-community.md` Memberships, step 3; Key registration; Revocation): the Hosts of
+//! the Data Planes that follow it enroll there with their own token, and each such space registers
+//! its keys there with its own, every call under a token whose `aud` is this Control Plane.
+//!
+//! | Call                        | Operation, on `plane/control`        | The token of     |
+//! | --------------------------- | ------------------------------------ | ---------------- |
+//! | [`ControlRegistrations::challenge`] | `hosts.enroll` or `members.join` | the registrant |
+//! | [`ControlRegistrations::enroll`]    | `hosts.enroll`                   | the Host       |
+//! | [`ControlRegistrations::register`]  | `members.join`, the call proving the attestation key the body names | the space |
+//!
+//! Every call is checked at acceptance and again inside the mutation that commits it: its token
+//! still stands (its expiry, its status list, the Plane's degraded mode), and the Authority
+//! Plane's revocations were read within `revocation.max_staleness`. The checks of the body, the
+//! signatures, `previous`, the challenge and the generation are the [`Registrar`]'s, the same at
+//! every coordinator.
+//!
+//! No task session of the Control Plane carries a registration yet: its sessions are pinned peer
+//! sessions until the session on tokens (WP-24d2) binds a member's session to the registration it
+//! holds. So no registration has a live session here ([`NoSessions`]), which is true until then.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use permguard_core::authz::{Actor, Principal, Resource};
+use permguard_core::identifier::Identifier;
+use permguard_core::{AccessDenial, ErrorClass, codes};
+
+use super::keys::AttestationKey;
+use super::registrar::{Caller, Registered, Registrar, Sessions};
+use super::revocations::{Freshness, Learnt, Revoked};
+use crate::api::Refusal;
+use crate::authz::Authorization;
+use crate::session;
+use crate::time::TimeGuard;
+
+/// The operation a Host enrolls under.
+pub const ENROLL: &str = "hosts.enroll";
+/// The operation a space registers its keys under.
+pub const JOIN: &str = "members.join";
+/// The Plane whose resource the operations are asked on.
+const PLANE: &str = "control";
+
+/// The live sessions of a Control Plane's registrations: none, since no session carries one yet.
+pub struct NoSessions;
+
+impl Sessions for NoSessions {
+    fn live(&self, _plane_id: &[u8; 16], _boot_id: &[u8; 16]) -> bool {
+        false
+    }
+}
+
+/// A Control Plane's registrations, as its Host's Peer API serves them.
+pub struct ControlRegistrations {
+    own: Identifier,
+    registrar: Registrar,
+    authorization: Arc<Authorization>,
+    time: Arc<TimeGuard>,
+    /// When the Authority Plane's revocations were last read here, or this started: past
+    /// `revocation.max_staleness`, degraded.
+    revocations: Freshness,
+}
+
+impl std::fmt::Debug for ControlRegistrations {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlRegistrations")
+            .field("own", &self.own.to_string())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The registrar's refusal, as the Host's APIs answer it.
+fn refused(refusal: session::Refusal) -> Refusal {
+    let session::Refusal { code, reason } = refusal;
+    match code {
+        codes::common::FORBIDDEN => AccessDenial::forbidden(reason).into(),
+        codes::common::UNAUTHENTICATED => AccessDenial::unauthenticated(reason).into(),
+        codes::common::INVALID_ARGUMENT => Refusal::new(ErrorClass::Validation, code, reason),
+        codes::common::NOT_FOUND => Refusal::new(ErrorClass::NotFound, code, reason),
+        codes::common::UNAVAILABLE => Refusal::new(ErrorClass::Unavailable, code, reason),
+        _ => Refusal::new(ErrorClass::Conflict, code, reason),
+    }
+}
+
+impl ControlRegistrations {
+    /// The registrations of the Control Plane `own`, kept by `registrar`, its calls authorized by
+    /// `authorization` at the time `time` reads, degraded `max_staleness` from now without a read
+    /// of the Authority Plane's revocations.
+    pub fn new(
+        own: Identifier,
+        registrar: Registrar,
+        authorization: Arc<Authorization>,
+        time: Arc<TimeGuard>,
+        max_staleness: Duration,
+    ) -> Self {
+        let revocations = Freshness::new(max_staleness, time.now_secs());
+        Self {
+            own,
+            registrar,
+            authorization,
+            time,
+            revocations,
+        }
+    }
+
+    /// The Control Plane they are of.
+    pub fn identifier(&self) -> &Identifier {
+        &self.own
+    }
+
+    /// Its registrar: the Hosts enrolled, the registrations held, the revoked Hosts' keys to
+    /// report.
+    pub fn registrar(&self) -> &Registrar {
+        &self.registrar
+    }
+
+    /// Whether it is degraded now: the Authority Plane's revocations not read within
+    /// `revocation.max_staleness`, so it accepts no enrollment and no registration.
+    pub fn degraded(&self) -> bool {
+        self.revocations.degraded(self.time.now_secs())
+    }
+
+    /// Applies the Authority Plane's revocations, read whole now: each Host enrolled here that
+    /// they name revoked here, each key a registration here proved revoked with its registration,
+    /// then the read recorded, so it is not degraded until `revocation.max_staleness` from now.
+    pub fn learn(
+        &self,
+        revoked: &Revoked,
+        initiator: &Principal,
+    ) -> Result<Learnt, session::Refusal> {
+        let now = self.time.now_secs();
+        let learnt =
+            super::revocations::learn(&self.registrar, &self.own, revoked, initiator, now)?;
+        self.revocations.read(now);
+        Ok(learnt)
+    }
+
+    /// A single-use challenge for an enrollment or a registration, to a caller holding
+    /// `hosts.enroll` or `members.join` toward this Control Plane.
+    pub fn challenge(&self, actor: &Actor) -> Result<String, Refusal> {
+        self.authorize(actor, ENROLL)
+            .or_else(|_| self.authorize(actor, JOIN))?;
+        self.stands(actor).map_err(refused)?;
+        self.registrar
+            .challenge(principal_of(actor)?, self.time.now_secs())
+            .map_err(refused)
+    }
+
+    /// Step 1, Host enrollment: the Host's identity key bound to its `host_id`, by the Host itself
+    /// with its own token (`hosts.enroll`). Answers the revision of the registry.
+    pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal> {
+        self.authorize(actor, ENROLL)?;
+        self.stands(actor).map_err(refused)?;
+        let stands = || self.stands(actor);
+        self.registrar
+            .enroll(
+                Caller {
+                    principal: principal_of(actor)?,
+                    attestation: None,
+                    stands: Some(&stands),
+                },
+                enrollment,
+                self.time.now_secs(),
+            )
+            .map_err(refused)
+    }
+
+    /// Step 2, space registration: a space's keys bound to its enrolled Host, by the space with
+    /// its own token (`members.join`), on a call proving `attestation`. Answers the digest the
+    /// next registration names as its `previous`.
+    pub fn register(
+        &self,
+        actor: &Actor,
+        attestation: Option<&AttestationKey>,
+        registration: &[u8],
+    ) -> Result<Registered, Refusal> {
+        self.authorize(actor, JOIN)?;
+        self.stands(actor).map_err(refused)?;
+        let stands = || self.stands(actor);
+        self.registrar
+            .register(
+                Caller {
+                    principal: principal_of(actor)?,
+                    attestation,
+                    stands: Some(&stands),
+                },
+                registration,
+                &NoSessions,
+                self.time.now_secs(),
+            )
+            .map_err(refused)
+    }
+
+    /// Whether `actor`'s token holds `operation` anywhere under `plane/control`, toward this
+    /// Control Plane: a Host's `hosts.enroll@plane/control/*`, a Data Plane's `members.join` on
+    /// the zones its rights name.
+    fn authorize(&self, actor: &Actor, operation: &str) -> Result<(), Refusal> {
+        self.authorization
+            .may_act_under(actor, operation, &Resource::plane(PLANE))?;
+        match actor {
+            Actor::Authenticated(context) if context.audience() == Some(&self.own.to_string()) => {
+                Ok(())
+            }
+            _ => Err(AccessDenial::forbidden(format!(
+                "a registration at `{}` is made with a token for it",
+                self.own
+            ))
+            .into()),
+        }
+    }
+
+    /// Refuses a call once its token no longer stands, or the Authority Plane's revocations have
+    /// not been read within `revocation.max_staleness`: asked at acceptance and in the commit.
+    fn stands(&self, actor: &Actor) -> Result<(), session::Refusal> {
+        self.authorization
+            .token_stands(actor)
+            .map_err(|denial| session::Refusal {
+                code: denial.code(),
+                reason: denial.message().to_owned(),
+            })?;
+        self.revocations.stands(self.time.now_secs())
+    }
+}
+
+/// The principal of `actor`'s token: what an enrollment or a registration is bound to.
+fn principal_of(actor: &Actor) -> Result<&Principal, Refusal> {
+    match actor {
+        Actor::Authenticated(context) if context.token().is_some() => {
+            Ok(context.authorization_principal())
+        }
+        _ => Err(AccessDenial::unauthenticated("an access token is required").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use permguard_core::BoxFuture;
+    use permguard_core::authz::{
+        Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
+    };
+    use permguard_core::time::ManualClock;
+
+    use super::super::host::RingKey;
+    use super::super::record::{Enrollment, Generation};
+    use super::super::report::{self, KeyReport, KeyReports};
+    use super::super::revocations::Revoked;
+    use super::super::testing::{
+        DATA_PLANE, ISSUER, NOW, TestHost, TestSpace, body, coordinator_on, data_space, identifier,
+        scratch, signed,
+    };
+    use super::*;
+    use crate::spaces::PlaneId;
+    use crate::time::ManualMonotonic;
+
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const OTHER_CONTROL_PLANE: &str =
+        "permguard://acme.com/global/eu-west-1/control-plane/payments";
+    /// The Control Plane's space, which coordinates.
+    const SPACE: PlaneId = PlaneId::from_bytes([7; 16]);
+    /// A zone of billing, where the Data Plane's rights put `members.join`.
+    const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    const MAX_STALENESS: Duration = Duration::from_secs(300);
+
+    /// A Control Plane's registrations on a volume of their own, at a clock the test moves.
+    struct Coordinating {
+        control: ControlRegistrations,
+        clock: Arc<ManualClock>,
+        monotonic: Arc<ManualMonotonic>,
+        _engine: Arc<crate::operations::mutation::Mutations>,
+    }
+
+    impl Coordinating {
+        fn on(root: &std::path::Path) -> Self {
+            let clock = Arc::new(ManualClock::at(i64::try_from(NOW).expect("a time")));
+            let monotonic = Arc::new(ManualMonotonic::default());
+            let time = Arc::new(TimeGuard::new(
+                Arc::clone(&clock) as Arc<dyn permguard_core::time::Clock>,
+                Arc::clone(&monotonic) as Arc<dyn crate::time::Monotonic>,
+                Duration::from_secs(30),
+            ));
+            let (registrar, engine) = coordinator_on(root, SPACE);
+            Self {
+                control: ControlRegistrations::new(
+                    identifier(CONTROL_PLANE),
+                    registrar,
+                    Arc::new(Authorization::closed()),
+                    time,
+                    MAX_STALENESS,
+                ),
+                clock,
+                monotonic,
+                _engine: engine,
+            }
+        }
+
+        /// Moves both clocks by `by`.
+        fn advance(&self, by: Duration) {
+            self.clock
+                .jump(i64::try_from(by.as_secs()).expect("seconds"));
+            self.monotonic.advance(by);
+        }
+    }
+
+    /// A token of `subject` toward `audience`, holding `operations` on `selector`.
+    fn token(subject: &str, audience: &str, operations: &[&str], selector: &str) -> Actor {
+        Actor::Authenticated(ActorContext::of_token(
+            Principal::of_subject(ISSUER, subject).expect("a principal"),
+            TokenGrant {
+                details: vec![AuthorizationDetail {
+                    selector: Selector::parse(selector).expect("a selector"),
+                    actions: operations.iter().map(|op| (*op).to_owned()).collect(),
+                }],
+                tenant: None,
+                audience: audience.to_owned(),
+                confirmation: Confirmation::Bearer,
+                expires_at: NOW + 600,
+                degraded: false,
+                jti: "j".to_owned(),
+                list_uri: "u".to_owned(),
+                list_iat: 1,
+                list_digest: [0; 32],
+                list_index: 0,
+            },
+        ))
+    }
+
+    /// The Host's own token toward the Control Plane, `hosts.enroll@plane/control/*`.
+    fn host_token(host: &TestHost) -> Actor {
+        token(
+            &host.host_identifier().to_string(),
+            CONTROL_PLANE,
+            &[ENROLL],
+            "plane/control/*",
+        )
+    }
+
+    /// The Data Plane's token toward the Control Plane: `members.join` on its zone, as
+    /// `data-plane-member` gives it.
+    fn space_token() -> Actor {
+        token(DATA_PLANE, CONTROL_PLANE, &[JOIN], ZONE)
+    }
+
+    /// The code a refusal answers with.
+    fn code(refusal: &Refusal) -> &'static str {
+        match refusal {
+            Refusal::Api(error) | Refusal::Conflict { error, .. } => error.code(),
+            Refusal::Denied(denial) => denial.code(),
+        }
+    }
+
+    fn enroll(coordinating: &ControlRegistrations, host: &TestHost) -> Result<u64, Refusal> {
+        let actor = host_token(host);
+        let challenge = coordinating.challenge(&actor)?;
+        let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
+        coordinating.enroll(&actor, enrollment.bytes())
+    }
+
+    /// A registration of `space`'s data keys under `generation`, continuing `previous`, on a
+    /// challenge the Control Plane issued to the space.
+    fn registration(
+        coordinating: &ControlRegistrations,
+        host: &TestHost,
+        space: &TestSpace,
+        generation: Generation,
+        previous: Option<permguard_objects::digest::Digest>,
+        boot: Option<[u8; 16]>,
+    ) -> super::super::record::Registration {
+        let data = RingKey(
+            Arc::clone(&host.data),
+            crate::composition::DATA_ATTEST.as_str(),
+        );
+        let challenge = coordinating.challenge(&space_token()).expect("a challenge");
+        let (mut held, signers) = body(host, space, &[&data], generation, previous, challenge);
+        if let Some(boot) = boot {
+            held.boot_id = boot;
+        }
+        signed(host, space, held, &signers)
+    }
+
+    /// SEC-019: a space registers its keys at its Control Plane only once its Host enrolled there
+    /// with its own token, never with the space's, and the registration is then held under the
+    /// Host it names.
+    #[test]
+    fn sec_019_a_space_registers_at_its_control_plane_only_on_a_host_enrolled_with_its_own_token() {
+        let root = scratch("control-sec-019");
+        let coordinating = Coordinating::on(&root.join("control"));
+        let host = TestHost::new(root.join("host"));
+        let space = data_space(&host);
+        let first = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(0),
+            None,
+            None,
+        );
+
+        // No Host enrolled: the space is refused.
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), first.bytes())
+            .expect_err("the Host is not enrolled");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+
+        // The space's own token enrolls nothing: it holds no `hosts.enroll`, and the enrollment
+        // is the Host's, never another workload's.
+        let challenge = coordinating
+            .control
+            .challenge(&space_token())
+            .expect("a challenge");
+        let enrollment = Enrollment::sign(&host.identity, &challenge, NOW).expect("signed");
+        let refused = coordinating
+            .control
+            .enroll(&space_token(), enrollment.bytes())
+            .expect_err("a space's token enrolls no Host");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        let refused = coordinating
+            .control
+            .enroll(
+                &token(DATA_PLANE, CONTROL_PLANE, &[ENROLL], "plane/control/*"),
+                enrollment.bytes(),
+            )
+            .expect_err("only the Host enrolls itself");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        assert!(
+            coordinating
+                .control
+                .registrar()
+                .registry()
+                .expect("the registry")
+                .hosts
+                .is_empty()
+        );
+
+        // The Host enrolls with its own token, and the space registers with its own.
+        enroll(&coordinating.control, &host).expect("enrolled");
+        let second = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(0),
+            None,
+            None,
+        );
+        let registered = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), second.bytes())
+            .expect("registered");
+        assert_eq!(registered.digest, second.digest().to_string());
+        let registry = coordinating.control.registrar().registry().expect("read");
+        let held = &registry.spaces[&space.plane_id.to_string()];
+        assert_eq!(held.host_id, host.identity.host_id_text());
+        assert_eq!(held.identifier, DATA_PLANE);
+        assert_eq!(held.digest, registered.digest);
+    }
+
+    /// SEC-002: no instance is registered without its Host's identity key and its own keys
+    /// signing: a call that proves no attestation key, or another than the one the body names,
+    /// is refused, and a registration for another workload than the token's.
+    #[test]
+    fn sec_002_no_space_registers_at_its_control_plane_without_its_host_and_its_keys_signing() {
+        let root = scratch("control-sec-002");
+        let coordinating = Coordinating::on(&root.join("control"));
+        let host = TestHost::new(root.join("host"));
+        let space = data_space(&host);
+        enroll(&coordinating.control, &host).expect("enrolled");
+        let held = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(0),
+            None,
+            None,
+        );
+        let refused = coordinating
+            .control
+            .register(&space_token(), None, held.bytes())
+            .expect_err("no attestation key proved");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        let (_, another) = host.attest("another", DATA_PLANE);
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&another), held.bytes())
+            .expect_err("another key than the body names");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        let refused = coordinating
+            .control
+            .register(
+                &token(
+                    "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+                    CONTROL_PLANE,
+                    &[JOIN],
+                    ZONE,
+                ),
+                Some(&space.key),
+                held.bytes(),
+            )
+            .expect_err("a registration for another workload");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        // A Host with an identity of its own, not enrolled, cannot register this one's space.
+        let thief = TestHost::new(root.join("thief"));
+        let (attesting, key) = thief.attest("stolen", DATA_PLANE);
+        let stolen = registration(
+            &coordinating.control,
+            &thief,
+            &TestSpace {
+                identifier: space.identifier.clone(),
+                plane_id: space.plane_id,
+                attesting,
+                key,
+            },
+            Generation::Claim(0),
+            None,
+            None,
+        );
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), stolen.bytes())
+            .expect_err("signed by a Host not enrolled, under another key");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        assert!(
+            coordinating
+                .control
+                .registrar()
+                .registry()
+                .expect("read")
+                .spaces
+                .is_empty()
+        );
+    }
+
+    /// SEC-007: a copied volume never takes over by itself: another boot of the same space at the
+    /// generation held is refused, as a stale registration, and only a higher generation, which
+    /// the orchestrator raises once the old writer is fenced, continues the chain.
+    #[test]
+    fn sec_007_a_copy_of_the_volume_never_takes_over_a_registration_at_the_control_plane() {
+        let root = scratch("control-sec-007");
+        let coordinating = Coordinating::on(&root.join("control"));
+        let host = TestHost::new(root.join("host"));
+        let space = data_space(&host);
+        enroll(&coordinating.control, &host).expect("enrolled");
+        let first = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(4),
+            None,
+            None,
+        );
+        coordinating
+            .control
+            .register(&space_token(), Some(&space.key), first.bytes())
+            .expect("registered");
+
+        let copy = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(4),
+            Some(first.digest()),
+            Some([0xc0; 16]),
+        );
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), copy.bytes())
+            .expect_err("another boot at the generation held");
+        assert_eq!(code(&refused), codes::iam::REGISTRATION_STALE);
+
+        let taken_over = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(5),
+            Some(first.digest()),
+            Some([0xc0; 16]),
+        );
+        let registered = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), taken_over.bytes())
+            .expect("a higher generation, the chain continued");
+        assert_eq!(registered.digest, taken_over.digest().to_string());
+    }
+
+    /// The Authority Plane as a test reaches it: every report acknowledged, and kept.
+    #[derive(Default)]
+    struct Acknowledging(std::sync::Mutex<Vec<KeyReport>>);
+
+    impl KeyReports for Acknowledging {
+        fn report<'a>(
+            &'a self,
+            report: &'a KeyReport,
+        ) -> BoxFuture<'a, Result<(), session::Refusal>> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(report.clone());
+                Ok(())
+            })
+        }
+    }
+
+    /// SEC-003: once the Control Plane learns from the Authority Plane's revocations that a Host
+    /// is revoked, the Host enrolls and registers no more there, and the keys its spaces
+    /// registered are reported until the Authority Plane acknowledges them.
+    #[tokio::test]
+    async fn sec_003_a_revoked_host_registers_no_more_at_the_control_plane_and_its_keys_are_reported()
+     {
+        let root = scratch("control-sec-003");
+        let coordinating = Coordinating::on(&root.join("control"));
+        let host = TestHost::new(root.join("host"));
+        let space = data_space(&host);
+        enroll(&coordinating.control, &host).expect("enrolled");
+        let first = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(0),
+            None,
+            None,
+        );
+        coordinating
+            .control
+            .register(&space_token(), Some(&space.key), first.bytes())
+            .expect("registered");
+
+        let reporter = Principal::identified(ISSUER.to_owned(), identifier(CONTROL_PLANE));
+        let learnt = coordinating
+            .control
+            .learn(
+                &Revoked {
+                    hosts: vec![host.host_identifier()],
+                    keys: Vec::new(),
+                },
+                &reporter,
+            )
+            .expect("learnt");
+        assert_eq!((learnt.hosts, learnt.keys), (1, 0));
+
+        let refused = enroll(&coordinating.control, &host).expect_err("revoked");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+        let next = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(0),
+            Some(first.digest()),
+            None,
+        );
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), next.bytes())
+            .expect_err("revoked");
+        assert_eq!(code(&refused), codes::common::FORBIDDEN);
+
+        let authority = Acknowledging::default();
+        let acknowledged = report::send(coordinating.control.registrar(), &authority, &reporter)
+            .await
+            .expect("sent");
+        assert_eq!(acknowledged, 1);
+        let reported = authority.0.lock().expect("held").clone();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].host, host.host_identifier().to_string());
+        assert_eq!(reported[0].registrations.len(), 1);
+        let (revoked_host, denied) = report::verify(&reported[0]).expect("the report verifies");
+        assert_eq!(revoked_host, host.host_identifier());
+        assert!(denied.contains(space.key.thumbprint()));
+        // Acknowledged: nothing is sent again.
+        assert_eq!(
+            report::send(coordinating.control.registrar(), &authority, &reporter)
+                .await
+                .expect("sent"),
+            0
+        );
+    }
+
+    /// SEC-008: a Control Plane that has not read the Authority Plane's revocations within
+    /// `revocation.max_staleness`, since its start or its last read, takes no enrollment and no
+    /// registration, `unavailable`, until a read succeeds.
+    #[test]
+    fn sec_008_past_max_staleness_without_a_read_the_control_plane_registers_nothing() {
+        let root = scratch("control-sec-008");
+        let coordinating = Coordinating::on(&root.join("control"));
+        let host = TestHost::new(root.join("host"));
+        coordinating.advance(MAX_STALENESS + Duration::from_secs(1));
+        assert!(coordinating.control.degraded());
+        let refused = coordinating
+            .control
+            .challenge(&host_token(&host))
+            .expect_err("degraded");
+        assert_eq!(code(&refused), codes::common::UNAVAILABLE);
+
+        let reporter = Principal::identified(ISSUER.to_owned(), identifier(CONTROL_PLANE));
+        coordinating
+            .control
+            .learn(&Revoked::default(), &reporter)
+            .expect("read");
+        assert!(!coordinating.control.degraded());
+        coordinating
+            .control
+            .challenge(&host_token(&host))
+            .expect("served again");
+    }
+
+    /// SEC-047: a registration is taken only under a token for this Control Plane, its `aud`, and
+    /// holding the operation of its step: a token toward another Control Plane, or one without
+    /// the operation, is refused.
+    #[test]
+    fn sec_047_a_control_plane_takes_registrations_only_under_a_token_for_itself() {
+        let root = scratch("control-sec-047");
+        let coordinating = Coordinating::on(&root.join("control"));
+        let host = TestHost::new(root.join("host"));
+        for refused in [
+            token(
+                &host.host_identifier().to_string(),
+                OTHER_CONTROL_PLANE,
+                &[ENROLL],
+                "plane/control/*",
+            ),
+            token(
+                &host.host_identifier().to_string(),
+                CONTROL_PLANE,
+                &["policy.mirror"],
+                "plane/control/*",
+            ),
+            token(
+                &host.host_identifier().to_string(),
+                CONTROL_PLANE,
+                &[ENROLL],
+                "plane/data/*",
+            ),
+        ] {
+            let refusal = coordinating
+                .control
+                .challenge(&refused)
+                .expect_err("not a token for this Control Plane's registrations");
+            assert_eq!(code(&refusal), codes::common::FORBIDDEN);
+        }
+        let refusal = coordinating
+            .control
+            .challenge(&Actor::Anonymous)
+            .expect_err("no token");
+        assert!(
+            [codes::common::UNAUTHENTICATED, codes::common::FORBIDDEN].contains(&code(&refusal)),
+            "{refusal:?}"
+        );
+    }
+}

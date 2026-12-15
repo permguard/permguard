@@ -24,6 +24,7 @@ use permguard_host::api::members::{
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
     VerifyMember,
 };
+use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
 use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
 use permguard_host::api::streams::StreamQuery;
 use permguard_host::api::{
@@ -52,12 +53,51 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     host_routes().with_state(Served { api, disclosure })
 }
 
-/// The Peer API's REST route: the Host identity's document, which a peer reads to know whom the
-/// PeerChannel at the same address proves.
+/// The Peer API's REST routes: the Host identity's document, which a peer reads to know whom the
+/// PeerChannel at the same address proves, and Key registration at a Control Plane of this Host
+/// (`req1-iam-community.md` Memberships, step 3).
 pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     Router::new()
         .route("/host/v1/identity", get(identity))
+        .route(
+            "/host/v1/registrations/challenge",
+            post(registration_challenge),
+        )
+        .route("/host/v1/registrations/enroll", post(enroll_host))
+        .route("/host/v1/registrations/register", post(register_keys))
         .with_state(Served { api, disclosure })
+}
+
+/// The certificate the connection showed, whose key a registration names as its attestation.
+type Shown = Option<axum::Extension<Arc<permguard_core::PeerIdentity>>>;
+
+/// `POST /host/v1/registrations/challenge`, on the Peer API: each call writes the registry
+/// durably, so it runs off the async workers.
+async fn registration_challenge(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    blocking(&served, move |api| api.registration_challenge(&actor)).await
+}
+
+/// `POST /host/v1/registrations/enroll`, on the Peer API.
+async fn enroll_host(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Closed(enroll): Closed<EnrollHost>,
+) -> Response {
+    blocking(&served, move |api| api.enroll_host(&actor, enroll)).await
+}
+
+/// `POST /host/v1/registrations/register`, on the Peer API.
+async fn register_keys(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(register): Closed<RegisterKeys>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.register_keys(&actor, peer.as_deref(), register)
+    })
+    .await
 }
 
 /// What every Host serves about itself.

@@ -91,6 +91,10 @@ pub fn declaration() -> Declaration {
         .fences_tenants()
         // The Hosts the Authority Plane revoked, read for the Host's memberships (Revocation).
         .learns_revoked_hosts()
+        // Key registration of the Hosts and spaces that follow it, on the Host's Peer API, each
+        // change an operation of the transaction (Memberships, step 3).
+        .mutates(permguard_host::membership::registration::registrar::DOMAIN)
+        .coordinates_registrations()
         .handles_task(TaskType::PolicyMirror, 1)
         .handles_task(TaskType::EventsImport, 1)
         .uses_task(TaskType::DecisionsShip, 1)

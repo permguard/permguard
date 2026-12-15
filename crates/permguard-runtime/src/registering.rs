@@ -1,13 +1,16 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host's enrollment and key registration at the shared Planes that run in its own process
-//! (`req1-iam-community.md` Key registration, Audit Plane, Inventory Plane, Instances).
+//! The Host's enrollment and key registration at the shared Planes that run in its own process,
+//! and at the Control Plane each of its Data Planes follows (`req1-iam-community.md` Key
+//! registration, Memberships step 3, Audit Plane, Inventory Plane, Instances).
 //!
 //! ```text
 //! at start, once each coordinator is published, and every audit.ship_interval:
 //!   Inventory Plane  ◀── the Host's enrollment, with its own token
 //!   Audit Plane      ◀── the Host's enrollment, then each space's keys, each with its own token
+//!   Control Plane    ◀── the Host's enrollment, then the keys of each space that follows it,
+//!                        each with its own token, on the Control Plane's Peer API
 //! ```
 //!
 //! | Rule                 | Here                                                                 |
@@ -17,8 +20,10 @@
 //! | kept before it leaves| `host/registered` on a volume, a row of the Host's shared state on `postgresql-s3` |
 //! | which spaces, which keys | [`key_sets`]: the Host's own with `host.operations`, every Plane's but the Audit and the Platform Plane's |
 //!
-//! The coordinators are the Planes' own, published by their modules ([`InProcess`]); a Host whose
-//! Audit or Inventory Plane runs elsewhere reaches it on its Peer API (WP-26).
+//! The shared Planes' coordinators are the Planes' own, published by their modules ([`InProcess`]);
+//! a Host whose Audit or Inventory Plane runs elsewhere reaches it on its Peer API (WP-26). The
+//! Control Plane a space follows is reached on its Peer API, the calls published by the space's
+//! Plane ([`Followed`]), whatever process the Control Plane runs in.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +34,8 @@ use permguard_host::identity::Identity;
 use permguard_host::jobs::Jobs;
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::registration::host::{
-    InProcess, RegisteredStore, Registering, RegisteringKey, Registrant, RingKey, Space, key_sets,
+    Coordinator, Followed, InProcess, RegisteredStore, Registering, RegisteringKey, Registrant,
+    RingKey, Space, key_sets,
 };
 use permguard_host::membership::registration::record::Generation;
 use permguard_host::time::TimeGuard;
@@ -106,20 +112,47 @@ pub struct Driving {
     pub store: Arc<dyn RegisteredStore>,
     pub jobs: Jobs,
     pub coordinators: Arc<InProcess>,
+    /// The Control Plane each space follows, once its Plane published it.
+    pub followed: Arc<Followed>,
     pub spaces: Vec<Registers>,
     /// `audit.ship_interval`.
     pub every: Duration,
     pub time: Arc<TimeGuard>,
 }
 
+/// The coordinators published: the Audit and the Inventory Plane, and how many spaces follow a
+/// Control Plane published.
+type Reached = (bool, bool, usize);
+
+/// What is published now.
+fn published(driving: &Driving) -> Reached {
+    (
+        driving.coordinators.audit().is_some(),
+        driving.coordinators.inventory().is_some(),
+        driving
+            .spaces
+            .iter()
+            .filter(|space| following(driving, space).is_some())
+            .count(),
+    )
+}
+
+/// The Control Plane `space` follows, once published: a space of the Host's, never the Host's own.
+fn following(driving: &Driving, space: &Registers) -> Option<Arc<dyn Coordinator>> {
+    match space.registrant {
+        Registrant::Space(plane_id) => driving.followed.of(plane_id),
+        Registrant::Host => None,
+    }
+}
+
 /// One pass at the coordinators published: under the job, the generation its holding gives.
-fn pass(driving: &Driving, runtime: &tokio::runtime::Handle) -> (bool, bool) {
+fn pass(driving: &Driving, runtime: &tokio::runtime::Handle) -> Reached {
     let (audit, inventory) = (
         driving.coordinators.audit(),
         driving.coordinators.inventory(),
     );
-    let reached = (audit.is_some(), inventory.is_some());
-    if reached == (false, false) {
+    let reached = published(driving);
+    if reached == (false, false, 0) {
         return reached;
     }
     // Held two intervals, so its holder asks again while it still holds it: the same generation,
@@ -147,12 +180,28 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle) -> (bool, bool) {
                         .collect(),
                 })
                 .collect();
-            let refused = runtime.block_on(registering.at_shared_planes(
+            let mut refused = runtime.block_on(registering.at_shared_planes(
                 audit.as_deref(),
                 inventory.as_deref(),
                 &spaces,
                 driving.time.now_secs(),
             ));
+            // Each space that follows a Control Plane, toward the one it follows.
+            let controls: Vec<(Arc<dyn Coordinator>, &Space<'_>)> = driving
+                .spaces
+                .iter()
+                .zip(&spaces)
+                .filter_map(|(held, space)| {
+                    following(driving, held).map(|control| (control, space))
+                })
+                .collect();
+            let controls: Vec<(&dyn Coordinator, &Space<'_>)> = controls
+                .iter()
+                .map(|(control, space)| (control.as_ref(), *space))
+                .collect();
+            refused.extend(
+                runtime.block_on(registering.at_control_planes(&controls, driving.time.now_secs())),
+            );
             for (at, refusal) in &refused {
                 tracing::warn!(
                     event.name = "host.registration_refused",
@@ -160,8 +209,8 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle) -> (bool, bool) {
                     at = %at,
                     code = refusal.code,
                     reason = %refusal.reason,
-                    "a registration at a shared Plane of this process was not made: the next pass \
-                     makes it again"
+                    "a registration at a shared Plane of this process, or at a Control Plane, was \
+                     not made: the next pass makes it again"
                 );
             }
             // The pass ran: what was refused goes again at the next one, under the same holding, so
@@ -186,16 +235,13 @@ pub fn drive(driving: Driving) -> Driven {
     Driven(tokio::spawn(async move {
         let mut looks = tokio::time::interval(LOOK);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut reached = (false, false);
+        let mut reached = (false, false, 0);
         let mut last: Option<tokio::time::Instant> = None;
         loop {
             looks.tick().await;
-            let published = (
-                driving.coordinators.audit().is_some(),
-                driving.coordinators.inventory().is_some(),
-            );
+            let published = published(&driving);
             let due = last.is_none_or(|last| last.elapsed() >= driving.every);
-            if published == (false, false) || (published == reached && !due) {
+            if published == (false, false, 0) || (published == reached && !due) {
                 continue;
             }
             let (driving, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());

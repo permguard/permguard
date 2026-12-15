@@ -39,6 +39,7 @@ use crate::{App, DefaultServerHost};
 
 pub mod admission;
 pub mod discovery;
+pub mod following;
 /// The implementations a deployment's configuration names, built for it: `permguard-offline`'s.
 pub use permguard_offline::factories;
 pub mod health;

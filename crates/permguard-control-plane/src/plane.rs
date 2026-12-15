@@ -47,6 +47,8 @@ pub struct Composition {
     import: std::sync::OnceLock<()>,
     /// Whether what this plane decides of its tenants' data was handed to the Host, once.
     tenants: std::sync::OnceLock<()>,
+    /// Whether the registrations its space coordinates were handed to the Host, once.
+    registrations: std::sync::OnceLock<()>,
 }
 
 /// The stores of what a zones directory keeps: every ledger's, and the zones' archives.
@@ -186,6 +188,54 @@ impl Composition {
                     error = %error,
                     "the events.import task is not served by this plane"
                 );
+            }
+        });
+    }
+
+    /// Opens, once, the registrations this plane's space coordinates and hands them to the Host,
+    /// whose Peer API serves them (`req1-iam-community.md` Memberships, step 3; Key
+    /// registration): its registry in its space on a volume, or the shared backend's for its
+    /// plane id, its changes in its mutation domain `registrations`, numbered by its space's
+    /// `security_seq`.
+    pub fn serve_registrations(&self, context: &PlaneContext<'_>) {
+        use permguard_host::membership::registration::control::ControlRegistrations;
+        use permguard_host::membership::registration::registrar;
+        use permguard_host::membership::registration::store::SharedRegistrations;
+
+        self.registrations.get_or_init(|| {
+            let unserved = |error: &dyn std::fmt::Display| {
+                tracing::error!(
+                    event.name = "registration.unserved",
+                    component = COMPONENT,
+                    error = %error,
+                    "this plane takes no enrollment and no key registration: no Data Plane's \
+                     keys are registered here"
+                );
+            };
+            let (Some(registration), Some(own)) = (
+                crate::handles::registration(context),
+                context.identifier().cloned(),
+            ) else {
+                return;
+            };
+            let shared = context.extension::<SharedRegistrations>();
+            let registrar =
+                match registrar::of_plane(&registration, shared.as_deref(), registrar::DOMAIN) {
+                    Ok(registrar) => registrar,
+                    Err(error) => return unserved(&error),
+                };
+            let config = context.config();
+            let served = std::sync::Arc::new(ControlRegistrations::new(
+                own,
+                registrar,
+                registration.authorization(),
+                std::sync::Arc::new(permguard_host::time::TimeGuard::system(
+                    config.time_max_clock_skew(),
+                )),
+                config.revocation_max_staleness(),
+            ));
+            if let Err(error) = registration.serve_registrations(served) {
+                unserved(&error);
             }
         });
     }

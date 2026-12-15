@@ -8,7 +8,7 @@
 //! | Server                                         | Proved by                                                   |
 //! | ---------------------------------------------- | ----------------------------------------------------------- |
 //! | the Platform Plane, and each Plane it names    | its attestation chained to `platform.anchor`, its one URI SAN the identifier expected ([`UnderAnchor`]) |
-//! | a peer: Host to Host, Plane to Plane           | its attestation chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], on the authorities [`AuthorityTrust::authorities`] holds): its one URI SAN the identifier expected, or, under a SPIFFE trust domain's authority, its SPIFFE ID mapped to it by the authority's rules |
+//! | a peer: Host to Host, Plane to Plane           | its attestation chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], [`UnderPublished`], on the authorities [`AuthorityTrust::authorities`] holds): its one URI SAN the identifier expected, or, under a SPIFFE trust domain's authority, its SPIFFE ID mapped to it by the authority's rules |
 //!
 //! Every Host roots that trust in one setting, `platform.anchor`: the certificate of the authority
 //! that attests the Platform Plane and the Authority Plane ([`PlatformAnchor`]). The name the
@@ -87,6 +87,41 @@ impl UnderAnchor {
 impl ServerTrust for UnderAnchor {
     fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
         self.anchor.verify(chain, &self.expected, now).map(|_| ())
+    }
+}
+
+/// A peer reached under the authorities the Authority Plane publishes, as the Host holds them
+/// now: a Control Plane a space follows, its server the identifier its `control.identifier` names
+/// ([`verify_peer`]).
+#[derive(Clone)]
+pub struct UnderPublished {
+    trust: Arc<super::authority::AuthorityTrust>,
+    expected: Identifier,
+}
+
+impl std::fmt::Debug for UnderPublished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnderPublished")
+            .field("expected", &self.expected.to_string())
+            .finish_non_exhaustive()
+    }
+}
+
+impl UnderPublished {
+    pub fn new(trust: Arc<super::authority::AuthorityTrust>, expected: Identifier) -> Self {
+        Self { trust, expected }
+    }
+}
+
+impl ServerTrust for UnderPublished {
+    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String> {
+        verify_peer(
+            self.trust.authorities(now).as_ref(),
+            chain,
+            &self.expected,
+            now,
+        )
+        .map(|_| ())
     }
 }
 

@@ -16,6 +16,7 @@ use super::v1;
 use super::v1::identity_service_server::IdentityService;
 use super::v1::key_service_server::KeyService;
 use super::v1::operations_service_server::OperationsService;
+use super::v1::registration_service_server::RegistrationService;
 use super::wire;
 
 mod evidence;
@@ -206,6 +207,63 @@ fn gc_report(report: permguard_host::gc::Report) -> v1::GcReport {
 
 fn blank(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
+}
+
+/// Key registration at a Control Plane of this Host, on the Peer API alone (`req1-iam-community.md`
+/// Memberships, step 3): the same facade as the REST routes, the attestation key the certificate
+/// the connection showed.
+#[tonic::async_trait]
+impl RegistrationService for Served {
+    async fn challenge(
+        &self,
+        request: Request<v1::RegistrationChallengeRequest>,
+    ) -> Answer<v1::RegistrationChallengeResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let answered = self
+            .blocking(move |api| api.registration_challenge(&actor))
+            .await?;
+        Ok(Response::new(v1::RegistrationChallengeResponse {
+            challenge: answered.challenge,
+        }))
+    }
+
+    async fn enroll(
+        &self,
+        request: Request<v1::EnrollHostRequest>,
+    ) -> Answer<v1::EnrollHostResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let enroll = api::registrations::EnrollHost {
+            enrollment: b64(&request.into_inner().enrollment),
+        };
+        let answered = self
+            .blocking(move |api| api.enroll_host(&actor, enroll))
+            .await?;
+        Ok(Response::new(v1::EnrollHostResponse {
+            revision: answered.revision,
+        }))
+    }
+
+    async fn register(
+        &self,
+        request: Request<v1::RegisterKeysRequest>,
+    ) -> Answer<v1::RegisterKeysResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let peer = request
+            .extensions()
+            .get::<Arc<permguard_core::PeerIdentity>>()
+            .cloned();
+        let register = api::registrations::RegisterKeys {
+            registration: b64(&request.into_inner().registration),
+        };
+        let answered = self
+            .blocking(move |api| api.register_keys(&actor, peer.as_deref(), register))
+            .await?;
+        Ok(Response::new(v1::RegisterKeysResponse {
+            plane_id: answered.plane_id,
+            digest: answered.digest,
+            revision: answered.revision,
+        }))
+    }
 }
 
 #[tonic::async_trait]
