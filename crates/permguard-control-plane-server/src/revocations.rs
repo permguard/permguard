@@ -20,9 +20,9 @@
 //!
 //! The pass itself, retried at every tick, is `permguard_server::plane::revocations`, the one every
 //! coordinator runs; the rule that bounds how long the coordinator may go without a read is
-//! `permguard_host`'s (`membership::registration::revocations::Freshness`): past
-//! `revocation.max_staleness` with no successful read, since the last one or since start, the
-//! space's coordinator admits no enrollment, no lease and no registration (D-WP24a-6, D-WP88-1).
+//! `permguard_host`'s (`membership::registration::revocations::Freshness`): before the first
+//! successful read since start, and past `revocation.max_staleness` from the last one, the space's
+//! coordinator admits no enrollment, no lease and no registration (D-WP24a-6, D-WP88-1, D-WP84-1).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};

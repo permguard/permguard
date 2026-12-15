@@ -473,15 +473,34 @@ pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Vec
     peer.map(|peer| peer.chain().to_vec()).unwrap_or_default()
 }
 
-/// Issues a token off the async workers, within the bound every Argon2id verification shares:
-/// past it the request is answered `slow_down` rather than queued. Shared by both transports.
+/// The place `request` takes in the bound every Argon2id verification shares: one when it carries
+/// a secret key to verify, `Err` when the bound is full; none for a request that hashes nothing.
+fn hashing_slot(
+    hashing: &Arc<tokio::sync::Semaphore>,
+    request: &TokenRequest,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ()> {
+    if request.client_secret.is_empty() {
+        return Ok(None);
+    }
+    Arc::clone(hashing)
+        .try_acquire_owned()
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// Issues a token off the async workers. A request that carries a secret key is verified with
+/// Argon2id within the bound every such verification shares: past it the request is answered
+/// `slow_down` rather than queued. A request proved by its certificate hashes nothing, and takes
+/// no part of that bound: it is held to the per-client and per-source rates alone, so a Host's
+/// Planes renewing their tokens never refuse a person's or a service account's (D-WP83-8).
+/// Shared by both transports.
 pub(crate) async fn issue(
     authority: &Arc<Authority>,
     request: TokenRequest,
     source: String,
 ) -> Result<crate::authority::TokenAnswer, TokenRefusal> {
     let client_id = request.client_id.clone();
-    let Ok(_slot) = Arc::clone(&authority.hashing).try_acquire_owned() else {
+    let Ok(_slot) = hashing_slot(&authority.hashing, &request) else {
         let refusal = TokenRefusal::SlowDown(1);
         authority
             .record_refused(&client_id, &source, &refusal)
@@ -1306,6 +1325,43 @@ mod tests {
             Err(TokenRefusal::InvalidClient)
         ));
         assert_eq!(percent_decode("a%2Fb+c%zz"), "a/b c%zz");
+    }
+
+    /// The Argon2id bound holds only the requests that carry a secret key: with every place taken,
+    /// an access key's request is refused `slow_down`, and a request proved by its certificate,
+    /// which hashes nothing, still goes on to be issued (D-WP83-8).
+    #[test]
+    fn only_a_secret_key_takes_a_place_in_the_hashing_bound() {
+        let hashing = Arc::new(tokio::sync::Semaphore::new(
+            permguard_authority_plane::authority::CONCURRENT_HASHES,
+        ));
+        let keyed = TokenRequest {
+            client_id: "pgak_A".to_owned(),
+            client_secret: Zeroizing::new("pgsk_B".to_owned()),
+            ..TokenRequest::default()
+        };
+        let attested = TokenRequest {
+            client_id: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            chain: vec![vec![0x30]],
+            ..TokenRequest::default()
+        };
+        let held: Vec<_> = (0..permguard_authority_plane::authority::CONCURRENT_HASHES)
+            .map(|_| {
+                hashing_slot(&hashing, &keyed)
+                    .unwrap_or_else(|()| unreachable!("a place is free"))
+                    .unwrap_or_else(|| unreachable!("a secret key takes a place"))
+            })
+            .collect();
+        assert!(
+            hashing_slot(&hashing, &keyed).is_err(),
+            "every place taken: the access key's request is refused"
+        );
+        assert!(
+            matches!(hashing_slot(&hashing, &attested), Ok(None)),
+            "a certificate's request takes no place and is never refused for the bound"
+        );
+        drop(held);
+        assert!(matches!(hashing_slot(&hashing, &keyed), Ok(Some(_))));
     }
 
     /// A token request's DPoP proof: one at most, its `htu` the listener's public URL and the

@@ -20,7 +20,10 @@
 //!
 //! No task session of the Control Plane carries a registration yet: its sessions are pinned peer
 //! sessions until the session on tokens (WP-24d2) binds a member's session to the registration it
-//! holds. So no registration has a live session here ([`NoSessions`]), which is true until then.
+//! holds. So no registration has a live session here ([`NoSessions`]), which is true until then:
+//! another boot of a space under the claim generation held is taken as its owner started again
+//! (D-668), and a copy running beside the original is refused as a clone only once WP-24d2 gives
+//! the registrar the live sessions.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,8 +62,8 @@ pub struct ControlRegistrations {
     registrar: Registrar,
     authorization: Arc<Authorization>,
     time: Arc<TimeGuard>,
-    /// When the Authority Plane's revocations were last read here, or this started: past
-    /// `revocation.max_staleness`, degraded.
+    /// When the Authority Plane's revocations were last read here: degraded before the first read
+    /// since start, and past `revocation.max_staleness` from the last one.
     revocations: Freshness,
 }
 
@@ -87,8 +90,8 @@ fn refused(refusal: session::Refusal) -> Refusal {
 
 impl ControlRegistrations {
     /// The registrations of the Control Plane `own`, kept by `registrar`, its calls authorized by
-    /// `authorization` at the time `time` reads, degraded `max_staleness` from now without a read
-    /// of the Authority Plane's revocations.
+    /// `authorization` at the time `time` reads: degraded until the first read of the Authority
+    /// Plane's revocations, then `max_staleness` after the last one.
     pub fn new(
         own: Identifier,
         registrar: Registrar,
@@ -96,13 +99,12 @@ impl ControlRegistrations {
         time: Arc<TimeGuard>,
         max_staleness: Duration,
     ) -> Self {
-        let revocations = Freshness::new(max_staleness, time.now_secs());
         Self {
             own,
             registrar,
             authorization,
             time,
-            revocations,
+            revocations: Freshness::new(max_staleness),
         }
     }
 
@@ -117,8 +119,8 @@ impl ControlRegistrations {
         &self.registrar
     }
 
-    /// Whether it is degraded now: the Authority Plane's revocations not read within
-    /// `revocation.max_staleness`, so it accepts no enrollment and no registration.
+    /// Whether it is degraded now: the Authority Plane's revocations not read since start, or not
+    /// within `revocation.max_staleness`, so it accepts no enrollment and no registration.
     pub fn degraded(&self) -> bool {
         self.revocations.degraded(self.time.now_secs())
     }
@@ -213,7 +215,8 @@ impl ControlRegistrations {
     }
 
     /// Refuses a call once its token no longer stands, or the Authority Plane's revocations have
-    /// not been read within `revocation.max_staleness`: asked at acceptance and in the commit.
+    /// not been read since start or within `revocation.max_staleness`: asked at acceptance and in
+    /// the commit.
     fn stands(&self, actor: &Actor) -> Result<(), session::Refusal> {
         self.authorization
             .token_stands(actor)
@@ -278,7 +281,16 @@ mod tests {
     }
 
     impl Coordinating {
+        /// A Control Plane's registrations once its pass has read the revocations, as it does at
+        /// once after its start.
         fn on(root: &std::path::Path) -> Self {
+            let coordinating = Self::unread(root);
+            coordinating.read_revocations();
+            coordinating
+        }
+
+        /// A Control Plane's registrations just started, before its first revocation read.
+        fn unread(root: &std::path::Path) -> Self {
             let clock = Arc::new(ManualClock::at(i64::try_from(NOW).expect("a time")));
             let monotonic = Arc::new(ManualMonotonic::default());
             let time = Arc::new(TimeGuard::new(
@@ -299,6 +311,14 @@ mod tests {
                 monotonic,
                 _engine: engine,
             }
+        }
+
+        /// The Authority Plane's revocations read, naming nothing.
+        fn read_revocations(&self) {
+            let reporter = Principal::identified(ISSUER.to_owned(), identifier(CONTROL_PLANE));
+            self.control
+                .learn(&Revoked::default(), &reporter)
+                .expect("read");
         }
 
         /// Moves both clocks by `by`.
@@ -537,11 +557,15 @@ mod tests {
         );
     }
 
-    /// SEC-007: a copied volume never takes over by itself: another boot of the same space at the
-    /// generation held is refused, as a stale registration, and only a higher generation, which
-    /// the orchestrator raises once the old writer is fenced, continues the chain.
+    /// SEC-007, as far as a Control Plane holds it before its sessions carry registrations
+    /// (WP-24d2): another boot of the space under the claim generation held is the owner started
+    /// again, no session of the held boot being live here ([`NoSessions`]), and continues the
+    /// chain; a lower generation, a generation of the other kind and a registration that does not
+    /// continue the one held are refused stale, so a copy of the volume taken before the held
+    /// registration never takes over. The clone beside a live session is refused once WP-24d2
+    /// gives the registrar the Control Plane's live sessions (D-WP83-1).
     #[test]
-    fn sec_007_a_copy_of_the_volume_never_takes_over_a_registration_at_the_control_plane() {
+    fn sec_007_at_the_control_plane_a_restart_continues_the_chain_and_a_stale_copy_is_refused() {
         let root = scratch("control-sec-007");
         let coordinating = Coordinating::on(&root.join("control"));
         let host = TestHost::new(root.join("host"));
@@ -560,27 +584,59 @@ mod tests {
             .register(&space_token(), Some(&space.key), first.bytes())
             .expect("registered");
 
-        let copy = registration(
+        // A copy of the volume from before that registration: it names none, a fork.
+        let forked = registration(
+            &coordinating.control,
+            &host,
+            &space,
+            Generation::Claim(4),
+            None,
+            Some([0xc0; 16]),
+        );
+        let refused = coordinating
+            .control
+            .register(&space_token(), Some(&space.key), forked.bytes())
+            .expect_err("does not continue the registration held");
+        assert_eq!(code(&refused), codes::iam::REGISTRATION_STALE);
+        // A boot under a lower claim, or a lease generation, never replaces the one held.
+        for generation in [Generation::Claim(3), Generation::Lease(9)] {
+            let lower = registration(
+                &coordinating.control,
+                &host,
+                &space,
+                generation,
+                Some(first.digest()),
+                Some([0xc1; 16]),
+            );
+            let refused = coordinating
+                .control
+                .register(&space_token(), Some(&space.key), lower.bytes())
+                .expect_err("a lower generation, or one of the other kind");
+            assert_eq!(code(&refused), codes::iam::REGISTRATION_STALE);
+        }
+
+        // The owner started again: a new boot under the claim held continues the chain.
+        let restarted = registration(
             &coordinating.control,
             &host,
             &space,
             Generation::Claim(4),
             Some(first.digest()),
-            Some([0xc0; 16]),
+            Some([0xc2; 16]),
         );
-        let refused = coordinating
+        let registered = coordinating
             .control
-            .register(&space_token(), Some(&space.key), copy.bytes())
-            .expect_err("another boot at the generation held");
-        assert_eq!(code(&refused), codes::iam::REGISTRATION_STALE);
-
+            .register(&space_token(), Some(&space.key), restarted.bytes())
+            .expect("a restart under the claim held, the chain continued");
+        assert_eq!(registered.digest, restarted.digest().to_string());
+        // A takeover, the claim raised once the old writer is fenced, continues it too.
         let taken_over = registration(
             &coordinating.control,
             &host,
             &space,
             Generation::Claim(5),
-            Some(first.digest()),
-            Some([0xc0; 16]),
+            Some(restarted.digest()),
+            Some([0xc3; 16]),
         );
         let registered = coordinating
             .control
@@ -682,14 +738,27 @@ mod tests {
         );
     }
 
-    /// SEC-008: a Control Plane that has not read the Authority Plane's revocations within
-    /// `revocation.max_staleness`, since its start or its last read, takes no enrollment and no
-    /// registration, `unavailable`, until a read succeeds.
+    /// SEC-008: a Control Plane that has not read the Authority Plane's revocations since its
+    /// start, or within `revocation.max_staleness` of its last read, takes no enrollment and no
+    /// registration, `unavailable`, until a read succeeds (D-WP84-1).
     #[test]
     fn sec_008_past_max_staleness_without_a_read_the_control_plane_registers_nothing() {
         let root = scratch("control-sec-008");
-        let coordinating = Coordinating::on(&root.join("control"));
+        let coordinating = Coordinating::unread(&root.join("control"));
         let host = TestHost::new(root.join("host"));
+        // Just started: a revocation made while it was stopped may be unknown here.
+        assert!(coordinating.control.degraded());
+        let refused = coordinating
+            .control
+            .challenge(&host_token(&host))
+            .expect_err("degraded until the first read");
+        assert_eq!(code(&refused), codes::common::UNAVAILABLE);
+        coordinating.read_revocations();
+        coordinating
+            .control
+            .challenge(&host_token(&host))
+            .expect("served once read");
+
         coordinating.advance(MAX_STALENESS + Duration::from_secs(1));
         assert!(coordinating.control.degraded());
         let refused = coordinating

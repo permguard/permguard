@@ -1439,9 +1439,9 @@ impl Store {
     }
 
     /// Holds every enrollment and lease to the revocations `freshness` says were read within
-    /// `revocation.max_staleness`: the Plane that reads them reads them every `revocation.refresh`,
-    /// and past the bound with no successful read, since the last one or since start, this
-    /// coordinator admits nothing (Revocation, bounds; the one rule of
+    /// `revocation.max_staleness`: the Plane that reads them reads them at once after its start,
+    /// then every `revocation.refresh`; before the first successful read, and past the bound from
+    /// the last one, this coordinator admits nothing (Revocation, bounds; the one rule of
     /// `registration::revocations`).
     pub fn require_revocations(&self, freshness: Arc<registration::revocations::Freshness>) {
         *self

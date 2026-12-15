@@ -411,9 +411,33 @@ struct Pool {
     /// The queue of the work of this pool that waits for a scope held across units of work:
     /// one waits on the database at a time, so waiting holds no more than one connection.
     queued: Mutex<()>,
+    /// The scopes a unit of work of this pool holds, or waits for on the database: of the units
+    /// of this pool that take one scope, one waits on the database at a time, holding one
+    /// connection, and the others wait here, holding none, so waiting for a scope never takes
+    /// the connections the pool's other work needs (D-WP83-9).
+    scopes: Mutex<std::collections::HashSet<String>>,
+    /// Told when a unit of work gives its scope back.
+    scope_given_back: Condvar,
     /// The connection readiness asks the database on, apart from the work's: a pool every
     /// connection of which is busy is a database that answers (WP-29.1).
     health: Mutex<Option<Client>>,
+}
+
+/// A unit of work's turn at a scope in its pool: the scope given back when dropped.
+struct ScopeTurn {
+    pool: Arc<Pool>,
+    scope: String,
+}
+
+impl Drop for ScopeTurn {
+    fn drop(&mut self) {
+        self.pool
+            .scopes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.scope);
+        self.pool.scope_given_back.notify_all();
+    }
 }
 
 /// The pool's connections and its takers' turns.
@@ -879,6 +903,8 @@ impl Database {
                 returned: Condvar::new(),
                 metrics: Mutex::new(Metrics::none()),
                 queued: Mutex::new(()),
+                scopes: Mutex::new(std::collections::HashSet::new()),
+                scope_given_back: Condvar::new(),
                 health: Mutex::new(None),
             }),
         };
@@ -1159,6 +1185,37 @@ impl Database {
         }
     }
 
+    /// This pool's turn at `scope`, waited for in the process within `wait`, holding no
+    /// connection: given back when the answer is dropped. The scope itself is then taken on the
+    /// database, where the other instances' units wait for it.
+    fn scope_turn(&self, scope: &str, wait: Duration) -> Result<ScopeTurn, DbError> {
+        let deadline = Instant::now() + wait;
+        let mut held = self
+            .pool
+            .scopes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while held.contains(scope) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(DbError::Unavailable(format!(
+                    "the scope `{scope}` stayed held in this process for {wait:?}"
+                )));
+            }
+            held = self
+                .pool
+                .scope_given_back
+                .wait_timeout(held, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        held.insert(scope.to_owned());
+        Ok(ScopeTurn {
+            pool: Arc::clone(&self.pool),
+            scope: scope.to_owned(),
+        })
+    }
+
     /// Takes the scope `scope` on a connection of its own and holds it until the answer is
     /// dropped, waiting for the holder before it: for work that spans more than one unit of
     /// work and must be one holder's at a time, on whatever instance. The wait is bounded by
@@ -1356,6 +1413,10 @@ impl Database {
             };
         }
         {
+            // A scoped unit takes its turn in this process first, holding no connection.
+            let _turn = scope
+                .map(|scope| self.scope_turn(scope, self.pool.config.scope_wait))
+                .transpose()?;
             let mut last = None;
             // As an operation does (X113): a unit of work that keeps losing to others stops
             // racing them and queues, in this process first, then across the instances, for

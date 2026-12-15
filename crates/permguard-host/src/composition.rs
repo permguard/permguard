@@ -3125,16 +3125,6 @@ impl TenantData {
         }
     }
 
-    /// The secrets of a space on a shared backend: what a test of a Plane composes without a
-    /// Host.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn of_secrets(secrets: Arc<dyn crate::secrets::SpaceSecrets>) -> Self {
-        Self {
-            volume: None,
-            secrets: Some(secrets),
-        }
-    }
-
     /// Removes everything of `tenant` the Plane keeps in its space, each directory whole and every
     /// row of its secrets; answers whether anything was there.
     pub fn remove(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {

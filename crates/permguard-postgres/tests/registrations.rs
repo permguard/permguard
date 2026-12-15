@@ -364,6 +364,17 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
         )
     };
     let (first_instance, second_instance) = (control(), control());
+    let reporter = permguard_core::authz::Principal::identified(
+        permguard_host::membership::registration::testing::ISSUER.to_owned(),
+        identifier(CONTROL_PLANE),
+    );
+    // Each instance's pass reads the revocations at once after its start: until then neither
+    // admits anything (D-WP84-1).
+    for instance in [&first_instance, &second_instance] {
+        instance
+            .learn(&Revoked::default(), &reporter)
+            .expect("the first read");
+    }
     let root = scratch("sec-042-control");
     let host = TestHost::new(root.join("host"));
     let space = data_space(&host);
@@ -406,10 +417,6 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
         registered.digest
     );
 
-    let reporter = permguard_core::authz::Principal::identified(
-        permguard_host::membership::registration::testing::ISSUER.to_owned(),
-        identifier(CONTROL_PLANE),
-    );
     first_instance
         .learn(
             &Revoked {

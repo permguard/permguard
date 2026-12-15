@@ -355,6 +355,60 @@ fn a_scope_is_held_by_one_transaction_at_a_time() {
     assert_eq!(most.load(Ordering::SeqCst), 1);
 }
 
+/// BUG-0433, D-WP83-9: the units of one pool that wait for one scope wait in the process, holding
+/// no connection, and one of them on the database: however many wait, the pool's other work still
+/// gets a connection within the pool's own bound, and every one of them is taken in turn.
+#[test]
+fn units_waiting_for_one_scope_hold_one_connection_of_their_pool() {
+    let Some(server) = server("units_waiting_for_one_scope_hold_one_connection_of_their_pool")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    // Two connections, and a short wait for one: a pool exhausted shows at once.
+    let database = Database::connect(Config {
+        wait: Duration::from_secs(2),
+        ..config(&server, Some(scratch.schema.clone()), 2)
+    })
+    .expect("connected");
+    const WAITERS: usize = 4;
+    let (holding, release) = (Barrier::new(2), Barrier::new(2));
+    let taken = AtomicUsize::new(0);
+    let other = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            database
+                .under_scope::<(), ()>("one at a time", |_| {
+                    holding.wait();
+                    release.wait();
+                    taken.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .expect("the database answered")
+                .expect("held and released");
+        });
+        holding.wait();
+        // The scope held, on one of the two connections: more units wait for it.
+        for _ in 0..WAITERS {
+            scope.spawn(|| {
+                database
+                    .under_scope::<(), ()>("one at a time", |_| {
+                        taken.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .expect("the database answered")
+                    .expect("taken in turn");
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        // The pool's other work: a connection is free, the waiting units hold none.
+        let other = database.write(|unit| unit.query_one("SELECT 1", &[]).map(|_| ()));
+        release.wait();
+        other
+    });
+    other.expect("the pool's other work gets a connection while the units wait for the scope");
+    assert_eq!(taken.load(Ordering::SeqCst), WAITERS + 1);
+}
+
 /// A lease is one holder's until it expires or is released; each new holding is a new
 /// generation; a write under a lease that was lost is refused in its own transaction (E27).
 #[test]

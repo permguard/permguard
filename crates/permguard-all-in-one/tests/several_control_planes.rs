@@ -712,8 +712,11 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
     let _scratch = Scratch(dir.clone());
-    // A schema of the test's own, which the process migrates, and a prefix of its own.
-    let schema = permguard_postgres::testing::scratch_with(&server, 2, false);
+    // A schema of the test's own, migrated before the process starts as every test's schema is,
+    // and a prefix of its own: the start the test bounds is the process's, never the database's
+    // migration, whose length is the database server's load (D-WP83-10). The process finds the
+    // schema at this build's version and changes nothing.
+    let schema = permguard_postgres::testing::scratch_with(&server, 2, true);
     let database = permguard_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
     let bucket = permguard_s3::Config {
         prefix: format!("several-{}-{}/", std::process::id(), schema.schema),
@@ -1170,7 +1173,7 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
              authorityPlane:\n  public:\n    {authority}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {control}\n\
              dataPlane:\n{billing}{payments}",

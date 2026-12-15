@@ -1264,20 +1264,26 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     let engine = std::sync::Arc::new(permguard_postgres::testing::engine(Database::clone(
         database,
     )));
-    let instance = || {
+    // The instance that resets waits for a change under way as a reset does, for the product's
+    // bound: how long that change takes to commit is the database's, which under load is more
+    // than a short bound. The other instance's reset is refused within a short one of its own.
+    let instance = |fence_wait: std::time::Duration| {
         Store::open_in(
             std::sync::Arc::new(
                 permguard_postgres::members::PostgresMembers::new(
                     Database::clone(database),
                     permguard_host::membership::sides::testing::SPACE,
                 )
-                .with_fence_wait(std::time::Duration::from_millis(500)),
+                .with_fence_wait(fence_wait),
             ),
             None,
         )
         .expect("opens")
     };
-    let (resetting, other) = (instance(), instance());
+    let (resetting, other) = (
+        instance(permguard_postgres::members::FENCE_WAIT),
+        instance(std::time::Duration::from_millis(500)),
+    );
     let entries = || {
         database
             .write(|unit| {

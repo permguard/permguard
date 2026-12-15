@@ -17,7 +17,8 @@
 //!    token, read back from what the Control Plane keeps and from what the Host keeps;
 //! 2. the administrator revokes the Host at the Authority Plane;
 //! 3. the Control Plane learns it from the Authority Plane's revocations, refuses the Host, and
-//!    reports the keys its Data Planes registered, which the Authority Plane lists as reported.
+//!    reports the keys its Data Planes registered, which the Authority Plane lists as reported;
+//!    its side of the memberships it coordinates records the Host revoked in its own journal.
 
 #![allow(clippy::expect_used)]
 
@@ -142,7 +143,7 @@ fn configure(dir: &Path, ports: Ports, planes: bool) {
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 secrets: {{ provider: directory }}\n\
              {planes}",
             host = free_port(),
             platform = support::platform(
@@ -358,7 +359,7 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     attest(&dir, "billing-dp-01", BILLING_DP_01);
     attest(&dir, "billing-dp-02", BILLING_DP_02);
     configure(&dir, ports, true);
-    let _running = start(&dir);
+    let running = start(&dir);
 
     // The rights of the specification's table (Rights): every Host enrolls at the Control Plane,
     // each Data Plane joins it on its zone, and every Control Plane reports a revoked Host's keys.
@@ -498,4 +499,33 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
         .filter_map(|held| held["thumbprint"].as_str().map(str::to_owned))
         .collect();
     assert_eq!(keys, reported, "every key reported, by the revoked Host");
+
+    // The same read revoked the Host for the memberships the Control Plane's space coordinates:
+    // its side recorded it in its own journal, beside the registrations, so it stays revoked
+    // across a restart and no membership of it is resumed (D-WP84-2). Stopped, the side opened
+    // from the volume holds it, before any read of the revocations.
+    let control =
+        permguard_host::spaces::space_at(&dir, permguard_core::identifier::Kind::ControlPlane)
+            .expect("the space registry reads")
+            .expect("the Control Plane's space");
+    running.stop();
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &dir,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the stopped volume opens");
+    let side = permguard_host::membership::Store::open_in(
+        Arc::new(
+            permguard_host::membership::files::FileMembers::open(&volume, control.plane_id())
+                .expect("the Control Plane's side opens"),
+        ),
+        None,
+    )
+    .expect("its journal replays");
+    assert!(
+        side.host_recorded_revoked(
+            &permguard_host::secrets::parse_uuid(&host_id).expect("a host_id")
+        ),
+        "the Control Plane's side keeps the Host revoked"
+    );
 }
