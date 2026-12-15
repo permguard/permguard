@@ -224,7 +224,7 @@ impl StreamPins for LocalPins {
         }
         permguard_host::membership::local::local_pins(&self.ring)
             .into_iter()
-            .filter(|pin| pin.ring == ring)
+            .filter(|pin| permguard_host::keys::ring::of_kind(&pin.ring, ring))
             .collect()
     }
 }

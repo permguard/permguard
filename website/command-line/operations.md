@@ -328,7 +328,7 @@ permguard host members control replace --invitation new-coordinator.json --pin-f
 
 Without `--pin-fingerprint`, `join` and `control replace` require an exact local pin for the coordinator's URL and Host id: see `host identity pin add`.
 
-A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 372237 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
+A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
 `invite create`, `join`, `control replace` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
 
 The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a member holds them with one coordinator, under the same Authority Plane, and a join that would add a second is refused `membership_conflict`.
@@ -386,7 +386,7 @@ permguard host keys bundle export [OPTIONS] --resource <RESOURCE> --out <FILE>
 permguard host keys list
 permguard host keys show host.operations
 permguard host keys rotate host.operations --expected-epoch 3
-permguard host keys revoke plan data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json
+permguard host keys revoke plan 0198f2aa-0000-7000-8000-000000000002.data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json
 permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json
 ```
 

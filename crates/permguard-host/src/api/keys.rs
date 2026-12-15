@@ -45,7 +45,7 @@ const REVOKE: &str = "keys.revoke";
 /// One ring in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RingSummary {
-    /// The ring id: `host.identity`, `host.operations`, `control.attest`, `data.attest`.
+    /// The ring id: `host.identity`, `host.operations`, or a space's set `<plane_id>.<kind>`.
     pub ring: String,
     /// How many public keys it publishes.
     pub keys: u32,
@@ -307,7 +307,7 @@ impl Revocation {
 impl HostApi {
     /// `GET /host/v1/keys`.
     pub fn rings(&self, actor: &Actor) -> Result<Rings, Refusal> {
-        let _admitted = self.admit(actor, operations::KEYS_READ)?;
+        let _admitted = self.admit_host(actor, operations::KEYS_READ)?;
         let mut rings = Vec::new();
         for id in self.keys.ids() {
             let statement = self.statement(id)?;
@@ -342,7 +342,7 @@ impl HostApi {
     /// the memberships it waits for. `host.identity` answers its one active key: the keys it
     /// held before are in the identity's succession records.
     pub fn ring_key_states(&self, actor: &Actor, name: &str) -> Result<RingKeyStates, Refusal> {
-        let _admitted = self.admit(actor, operations::KEYS_READ)?;
+        let _admitted = self.admit_ring(actor, operations::KEYS_READ, name)?;
         if name == HOST_IDENTITY {
             let statement = self.statement(name)?;
             return Ok(RingKeyStates {
@@ -408,7 +408,7 @@ impl HostApi {
 
     /// `GET /host/v1/ring-bindings`.
     pub fn ring_bindings(&self, actor: &Actor) -> Result<RingBindings, Refusal> {
-        let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
+        let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let bindings = self
             .keys
             .bindings()
@@ -568,7 +568,7 @@ impl HostApi {
         name: &str,
         rotate: RotateRing,
     ) -> Result<RingRotated, Refusal> {
-        let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
+        let admitted = self.admit_ring(actor, operations::KEYS_ADMIN, name)?;
         let ring = self.mutable_ring(name)?;
         let mutation = Mutation {
             idempotency: rotate.idempotency.clone(),
@@ -624,7 +624,7 @@ impl HostApi {
         name: &str,
         plan: PlanKeyRevoke,
     ) -> Result<Planned, Refusal> {
-        let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
+        let admitted = self.admit_ring(actor, operations::KEYS_ADMIN, name)?;
         let ring = self.mutable_ring(name)?;
         if plan.reason.is_empty()
             || plan.reason.len() > MAX_REASON_BYTES
@@ -735,7 +735,7 @@ impl HostApi {
         name: &str,
         run: RunKeyRevoke,
     ) -> Result<KeyRevoked, Refusal> {
-        let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
+        let admitted = self.admit_ring(actor, operations::KEYS_ADMIN, name)?;
         let ring = self.mutable_ring(name)?;
         let mutation = Mutation {
             idempotency: run.idempotency.clone(),

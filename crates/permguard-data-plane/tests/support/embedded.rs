@@ -206,7 +206,7 @@ pub fn host(working: &std::path::Path, streams: Arc<Recording>) -> Host {
             recording: streams,
             events: Arc::default(),
         }))
-        .ring(DATA_ATTEST, Arc::new(Ring))
+        .space_ring(space().plane_id(), DATA_ATTEST, Arc::new(Ring))
         .zone_key(ZoneHandle::coordinated(
             ZonePurpose::DecisionCommitment,
             coordinator.clone(),

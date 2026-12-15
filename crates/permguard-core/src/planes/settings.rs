@@ -182,8 +182,9 @@ pub struct PlaneSettingKeys {
     id: &'static str,
     http: PlaneEndpointKeys,
     grpc: PlaneEndpointKeys,
-    /// The plane's signing ring: whether it is composed, and where it lives; none for the
-    /// Authority Plane, whose `authority.tokens` ring is the Host's, under `host/keys`.
+    /// The plane's signing ring: whether it is composed, and the directory setting that is refused
+    /// now that its set lives in its space; none for the Authority Plane, whose sets are opened in
+    /// its space with no setting of their own.
     keys: Option<(&'static str, &'static str)>,
     /// The plane's own attestation, the credential its space proves who it is with (target).
     attestation: AttestationKeys,
@@ -711,7 +712,7 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             }
             anyhow::bail!(
                 "`keys` names the Control or the Data Plane's own ring, and the `{}` plane has \
-                 none: the rings it signs with are the Host's, under host/keys",
+                 none: the sets it signs with are kept in its space, spaces/<plane_id>/keys",
                 keys.id
             );
         };

@@ -112,15 +112,16 @@ pub fn verify_key_sets(document: &serde_json::Value, now: u64) -> Result<KeySets
         &presented.first_public_key,
     )
     .map_err(|error| format!("the Host identity does not verify: {error}"))?;
-    let bound = |purpose: &str, ring: &str| -> Result<(BoundSet, Vec<String>), String> {
+    let bound = |purpose: &str, ring: &str| -> Result<(BoundSet, Vec<String>, String), String> {
         let statement = RingStatement::decode(&text(
             document.get(KEY_SETS).and_then(|sets| sets.get(purpose)),
             &format!("`{purpose}` key set"),
         )?)
         .map_err(|error| format!("the `{purpose}` key set does not read: {error}"))?;
-        if statement.ring != ring {
+        // The set of the Authority Plane's space: the space read from what its Host identity binds.
+        if !crate::keys::ring::of_kind(&statement.ring, ring) {
             return Err(format!(
-                "the `{purpose}` key set is the ring `{}`, not `{ring}`",
+                "the `{purpose}` key set is the ring `{}`, not a `{ring}` set",
                 statement.ring
             ));
         }
@@ -139,10 +140,17 @@ pub fn verify_key_sets(document: &serde_json::Value, now: u64) -> Result<KeySets
                 keys,
             },
             statement.keys,
+            statement.ring,
         ))
     };
-    let (tokens, published) = bound(PURPOSES[0].0, PURPOSES[0].1)?;
-    let (trust, _) = bound(PURPOSES[1].0, PURPOSES[1].1)?;
+    let (tokens, published, tokens_ring) = bound(PURPOSES[0].0, PURPOSES[0].1)?;
+    let (trust, _, trust_ring) = bound(PURPOSES[1].0, PURPOSES[1].1)?;
+    // Both sets are of one space, the Authority Plane's.
+    if crate::keys::ring::space_of(&tokens_ring) != crate::keys::ring::space_of(&trust_ring) {
+        return Err(format!(
+            "the `tokens` set `{tokens_ring}` and the `trust` set `{trust_ring}` are of two spaces"
+        ));
+    }
     // What an OAuth client reads is the bound set, and nothing beside it.
     let listed = published
         .iter()

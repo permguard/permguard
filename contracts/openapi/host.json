@@ -2401,7 +2401,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2956,7 +2956,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the narrowing widens the request (`membership_widened`); a task no Plane of this Host acts in (`task_unserved`); an approval or evidence malformed, or bringing what no task requires (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the narrowing widens the request (`membership_widened`); a task no Plane of this Host acts in (`task_unserved`); an approval or evidence malformed, or bringing what no task requires (`invalid_argument`); a control without the evidence the appraisal policy wants (`assurance_refused`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4279,7 +4279,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6455,7 +6455,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 372237 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
+            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the reason, the coordinator, invitation, token or scope is malformed, the drain timeout is out of 1 to 3600, or the invitation grants no `control` membership (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8410,7 +8410,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 9223372036854775807,
-            "description": "The largest message body, in bytes. A `decisions.ship` or `events.ship` task takes at least 372237 (BUG-0441): the largest ring statement a batch travels with (64 keys and a binding envelope at its bound), 4096 bytes for the batch's envelope, signature and framing, and one record at its stream's 262144-byte bound, base64url and quoted. Below it an invitation, a join or an approval is refused `invalid_argument`, naming the task, the value and the floor.",
+            "description": "The largest message body, in bytes. A `decisions.ship` or `events.ship` task takes at least 374643 (BUG-0441): the largest ring statement a batch travels with (64 keys and a binding envelope at its bound), 4096 bytes for the batch's envelope, signature and framing, and one record at its stream's 262144-byte bound, base64url and quoted. Below it an invitation, a join or an approval is refused `invalid_argument`, naming the task, the value and the floor.",
             "x-grpc-field": "max_body_bytes"
           },
           "max_concurrency": {

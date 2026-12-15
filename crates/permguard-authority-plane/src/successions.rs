@@ -29,7 +29,7 @@ use crate::state::{self, Item};
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "successions";
 /// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
-pub const DIRECTORY: &str = "successions";
+pub const DIRECTORY: &str = "trust/successions";
 /// The mutation domain a succession is recorded in.
 pub const DOMAIN: &str = "authority.successions";
 

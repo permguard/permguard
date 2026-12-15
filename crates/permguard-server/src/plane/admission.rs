@@ -198,6 +198,44 @@ pub fn routes_of(plane: &str) -> Vec<AdmittedRoute> {
         .collect()
 }
 
+/// The paths of `plane`'s routes the contracts open to a caller without a token, served to one
+/// where a listener that asks a client certificate otherwise refuses it (BUG-0263): its open
+/// routes, its peer sessions, and their gRPC twins. A templated path is opened as the prefix
+/// before its first parameter; a closed route under that prefix still asks its standing.
+pub fn open_paths_of(plane: &str) -> Vec<String> {
+    let mut open = Vec::new();
+    for (name, text) in CONTRACTS {
+        let document: serde_json::Value = serde_json::from_str(text)
+            .unwrap_or_else(|error| panic!("{name} is not JSON: {error}"));
+        let Some(paths) = document["paths"].as_object() else {
+            continue;
+        };
+        for (path, operations) in paths {
+            let Some(operations) = operations.as_object() else {
+                continue;
+            };
+            for operation in operations.values() {
+                let endpoint = &operation["x-permguard-endpoint"];
+                if endpoint["plane"].as_str() != Some(plane)
+                    || endpoint["credential"].as_str() == Some(ACCESS_TOKEN)
+                {
+                    continue;
+                }
+                open.push(
+                    path.find('{')
+                        .map_or_else(|| path.clone(), |at| path[..at].to_owned()),
+                );
+                if let Some(rpc) = operation["x-grpc-rpc"].as_str() {
+                    open.push(format!("/{rpc}"));
+                }
+            }
+        }
+    }
+    open.sort();
+    open.dedup();
+    open
+}
+
 /// `router`, every closed route of `plane` asked only by a caller with standing under it.
 pub fn admitted(router: Router, plane: &str, admission: Arc<dyn Admission>) -> Router {
     // A Plane that serves nothing over a transport hands in a router with no route: there is
@@ -347,5 +385,26 @@ mod tests {
             ),
             vec![Resource::plane("control")]
         );
+    }
+
+    /// The Operations API's open routes, as its contract states them, are what a listener asking
+    /// a certificate still serves to a caller without one: the public rings and the peer sessions,
+    /// never a route a token's standing admits.
+    #[test]
+    fn the_open_paths_are_the_contracts_routes_without_a_token() {
+        let open = open_paths_of("host");
+        for path in [
+            "/host/v1/keys/",
+            "/host/v1/members/enroll",
+            "/host/v1/sessions/hello",
+            "/host/v1/sessions/prove",
+            "/host/v1/tasks/",
+            "/permguard.host.v1.KeyService/GetKeyRing",
+        ] {
+            assert!(open.iter().any(|held| held == path), "{path} in {open:?}");
+        }
+        for closed in ["/host/v1/status", "/host/v1/keys", "/host/v1/backups"] {
+            assert!(!open.iter().any(|held| held == closed), "{closed}");
+        }
     }
 }

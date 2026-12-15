@@ -773,7 +773,7 @@ impl<C: RecordCodec> Consumer<C> {
         let stream = stream_name(&key, &run);
         let pins: Vec<RingPin> = (shipping.pins)(&stream, claimed.first_seq);
         if !pins.iter().any(|pin| {
-            pin.ring == self.descriptor.ring
+            permguard_host::keys::ring::of_kind(&pin.ring, self.descriptor.ring)
                 && permguard_host::membership::statement_matches(&statement, pin).is_ok()
         }) {
             return unverifiable();

@@ -236,7 +236,7 @@ impl<C: RecordCodec> Producer<C> {
 
     /// This producer sealing its batches under `signer`, the ring its descriptor names.
     pub fn with_signer(mut self, signer: Arc<Ring>) -> Result<Self, StreamError> {
-        if signer.id() != self.descriptor.ring {
+        if !permguard_host::keys::ring::of_kind(signer.id(), self.descriptor.ring) {
             return Err(StreamError::Sign(format!(
                 "`{}/{}` seals under `{}`, not `{}`",
                 self.descriptor.plane,
@@ -1994,7 +1994,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamCutovers for Producer<C>
         ring: &str,
         kid: &str,
     ) -> Result<Vec<(String, u64)>, String> {
-        if ring != self.descriptor.ring {
+        if !permguard_host::keys::ring::of_kind(ring, self.descriptor.ring) {
             return Ok(Vec::new());
         }
         self.due_cutovers(membership_id, kid)
@@ -2002,7 +2002,7 @@ impl<C: RecordCodec> permguard_host::composition::StreamCutovers for Producer<C>
     }
 
     fn journaled(&self, ring: &str, kid: &str, streams: &[(String, u64)]) -> Result<(), String> {
-        if ring != self.descriptor.ring {
+        if !permguard_host::keys::ring::of_kind(ring, self.descriptor.ring) {
             return Ok(());
         }
         let ours = format!("{}/{}/", self.descriptor.plane, self.descriptor.stream_type);

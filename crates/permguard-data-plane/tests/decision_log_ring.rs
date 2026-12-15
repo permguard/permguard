@@ -169,7 +169,7 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
                 coordinator.clone(),
             ));
         let builder = if ring {
-            builder.ring(DATA_ATTEST, Arc::new(Ring("data")))
+            builder.space_ring(space.plane_id(), DATA_ATTEST, Arc::new(Ring("data")))
         } else {
             builder
         };

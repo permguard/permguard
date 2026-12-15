@@ -686,7 +686,7 @@ async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() 
         .host
         .rings
         .iter()
-        .find(|ring| ring.id() == crate::keys::ring::DATA_ATTEST)
+        .find(|ring| ring.id() == crate::keys::ring::testing::DATA_ATTEST)
         .expect("the ring");
     let forged = sign_lease(other, &task.lease).expect("signed");
     assert!(matches!(
@@ -2264,7 +2264,7 @@ async fn a_shipping_round_repins_a_moved_ring_before_it_ships() {
         .host
         .rings
         .iter()
-        .find(|held| held.id() == crate::keys::ring::DATA_ATTEST)
+        .find(|held| held.id() == crate::keys::ring::testing::DATA_ATTEST)
         .expect("the ring");
     ring.rotate(
         &crate::operations::mutation::Applying::for_tests(77),
@@ -2285,7 +2285,7 @@ async fn a_shipping_round_repins_a_moved_ring_before_it_ships() {
             .iter()
             .filter(|pin| {
                 pin.owner == Role::Member
-                    && pin.ring == crate::keys::ring::DATA_ATTEST
+                    && pin.ring == crate::keys::ring::testing::DATA_ATTEST
                     && !pin.retiring
             })
             .map(|pin| pin.epoch)

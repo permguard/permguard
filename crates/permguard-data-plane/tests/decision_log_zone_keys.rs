@@ -155,11 +155,11 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
     let (volume, space) = on_volume(&working);
     let registration = Host::builder()
         .volume(&volume)
+        .space_ring(space.plane_id(), DATA_ATTEST, Arc::new(Ring("data")))
         .space("data", space)
         .streams(Arc::new(Engine))
         .host_id([1; 16])
         .zone_keyring(Arc::clone(&keyring))
-        .ring(DATA_ATTEST, Arc::new(Ring("data")))
         .build()
         .register(permguard_data_plane::plane::declaration(&logging))
         .expect("registers");

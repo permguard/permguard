@@ -146,7 +146,7 @@ impl From<&permguard_core::ListenerReport> for ListenerView {
 impl HostApi {
     /// `GET /host/v1/status`.
     pub fn status(&self, actor: &Actor) -> Result<StatusView, Refusal> {
-        let _admitted = self.admit(actor, operations::LIFECYCLE_READ)?;
+        let _admitted = self.admit_host(actor, operations::LIFECYCLE_READ)?;
         Ok(self.status_view())
     }
 

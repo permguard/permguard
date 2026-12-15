@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow, bail};
 use tracing::info;
 
+use permguard_core::tls::ClientTrust;
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
 use permguard_transport::Surface;
@@ -35,6 +36,20 @@ impl HostApiService {
             .lock()
             .ok()
             .and_then(|running| running.as_ref().map(Surface::address))
+    }
+}
+
+/// What a TLS Operations API asks of a client certificate a caller shows: its key proved in the
+/// handshake and its dates, checked before this; who it names is decided by the token bound to it,
+/// or by the recovery principal's commitment, never by an authority.
+struct ShownCertificate;
+
+impl ClientTrust for ShownCertificate {
+    fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {
+        if chain.is_empty() {
+            return Err("no certificate was shown".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -82,29 +97,45 @@ impl Service for HostApiService {
             // Every closed route, as the contract states it, is asked only by a caller with
             // standing under it, before the route reads anything.
             let admission = api.authorization();
-            let surface = Surface::listener(
-                COMPONENT,
-                configured,
-                crate::plane::admission::admitted(
-                    super::routes(api, context.config().error_detail()),
-                    "host",
-                    admission,
-                ),
-            )
-            .tls(Some(&tls))
-            .limits(context.config().limits())
-            .metrics(context.metrics().clone())
-            .authenticator(context.authenticator())
-            // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
-            // resources, or one of its spaces for that space's memberships and grants.
-            .serving(context.identifiers())
-            // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
-            .public_url(context.config().admin_public_url().map(str::to_owned))
-            // The peer channel is one long-lived stream: bounded per frame, not in total.
-            .streaming([super::peer::channel_path()])
-            .start()
-            .await
-            .context("starting the Host listener")?;
+            let surface =
+                Surface::listener(
+                    COMPONENT,
+                    configured,
+                    crate::plane::admission::admitted(
+                        super::routes(api, context.config().error_detail()),
+                        "host",
+                        admission,
+                    ),
+                )
+                .tls(Some(&tls))
+                // On plain TLS a client certificate is asked without being required, as the Authority
+                // Plane's own listener asks it: the recovery principal `host grants bootstrap`
+                // commits proves its certificate's key, an attestation binds its token by
+                // `cnf.x5t#S256`, and an access key shows none (`req1-iam-community.md` Who can use
+                // mTLS; Configuration and runtime state, Bootstrap and recovery).
+                .client_trust((!tls.is_mutual()).then(|| {
+                    std::sync::Arc::new(ShownCertificate) as std::sync::Arc<dyn ClientTrust>
+                }))
+                // A listener asking a certificate serves nobody as anonymous but where the contract
+                // opens a route: the public rings and the peer sessions, which prove their own caller.
+                .readable_by_anyone(
+                    crate::plane::admission::open_paths_of("host")
+                        .into_iter()
+                        .chain([super::peer::channel_path()]),
+                )
+                .limits(context.config().limits())
+                .metrics(context.metrics().clone())
+                .authenticator(context.authenticator())
+                // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
+                // resources, or one of its spaces for that space's memberships and grants.
+                .serving(context.identifiers())
+                // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
+                .public_url(context.config().admin_public_url().map(str::to_owned))
+                // The peer channel is one long-lived stream: bounded per frame, not in total.
+                .streaming([super::peer::channel_path()])
+                .start()
+                .await
+                .context("starting the Host listener")?;
 
             let bound = surface.address();
             *self

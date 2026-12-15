@@ -338,12 +338,9 @@ fn lines_of(out: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The rings whose legacy directory `--legacy <ring>=<directory>` may move.
-const LEGACY_RINGS: [&str; 3] = [
-    permguard_host::keys::ring::HOST_OPERATIONS,
-    permguard_host::keys::ring::CONTROL_ATTEST,
-    permguard_host::keys::ring::DATA_ATTEST,
-];
+/// The rings whose legacy directory `--legacy <ring>=<directory>` may move: the Host's own, since
+/// a Plane's space is new in this release and its sets have no legacy directory.
+const LEGACY_RINGS: [&str; 1] = [permguard_host::keys::ring::HOST_OPERATIONS];
 
 /// Refuses `--legacy` values the subsystem's migration would refuse, before a plan is signed or
 /// spent (after the TC-3 review), and a location that is not a directory: named, the legacy data

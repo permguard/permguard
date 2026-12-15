@@ -159,7 +159,7 @@
     },
     {
       "path": "crates/permguard-host/src/keys/migration.rs",
-      "reason": "the migration of a legacy ring directory into `host/keys/<ring>` through the storage library's migration framework, and the home that hands a volume's rings to an opener: both exist on the file backend alone"
+      "reason": "the migration of a legacy ring directory into `host/keys/<set>` through the storage library's migration framework, and the home that hands a volume's rings to an opener: both exist on the file backend alone"
     },
     {
       "path": "crates/permguard-host/src/keys/ring/files.rs",

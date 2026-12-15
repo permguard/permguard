@@ -9,7 +9,8 @@ use super::*;
 use crate::api::keys::{PlanKeyRevoke, RunKeyRevoke};
 use crate::api::status::Assurance;
 use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
-use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::HOST_OPERATIONS;
+use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
 
 const SECOND: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/second";
 const THIRD: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/third";
@@ -31,7 +32,7 @@ async fn plan_key(
 ) -> Result<crate::api::Planned, Refusal> {
     let kid = active_kid(api, ring);
     api.plan_key_revoke(
-        &admin(),
+        &crate::api::testing::toward_ring(&admin(), ring),
         ring,
         PlanKeyRevoke {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
@@ -53,7 +54,7 @@ async fn run_key(
     receipt: &str,
 ) -> Result<crate::api::keys::KeyRevoked, Refusal> {
     api.run_key_revoke(
-        actor,
+        &crate::api::testing::toward_ring(actor, ring),
         ring,
         RunKeyRevoke {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
@@ -182,7 +183,7 @@ async fn under_regulated_reset_and_key_revocation_are_refused_below_the_approval
     let kid = active_kid(&api, DATA_ATTEST);
     let planned = api
         .plan_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             PlanKeyRevoke {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("k".to_owned()),
@@ -206,7 +207,7 @@ async fn under_regulated_reset_and_key_revocation_are_refused_below_the_approval
     );
     let refused = api
         .run_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             RunKeyRevoke {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("kr".to_owned()),
@@ -241,7 +242,7 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
     let kid = active_kid(&api, DATA_ATTEST);
     let planned = api
         .plan_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             PlanKeyRevoke {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("k".to_owned()),
@@ -296,7 +297,7 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
     // The approval presented as a receipt is no receipt.
     let refused = api
         .run_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             RunKeyRevoke {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("kx".to_owned()),
@@ -320,7 +321,7 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
     assert_eq!(code(&refused), codes::host::PLAN_APPROVAL_REFUSED);
     // The planner runs it now.
     api.run_key_revoke(
-        &admin(),
+        &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
         DATA_ATTEST,
         RunKeyRevoke {
             idempotency: permguard_core::idempotency::Idempotency::keyed("kr".to_owned()),

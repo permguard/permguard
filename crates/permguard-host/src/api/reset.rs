@@ -224,7 +224,7 @@ impl HostApi {
         actor: &Actor,
         plan: PlanIdentityReset,
     ) -> Result<IdentityResetPlan, Refusal> {
-        let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
+        let admitted = self.admit_host(actor, operations::IDENTITY_ADMIN)?;
         let identity = self.host_identity()?;
         if !identity.can_reset() {
             return Err(unprovisioned());
@@ -307,7 +307,7 @@ impl HostApi {
         actor: &Actor,
         run: RunIdentityReset,
     ) -> Result<IdentityResetDone, Refusal> {
-        let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
+        let admitted = self.admit_host(actor, operations::IDENTITY_ADMIN)?;
         let mutation = Mutation {
             idempotency: run.idempotency.clone(),
             expected_revision: None,

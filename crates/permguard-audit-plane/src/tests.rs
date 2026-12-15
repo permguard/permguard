@@ -1532,8 +1532,14 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         "plane/audit/*",
         expires,
     );
-    let operations = RingKey(Arc::clone(&host.operations));
-    let attest = RingKey(Arc::clone(&host.data));
+    let operations = RingKey(
+        Arc::clone(&host.operations),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
+    let attest = RingKey(
+        Arc::clone(&host.data),
+        permguard_host::composition::DATA_ATTEST.as_str(),
+    );
     let make = |space: &TestSpace,
                 caller: &Actor,
                 keys: &[&dyn RegisteringKey],
@@ -1696,7 +1702,10 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         "plane/audit/*",
         expires,
     );
-    let operations = RingKey(Arc::clone(&host.operations));
+    let operations = RingKey(
+        Arc::clone(&host.operations),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
     let make = |space: &TestSpace, caller: &Actor, keys: &[&dyn RegisteringKey]| {
         let challenge = world.plane.challenge(caller).expect("a challenge");
         let (mut made, signers) = body(&host, space, keys, Generation::Claim(1), None, challenge);

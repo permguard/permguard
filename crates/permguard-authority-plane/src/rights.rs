@@ -154,7 +154,7 @@ pub(crate) mod identifier_text {
 /// The table of the moves among the Authority Plane's state.
 pub const MOVES: &str = "moves";
 /// The directory of the moves on a volume, below `spaces/<plane_id>/data/`.
-pub const MOVES_DIRECTORY: &str = "moves";
+pub const MOVES_DIRECTORY: &str = "rights/moves";
 
 /// The owner as the state names it: the tenant, or the platform.
 pub fn owner_name(owner: Option<Tenant>) -> String {

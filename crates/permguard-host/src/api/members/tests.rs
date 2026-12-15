@@ -6,7 +6,8 @@
 use super::*;
 use crate::api::testing::{actor, admin, reopen, scratch};
 use crate::identity::verify_published;
-use crate::keys::ring::{DATA_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::HOST_OPERATIONS;
+use crate::keys::ring::testing::DATA_ATTEST;
 use crate::membership::record::{EnrollRequest, Pending};
 use crate::membership::tests::{EXPORTER, Host, decisions};
 use crate::membership::{Enrolling, token_proof};
@@ -1945,7 +1946,7 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
 /// report apart from its receipt; a ledger the mirror task covers names the member serving it.
 #[tokio::test]
 async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
-    use crate::keys::ring::CONTROL_ATTEST;
+    use crate::keys::ring::testing::CONTROL_ATTEST;
     use crate::membership::record::{LastSession, ProgressResource, TaskProgress, TaskType};
 
     let root = scratch("members-progress");

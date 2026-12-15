@@ -35,12 +35,10 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 /// The subsystems the upgrade migrates, every one the baseline's volume holds.
-const SUBSYSTEMS: [&str; 4] = [
-    "audit-legacy",
-    "keys-control-attest",
-    "keys-data-attest",
-    "keys-host-operations",
-];
+/// The layouts this build reads of the baseline's: the legacy audit chain and the Host's own
+/// operations ring. The baseline's Control and Data Plane rings were laid out by kind, which no
+/// space of this release reads (S-001): their layouts are no layout this build serves.
+const SUBSYSTEMS: [&str; 2] = ["audit-legacy", "keys-host-operations"];
 
 /// The event journal's retention: the least this build admits, what its temporal runtimes look
 /// back (a day) with the lateness and the skew below.
@@ -608,12 +606,7 @@ fn test_the_baseline_volume_recovers_through_every_migration() {
         SUBSYSTEMS.len(),
         "{status}"
     );
-    for legacy in [
-        "operations/audit",
-        "operations/keys/operations",
-        "operations/keys/control",
-        "operations/keys/data",
-    ] {
+    for legacy in ["operations/audit", "operations/keys/operations"] {
         assert!(
             !upgrade.volume.join(legacy).exists(),
             "{legacy} outlived its finalize"

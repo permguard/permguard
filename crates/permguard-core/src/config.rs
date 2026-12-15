@@ -962,7 +962,8 @@ pub const SETTING_NOTP_COMPRESSION: &str = "PERMGUARD_NOTP_COMPRESSION";
 /// `keys.enabled`. Deliberately not the operations ring that seals the audit trail.
 pub const SETTING_CONTROL_KEYS_ENABLED: &str = "PERMGUARD_CONTROL_KEYS_ENABLED";
 
-/// Runtime setting key for where the control plane's signing ring lives.
+/// Runtime setting key that named where the control plane's signing ring lived: refused, a Plane's
+/// key sets being kept in its space.
 pub const SETTING_CONTROL_KEYS_DIRECTORY: &str = "PERMGUARD_CONTROL_KEYS_DIRECTORY";
 
 /// Runtime setting key for whether the data plane composes its signing ring — the ring that will
@@ -970,7 +971,8 @@ pub const SETTING_CONTROL_KEYS_DIRECTORY: &str = "PERMGUARD_CONTROL_KEYS_DIRECTO
 /// are part of the model on every plane, not an option bolted onto one.
 pub const SETTING_DATA_KEYS_ENABLED: &str = "PERMGUARD_DATA_KEYS_ENABLED";
 
-/// Runtime setting key for where the data plane's signing ring lives.
+/// Runtime setting key that named where the data plane's signing ring lived: refused, a Plane's key
+/// sets being kept in its space.
 pub const SETTING_DATA_KEYS_DIRECTORY: &str = "PERMGUARD_DATA_KEYS_DIRECTORY";
 
 /// Runtime setting key for the comma-separated list of planes to host in this process; absent,
@@ -1743,9 +1745,7 @@ pub struct Config {
     keys_enabled: bool,
     keys_directory: Option<String>,
     control_keys_enabled: Option<bool>,
-    control_keys_directory: Option<String>,
     data_keys_enabled: Option<bool>,
-    data_keys_directory: Option<String>,
     keys_publish_ahead: Duration,
     keys_rotate_every: Duration,
     keys_retain: Duration,
@@ -1983,9 +1983,7 @@ impl Default for Config {
             keys_enabled: false,
             keys_directory: None,
             control_keys_enabled: None,
-            control_keys_directory: None,
             data_keys_enabled: None,
-            data_keys_directory: None,
             keys_publish_ahead: DEFAULT_KEYS_PUBLISH_AHEAD,
             keys_rotate_every: DEFAULT_KEYS_ROTATE_EVERY,
             keys_retain: DEFAULT_KEYS_RETAIN,
@@ -5047,29 +5045,11 @@ produce: use `EdDSA` or `ES256`"
         self.control_keys_enabled.unwrap_or(self.keys_enabled)
     }
 
-    /// Returns where the control plane's signing ring lives: `<volume>/keys/control` unless said
-    /// otherwise. Deliberately not the operations ring that seals the audit trail: different duty,
-    /// different rotation, different blast radius when compromised.
-    pub fn control_signing_keys_directory(&self) -> PathBuf {
-        match &self.control_keys_directory {
-            Some(directory) => self.resolve(directory),
-            None => self.keys_directory().join("control"),
-        }
-    }
-
     /// Reports whether the data plane composes its signing ring — the ring that will sign the
     /// decision responses it returns. Absent an explicit choice it follows `keys.enabled`, like
     /// the control plane's: the signing rings are part of the model on every plane.
     pub fn data_signing_keys_enabled(&self) -> bool {
         self.data_keys_enabled.unwrap_or(self.keys_enabled)
-    }
-
-    /// Returns where the data plane's signing ring lives: `<volume>/keys/data` unless said otherwise.
-    pub fn data_signing_keys_directory(&self) -> PathBuf {
-        match &self.data_keys_directory {
-            Some(directory) => self.resolve(directory),
-            None => self.keys_directory().join("data"),
-        }
     }
 
     /// Returns the directory the key ring lives in, resolved against the volume.
@@ -5632,13 +5612,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_KEYS_ENABLED => b(self.keys_enabled),
             SETTING_KEYS_DIRECTORY => Some(self.keys_directory().display().to_string()),
             SETTING_CONTROL_KEYS_ENABLED => b(self.control_signing_keys_enabled()),
-            SETTING_CONTROL_KEYS_DIRECTORY => {
-                Some(self.control_signing_keys_directory().display().to_string())
-            }
             SETTING_DATA_KEYS_ENABLED => b(self.data_signing_keys_enabled()),
-            SETTING_DATA_KEYS_DIRECTORY => {
-                Some(self.data_signing_keys_directory().display().to_string())
-            }
             SETTING_KEYS_PUBLISH_AHEAD => d(self.keys_publish_ahead),
             SETTING_KEYS_ROTATE_EVERY => d(self.keys_rotate_every),
             SETTING_KEYS_RETAIN => d(self.keys_retain),
@@ -7236,8 +7210,15 @@ produce: use `EdDSA` or `ES256`"
             );
         }
 
-        if let Some(value) = settings.get(SETTING_CONTROL_KEYS_DIRECTORY) {
-            self.control_keys_directory = Some(value.clone());
+        // A Plane's key sets are kept in its space (`req1-iam-community.md` Keys): no directory
+        // names them.
+        for removed in [SETTING_CONTROL_KEYS_DIRECTORY, SETTING_DATA_KEYS_DIRECTORY] {
+            if settings.contains_key(removed) {
+                bail!(
+                    "{removed} is removed: a Plane's key sets are kept in its space, \
+                     spaces/<plane_id>/keys/<set>, which no setting moves"
+                );
+            }
         }
 
         if let Some(value) = settings.get(SETTING_DATA_KEYS_ENABLED) {
@@ -7245,10 +7226,6 @@ produce: use `EdDSA` or `ES256`"
                 parse_bool(value)
                     .with_context(|| format!("reading {SETTING_DATA_KEYS_ENABLED}"))?,
             );
-        }
-
-        if let Some(value) = settings.get(SETTING_DATA_KEYS_DIRECTORY) {
-            self.data_keys_directory = Some(value.clone());
         }
 
         if let Some(value) = settings.get(SETTING_KEYS_ENABLED) {

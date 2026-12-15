@@ -1635,7 +1635,8 @@ impl permguard_core::authz::Authenticator for Bearers {
                     tenant: None,
                     expires_at: u64::MAX,
                     degraded: false,
-                    audience: "permguard".to_owned(),
+                    // A token for the Host: what a call about the Host's own asks.
+                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Bearer,
                     details: if name == ADMIN {
                         vec![AuthorizationDetail {

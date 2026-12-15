@@ -434,9 +434,22 @@ fn open_bench(
     )
     .expect("successions");
 
+    // The Authority Plane runs in the space whose sets the rings are.
+    let space = permguard_host::authz::testing::AUTHORITY_SPACE;
     let registration = Host::builder()
-        .ring(AUTHORITY_TOKENS, Arc::clone(&rings.tokens) as Ring)
-        .ring(AUTHORITY_TRUST, Arc::clone(&rings.trust) as Ring)
+        .space(
+            PLANE,
+            permguard_host::spaces::Space::new(
+                space,
+                permguard_core::identifier::Identifier::parse(
+                    "permguard://localhost/global/local/authority-plane",
+                )
+                .expect("an identifier"),
+            )
+            .expect("a space"),
+        )
+        .space_ring(space, AUTHORITY_TOKENS, Arc::clone(&rings.tokens) as Ring)
+        .space_ring(space, AUTHORITY_TRUST, Arc::clone(&rings.trust) as Ring)
         .presenter(Arc::clone(&rings.presenter) as Arc<dyn Presenter>)
         .audit(permguard_core::AuditRecorder::new(Arc::new(
             permguard_host::audit::HostAuditSink::new(Arc::clone(&trail), None),
@@ -2003,13 +2016,19 @@ fn the_key_sets_are_published_bound_to_the_host_identity_with_purpose_and_epoch(
         sets.tokens
             .keys
             .iter()
-            .all(|key| key.kid.starts_with("authority.tokens:"))
+            .all(|key| key.kid.starts_with(&format!(
+                "{}:",
+                permguard_host::keys::ring::testing::AUTHORITY_TOKENS
+            )))
     );
     assert!(
         sets.trust
             .keys
             .iter()
-            .all(|key| key.kid.starts_with("authority.trust:"))
+            .all(|key| key.kid.starts_with(&format!(
+                "{}:",
+                permguard_host::keys::ring::testing::AUTHORITY_TRUST
+            )))
     );
     assert_ne!(
         sets.tokens.digest, sets.trust.digest,

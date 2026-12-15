@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The ring registry (WP-3.1), a ring's records kept by a [`store::RingStore`]
-//! (`1-architecture/4` Stores): [`files`], the default, is `host/keys/<ring>/` on the volume.
+//! (`1-architecture/4` Stores): [`files`], the default, is `host/keys/<set>/` on the volume for the
+//! Host's own ring and `spaces/<plane_id>/keys/<set>/` for a space's.
 //!
 //! | State          | In the published set | Signs | Private half                          |
 //! | -------------- | -------------------- | ----- | ------------------------------------- |
@@ -49,6 +50,47 @@ pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
+/// The names a test gives the sets of the spaces it composes, one space per kind, as
+/// [`in_space`] writes them: what a test opens, signs with and verifies by.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    /// The test's Control Plane space.
+    pub const CONTROL_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01,
+    ]);
+    /// The test's Data Plane space.
+    pub const DATA_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
+    ]);
+    /// The `attest` set of [`CONTROL_SPACE`].
+    pub const CONTROL_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000001.control.attest";
+    /// The `attest` set of [`DATA_SPACE`].
+    pub const DATA_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000002.data.attest";
+    /// The `tokens` set of the test's Authority Plane space.
+    pub const AUTHORITY_TOKENS: &str = "0198f2aa-0000-7000-8000-000000000004.authority.tokens";
+    /// The `trust` set of the test's Authority Plane space.
+    pub const AUTHORITY_TRUST: &str = "0198f2aa-0000-7000-8000-000000000004.authority.trust";
+
+    /// The test's spaces, each attested as its development Plane: the Control Plane's, the Data
+    /// Plane's and the Authority Plane's, whose sets the names above are.
+    pub fn spaces() -> Vec<crate::spaces::Space> {
+        [
+            (CONTROL_SPACE, "control-plane/local"),
+            (DATA_SPACE, "data-plane/local"),
+            (crate::authz::testing::AUTHORITY_SPACE, "authority-plane"),
+        ]
+        .into_iter()
+        .filter_map(|(plane_id, path)| {
+            let identifier = permguard_core::identifier::Identifier::parse(&format!(
+                "permguard://localhost/global/local/{path}"
+            ))
+            .ok()?;
+            crate::spaces::Space::new(plane_id, identifier)
+        })
+        .collect()
+    }
+}
+
 use store::RingStore;
 
 pub use files::{
@@ -60,15 +102,19 @@ pub use files::{
 pub const HOST_IDENTITY: &str = "host.identity";
 /// The Host's operations ring.
 pub const HOST_OPERATIONS: &str = "host.operations";
-/// The Control Plane's ring.
+/// The key set of a Control Plane's space, by its kind: what the Control Plane's artifacts and the
+/// configuration name. The ring of one space is [`in_space`]'s name, `<plane_id>.control.attest`.
 pub const CONTROL_ATTEST: &str = "control.attest";
-/// The Data Plane's ring.
+/// The key set of a Data Plane's space, by its kind.
 pub const DATA_ATTEST: &str = "data.attest";
-/// The Authority Plane's ring: access tokens and status list tokens.
+/// The key set of the Authority Plane's space that signs access tokens and status list tokens, by
+/// its kind.
 pub const AUTHORITY_TOKENS: &str = "authority.tokens";
-/// The Authority Plane's `trust` ring: the authorities it publishes, never a token.
+/// The key set of the Authority Plane's space that signs the authorities it publishes, never a
+/// token, by its kind.
 pub const AUTHORITY_TRUST: &str = "authority.trust";
-/// The rings this build registers.
+/// The kinds of key set this build registers: the Host's own two, and the sets a Plane's space
+/// holds (`req1-iam-community.md` Keys).
 pub const REGISTERED: &[&str] = &[
     HOST_IDENTITY,
     HOST_OPERATIONS,
@@ -77,6 +123,71 @@ pub const REGISTERED: &[&str] = &[
     AUTHORITY_TOKENS,
     AUTHORITY_TRUST,
 ];
+/// The kinds of key set a Plane's space holds, each in a space of its own.
+pub const SPACE_SETS: &[&str] = &[
+    CONTROL_ATTEST,
+    DATA_ATTEST,
+    AUTHORITY_TOKENS,
+    AUTHORITY_TRUST,
+];
+
+/// The set a ring's kind or name names: what follows its last dot, `attest` for `control.attest`
+/// and for `<plane_id>.control.attest`.
+pub fn set_of(ring: &str) -> &str {
+    ring.rsplit_once('.').map_or(ring, |(_, set)| set)
+}
+
+/// The space a ring's name names: the plane id before its kind, for a Plane's space; `None` for
+/// the Host's own rings, named by their kind.
+pub fn space_of(ring: &str) -> Option<crate::spaces::PlaneId> {
+    let (space, _) = ring.split_once('.')?;
+    crate::secrets::parse_uuid(space).map(crate::spaces::PlaneId::from_bytes)
+}
+
+/// The kind a ring's name names: what follows its plane id for a Plane's space's set, the name
+/// itself for the Host's own rings.
+pub fn kind_of(ring: &str) -> &str {
+    match space_of(ring) {
+        Some(_) => ring.split_once('.').map_or(ring, |(_, kind)| kind),
+        None => ring,
+    }
+}
+
+/// The name of the ring of `kind` in the space `plane_id`: `<plane_id>.<kind>`, so every signature
+/// names the space and the key set it was made with (`req1-iam-community.md` Host Space
+/// Capabilities, Today and target). Made once per process and kept for its life, as the kinds'
+/// names it stands beside are.
+pub fn in_space(plane_id: crate::spaces::PlaneId, kind: &str) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let wanted = format!("{plane_id}.{kind}");
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = names.get(wanted.as_str()) {
+        return held;
+    }
+    let made: &'static str = Box::leak(wanted.into_boxed_str());
+    names.insert(made);
+    made
+}
+
+/// Whether `ring` names a ring with keys of its own: the Host's operations ring by its kind, or a
+/// set of a Plane's space by its plane id and kind. The Host identity's is a view, and no kind of a
+/// space's set names a ring.
+pub fn has_keys(ring: &str) -> bool {
+    ring == HOST_OPERATIONS
+        || (space_of(ring).is_some_and(|space| space != crate::spaces::PlaneId::HOST)
+            && SPACE_SETS.contains(&kind_of(ring)))
+}
+
+/// Whether the ring named `ring` holds a set of `kind`: the Host's own ring by its kind, a Plane's
+/// space's set by its plane id and kind. What a verifier of another Host's ring asks, the space read
+/// from the statement its Host identity binds, never from the kind.
+pub fn of_kind(ring: &str, kind: &str) -> bool {
+    if !SPACE_SETS.contains(&kind) {
+        return ring == kind;
+    }
+    space_of(ring).is_some_and(|space| space != crate::spaces::PlaneId::HOST)
+        && kind_of(ring) == kind
+}
 
 /// The most bytes a ring binding's envelope takes: its payload's bound, the protected header and
 /// the signature. Checked before the envelope is parsed.
@@ -778,7 +889,7 @@ impl Ring {
 
     /// Refuses what is not a ring with keys of its own.
     fn registered(ring: &str) -> Result<(), RingError> {
-        if !REGISTERED.contains(&ring) || ring == HOST_IDENTITY {
+        if !has_keys(ring) {
             return Err(RingError::Refused(format!(
                 "`{ring}` is not a ring with keys of its own"
             )));
@@ -2011,7 +2122,7 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
         .find(|entry| entry.kind == Kind::Prepublished)
         .and_then(|entry| thumbprint::split_kid(&entry.kid))
         .map(|(ring, _)| ring.to_owned())
-        .filter(|ring| REGISTERED.contains(&ring.as_str()) && ring != HOST_IDENTITY)
+        .filter(|ring| has_keys(ring))
         .ok_or_else(|| RingError::Refused(format!("{place} holds no ring journal with a key")))?;
     let mut state = Materialized::default();
     for entry in &entries {

@@ -4,9 +4,17 @@
 //! A table on the file backend: one journal on the volume, one frame a change.
 //!
 //! ```text
-//! spaces/<plane_id>/data/rights/journal/          the rights table
-//! spaces/<plane_id>/data/authorities/journal/     the trusted authorities
+//! spaces/<plane_id>/data/rights/journal/                the rights table
+//! spaces/<plane_id>/data/rights/moves/journal/          the moves recorded against it
+//! spaces/<plane_id>/data/trust/authorities/journal/     the trusted authorities
+//! spaces/<plane_id>/data/trust/published/journal/       the published authorities' document
+//! spaces/<plane_id>/data/trust/plans/journal/           the plans dual control approves
+//! spaces/<plane_id>/data/trust/revocations/journal/     the Hosts revoked and the keys denied
+//! spaces/<plane_id>/data/trust/successions/journal/     the Audit and Inventory Planes' successions
 //! ```
+//!
+//! The space's own state is grouped as `req1-iam-community.md` Files on the volume names it:
+//! `data/{rights, lists, trust}`, each table a directory below its group.
 //!
 //! A frame is a closed CBOR map with integer labels (`contracts/cbor/authority.json`):
 //!
@@ -183,7 +191,18 @@ impl<T: Item> FileTable<T> {
         directory: &str,
         options: Options,
     ) -> Result<(Arc<Self>, Recovery), StateError> {
-        let journal_dir = dir.subdir(directory, true)?.subdir(JOURNAL, true)?;
+        // A table's directory is its group's, then its own: `trust/authorities`.
+        let mut table_dir = None::<Dir>;
+        for part in directory.split('/') {
+            table_dir = Some(match &table_dir {
+                Some(at) => at.subdir(part, true)?,
+                None => dir.subdir(part, true)?,
+            });
+        }
+        let table_dir = table_dir.ok_or_else(|| {
+            StateError::Unavailable("a table is named by its directory".to_owned())
+        })?;
+        let journal_dir = table_dir.subdir(JOURNAL, true)?;
         let (journal, recovery) = Journal::open(journal_dir, options)?;
         let mut state = State::default();
         for frame in journal.frames()? {

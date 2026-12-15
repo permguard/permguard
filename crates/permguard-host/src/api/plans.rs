@@ -685,7 +685,7 @@ impl HostApi {
         };
         let grant = grant_of(&held.kind).ok_or_else(unknown)?;
         let operation = approval_of(&held.kind).ok_or_else(unknown)?;
-        let admitted = self.admit(actor, grant)?;
+        let admitted = self.admit_host(actor, grant)?;
         let signer = self.keys.ring(HOST_OPERATIONS).ok_or_else(|| {
             Refusal::new(
                 ErrorClass::Unavailable,

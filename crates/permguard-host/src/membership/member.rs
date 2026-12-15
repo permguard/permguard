@@ -538,7 +538,12 @@ impl Member<'_> {
             }
         }
         for (owner, ring) in rings_needed(&join.tasks) {
-            if owner == Role::Member && !self.rings.iter().any(|held| held.id() == ring) {
+            if owner == Role::Member
+                && !self
+                    .rings
+                    .iter()
+                    .any(|held| crate::keys::ring::of_kind(held.id(), ring))
+            {
                 return Err(MembershipError::Ring(format!(
                     "this Host composes no ring `{ring}`"
                 )));
@@ -586,7 +591,7 @@ impl Member<'_> {
             let held = self
                 .rings
                 .iter()
-                .find(|held| held.id() == ring)
+                .find(|held| crate::keys::ring::of_kind(held.id(), ring))
                 .ok_or_else(|| {
                     MembershipError::Ring(format!("this Host composes no ring `{ring}`"))
                 })?;

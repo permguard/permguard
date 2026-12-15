@@ -55,28 +55,32 @@ impl Host {
             )
             .expect("provisioned"),
         );
-        let rings = [HOST_OPERATIONS, CONTROL_ATTEST, DATA_ATTEST]
-            .into_iter()
-            .map(|id| {
-                let ring = Arc::new(
-                    Ring::open(
-                        &volume,
-                        id,
-                        Suite::Ed25519Sha256V1,
-                        Policy {
-                            publish_ahead: Duration::from_secs(600),
-                            rotate_every: Duration::from_secs(3600),
-                            retain: Duration::from_secs(7200),
-                        },
-                        Arc::clone(&time),
-                    )
-                    .expect("the ring opens")
-                    .with_binder(identity.clone()),
-                );
-                ring.maintain().expect("the first key");
-                ring
-            })
-            .collect();
+        let rings = [
+            HOST_OPERATIONS,
+            crate::keys::ring::testing::CONTROL_ATTEST,
+            crate::keys::ring::testing::DATA_ATTEST,
+        ]
+        .into_iter()
+        .map(|id| {
+            let ring = Arc::new(
+                Ring::open(
+                    &volume,
+                    id,
+                    Suite::Ed25519Sha256V1,
+                    Policy {
+                        publish_ahead: Duration::from_secs(600),
+                        rotate_every: Duration::from_secs(3600),
+                        retain: Duration::from_secs(7200),
+                    },
+                    Arc::clone(&time),
+                )
+                .expect("the ring opens")
+                .with_binder(identity.clone()),
+            );
+            ring.maintain().expect("the first key");
+            ring
+        })
+        .collect();
         let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
             .expect("the store opens");
         Self {
@@ -120,26 +124,30 @@ impl Host {
             ));
         let identity = Arc::new(Identity::open(&volume, provider).expect("the copy opens"));
         let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
-        let rings = [HOST_OPERATIONS, CONTROL_ATTEST, DATA_ATTEST]
-            .into_iter()
-            .map(|id| {
-                Arc::new(
-                    Ring::open(
-                        &volume,
-                        id,
-                        Suite::Ed25519Sha256V1,
-                        Policy {
-                            publish_ahead: Duration::from_secs(600),
-                            rotate_every: Duration::from_secs(3600),
-                            retain: Duration::from_secs(7200),
-                        },
-                        Arc::clone(&time),
-                    )
-                    .expect("the ring opens")
-                    .with_binder(identity.clone()),
+        let rings = [
+            HOST_OPERATIONS,
+            crate::keys::ring::testing::CONTROL_ATTEST,
+            crate::keys::ring::testing::DATA_ATTEST,
+        ]
+        .into_iter()
+        .map(|id| {
+            Arc::new(
+                Ring::open(
+                    &volume,
+                    id,
+                    Suite::Ed25519Sha256V1,
+                    Policy {
+                        publish_ahead: Duration::from_secs(600),
+                        rotate_every: Duration::from_secs(3600),
+                        retain: Duration::from_secs(7200),
+                    },
+                    Arc::clone(&time),
                 )
-            })
-            .collect();
+                .expect("the ring opens")
+                .with_binder(identity.clone()),
+            )
+        })
+        .collect();
         let store = Store::open(&volume, crate::membership::sides::testing::SPACE)
             .expect("the store opens");
         Self {
@@ -183,7 +191,7 @@ impl Host {
         statement_of(
             self.rings
                 .iter()
-                .find(|held| held.id() == ring)
+                .find(|held| held.id() == ring || crate::keys::ring::of_kind(held.id(), ring))
                 .expect("the ring"),
         )
         .expect("a statement")
@@ -1002,7 +1010,8 @@ fn approval_narrows_and_never_widens() {
         manifest
             .ring_pins
             .iter()
-            .any(|pin| pin.owner == Role::Member && pin.ring == DATA_ATTEST),
+            .any(|pin| pin.owner == Role::Member
+                && crate::keys::ring::of_kind(&pin.ring, DATA_ATTEST)),
         "the member's data ring is pinned for decisions.ship"
     );
     assert!(matches!(
@@ -1224,7 +1233,7 @@ fn same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused() {
     let data = c
         .rings
         .iter()
-        .find(|ring| ring.id() == DATA_ATTEST)
+        .find(|ring| crate::keys::ring::of_kind(ring.id(), DATA_ATTEST))
         .expect("the ring");
     let foreign = MembershipAnswer {
         manifests: vec![sign_manifest(data, &other).expect("signed")],
@@ -3409,7 +3418,7 @@ fn the_control_attest_pin_in_force_is_chosen_with_its_matching_statement() {
     let held = c.statement(CONTROL_ATTEST);
     let pin = |owner: Role, retiring: bool, epoch: u64| RingPin {
         owner,
-        ring: CONTROL_ATTEST.to_owned(),
+        ring: held.ring.clone(),
         epoch,
         key_set_digest: super::keys_digest(&held).expect("a digest"),
         binding: held.binding.clone(),

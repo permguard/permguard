@@ -2222,7 +2222,7 @@ mod archive_verify {
         both.envelopes.extend(other.envelopes);
         both.inclusion.extend(other.inclusion);
         let root = written("repeated-keys", &both, &first);
-        let ring = permguard_host::keys::ring::DATA_ATTEST;
+        let ring = permguard_host::keys::ring::testing::DATA_ATTEST;
         std::fs::write(
             root.join("first.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -2269,7 +2269,7 @@ mod archive_verify {
             std::fs::write(
                 root.join("keys.json"),
                 serde_json::to_vec(&serde_json::json!({
-                    "ring": permguard_host::keys::ring::DATA_ATTEST,
+                    "ring": permguard_host::keys::ring::testing::DATA_ATTEST,
                     "keys": [],
                     "retained": [{"state": "revoked", "jwk": key.jwk()}],
                     "revoked": [{

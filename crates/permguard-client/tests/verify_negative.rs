@@ -36,7 +36,7 @@ fn kid(key: &Ed25519KeyPair) -> String {
         key.public_key().as_ref(),
     )
     .expect("a thumbprint");
-    format!("control.attest:{thumbprint}")
+    format!("0198f2aa-0000-7000-8000-000000000001.control.attest:{thumbprint}")
 }
 
 /// The JWK of `key` as the `control.attest` ring publishes it.
@@ -381,7 +381,7 @@ fn a_p256_ring_statement_verifies_against_its_ec_key() {
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let (x, y) = (encode(&point[1..33]), encode(&point[33..]));
     let p1 = format!(
-        "control.attest:{}",
+        "0198f2aa-0000-7000-8000-000000000001.control.attest:{}",
         permguard_objects::crypto::thumbprint::jwk_thumbprint(Suite::P256Sha256V1, &point)
             .expect("a thumbprint")
     );

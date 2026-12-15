@@ -104,6 +104,10 @@ const HELD_BY_THE_BARRIER: [&str; 4] =
 /// The same, below `spaces/<plane_id>/`: each space's side of its memberships.
 const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["members/journal.cborseq"];
 
+/// The same, below `spaces/<plane_id>/`: each space's key sets, whose maintenance waits for the
+/// barrier as the Host's rings' does.
+const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["keys/"];
+
 /// The stores of a tenant the barrier does not hold, below
 /// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the
 /// mutation transaction. Every other store of a tenant, a Control Plane's catalog, ledgers and

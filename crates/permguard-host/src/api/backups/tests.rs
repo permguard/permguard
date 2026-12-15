@@ -24,7 +24,7 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     let trail = Arc::new(Recording::default());
     let (api, engine, volume) = reopen_with(
         &root,
-        vec![HOST_OPERATIONS, crate::keys::ring::DATA_ATTEST],
+        vec![HOST_OPERATIONS, crate::keys::ring::testing::DATA_ATTEST],
         Arc::clone(&trail),
     );
     let backups = Backups::open(&volume).expect("the backups open");
@@ -583,9 +583,10 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
         .find(|root| root.name == "spaces")
         .expect("the spaces are a root");
     assert_eq!(
-        planes.files, 5,
-        "the accounts, the tokens, the key, the lists' signing marks and the layout of the \
-         membership side of a space"
+        planes.files, 11,
+        "the accounts, the tokens, the key, the lists' signing marks, the layout of the \
+         membership side of a space and the Data Plane space's attest set: its journal, view, \
+         binding, kept binding, public and private key"
     );
     let (bundle_manifest, items, pin) = bundle(&api);
     let verify = |at: &std::path::Path| {
@@ -925,7 +926,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     // Only `host.operations` signs a manifest.
     let attest = api
         .keys
-        .ring(crate::keys::ring::DATA_ATTEST)
+        .ring(crate::keys::ring::testing::DATA_ATTEST)
         .expect("another ring");
     assert!(backup::sign(attest, &held).is_err());
 }

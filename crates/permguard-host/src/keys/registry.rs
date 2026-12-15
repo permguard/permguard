@@ -3,12 +3,11 @@
 
 //! The rings a Host composes, and the `host.identity` ring beside them (WP-3.1).
 //!
-//! | Ring              | Keys                                            | Binding                          |
-//! | ----------------- | ----------------------------------------------- | -------------------------------- |
-//! | `host.identity`   | the identity's current key, read from it        | none: the chain authenticates it |
-//! | `host.operations` | its own, below `host/keys/host.operations`      | identity-signed, every epoch     |
-//! | `control.attest`  | its own, below `host/keys/control.attest`       | identity-signed, every epoch     |
-//! | `data.attest`     | its own, below `host/keys/data.attest`          | identity-signed, every epoch     |
+//! | Ring                | Keys                                              | Binding                           |
+//! | ------------------- | ------------------------------------------------- | --------------------------------- |
+//! | `host.identity`     | the identity's current key, read from it          | none: the chain authenticates it  |
+//! | `host.operations`   | its own, below `host/keys/operations`             | identity-signed, every epoch      |
+//! | `<plane_id>.<kind>` | its space's, below `spaces/<plane_id>/keys/<set>` | identity-signed, naming the space |
 //!
 //! `host.identity` is a view: the identity's keys live in `host/identity/keys` through the key
 //! provider and nowhere else, its epoch is the identity epoch, and its documents keep the epoch
@@ -238,7 +237,8 @@ mod tests {
     use super::*;
     use crate::keys::FileKeyProvider;
     use crate::keys::migration;
-    use crate::keys::ring::{DATA_ATTEST, Policy};
+    use crate::keys::ring::Policy;
+    use crate::keys::ring::testing::DATA_ATTEST;
     use crate::storage::volume::Volume;
     use crate::time::TimeGuard;
 
@@ -320,7 +320,7 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        let legacy = root.join("operations/keys/data");
+        let legacy = root.join("operations/keys/operations");
         std::fs::create_dir_all(&legacy).expect("created");
         std::fs::write(legacy.join(migration::LEGACY_RING), b"{\"keys\":[]}").expect("written");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -345,20 +345,25 @@ mod tests {
             }
         };
         let refused = opener(AssuranceProfile::Production)
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy, Some(&legacy))
+            .open(
+                crate::keys::ring::HOST_OPERATIONS,
+                Suite::Ed25519Sha256V1,
+                policy,
+                Some(&legacy),
+            )
             .expect_err("a legacy ring under production");
         assert!(
             matches!(&refused, OpenError::Migration(detail) if detail.contains("permguard migrate keys")),
             "{refused}"
         );
         assert!(
-            !root.join("host/keys/data.attest").exists(),
+            !root.join("host/keys/operations").exists(),
             "nothing laid out or opened"
         );
-        // Without a legacy ring, production opens as any profile does.
+        // A space's set has no legacy ring: production opens it as any profile does.
         let fresh = opener(AssuranceProfile::Production)
             .open(
-                crate::keys::ring::CONTROL_ATTEST,
+                crate::keys::ring::testing::CONTROL_ATTEST,
                 Suite::Ed25519Sha256V1,
                 policy,
                 Some(&root.join("operations/keys/control")),
@@ -385,7 +390,8 @@ mod custody_tests {
     use crate::keys::custody::{Custodian, Keks, SecretKek};
     use crate::keys::migration;
     use crate::keys::record::Kind;
-    use crate::keys::ring::{DATA_ATTEST, journal_entries};
+    use crate::keys::ring::journal_entries;
+    use crate::keys::ring::testing::DATA_ATTEST;
     use crate::secrets::{KeyVersion, Root};
     use crate::storage::volume::Volume;
 
@@ -429,8 +435,11 @@ mod custody_tests {
         let _ = std::fs::remove_dir_all(&root);
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let private = |slot: &str| {
-            std::fs::read(root.join(format!("host/keys/data.attest/private/{slot}.key")))
-                .expect("held")
+            std::fs::read(root.join(format!(
+                "{}/private/{slot}.key",
+                crate::keys::ring::files::relative(DATA_ATTEST)
+            )))
+            .expect("held")
         };
 
         // Development: plaintext.
@@ -601,9 +610,12 @@ mod custody_tests {
         ring.sign(b"sealed").expect("signs");
         for slot in ring_slots(&root) {
             assert_ne!(
-                std::fs::read(root.join(format!("host/keys/data.attest/private/{slot}")))
-                    .expect("held")
-                    .first(),
+                std::fs::read(root.join(format!(
+                    "{}/private/{slot}",
+                    crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST)
+                )))
+                .expect("held")
+                .first(),
                 Some(&0x30),
                 "{slot} sealed at rest"
             );
@@ -685,9 +697,12 @@ mod custody_tests {
         assert_eq!(sealed, 1, "journaled before the sealing");
         for slot in ring_slots(&root) {
             assert_eq!(
-                std::fs::read(root.join(format!("host/keys/data.attest/private/{slot}")))
-                    .expect("held")
-                    .first(),
+                std::fs::read(root.join(format!(
+                    "{}/private/{slot}",
+                    crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST)
+                )))
+                .expect("held")
+                .first(),
                 Some(&0x30),
                 "{slot} still plaintext"
             );
@@ -713,10 +728,18 @@ mod custody_tests {
         ring.maintain().expect("first");
         drop(ring);
         // A sealed key generated before a crash, before its public half was stored.
-        let orphan = root.join("host/keys/data.attest/private/orphan.key");
+        let orphan = root
+            .join(crate::keys::ring::files::relative(
+                crate::keys::ring::testing::DATA_ATTEST,
+            ))
+            .join("private/orphan.key");
         let held = ring_slots(&root);
         std::fs::copy(
-            root.join(format!("host/keys/data.attest/private/{}", held[0])),
+            root.join(format!(
+                "{}/private/{}",
+                crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST),
+                held[0]
+            )),
             &orphan,
         )
         .expect("copied");
@@ -745,17 +768,20 @@ mod custody_tests {
     }
 
     fn ring_slots(root: &std::path::Path) -> Vec<String> {
-        std::fs::read_dir(root.join("host/keys/data.attest/private"))
-            .expect("listed")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .into_string()
-                    .expect("utf-8")
-            })
-            .filter(|name| name.ends_with(".key"))
-            .collect()
+        std::fs::read_dir(
+            root.join(crate::keys::ring::files::relative(DATA_ATTEST))
+                .join("private"),
+        )
+        .expect("listed")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .into_string()
+                .expect("utf-8")
+        })
+        .filter(|name| name.ends_with(".key"))
+        .collect()
     }
 
     /// WP-3.2 review: a public key copied over another slot's, or a private half swapped for
@@ -776,7 +802,7 @@ mod custody_tests {
             .1
             .to_owned();
         drop(ring);
-        let keys = root.join("host/keys/data.attest");
+        let keys = root.join(crate::keys::ring::files::relative(DATA_ATTEST));
         let (stranger, _) =
             crate::keys::FileKeyProvider::new(crate::storage::Dir::open(&root).expect("opens"))
                 .generate_addressed(Suite::Ed25519Sha256V1)

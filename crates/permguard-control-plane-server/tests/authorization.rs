@@ -161,8 +161,8 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()
         .volume(&held)
+        .space_ring(space.plane_id(), CONTROL_ATTEST, keys)
         .space("control", space)
-        .ring(CONTROL_ATTEST, keys)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
         .host_id([0x11; 16])
         // Every ref update runs in a mutation transaction (WP-7.12).

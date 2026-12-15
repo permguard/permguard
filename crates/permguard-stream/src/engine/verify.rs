@@ -147,7 +147,9 @@ impl Keys {
         let document: serde_json::Value =
             serde_json::from_str(text).map_err(|error| format!("not a key document: {error}"))?;
         if let Some(named) = document.get("ring")
-            && named.as_str() != Some(ring)
+            && !named
+                .as_str()
+                .is_some_and(|named| permguard_host::keys::ring::of_kind(named, ring))
         {
             return Err(format!(
                 "the key document is of the ring {named}, and the batches are signed under `{ring}`"

@@ -120,7 +120,7 @@ impl HostApi {
     pub fn attestations(&self, actor: &Actor) -> Result<AttestationsView, Refusal> {
         use crate::attestation::{KeyAt, Source};
 
-        let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
+        let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let mut attestations = Vec::with_capacity(self.attestations.len());
         for held in &self.attestations {
             let certificate = held.certificate().map_err(|error| {
@@ -170,7 +170,7 @@ impl HostApi {
     }
 
     pub fn identity(&self, actor: &Actor) -> Result<IdentityView, Refusal> {
-        let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
+        let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let identity = self.host_identity()?;
         // One reading, as a peer is presented the identity (WP-28.5).
         let presented = identity.presented().map_err(refusal_of)?;
@@ -200,7 +200,7 @@ impl HostApi {
         actor: &Actor,
         request: VerifyIdentity,
     ) -> Result<IdentityVerified, Refusal> {
-        let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
+        let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let host_id = host_id(&request.host_id)?;
         // The Host's one peer client, which every side of its memberships is given.
         let connector = self
@@ -247,7 +247,7 @@ impl HostApi {
         actor: &Actor,
         rotate: RotateIdentity,
     ) -> Result<IdentityRotated, Refusal> {
-        let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
+        let admitted = self.admit_host(actor, operations::IDENTITY_ADMIN)?;
         let identity = self.host_identity()?;
         let mutation = Mutation {
             idempotency: rotate.idempotency.clone(),

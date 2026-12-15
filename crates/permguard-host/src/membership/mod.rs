@@ -69,8 +69,7 @@ use crate::identity::record::{RecordError, uuid_text, uuid_v7};
 use crate::identity::{self, Identity};
 use crate::keys::record::Binding;
 use crate::keys::ring::{
-    CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY, HOST_OPERATIONS, REGISTERED, Ring, RingError,
-    verify_binding,
+    CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Ring, RingError, verify_binding,
 };
 use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Domain, Observed};
@@ -646,12 +645,23 @@ impl Coordinator<'_> {
         }
     }
 
-    fn ring(&self, id: &str) -> Result<&Ring, MembershipError> {
-        self.rings
+    /// The ring of `kind` this Host composes: its own ring, or the set of the one space that
+    /// holds it. Several spaces holding it is no ring to guess between.
+    fn ring(&self, kind: &str) -> Result<&Ring, MembershipError> {
+        let mut held = self
+            .rings
             .iter()
-            .find(|ring| ring.id() == id)
-            .map(AsRef::as_ref)
-            .ok_or_else(|| MembershipError::Ring(format!("this Host composes no ring `{id}`")))
+            .filter(|ring| crate::keys::ring::of_kind(ring.id(), kind));
+        let ring = held
+            .next()
+            .ok_or_else(|| MembershipError::Ring(format!("this Host composes no ring `{kind}`")))?;
+        if held.next().is_some() {
+            return Err(MembershipError::Ring(format!(
+                "several spaces of this Host hold `{kind}`: a membership names the space it is \
+                 about"
+            )));
+        }
+        Ok(ring)
     }
 
     /// The statement of `ring` as a pin and as the keys that verify under it.
@@ -874,7 +884,7 @@ pub fn verify_statement(
     owner: &identity::Verified,
     now: Option<u64>,
 ) -> Result<Binding, MembershipError> {
-    if !REGISTERED.contains(&statement.ring.as_str()) || statement.ring == HOST_IDENTITY {
+    if !crate::keys::ring::has_keys(&statement.ring) {
         return Err(MembershipError::Unverified(format!(
             "`{}` is not a ring a membership pins",
             statement.ring
@@ -997,7 +1007,9 @@ pub fn pinned_control_attest<'a>(
     statements: &'a [RingStatement],
 ) -> Option<(&'a RingPin, &'a RingStatement)> {
     let pin = pins.iter().find(|pin| {
-        pin.owner == Role::Coordinator && pin.ring == CONTROL_ATTEST && !pin.retiring
+        pin.owner == Role::Coordinator
+            && crate::keys::ring::of_kind(&pin.ring, CONTROL_ATTEST)
+            && !pin.retiring
     })?;
     let statement = statements
         .iter()
@@ -1013,9 +1025,11 @@ pub fn verified_coordinator_ring(
     coordinator: &identity::Verified,
     ring: &str,
 ) -> Option<crate::composition::PinnedRing> {
-    let pin = pins
-        .iter()
-        .find(|pin| pin.owner == Role::Coordinator && pin.ring == ring && !pin.retiring)?;
+    let pin = pins.iter().find(|pin| {
+        pin.owner == Role::Coordinator
+            && crate::keys::ring::of_kind(&pin.ring, ring)
+            && !pin.retiring
+    })?;
     let statement = statements
         .iter()
         .find(|statement| statement_matches(statement, pin).is_ok())?;
@@ -2567,12 +2581,22 @@ impl Store {
         }
         // Exactly the rings the requested tasks need the member's keys of: none missing, which
         // would leave a pending membership no approval can sign, and none beyond.
-        let needed: BTreeSet<String> = rings_needed(&request.tasks)
+        // Each presented ring is of a kind needed, a space's set by its set, and each kind needed
+        // is presented once.
+        let needed: Vec<&str> = rings_needed(&request.tasks)
             .into_iter()
             .filter(|(owner, _)| *owner == Role::Member)
-            .map(|(_, ring)| ring.to_owned())
+            .map(|(_, ring)| ring)
             .collect();
-        if rings != needed {
+        let matched = rings.len() == needed.len()
+            && needed.iter().all(|kind| {
+                rings
+                    .iter()
+                    .filter(|ring| crate::keys::ring::of_kind(ring, kind))
+                    .count()
+                    == 1
+            });
+        if !matched {
             return Err(refused(
                 "the ring statements are not the rings the requested tasks need",
             ));
@@ -2939,7 +2963,7 @@ impl Store {
                 Role::Member => request
                     .ring_statements
                     .iter()
-                    .find(|statement| statement.ring == ring)
+                    .find(|statement| crate::keys::ring::of_kind(&statement.ring, ring))
                     .cloned()
                     .ok_or_else(|| {
                         MembershipError::Invalid(format!(
@@ -2952,7 +2976,8 @@ impl Store {
             let binding = Binding::decode(payload.payload_unverified())?;
             pins.push(RingPin {
                 owner,
-                ring: ring.to_owned(),
+                // The ring the statement names, its space's set: what a signature under it names.
+                ring: statement.ring.clone(),
                 epoch: statement.epoch,
                 key_set_digest: binding.key_set_digest,
                 binding: statement.binding,

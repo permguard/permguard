@@ -1156,7 +1156,8 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
 fn a_ring_rotates_through_the_engine_on_postgresql() {
     use permguard_core::KeyManager as _;
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::{DATA_ATTEST, Policy, Ring};
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::time::TimeGuard;
     use permguard_objects::crypto::suite::Suite;
     use permguard_postgres::ring::PostgresRing;

@@ -60,3 +60,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "time", "net"], optional = true }
 tokio-rustls = { workspace = true, optional = true }
 zeroize.workspace = true
+
+[dev-dependencies]
+# The test names of the spaces' key sets (`keys::ring::testing`, `authz::testing`).
+permguard-host = { workspace = true, features = ["test-support"] }

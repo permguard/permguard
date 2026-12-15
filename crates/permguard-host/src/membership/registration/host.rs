@@ -165,9 +165,9 @@ pub trait RegisteringKey: Send + Sync {
     fn prepare(&self) -> Result<(RegisteredKey, Box<dyn Countersigner + '_>), String>;
 }
 
-/// One of the Host's rings, its active key: the set is the ring's last name, `attest` of
-/// `data.attest`, and its purpose the ring itself.
-pub struct RingKey(pub Arc<Ring>);
+/// One of the Host's rings, its active key, and the kind of set it is: the set is the ring's last
+/// name, `attest` of `<plane_id>.data.attest`, and its purpose the kind, `data.attest`.
+pub struct RingKey(pub Arc<Ring>, pub &'static str);
 
 impl RegisteringKey for RingKey {
     fn prepare(&self) -> Result<(RegisteredKey, Box<dyn Countersigner + '_>), String> {
@@ -206,7 +206,7 @@ impl RegisteringKey for RingKey {
         };
         let key = RegisteredKey {
             set: set.to_owned(),
-            purpose: id.to_owned(),
+            purpose: self.1.to_owned(),
             epoch,
             suite,
             public,

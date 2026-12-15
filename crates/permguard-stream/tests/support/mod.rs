@@ -132,7 +132,7 @@ impl Host {
             ring
         };
         let operations = ring(HOST_OPERATIONS);
-        let attest = ring(DATA_ATTEST);
+        let attest = ring(permguard_host::keys::ring::testing::DATA_ATTEST);
         Self {
             root: root.to_path_buf(),
             volume,

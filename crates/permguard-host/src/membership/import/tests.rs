@@ -53,7 +53,7 @@ fn checkpoint() -> Checkpoint {
 fn data_pin(epoch: u64) -> RingPin {
     RingPin {
         owner: Role::Member,
-        ring: crate::keys::ring::DATA_ATTEST.to_owned(),
+        ring: crate::keys::ring::testing::DATA_ATTEST.to_owned(),
         epoch,
         key_set_digest: [epoch as u8; 32],
         binding: vec![epoch as u8; 8],
@@ -64,7 +64,7 @@ fn data_pin(epoch: u64) -> RingPin {
 fn ring<'a>(host: &'a Host, id: &str) -> &'a Ring {
     host.rings
         .iter()
-        .find(|ring| ring.id() == id)
+        .find(|ring| ring.id() == id || crate::keys::ring::of_kind(ring.id(), id))
         .expect("the ring")
 }
 

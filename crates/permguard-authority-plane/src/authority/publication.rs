@@ -32,7 +32,7 @@ use crate::state::{self, Item, Table, Written};
 /// The table of the document among the Authority Plane's state.
 pub const STORE: &str = "published";
 /// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
-pub const DIRECTORY: &str = "published";
+pub const DIRECTORY: &str = "trust/published";
 /// The key of the one document it holds.
 const DOCUMENT: &str = "authorities";
 

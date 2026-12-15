@@ -9,7 +9,8 @@ use super::*;
 use crate::api::plans::ApprovePlan;
 use crate::api::testing::{Recording, actor, admin, grant_to, reopen_with, scratch};
 use crate::authz::authority::DEFAULT_AUDIENCE;
-use crate::keys::ring::{CONTROL_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::HOST_OPERATIONS;
+use crate::keys::ring::testing::CONTROL_ATTEST;
 
 const SECOND: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/second";
 const FIRST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -231,7 +232,7 @@ async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_se
     // A rotation refused for its stale epoch takes no number.
     let stale = api
         .rotate_ring(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), CONTROL_ATTEST),
             CONTROL_ATTEST,
             RotateRing {
                 idempotency: Idempotency::keyed("k0".to_owned()),
@@ -242,7 +243,7 @@ async fn sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_se
         .expect_err("a stale epoch");
     assert!(matches!(stale, Refusal::Conflict { .. }));
     api.rotate_ring(
-        &admin(),
+        &crate::api::testing::toward_ring(&admin(), CONTROL_ATTEST),
         CONTROL_ATTEST,
         RotateRing {
             idempotency: Idempotency::keyed("k1".to_owned()),

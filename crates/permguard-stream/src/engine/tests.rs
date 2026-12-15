@@ -106,7 +106,7 @@ impl Host {
         let attest = Arc::new(
             Ring::open(
                 &volume,
-                DATA_ATTEST,
+                permguard_host::keys::ring::testing::DATA_ATTEST,
                 Suite::Ed25519Sha256V1,
                 policy,
                 Arc::clone(&time),
@@ -2811,8 +2811,13 @@ fn a_member_sends_its_streams_cutover_from_the_engine() {
         .expect("a key");
     let stream = format!("data/decisions/{}/{}", key.resource_component(), hex(&run));
     assert_eq!(
-        permguard_host::composition::StreamCutovers::due(&fresh, &[5; 16], DATA_ATTEST, &rotated)
-            .expect("due"),
+        permguard_host::composition::StreamCutovers::due(
+            &fresh,
+            &[5; 16],
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+            &rotated,
+        )
+        .expect("due"),
         vec![(stream.clone(), 2)]
     );
     assert_eq!(
@@ -2828,8 +2833,13 @@ fn a_member_sends_its_streams_cutover_from_the_engine() {
     );
     // Asked again, the same cutover.
     assert_eq!(
-        permguard_host::composition::StreamCutovers::due(&fresh, &[5; 16], DATA_ATTEST, &rotated)
-            .expect("due"),
+        permguard_host::composition::StreamCutovers::due(
+            &fresh,
+            &[5; 16],
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+            &rotated,
+        )
+        .expect("due"),
         vec![(stream.clone(), 2)]
     );
     assert_eq!(
@@ -2842,26 +2852,35 @@ fn a_member_sends_its_streams_cutover_from_the_engine() {
     // Another plane's streams are not this producer's to confirm.
     fresh
         .journaled(
-            DATA_ATTEST,
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             &rotated,
             &[("control/decisions/x/y".to_owned(), 1)],
         )
         .expect("ignored");
     fresh
-        .journaled(DATA_ATTEST, &rotated, &[(stream.clone(), 2)])
+        .journaled(
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+            &rotated,
+            &[(stream.clone(), 2)],
+        )
         .expect("confirmed");
     let (_, first, ..) = sealed(fresh.seal(&ledger(1), 10).expect("sealed"));
     assert_eq!(first, 2);
     // Confirmed and sealed under the new key: named again only as journaled.
     assert_eq!(
-        permguard_host::composition::StreamCutovers::due(&fresh, &[5; 16], DATA_ATTEST, &rotated)
-            .expect("due"),
+        permguard_host::composition::StreamCutovers::due(
+            &fresh,
+            &[5; 16],
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+            &rotated,
+        )
+        .expect("due"),
         vec![(stream, 2)]
     );
     assert!(
         fresh
             .journaled(
-                DATA_ATTEST,
+                permguard_host::keys::ring::testing::DATA_ATTEST,
                 &rotated,
                 &[("data/decisions/x/y".to_owned(), 1)]
             )
@@ -3275,7 +3294,7 @@ fn pin_of(host: &Host) -> permguard_host::membership::record::RingPin {
     let statement = host.attest.statement().expect("a statement");
     permguard_host::membership::record::RingPin {
         owner: permguard_host::membership::record::Role::Member,
-        ring: DATA_ATTEST.to_owned(),
+        ring: statement.ring.clone(),
         epoch: statement.epoch,
         key_set_digest: statement.key_set_digest,
         binding: statement.binding.expect("a binding"),

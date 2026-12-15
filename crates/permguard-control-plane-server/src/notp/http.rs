@@ -1071,7 +1071,7 @@ mod tests {
         serde_json::Value,
     ) {
         use permguard_host::composition::{
-            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter, RingId,
+            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter,
         };
 
         struct Golden {
@@ -1082,8 +1082,11 @@ mod tests {
             fn presentation(&self) -> Result<Vec<u8>, String> {
                 Ok(self.presentation.clone())
             }
-            fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
-                assert_eq!(ring, CONTROL_ATTEST, "the Plane presents its own ring");
+            fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+                assert!(
+                    permguard_host::keys::ring::of_kind(ring, CONTROL_ATTEST.as_str()),
+                    "the Plane presents its own space's set"
+                );
                 Ok(self.statement.clone())
             }
         }
@@ -1099,11 +1102,21 @@ mod tests {
                 .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
                 .collect::<Vec<u8>>()
         };
+        // The Control Plane runs in a space of its own, whose set it presents.
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([0x11; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/local",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
         let presentation = Host::builder()
             .presenter(Arc::new(Golden {
                 presentation: hex("presentation"),
                 statement: hex("statement"),
             }))
+            .space(permguard_control_plane::PLANE, space)
             .build()
             .register(
                 Declaration::new(permguard_control_plane::PLANE)

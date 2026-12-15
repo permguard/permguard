@@ -13,7 +13,8 @@ use permguard_core::authz::Resource;
 
 use super::*;
 use crate::composition::Payload as _;
-use crate::keys::ring::{CONTROL_ATTEST, Ring};
+use crate::keys::ring::Ring;
+use crate::keys::ring::testing::CONTROL_ATTEST;
 use crate::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Origin, revision};
 use crate::membership::record::Task;
 use crate::membership::task::{TaskContext, TaskHandler, TaskHandlers};

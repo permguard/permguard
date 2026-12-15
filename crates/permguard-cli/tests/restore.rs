@@ -234,7 +234,27 @@ impl Snapshot {
             binder: None,
             recorder: None,
         };
-        let ring = permguard_offline::factories::authority_tokens_keys_for(&config, &opener)
+        // The Authority Plane's space, as the Host's registry holds it: a server running the
+        // Authority Plane records it before it lays its sets out.
+        if lay_out {
+            use permguard_host::spaces::SpaceStore as _;
+            permguard_host::spaces::VolumeSpaces::new(&held)
+                .store(
+                    &permguard_host::spaces::Spaces::from_spaces(
+                        permguard_host::keys::ring::testing::spaces(),
+                    )
+                    .expect("the spaces"),
+                )
+                .expect("the registry is written");
+        }
+        let space = permguard_host::spaces::space_at(
+            held.root(),
+            permguard_core::identifier::Kind::AuthorityPlane,
+        )
+        .expect("the registry reads")
+        .expect("the Authority Plane's space")
+        .plane_id();
+        let ring = permguard_offline::factories::authority_tokens_keys_for(&config, &opener, space)
             .expect("the ring");
         if lay_out {
             ring.maintain_now().expect("its first key");
@@ -1488,7 +1508,7 @@ fn a_missing_ring_key_refuses_the_run_before_any_write() {
     snapshot.claim(snapshot.boot().generation + 1);
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("clone", &plan));
-    let private = snapshot.volume.join("host/keys/host.operations/private");
+    let private = snapshot.volume.join("host/keys/operations/private");
     let moved = snapshot.dir.join("private");
     std::fs::rename(&private, &moved).expect("the key moved away");
     let refused = snapshot.restore("clone", &plan);

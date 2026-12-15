@@ -69,8 +69,12 @@ fn largest_statement_bytes() -> u64 {
 
     // A thumbprint is a SHA-256 digest, base64url: every kid of the ring is this long.
     let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8; 32]);
-    let kid =
-        permguard_objects::crypto::thumbprint::kid(crate::keys::ring::DATA_ATTEST, &thumbprint);
+    // A space's set is named by its plane id: the longest name a ring of a space takes.
+    let ring = crate::keys::ring::in_space(
+        crate::spaces::PlaneId::from_bytes([0xff; 16]),
+        crate::keys::ring::DATA_ATTEST,
+    );
+    let kid = permguard_objects::crypto::thumbprint::kid(ring, &thumbprint);
     Suite::ALL
         .into_iter()
         .filter_map(|suite| {
@@ -80,7 +84,7 @@ fn largest_statement_bytes() -> u64 {
             };
             let jwk = serde_json::to_string(&crate::keys::ring::jwk_of(&kid, &public)).ok()?;
             let statement = super::record::RingStatement {
-                ring: crate::keys::ring::DATA_ATTEST.to_owned(),
+                ring: ring.to_owned(),
                 epoch: super::record::MAX_BOUND,
                 suite,
                 keys: vec![jwk; super::record::MAX_KEYS],
@@ -461,7 +465,7 @@ mod tests {
             floor - record - SHIP_OVERHEAD_BYTES as u64,
             largest_statement_bytes()
         );
-        assert_eq!(floor, 372_237, "the documented floor");
+        assert_eq!(floor, 374_643, "the documented floor");
         assert!(floor <= crate::membership::record::MAX_BODY_BYTES as u64);
     }
 }

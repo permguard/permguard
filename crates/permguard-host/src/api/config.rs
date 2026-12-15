@@ -138,7 +138,7 @@ pub fn is_secret(key: &str) -> bool {
 impl HostApi {
     /// `GET /host/v1/config/effective`.
     pub fn effective_config(&self, actor: &Actor) -> Result<Effective, Refusal> {
-        let _admitted = self.admit(actor, operations::CONFIG_READ)?;
+        let _admitted = self.admit_host(actor, operations::CONFIG_READ)?;
         Ok(self.effective.clone())
     }
 }

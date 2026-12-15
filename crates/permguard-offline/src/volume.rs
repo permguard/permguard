@@ -223,12 +223,13 @@ pub fn rings(
         binder,
         recorder: None,
     };
+    use permguard_core::identifier::Kind;
     use permguard_host::keys::ring::{
-        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, in_space,
     };
+    use permguard_host::spaces::SpaceStore as _;
     let held = |ring: &str| permguard_host::keys::ring::files::held(volume, ring);
-    // A Plane's ring the configuration does not enable, opened as its Plane opens it, under the
-    // layout it already has.
+    // A space's set the configuration does not enable, opened as its Plane opens it.
     let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
         if !held(ring) {
             return Ok(None);
@@ -240,36 +241,44 @@ pub fn rings(
             None,
         )?))
     };
-    let control = match crate::factories::control_signing_keys_for(config, &opener)? {
-        Some(ring) => Some(ring),
-        None => open_held(CONTROL_ATTEST)?,
-    };
-    let data = match crate::factories::data_signing_keys_for(config, &opener)? {
-        Some(ring) => Some(ring),
-        None => open_held(DATA_ATTEST)?,
-    };
-    let tokens = if held(AUTHORITY_TOKENS) {
-        Some(crate::factories::authority_tokens_keys_for(
-            config, &opener,
-        )?)
-    } else {
-        None
-    };
-    let trust = if held(AUTHORITY_TRUST) {
-        Some(crate::factories::authority_trust_keys_for(config, &opener)?)
-    } else {
-        None
-    };
-    Ok([
-        crate::factories::key_manager_for(config, &opener)?,
-        control,
-        data,
-        tokens,
-        trust,
-    ]
-    .into_iter()
-    .flatten()
-    .collect())
+    let mut rings = vec![crate::factories::key_manager_for(config, &opener)?];
+    // Every space the registry holds keeps its own sets (`req1-iam-community.md` Keys).
+    let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+        .load()
+        .map_err(anyhow::Error::msg)?
+        .map(|spaces| spaces.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    for space in spaces {
+        let plane_id = space.plane_id();
+        match space.kind() {
+            Kind::ControlPlane => rings.push(
+                match crate::factories::control_signing_keys_for(config, &opener, plane_id)? {
+                    Some(ring) => Some(ring),
+                    None => open_held(in_space(plane_id, CONTROL_ATTEST))?,
+                },
+            ),
+            Kind::DataPlane => rings.push(
+                match crate::factories::data_signing_keys_for(config, &opener, plane_id)? {
+                    Some(ring) => Some(ring),
+                    None => open_held(in_space(plane_id, DATA_ATTEST))?,
+                },
+            ),
+            Kind::AuthorityPlane => {
+                if held(in_space(plane_id, AUTHORITY_TOKENS)) {
+                    rings.push(Some(crate::factories::authority_tokens_keys_for(
+                        config, &opener, plane_id,
+                    )?));
+                }
+                if held(in_space(plane_id, AUTHORITY_TRUST)) {
+                    rings.push(Some(crate::factories::authority_trust_keys_for(
+                        config, &opener, plane_id,
+                    )?));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(rings.into_iter().flatten().collect())
 }
 
 #[cfg(test)]
@@ -426,7 +435,7 @@ mod tests {
     /// with no server configuration.
     #[test]
     fn the_rings_are_every_ring_the_volume_holds() {
-        use permguard_host::keys::ring::{
+        use permguard_host::keys::ring::testing::{
             AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
         };
         let root = std::env::temp_dir().join(format!(
@@ -464,7 +473,18 @@ mod tests {
         };
         assert_eq!(ids(&bare), vec!["host.operations"]);
 
-        // What a server running the three Planes laid out.
+        // What a server running the three Planes laid out, each in its space.
+        {
+            use permguard_host::spaces::SpaceStore as _;
+            permguard_host::spaces::VolumeSpaces::new(&volume)
+                .store(
+                    &permguard_host::spaces::Spaces::from_spaces(
+                        permguard_host::keys::ring::testing::spaces(),
+                    )
+                    .expect("the spaces"),
+                )
+                .expect("the registry is written");
+        }
         let opener = permguard_host::keys::registry::Opener {
             home: Box::new(permguard_host::keys::migration::VolumeHome {
                 volume: &volume,
@@ -496,10 +516,10 @@ mod tests {
         assert_eq!(
             ids(&bare),
             vec![
-                AUTHORITY_TOKENS,
-                AUTHORITY_TRUST,
                 CONTROL_ATTEST,
                 DATA_ATTEST,
+                AUTHORITY_TOKENS,
+                AUTHORITY_TRUST,
                 "host.operations"
             ]
         );

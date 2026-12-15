@@ -10,6 +10,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::keys::{PublicSet as _, Sign as _};
 use permguard_core::time::ManualClock;
 
+use super::testing::{CONTROL_ATTEST, DATA_ATTEST};
 use super::*;
 use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
@@ -127,7 +128,7 @@ fn the_first_key_signs_at_once_named_by_its_ring_and_thumbprint() {
     assert_eq!(statement.keys.len(), 1);
     let kid = statement.keys[0].kid.clone();
     let thumbprint = thumbprint_part(&kid);
-    assert!(kid.starts_with("data.attest:"));
+    assert!(kid.starts_with(&format!("{DATA_ATTEST}:")));
     assert_eq!(
         thumbprint::jwk_thumbprint_of(&statement.keys[0]).as_deref(),
         Some(thumbprint.as_str())
@@ -736,7 +737,10 @@ fn an_operator_rotation_is_observed_by_its_operation_and_refused_while_one_waits
         .expect("the domain answers")
         .expect("the journal shows it");
     assert_eq!(observed.revision, 2);
-    assert_eq!(observed.target.as_deref(), Some("data.attest:epoch:2"));
+    assert_eq!(
+        observed.target.as_deref(),
+        Some(format!("{DATA_ATTEST}:epoch:2").as_str())
+    );
     assert!(
         Rings(&rings)
             .observe(&OperationId::from_bytes([3; 16]), None)
@@ -765,7 +769,7 @@ fn a_revoked_key_leaves_the_set_at_once_and_an_active_one_is_replaced() {
     assert!(matches!(
         ring.revoke(
             &Applying::for_tests(1),
-            "data.attest:nope",
+            &format!("{DATA_ATTEST}:nope"),
             "compromise",
             None,
             1
@@ -1137,7 +1141,9 @@ fn every_history_the_ring_does_not_allow_is_refused() {
         ),
         ("another ring's prefix", {
             // The jwk names the same kid, so only the prefix is wrong.
-            let kid = first.kid.replace("data.attest:", "control.attest:");
+            let kid = first
+                .kid
+                .replace(&format!("{DATA_ATTEST}:"), &format!("{CONTROL_ATTEST}:"));
             let mut jwk: Jwk =
                 serde_json::from_str(first.jwk.as_deref().expect("a jwk")).expect("json");
             jwk.kid = kid.clone();
@@ -1380,8 +1386,8 @@ fn the_file_backend_cuts_a_torn_entry_at_open_and_keeps_a_retired_ring_by_its_ho
         .expect("retired");
     let kept = volume
         .root()
-        .join("host/keys")
-        .join(RETIRED)
+        .join(files::relative(DATA_ATTEST))
+        .with_file_name(RETIRED)
         .join(crate::identity::record::uuid_text(&[0x0a; 16]))
         .join(DATA_ATTEST);
     assert!(kept.join(JOURNAL).is_file(), "the entries are kept");
@@ -1480,4 +1486,118 @@ fn a_ring_reads_again_what_another_maintained() {
         other.statement().expect("a statement"),
         holder.statement().expect("a statement")
     );
+}
+
+/// SEC-018, Instances (`req1-iam-community.md`; D-319, D-494): two Planes of one kind on one Host
+/// each keep their set under their own space, `spaces/<plane_id>/keys/<set>`, sign under kids that
+/// name it, and a binding of one does not verify as the other's.
+#[test]
+fn sec_018_two_planes_of_one_kind_sign_under_their_own_spaces_sets() {
+    let fixture = Fixture::new("two-spaces");
+    let identity = identity(&fixture);
+    let first = crate::spaces::PlaneId::from_bytes([1; 16]);
+    let second = crate::spaces::PlaneId::from_bytes([3; 16]);
+    let names = [
+        in_space(first, crate::keys::ring::CONTROL_ATTEST),
+        in_space(second, crate::keys::ring::CONTROL_ATTEST),
+    ];
+    let rings: Vec<Ring> = names
+        .iter()
+        .map(|name| {
+            let ring = Ring::open(
+                &fixture.volume,
+                name,
+                Suite::Ed25519Sha256V1,
+                policy(),
+                fixture.time.clone(),
+            )
+            .expect("opens")
+            .with_binder(identity.clone());
+            ring.maintain().expect("maintained");
+            ring
+        })
+        .collect();
+    for ((name, plane_id), ring) in names.iter().zip([first, second]).zip(&rings) {
+        assert_eq!(space_of(name), Some(plane_id));
+        assert_eq!(kind_of(name), crate::keys::ring::CONTROL_ATTEST);
+        assert_eq!(set_of(name), "attest");
+        let dir = directory(&fixture.volume, name).expect("the set's directory");
+        assert!(
+            dir.path()
+                .ends_with(format!("spaces/{plane_id}/keys/attest")),
+            "{}",
+            dir.path().display()
+        );
+        let statement = ring.statement().expect("a statement");
+        assert!(
+            statement
+                .keys
+                .iter()
+                .all(|key| key.kid.starts_with(&format!("{name}:")))
+        );
+    }
+    let [one, other] = [&rings[0], &rings[1]].map(|ring| ring.statement().expect("a statement"));
+    assert_ne!(one.key_set_digest, other.key_set_digest);
+    let public = identity.public_key();
+    let now = fixture.time.now_secs();
+    let envelope = one.binding.clone().expect("bound");
+    verify_binding(
+        &envelope,
+        public.suite,
+        &public.bytes,
+        &identity.host_id(),
+        names[0],
+        now,
+    )
+    .expect("verifies as its own set");
+    assert!(
+        verify_binding(
+            &envelope,
+            public.suite,
+            &public.bytes,
+            &identity.host_id(),
+            names[1],
+            now
+        )
+        .is_err(),
+        "never as the other space's"
+    );
+}
+
+/// ARCH-010, Resource profile (`req1-iam-community.md`): a key set's name, its kids and its
+/// directory are the Host's or a space's, `<plane_id>.<kind>`: no profile segment is a dimension
+/// of any of them.
+#[test]
+fn arch_010_a_key_sets_name_kid_and_directory_carry_no_profile() {
+    let fixture = Fixture::new("no-profile");
+    let name = in_space(
+        crate::spaces::PlaneId::from_bytes([2; 16]),
+        crate::keys::ring::DATA_ATTEST,
+    );
+    let ring = Ring::open(
+        &fixture.volume,
+        name,
+        Suite::Ed25519Sha256V1,
+        policy(),
+        fixture.time.clone(),
+    )
+    .expect("opens");
+    ring.maintain().expect("maintained");
+    let kid = ring.statement().expect("a statement").keys[0].kid.clone();
+    let dir = directory(&fixture.volume, name).expect("the set's directory");
+    let relative = dir
+        .path()
+        .strip_prefix(fixture.volume.root())
+        .expect("under the volume")
+        .to_string_lossy()
+        .into_owned();
+    for text in [name, kid.as_str(), relative.as_str()] {
+        assert!(
+            !text.contains("profile") && !text.contains("native"),
+            "{text} names a profile"
+        );
+    }
+    for held in REGISTERED.iter().chain(SPACE_SETS) {
+        assert!(!held.contains("profile"), "{held}");
+    }
 }

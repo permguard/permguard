@@ -10,7 +10,8 @@ use permguard_core::codes;
 use permguard_core::keys::Sign as _;
 
 use super::*;
-use crate::keys::ring::{ActivationGate, DATA_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::testing::DATA_ATTEST;
+use crate::keys::ring::{ActivationGate, HOST_OPERATIONS};
 use crate::membership::member::Connector;
 use crate::membership::record::Cutover;
 use crate::membership::service::Coordinating;
@@ -504,7 +505,7 @@ fn a_ring_activates_its_prepublished_key_only_once_the_gate_opens() {
     let ring = Arc::new(
         crate::keys::ring::Ring::open(
             host.volume(),
-            crate::keys::ring::CONTROL_ATTEST,
+            crate::keys::ring::testing::CONTROL_ATTEST,
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
             crate::keys::ring::Policy {
                 publish_ahead: Duration::ZERO,
@@ -570,7 +571,7 @@ fn a_ring_waits_for_a_backup_barrier_before_it_activates() {
     let ring = Arc::new(
         crate::keys::ring::Ring::open(
             host.volume(),
-            crate::keys::ring::CONTROL_ATTEST,
+            crate::keys::ring::testing::CONTROL_ATTEST,
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
             crate::keys::ring::Policy {
                 publish_ahead: Duration::ZERO,

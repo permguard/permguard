@@ -468,7 +468,9 @@ impl Store {
 
     /// The pins that verify `stream`'s sequence `seq` signed by the member's `ring` of `id`
     /// (WP-4.5; applied to the streams by WP-5.2): below the stream's cutover only the retiring
-    /// set, at or above it only the current one; before a cutover is known, either.
+    /// set, at or above it only the current one; before a cutover is known, either. `ring` is a
+    /// set's name, or the kind a stream's descriptor declares: then each pinned set of that kind,
+    /// a space's `<plane_id>.<kind>` (D-319), is judged by its own cutover.
     pub fn verifying_pins(
         &self,
         id: &[u8; 16],
@@ -485,21 +487,25 @@ impl Store {
         let pins: Vec<&RingPin> = manifest
             .ring_pins
             .iter()
-            .filter(|pin| pin.owner == Role::Member && pin.ring == ring)
-            .collect();
-        let from = self
-            .cutover(id, ring)
-            .filter(|state| {
-                pins.iter()
-                    .any(|pin| !pin.retiring && pin.epoch == state.epoch)
+            .filter(|pin| {
+                pin.owner == Role::Member
+                    && (pin.ring == ring || crate::keys::ring::of_kind(&pin.ring, ring))
             })
-            .and_then(|state| state.streams.get(stream).copied());
-        pins.into_iter()
-            .filter(|pin| match from {
+            .collect();
+        let from = |name: &str| {
+            self.cutover(id, name)
+                .filter(|state| {
+                    pins.iter()
+                        .any(|pin| pin.ring == name && !pin.retiring && pin.epoch == state.epoch)
+                })
+                .and_then(|state| state.streams.get(stream).copied())
+        };
+        pins.iter()
+            .filter(|pin| match from(&pin.ring) {
                 Some(from) => pin.retiring == (seq < from),
                 None => true,
             })
-            .cloned()
+            .map(|pin| (*pin).clone())
             .collect()
     }
 

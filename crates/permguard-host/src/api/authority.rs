@@ -123,7 +123,7 @@ impl HostApi {
         actor: &Actor,
         plan: PlanAuthorityTrust,
     ) -> Result<Planned, Refusal> {
-        let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
+        let admitted = self.admit_host(actor, operations::IDENTITY_ADMIN)?;
         let trust = self.authority()?;
         crate::authz::authority::check_fingerprint(&plan.identity).map_err(invalid)?;
         if plan.reason.is_empty()
@@ -204,7 +204,7 @@ impl HostApi {
         actor: &Actor,
         run: RunAuthorityTrust,
     ) -> Result<AuthorityTrusted, Refusal> {
-        let admitted = self.admit(actor, operations::IDENTITY_ADMIN)?;
+        let admitted = self.admit_host(actor, operations::IDENTITY_ADMIN)?;
         let trust = self.authority()?;
         let mutation = Mutation {
             idempotency: run.idempotency.clone(),

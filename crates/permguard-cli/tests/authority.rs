@@ -300,9 +300,17 @@ fn serve(
         permguard_core::KeyManager::maintain(ring.as_ref()).expect("the ring is maintained");
         ring
     };
+    // The Authority Plane's sets, in its space.
+    let space = authority_space(&volume);
     let (ring, trust_ring) = (
-        open(permguard_host::keys::ring::AUTHORITY_TOKENS),
-        open(permguard_host::keys::ring::AUTHORITY_TRUST),
+        open(permguard_host::keys::ring::in_space(
+            space.plane_id(),
+            permguard_host::keys::ring::AUTHORITY_TOKENS,
+        )),
+        open(permguard_host::keys::ring::in_space(
+            space.plane_id(),
+            permguard_host::keys::ring::AUTHORITY_TRUST,
+        )),
     );
     let presenter = Arc::new(permguard_host::keys::registry::Registry::new(
         Some(Arc::clone(&identity)),
@@ -363,15 +371,23 @@ fn serve(
     ));
     let module = permguard_authority_plane_server::module();
     let registration = Host::builder()
-        .ring(permguard_host::composition::AUTHORITY_TOKENS, ring)
-        .ring(permguard_host::composition::AUTHORITY_TRUST, trust_ring)
+        .space_ring(
+            space.plane_id(),
+            permguard_host::composition::AUTHORITY_TOKENS,
+            ring,
+        )
+        .space_ring(
+            space.plane_id(),
+            permguard_host::composition::AUTHORITY_TRUST,
+            trust_ring,
+        )
         .presenter(presenter)
         .host_id(identity.host_id())
         .mutations(mutations)
         .authorization(Arc::new(Authorization::closed()))
         .authority_trust(Arc::clone(&trust))
         .volume(&volume)
-        .space(permguard_authority_plane::PLANE, authority_space(&volume))
+        .space(permguard_authority_plane::PLANE, space)
         .time(Arc::clone(&time))
         .build()
         .register(module.declaration(config))

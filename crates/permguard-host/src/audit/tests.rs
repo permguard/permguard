@@ -2156,7 +2156,9 @@ fn the_volume_keys_include_the_rings_an_identity_reset_retired() {
         .join("old-host");
     std::fs::create_dir_all(&retired).expect("retired");
     std::fs::rename(
-        keys.path().join(crate::keys::ring::HOST_OPERATIONS),
+        keys.path().join(crate::keys::ring::set_of(
+            crate::keys::ring::HOST_OPERATIONS,
+        )),
         retired.join(crate::keys::ring::HOST_OPERATIONS),
     )
     .expect("moved");

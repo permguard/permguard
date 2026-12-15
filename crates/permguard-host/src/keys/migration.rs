@@ -7,7 +7,7 @@
 //! | Layout `keys-<ring>` | Where                          | What                                          |
 //! | -------------------- | ------------------------------ | --------------------------------------------- |
 //! | version 1            | the legacy directory, as it is | `ring.json` and a PKCS#8 PEM per private key   |
-//! | version 2            | `host/keys/<ring>`             | the ring's journal, `public/`, `private/`      |
+//! | version 2            | `host/keys/<set>`              | the ring's journal, `public/`, `private/`      |
 //!
 //! | Legacy state | Journal                                                     | Private half      |
 //! | ------------ | ----------------------------------------------------------- | ----------------- |
@@ -44,7 +44,7 @@ use crate::storage::{Dir, Result, StorageError, sequence};
 
 /// The layout version the legacy directory is declared at.
 pub const SOURCE_VERSION: u16 = 1;
-/// The layout version of `host/keys/<ring>`.
+/// The layout version of `host/keys/<set>`.
 pub const TARGET_VERSION: u16 = 2;
 /// The file the directory key manager described its ring in.
 pub const LEGACY_RING: &str = "ring.json";
@@ -55,41 +55,20 @@ pub fn subsystem(ring: &str) -> String {
 }
 
 /// The layouts a Host's rings are laid out under, and the versions this build reads: version 1
-/// only to migrate it.
+/// only to migrate it. Only the Host's own operations ring has one: a Plane's space is new in this
+/// release, so its key sets are laid out in it at once, with no legacy directory to take over
+/// (`req1-iam-community.md` A structural change).
 pub fn layouts() -> Vec<(&'static str, crate::storage::migrate::Reads)> {
     use crate::storage::migrate::Reads;
-    vec![
-        (
-            "keys-host-operations",
-            Reads::from(SOURCE_VERSION, TARGET_VERSION),
-        ),
-        (
-            "keys-control-attest",
-            Reads::from(SOURCE_VERSION, TARGET_VERSION),
-        ),
-        (
-            "keys-data-attest",
-            Reads::from(SOURCE_VERSION, TARGET_VERSION),
-        ),
-        // The Authority Plane's rings have no legacy directory: they are laid out at the target.
-        (
-            "keys-authority-tokens",
-            Reads::from(SOURCE_VERSION, TARGET_VERSION),
-        ),
-        (
-            "keys-authority-trust",
-            Reads::from(SOURCE_VERSION, TARGET_VERSION),
-        ),
-    ]
+    vec![(
+        "keys-host-operations",
+        Reads::from(SOURCE_VERSION, TARGET_VERSION),
+    )]
 }
 
 /// Where `ring` lives once migrated, relative to the volume root.
 pub fn target(ring: &str) -> String {
-    format!(
-        "{}/{}/{ring}",
-        crate::storage::volume::HOST,
-        super::ring::DIRECTORY
-    )
+    super::ring::files::relative(ring)
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,7 +99,7 @@ fn refused(detail: impl Into<String>) -> StorageError {
     StorageError::Refused(detail.into())
 }
 
-/// The migration of one legacy ring to `host/keys/<ring>`.
+/// The migration of one legacy ring to `host/keys/<set>`.
 #[derive(Debug, Clone)]
 pub struct Legacy {
     ring: &'static str,
@@ -387,7 +366,7 @@ pub fn needs_migration(volume: &Volume, ring: &'static str, legacy: Option<&Path
 
 /// Lays `ring` out at version 2 before it opens: a legacy ring at `legacy` is migrated through the
 /// framework, under `profile`'s preflight and with `backup` declared; otherwise version 2 is
-/// declared at `host/keys/<ring>`.
+/// declared at `host/keys/<set>`.
 pub fn lay_out(
     volume: &Volume,
     ring: &'static str,
@@ -434,6 +413,11 @@ impl super::registry::Home for VolumeHome<'_> {
     ) -> std::result::Result<super::registry::Stores, super::registry::OpenError> {
         use super::registry::OpenError;
         let layout = |error: StorageError| OpenError::Layout(Box::new(error));
+        // A Plane's space keeps its sets where they are made, with no layout to declare.
+        if super::ring::space_of(ring).is_some() {
+            return super::ring::files::stores(self.volume, ring)
+                .map_err(|error| OpenError::Ring(super::ring::RingError::from(error)));
+        }
         if self.profile.at_least(AssuranceProfile::Production)
             && needs_migration(self.volume, ring, legacy).map_err(layout)?
         {

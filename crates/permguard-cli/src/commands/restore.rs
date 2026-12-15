@@ -818,7 +818,10 @@ fn revoke_token_keys(
     use permguard_host::keys::ring::{AUDIT_REVOKED, AUTHORITY_TOKENS, DOMAIN, REVOKE_RUN};
     use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
 
-    let Some(ring) = rings.iter().find(|ring| ring.id() == AUTHORITY_TOKENS) else {
+    let Some(ring) = rings
+        .iter()
+        .find(|ring| permguard_host::keys::ring::of_kind(ring.id(), AUTHORITY_TOKENS))
+    else {
         return Ok(Vec::new());
     };
     let view = ring

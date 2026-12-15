@@ -147,7 +147,7 @@ fn a_receipt_signed_by_host_operations_verifies_with_its_published_keys() {
     // Another ring signs neither.
     let other = Ring::open(
         &volume,
-        crate::keys::ring::DATA_ATTEST,
+        crate::keys::ring::testing::DATA_ATTEST,
         permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
         Policy {
             publish_ahead: Duration::from_secs(600),

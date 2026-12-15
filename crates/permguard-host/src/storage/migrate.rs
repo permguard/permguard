@@ -1028,7 +1028,7 @@ fn root_has(root: &Dir, path: &str) -> Result<bool> {
 }
 
 /// The generations a migration may build under `host/`: a key ring's directory,
-/// `host/keys/<ring>`, for its own subsystem `keys-<ring>` with the ring's dots as hyphens (WP-3.1,
+/// `host/keys/<set>`, for its own subsystem `keys-host-<set>` (WP-3.1,
 /// owner decision of 2026-10-08), and the legacy audit chain's, `host/audit/legacy`, for
 /// `audit-legacy` (WP-3.8, owner decision of 2026-10-11). The target must still be free, as every
 /// target must.
@@ -1036,10 +1036,12 @@ pub fn host_target_admitted(subsystem: &str, to: &str) -> bool {
     if to == "host/audit/legacy" {
         return subsystem == "audit-legacy";
     }
-    to.strip_prefix("host/keys/").is_some_and(|ring| {
-        !ring.is_empty()
-            && !ring.contains('/')
-            && subsystem == format!("keys-{}", ring.replace('.', "-"))
+    // The Host's own sets, `host/keys/<set>`, each laid out by `keys-host-<set>`.
+    to.strip_prefix("host/keys/").is_some_and(|set| {
+        !set.is_empty()
+            && !set.contains('/')
+            && !set.contains('.')
+            && subsystem == format!("keys-host-{set}")
     })
 }
 

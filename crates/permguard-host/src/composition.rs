@@ -49,7 +49,8 @@ use permguard_core::authz::Resource;
 pub struct RingId(&'static str);
 
 impl RingId {
-    /// A ring named `name`: its directory under `host/keys`, and the name every key it holds and
+    /// A ring of the kind `name`: the Host's own, or the set a Plane's space holds of it, named
+    /// `<plane_id>.<name>` in that space ([`ring_name`]); what every key it holds and
     /// every record of it carries.
     ///
     /// A Plane's own ring is named under the Plane, `<plane>.<purpose>` (HX-3): [`Host::register`]
@@ -67,6 +68,21 @@ impl RingId {
     /// Whether this ring is one the Host or a first-party Plane names: never a Plane's own.
     fn is_first_party(self) -> bool {
         FIRST_PARTY_RINGS.contains(&self)
+    }
+
+    /// Whether this ring is the Host's own, kept in its own space whatever Plane signs under it.
+    fn is_host(self) -> bool {
+        self == HOST_OPERATIONS || self == HOST_IDENTITY
+    }
+}
+
+/// The name of the ring of `ring` a Plane in `space` signs under: its space's set,
+/// `<plane_id>.<kind>`, or the Host's own ring by its kind (`req1-iam-community.md` Host Space
+/// Capabilities, Today and target: a signature names the space and the key set).
+pub fn ring_name(space: Option<&crate::spaces::Space>, ring: RingId) -> &'static str {
+    match space.filter(|_| !ring.is_host()) {
+        Some(space) => crate::keys::ring::in_space(space.plane_id(), ring.as_str()),
+        None => ring.as_str(),
     }
 }
 
@@ -544,7 +560,7 @@ pub struct Host {
     import_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
     space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
-    rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
+    rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Arc<TimeGuard>,
@@ -610,7 +626,7 @@ pub struct HostBuilder {
     import_receipts: Option<Arc<RunReceipts>>,
     streams: Option<Arc<dyn StreamEngine>>,
     space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
-    rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
+    rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Option<Arc<TimeGuard>>,
@@ -649,9 +665,23 @@ impl HostBuilder {
         self
     }
 
-    /// The key manager behind `ring`.
+    /// The key manager behind `ring` for a Plane that runs in no space, or behind the Host's own
+    /// ring, `host.operations`.
     pub fn ring(mut self, ring: RingId, keys: Arc<dyn KeyManager>) -> Self {
-        self.rings.insert(ring, keys);
+        self.rings.insert((None, ring), keys);
+        self
+    }
+
+    /// The key manager behind the set `ring` of the space `plane_id` (`req1-iam-community.md`
+    /// Keys): only the Plane that runs in that space signs under it, whatever Planes of its kind
+    /// run beside it, so two Planes never share keys or signatures.
+    pub fn space_ring(
+        mut self,
+        plane_id: crate::spaces::PlaneId,
+        ring: RingId,
+        keys: Arc<dyn KeyManager>,
+    ) -> Self {
+        self.rings.insert((Some(plane_id), ring), keys);
         self
     }
 
@@ -867,6 +897,19 @@ impl Host {
     /// A builder; only a composition root calls it.
     pub fn builder() -> HostBuilder {
         HostBuilder::default()
+    }
+
+    /// The keys behind `ring` for a Plane in `space`: its space's set, never another space's, or
+    /// the Host's own ring; a Plane in no space signs under the ring composed for none.
+    fn ring_in(
+        &self,
+        space: Option<&crate::spaces::Space>,
+        ring: RingId,
+    ) -> Option<&Arc<dyn KeyManager>> {
+        let held_by = space
+            .filter(|_| !ring.is_host())
+            .map(crate::spaces::Space::plane_id);
+        self.rings.get(&(held_by, ring))
     }
 
     /// Registers a Plane's declaration under its kind's Plane id and answers its handles: what a
@@ -1224,8 +1267,7 @@ impl Host {
                 .signers
                 .iter()
                 .filter_map(|(artifact, ring)| {
-                    self.rings
-                        .get(ring)
+                    self.ring_in(space.as_ref(), *ring)
                         .map(|keys| (*artifact, (*ring, Arc::clone(keys))))
                 })
                 .collect(),
@@ -1237,7 +1279,10 @@ impl Host {
             public: declaration
                 .public_rings
                 .iter()
-                .filter_map(|ring| self.rings.get(ring).map(|keys| (*ring, Arc::clone(keys))))
+                .filter_map(|ring| {
+                    self.ring_in(space.as_ref(), *ring)
+                        .map(|keys| (*ring, Arc::clone(keys)))
+                })
                 .collect(),
             declared_public: declaration.public_rings.clone(),
             audit: declaration.audit.iter().map(|(name, _)| *name).collect(),
@@ -1285,7 +1330,11 @@ impl Host {
             presenter: (!declaration.presented.is_empty())
                 .then(|| self.presenter.clone())
                 .flatten(),
-            presented: declaration.presented.clone(),
+            presented: declaration
+                .presented
+                .iter()
+                .map(|ring| (*ring, ring_name(space.as_ref(), *ring)))
+                .collect(),
             holds: declaration
                 .reads_holds
                 .then(|| self.holds.clone())
@@ -1343,7 +1392,8 @@ pub struct Registration {
     memberships: Option<Arc<dyn ServingMembers>>,
     mirror_tasks: Option<Arc<dyn MirrorTasks>>,
     presenter: Option<Arc<dyn Presenter>>,
-    presented: Vec<RingId>,
+    /// Each ring the Plane presents, with the name of its space's set.
+    presented: Vec<(RingId, &'static str)>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     declared_gc_jobs: Vec<&'static str>,
@@ -1522,9 +1572,10 @@ pub trait Presenter: Send + Sync {
     /// successions and its first public key, the chain a pin of its first fingerprint verifies.
     fn presentation(&self) -> Result<Vec<u8>, String>;
 
-    /// The statement of `ring`, as [`crate::membership::record::RingStatement::encode`] writes
-    /// it: its published keys and the identity-signed binding of their set at its epoch.
-    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String>;
+    /// The statement of the ring named `ring`, as
+    /// [`crate::membership::record::RingStatement::encode`] writes it: its published keys and the
+    /// identity-signed binding of their set at its epoch.
+    fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String>;
 }
 
 /// The Host's presentation and the statement of one ring, as `GetRingStatement` answers them.
@@ -1538,13 +1589,15 @@ pub struct Presented {
 #[derive(Clone)]
 pub struct RingPresentation {
     ring: RingId,
+    /// The name of the space's set it presents.
+    name: &'static str,
     presenter: Arc<dyn Presenter>,
 }
 
 impl std::fmt::Debug for RingPresentation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RingPresentation")
-            .field("ring", &self.ring.as_str())
+            .field("ring", &self.name)
             .finish_non_exhaustive()
     }
 }
@@ -1555,11 +1608,16 @@ impl RingPresentation {
         self.ring
     }
 
+    /// The name of the space's set it presents, `<plane_id>.<kind>`.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// The presentation and the statement, the statement read first: an identity rotation
     /// between the two reads leaves a presentation that still holds the epoch the binding was
     /// signed at, never a binding under an identity key the presentation does not name.
     pub fn present(&self) -> Result<Presented, String> {
-        let statement = self.presenter.ring_statement(self.ring)?;
+        let statement = self.presenter.ring_statement(self.name)?;
         let presentation = self.presenter.presentation()?;
         Ok(Presented {
             presentation,
@@ -1573,8 +1631,8 @@ impl Presenter for crate::api::HostApi {
         crate::api::HostApi::presentation(self)
     }
 
-    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
-        crate::api::HostApi::ring_statement(self, ring.as_str())
+    fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+        crate::api::HostApi::ring_statement(self, ring)
     }
 }
 
@@ -1586,9 +1644,9 @@ impl Presenter for crate::keys::registry::Registry {
         crate::api::identity::presentation_of(served(self)?)
     }
 
-    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
+    fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
         served(self)?;
-        crate::api::identity::ring_statement_of(self, ring.as_str())
+        crate::api::identity::ring_statement_of(self, ring)
     }
 }
 
@@ -1823,11 +1881,12 @@ impl Registration {
         &self,
         ring: RingId,
     ) -> Result<Option<RingPresentation>, CompositionError> {
-        if !self.presented.contains(&ring) {
+        let Some((_, name)) = self.presented.iter().find(|(held, _)| *held == ring) else {
             return Err(self.undeclared(format!("the presentation of `{}`", ring.as_str())));
-        }
+        };
         Ok(self.presenter.as_ref().map(|presenter| RingPresentation {
             ring,
+            name,
             presenter: Arc::clone(presenter),
         }))
     }
@@ -5969,8 +6028,8 @@ mod tests {
         fn presentation(&self) -> Result<Vec<u8>, String> {
             Ok(b"presentation".to_vec())
         }
-        fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
-            Ok(ring.as_str().as_bytes().to_vec())
+        fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+            Ok(ring.as_bytes().to_vec())
         }
     }
 

@@ -182,7 +182,7 @@ impl HostApi {
         actor: &Actor,
         _request: PrepareBackup,
     ) -> Result<BackupPrepared, Refusal> {
-        let admitted = self.admit(actor, operations::BACKUP_MANAGE)?;
+        let admitted = self.admit_host(actor, operations::BACKUP_MANAGE)?;
         let (backups, mutations) = self.backups()?;
         let now = self.time.now_secs();
         backups.expire(mutations, now);
@@ -237,7 +237,7 @@ impl HostApi {
         actor: &Actor,
         request: FinalizeBackup,
     ) -> Result<BackupEnded, Refusal> {
-        let admitted = self.admit(actor, operations::BACKUP_MANAGE)?;
+        let admitted = self.admit_host(actor, operations::BACKUP_MANAGE)?;
         let (backups, mutations) = self.backups()?;
         let now = self.time.now_secs();
         backups.expire(mutations, now);
@@ -265,7 +265,7 @@ impl HostApi {
         actor: &Actor,
         request: AbortBackup,
     ) -> Result<BackupEnded, Refusal> {
-        let admitted = self.admit(actor, operations::BACKUP_MANAGE)?;
+        let admitted = self.admit_host(actor, operations::BACKUP_MANAGE)?;
         let (backups, mutations) = self.backups()?;
         let now = self.time.now_secs();
         backups.expire(mutations, now);
@@ -288,7 +288,7 @@ impl HostApi {
     /// `GET /host/v1/backups` under `backup.read` (WP-7.8): every backup this Host knows, newest
     /// first.
     pub fn list_backups(&self, actor: &Actor) -> Result<BackupList, Refusal> {
-        let _admitted = self.admit(actor, operations::BACKUP_READ)?;
+        let _admitted = self.admit_host(actor, operations::BACKUP_READ)?;
         let (backups, mutations) = self.backups()?;
         backups.expire(mutations, self.time.now_secs());
         Ok(BackupList {

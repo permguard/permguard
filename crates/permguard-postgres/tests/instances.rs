@@ -452,7 +452,8 @@ fn instances_read_again_the_ring_another_maintained_on_postgresql() {
     use permguard_core::KeyManager as _;
     use permguard_core::keys::Sign as _;
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::{DATA_ATTEST, Policy, Ring};
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::time::TimeGuard;
     use permguard_objects::crypto::suite::Suite;
     use permguard_postgres::slots::PostgresSlots;
@@ -525,9 +526,8 @@ fn a_revoked_key_stops_signing_on_every_instance_within_the_bound_on_postgresql(
     use permguard_core::KeyManager as _;
     use permguard_core::keys::{PublicSet as _, Sign as _};
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::{
-        AUDIT_REVOKED, DATA_ATTEST, DOMAIN, Policy, REVOKE_RUN, Ring,
-    };
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{AUDIT_REVOKED, DOMAIN, Policy, REVOKE_RUN, Ring};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, run_checked_on};
     use permguard_host::time::TimeGuard;

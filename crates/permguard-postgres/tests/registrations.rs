@@ -105,7 +105,10 @@ fn sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator(
     let root = scratch("sec-042-clone");
     let host = TestHost::new(root.join("host"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        permguard_host::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&first_instance, &host);
 
@@ -193,7 +196,10 @@ fn sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator(
     let root = scratch("sec-042-stale");
     let host = TestHost::new(root.join("host"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        permguard_host::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&second_instance, &host);
 

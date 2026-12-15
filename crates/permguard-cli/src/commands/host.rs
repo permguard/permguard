@@ -1748,11 +1748,9 @@ impl Report for ResetReport {
              use it there."
         )?;
         // A token is verified under the ring that signed it, retired now (BUG-0401).
-        if self
-            .retired
-            .iter()
-            .any(|ring| ring == permguard_host::keys::ring::AUTHORITY_TOKENS)
-        {
+        if self.retired.iter().any(|ring| {
+            permguard_host::keys::ring::of_kind(ring, permguard_host::keys::ring::AUTHORITY_TOKENS)
+        }) {
             writeln!(
                 out,
                 "Every access token this Host issued before the reset is refused from the next \

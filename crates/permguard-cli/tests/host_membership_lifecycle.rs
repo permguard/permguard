@@ -22,7 +22,8 @@ use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
-use permguard_host::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::testing::DATA_ATTEST;
+use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::membership::appraisal::{
     Appraisal, Appraised, Policy as AppraisalPolicy, Verifier, Verifiers,
 };
@@ -122,7 +123,8 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                     tenant: None,
                     expires_at: u64::MAX,
                     degraded: false,
-                    audience: "permguard".to_owned(),
+                    // A token for the Host: what a call about the Host's own asks.
+                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Bearer,
                     details: vec![
                         scope(operations::ALL, "host"),
@@ -376,6 +378,8 @@ fn launch_host(root: PathBuf, certificate: PathBuf, key: PathBuf, role: Role) ->
                     })],
                 })
                 .with_streams(Arc::new(FixedStreams))
+                // The spaces whose sets this Host holds.
+                .with_spaces(permguard_host::keys::ring::testing::spaces())
                 // The Host's own attestation (`host attestation show`): its listener's certificate.
                 .with_attestations(vec![permguard_host::attestation::SpaceAttestation {
                     space: None,
@@ -1061,7 +1065,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             version: 1,
             role: "producer".to_owned(),
             retention: "evidence".to_owned(),
-            ring: "data.attest".to_owned(),
+            ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
                 resource: "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
@@ -1293,7 +1297,12 @@ fn the_host_operations_commands_answer_over_both_transports() {
             .filter_map(|ring| ring["ring"].as_str())
             .collect();
         assert!(names.contains(&"host.operations"), "{scheme}: {names:?}");
-        let ring = call(&["host", "keys", "show", "data.attest"]);
+        let ring = call(&[
+            "host",
+            "keys",
+            "show",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+        ]);
         let epoch = ring["epoch"].as_u64().expect("an epoch");
         let before: Vec<String> = ring["keys"]
             .as_array()
@@ -1307,7 +1316,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
             "host",
             "keys",
             "rotate",
-            "data.attest",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             "--expected-epoch",
             &epoch.to_string(),
         ]);
@@ -1318,7 +1327,12 @@ fn the_host_operations_commands_answer_over_both_transports() {
         );
         // BUG-0439: `show` prints each key's state beside the published set, which carries
         // none: the successor prepublished, with when it falls due, beside the active key.
-        let shown = call(&["host", "keys", "show", "data.attest"]);
+        let shown = call(&[
+            "host",
+            "keys",
+            "show",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+        ]);
         let states = shown["states"]["keys"].as_array().expect("key states");
         let successor = states
             .iter()
@@ -1352,7 +1366,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
             "keys",
             "revoke",
             "plan",
-            "data.attest",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             &retired,
             "--reason",
             "compromise",
@@ -1369,7 +1383,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
                 "keys",
                 "revoke",
                 "plan",
-                "data.attest",
+                permguard_host::keys::ring::testing::DATA_ATTEST,
                 &retired,
                 "--reason",
                 "compromise",
@@ -1399,7 +1413,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
             "keys",
             "revoke",
             "run",
-            "data.attest",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             "--confirm-file",
             plan_file.to_str().expect("UTF-8"),
         ]);

@@ -51,7 +51,7 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::crypto::thumbprint::{self, KeySet};
 
 use super::record::{Binding, State};
-use super::ring::{HOST_IDENTITY, HOST_OPERATIONS, REGISTERED, Ring, RingError, suite_of};
+use super::ring::{HOST_OPERATIONS, Ring, RingError, has_keys, suite_of};
 use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::identity::{self, Identity};
 use crate::membership::{self, record::RingStatement};
@@ -512,7 +512,7 @@ impl Frontier {
                 .as_slice()
                 .try_into()
                 .map_err(|_| refused("a key-set digest is 32 bytes"))?;
-            if !REGISTERED.contains(&ring.as_str()) || ring == HOST_IDENTITY {
+            if !has_keys(ring) {
                 return Err(refused("a ring this build does not register"));
             }
             if epoch == 0 || seq == 0 {

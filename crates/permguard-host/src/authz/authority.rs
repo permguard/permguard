@@ -940,7 +940,7 @@ mod tests {
         let header = URL_SAFE_NO_PAD.encode(
             json!({
                 "alg": "EdDSA", "typ": "statuslist+jwt",
-                "kid": crate::authz::testing::kid_of(crate::keys::ring::AUTHORITY_TOKENS, pair),
+                "kid": crate::authz::testing::kid_of(crate::authz::testing::tokens_ring(), pair),
             })
             .to_string(),
         );
@@ -1180,7 +1180,7 @@ mod tests {
         // `keys` that are not the bound `tokens` set.
         let mut listed = sets((2, &tokens_2), 1);
         listed["keys"] = json!([crate::authz::testing::jwk_of(
-            crate::keys::ring::AUTHORITY_TOKENS,
+            crate::authz::testing::tokens_ring(),
             &other
         )]);
         assert!(refused(&trust_held, &listed, "keys beside the bound set").contains("bound"));
@@ -1305,7 +1305,7 @@ mod tests {
             trust.accept_authorities(
                 &crate::authz::testing::signed_authorities(
                     &tokens_key,
-                    crate::keys::ring::AUTHORITY_TOKENS,
+                    crate::authz::testing::tokens_ring(),
                     6,
                     *NOW,
                     other.clone()
@@ -1458,7 +1458,7 @@ mod tests {
         assert_eq!(trust.identity().as_deref(), Some(installation.as_str()));
         assert!(
             !trust.keys().iter().any(|key| key.kid
-                == crate::authz::testing::kid_of(crate::keys::ring::AUTHORITY_TOKENS, &other)),
+                == crate::authz::testing::kid_of(crate::authz::testing::tokens_ring(), &other)),
             "no key of another identity verifies a token"
         );
         assert_eq!(contacts.0.lock().expect("the record").len(), 1);

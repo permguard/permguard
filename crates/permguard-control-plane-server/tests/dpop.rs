@@ -174,8 +174,8 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()
         .volume(&held)
+        .space_ring(space.plane_id(), CONTROL_ATTEST, keys)
         .space("control", space)
-        .ring(CONTROL_ATTEST, keys)
         .host_id([0x11; 16])
         .mutations(mutations)
         .authorization(Arc::new(Authorization::closed()))

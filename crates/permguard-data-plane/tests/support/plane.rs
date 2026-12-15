@@ -90,8 +90,12 @@ pub async fn start(volume: &Path) -> Plane {
     let module = permguard_control_plane_server::module();
     let registration = permguard_host::composition::Host::builder()
         .volume(&held)
+        .space_ring(
+            space.plane_id(),
+            permguard_host::composition::CONTROL_ATTEST,
+            keys,
+        )
         .space("control", space)
-        .ring(permguard_host::composition::CONTROL_ATTEST, keys)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
         .host_id([0x11; 16])
         // Every ref update runs in a mutation transaction (WP-7.12).

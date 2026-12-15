@@ -88,12 +88,27 @@ fn parts(
     trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
     mutations: Option<permguard_host::composition::MutationHandle>,
 ) -> Parts {
+    // The Authority Plane runs in the space whose sets the rings are.
+    let space = permguard_host::authz::testing::AUTHORITY_SPACE;
     let registration = Host::builder()
-        .ring(
+        .space(
+            PLANE,
+            permguard_host::spaces::Space::new(
+                space,
+                permguard_core::identifier::Identifier::parse(
+                    "permguard://localhost/global/local/authority-plane",
+                )
+                .expect("an identifier"),
+            )
+            .expect("a space"),
+        )
+        .space_ring(
+            space,
             AUTHORITY_TOKENS,
             Arc::clone(&rings.tokens) as Arc<dyn permguard_core::KeyManager>,
         )
-        .ring(
+        .space_ring(
+            space,
             AUTHORITY_TRUST,
             Arc::clone(&rings.trust) as Arc<dyn permguard_core::KeyManager>,
         )

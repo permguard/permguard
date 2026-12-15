@@ -27,7 +27,7 @@ use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
 use crate::first_contact::Attesting;
 use crate::identity::record::uuid_text;
-use crate::keys::ring::{DATA_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::HOST_OPERATIONS;
 use crate::operations::mutation::{Mutations, Projection};
 use crate::session::Refusal;
 use crate::spaces::{PlaneId, SecurityCounter};
@@ -160,7 +160,10 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
     let host = TestHost::new(root.join("host"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
 
     let challenge = coordinator
@@ -230,7 +233,10 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
     let stranger = TestHost::new(root.join("stranger"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&coordinator, &host);
 
@@ -264,7 +270,10 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
         .registrar
         .challenge(&asker(), NOW)
         .expect("a challenge");
-    let other = RingKey(Arc::clone(&stranger.data));
+    let other = RingKey(
+        Arc::clone(&stranger.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let (named, _) = body(
         &host,
         &space,
@@ -336,13 +345,21 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
     assert!(
         coordinator
             .registrar
-            .check_key(space.plane_id.as_bytes(), DATA_ATTEST, &held_key.public)
+            .check_key(
+                space.plane_id.as_bytes(),
+                crate::keys::ring::DATA_ATTEST,
+                &held_key.public
+            )
             .is_err()
     );
     register(&coordinator, &space, &registration, &live, NOW).expect("registered");
     coordinator
         .registrar
-        .check_key(space.plane_id.as_bytes(), DATA_ATTEST, &held_key.public)
+        .check_key(
+            space.plane_id.as_bytes(),
+            crate::keys::ring::DATA_ATTEST,
+            &held_key.public,
+        )
         .expect("the key registered works");
     assert!(
         coordinator
@@ -351,9 +368,12 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
             .is_err(),
         "never for another purpose"
     );
-    let (unregistered, _) = RingKey(Arc::clone(&host.operations))
-        .prepare()
-        .expect("prepared");
+    let (unregistered, _) = RingKey(
+        Arc::clone(&host.operations),
+        crate::composition::HOST_OPERATIONS.as_str(),
+    )
+    .prepare()
+    .expect("prepared");
     assert!(
         coordinator
             .registrar
@@ -381,7 +401,10 @@ fn sec_007_a_live_clone_is_refused_at_registration() {
     let host = TestHost::new(root.join("host"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&coordinator, &host);
 
@@ -481,7 +504,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
     let other = TestHost::new(root.join("other"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&coordinator, &host);
     enroll(&coordinator, &other);
@@ -596,7 +622,10 @@ fn a_registration_skipping_the_chain_replaying_a_challenge_or_rebinding_a_space_
         key: other_key,
         ..other_space
     };
-    let other_data = RingKey(Arc::clone(&other.data));
+    let other_data = RingKey(
+        Arc::clone(&other.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let challenge = coordinator
         .registrar
         .challenge(&asker(), NOW)
@@ -702,7 +731,10 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
     let host = TestHost::new(root.join("host"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&coordinator, &host);
     let challenge = coordinator
@@ -778,7 +810,11 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
     let refused = coordinator
         .registrar
-        .check_key(space.plane_id.as_bytes(), DATA_ATTEST, &held_key.public)
+        .check_key(
+            space.plane_id.as_bytes(),
+            crate::keys::ring::DATA_ATTEST,
+            &held_key.public,
+        )
         .expect_err("its keys");
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
 
@@ -833,7 +869,10 @@ fn a_report_naming_another_workloads_key_is_refused() {
     let stranger = TestHost::new(root.join("stranger"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     enroll(&coordinator, &host);
     let challenge = coordinator
         .registrar
@@ -902,7 +941,10 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
     let host = TestHost::new(root.join("host"));
     let coordinator = TestCoordinator::new(root.join("coordinator"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let live = Live::default();
     enroll(&coordinator, &host);
     let challenge = coordinator
@@ -1095,7 +1137,10 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         &store,
         Generation::Claim(host.identity.generation()),
     );
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
@@ -1190,7 +1235,10 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         sent: Mutex::new(Vec::new()),
         now: std::sync::atomic::AtomicU64::new(NOW),
     };
-    let operations = RingKey(Arc::clone(&host.operations));
+    let operations = RingKey(
+        Arc::clone(&host.operations),
+        crate::composition::HOST_OPERATIONS.as_str(),
+    );
     let own = Space {
         registrant: Registrant::Host,
         identifier: host.host_identifier(),
@@ -1249,7 +1297,10 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         &store,
         Generation::Claim(host.identity.generation()),
     );
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
@@ -1372,7 +1423,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         failing
             .check_key(
                 space.plane_id.as_bytes(),
-                DATA_ATTEST,
+                crate::keys::ring::DATA_ATTEST,
                 &data.prepare().expect("prepared").0.public
             )
             .is_err()
@@ -1385,7 +1436,10 @@ fn a_registration_is_its_own_bytes_and_refuses_another_signer_set() {
     let root = scratch("decode");
     let host = TestHost::new(root.join("host"));
     let space = data_space(&host);
-    let data = RingKey(Arc::clone(&host.data));
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
     let (body, signers) = body(
         &host,
         &space,

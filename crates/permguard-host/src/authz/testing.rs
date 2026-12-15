@@ -156,8 +156,8 @@ impl TestIdentity {
     ) -> serde_json::Value {
         published::keys_document(
             &self.presentation(),
-            &self.statement(AUTHORITY_TOKENS, tokens.0, tokens.1),
-            &self.statement(AUTHORITY_TRUST, trust.0, trust.1),
+            &self.statement(tokens_ring(), tokens.0, tokens.1),
+            &self.statement(trust_ring(), trust.0, trust.1),
         )
         .expect("the key sets")
     }
@@ -228,8 +228,23 @@ pub fn authority(id: &str, prefix: &str) -> PublishedAuthority {
     }
 }
 
-/// The Authority Plane's two key rings, `authority.tokens` and `authority.trust`, opened on a
-/// volume of their own and bound to a Host identity provisioned there, as a Host running the
+/// The space a test's Authority Plane runs in: its key sets are named under it.
+pub const AUTHORITY_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+    0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x04,
+]);
+
+/// The name of the test Authority Plane's `tokens` set, in [`AUTHORITY_SPACE`].
+pub fn tokens_ring() -> &'static str {
+    crate::keys::ring::in_space(AUTHORITY_SPACE, AUTHORITY_TOKENS)
+}
+
+/// The name of the test Authority Plane's `trust` set, in [`AUTHORITY_SPACE`].
+pub fn trust_ring() -> &'static str {
+    crate::keys::ring::in_space(AUTHORITY_SPACE, AUTHORITY_TRUST)
+}
+
+/// The Authority Plane's two key sets, `tokens` and `trust` of its space [`AUTHORITY_SPACE`],
+/// opened on a volume of their own and bound to a Host identity provisioned there, as a Host running the
 /// Authority Plane composes them; the key registry presents both.
 pub struct AuthorityRings {
     pub tokens: Arc<crate::keys::ring::Ring>,
@@ -290,7 +305,7 @@ impl AuthorityRings {
             ring.maintain_now().expect("the first key");
             ring
         };
-        let (tokens, trust) = (ring(AUTHORITY_TOKENS), ring(AUTHORITY_TRUST));
+        let (tokens, trust) = (ring(tokens_ring()), ring(trust_ring()));
         let presenter = Arc::new(crate::keys::registry::Registry::new(
             Some(identity),
             vec![Arc::clone(&tokens), Arc::clone(&trust)],
@@ -309,11 +324,11 @@ impl AuthorityRings {
         use crate::composition::Presenter as _;
         let tokens = self
             .presenter
-            .ring_statement(crate::composition::AUTHORITY_TOKENS)
+            .ring_statement(self.tokens.id())
             .expect("the tokens statement");
         let trust = self
             .presenter
-            .ring_statement(crate::composition::AUTHORITY_TRUST)
+            .ring_statement(self.trust.id())
             .expect("the trust statement");
         let presentation = self.presenter.presentation().expect("the presentation");
         published::keys_document(&presentation, &tokens, &trust).expect("the key sets")
@@ -405,7 +420,7 @@ impl TestAuthority {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let header = serde_json::json!({
-            "alg": "EdDSA", "kid": kid_of(AUTHORITY_TOKENS, &key.1), "typ": typ,
+            "alg": "EdDSA", "kid": kid_of(tokens_ring(), &key.1), "typ": typ,
         });
         let input = format!(
             "{}.{}",
@@ -441,7 +456,7 @@ impl TestAuthority {
     ) -> String {
         signed_authorities(
             &self.trust_key,
-            AUTHORITY_TRUST,
+            trust_ring(),
             revision,
             issued_at,
             authorities,

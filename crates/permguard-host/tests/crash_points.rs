@@ -1861,7 +1861,8 @@ mod ringing {
     use permguard_host::keys::migration::VolumeHome;
     use permguard_host::keys::record::State;
     use permguard_host::keys::registry::Opener;
-    use permguard_host::keys::ring::{DATA_ATTEST, Policy, Ring};
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::keys::slots::files::FileSlots;
     use permguard_host::keys::slots::{Kind, SlotStore as _};
     use permguard_host::secrets::{KeyVersion, Root};
@@ -1906,10 +1907,7 @@ mod ringing {
 
     /// The slots that hold a private key of the ring of `volume`.
     fn held(volume: &Volume) -> Vec<String> {
-        let private = volume
-            .host()
-            .subdir("keys", false)
-            .and_then(|keys| keys.subdir(DATA_ATTEST, false))
+        let private = permguard_host::keys::ring::directory(volume, DATA_ATTEST)
             .and_then(|ring| ring.subdir("private", false))
             .expect("the ring's private directory");
         let mut slots = FileSlots::new(private)
@@ -2091,8 +2089,7 @@ mod ringing {
         );
         let volume = claim_volume(&path);
         std::fs::write(
-            path.join("host/keys")
-                .join(DATA_ATTEST)
+            path.join(permguard_host::keys::ring::files::relative(DATA_ATTEST))
                 .join("bindings/.tmp-stopped"),
             b"",
         )
@@ -2169,10 +2166,7 @@ mod ringing {
             assert_eq!(ring.active_key_id().expect("active"), signer, "{point}");
             ring.sign(b"after the crash").expect("the sealed key signs");
             let slot = held(&volume).pop().expect("one key");
-            let private = volume
-                .host()
-                .subdir("keys", false)
-                .and_then(|keys| keys.subdir(DATA_ATTEST, false))
+            let private = permguard_host::keys::ring::directory(&volume, DATA_ATTEST)
                 .and_then(|ring| ring.subdir("private", false))
                 .expect("the private directory");
             let bytes = FileSlots::new(private)
@@ -2250,7 +2244,8 @@ mod ringing {
                 "{point}: no private key of the retired ring is left"
             );
             let kept = path
-                .join("host/keys/retired")
+                .join(permguard_host::keys::ring::files::relative(DATA_ATTEST))
+                .with_file_name("retired")
                 .join(permguard_host::identity::record::uuid_text(&[0x0a; 16]))
                 .join(DATA_ATTEST)
                 .join("journal.cborseq");

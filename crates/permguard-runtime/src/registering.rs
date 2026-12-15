@@ -56,7 +56,10 @@ impl Registers {
         registrant: Registrant,
         identifier: Identifier,
         attesting: Option<Attesting>,
-        rings: &dyn Fn(permguard_host::composition::RingId) -> Option<Arc<Ring>>,
+        rings: &dyn Fn(
+            Option<permguard_host::spaces::PlaneId>,
+            permguard_host::composition::RingId,
+        ) -> Option<Arc<Ring>>,
     ) -> Option<Self> {
         let sets = key_sets(identifier.kind())?;
         let Some(attesting) = attesting else {
@@ -71,7 +74,12 @@ impl Registers {
         };
         let mut keys = Vec::new();
         for set in sets {
-            let Some(ring) = rings(*set) else {
+            // A space registers the sets of its own space, the Host its own ring.
+            let space = match registrant {
+                Registrant::Host => None,
+                Registrant::Space(plane_id) => Some(plane_id),
+            };
+            let Some(ring) = rings(space, *set) else {
                 tracing::warn!(
                     event.name = "host.registration_keyless",
                     component = "host",
@@ -81,7 +89,7 @@ impl Registers {
                 );
                 return None;
             };
-            keys.push(RingKey(ring));
+            keys.push(RingKey(ring, set.as_str()));
         }
         Some(Self {
             registrant,

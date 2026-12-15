@@ -269,7 +269,8 @@ pub fn custodian_for(
         move |ring| {
             custodies
                 .iter()
-                .find(|(held, _)| *held == ring)
+                // A space's set by its kind: `<plane_id>.authority.tokens` is kept as `authority.tokens` is.
+                .find(|(held, _)| permguard_host::keys::ring::of_kind(ring, held))
                 // A ring this list does not name takes the Host's custody, never plaintext.
                 .map_or(host_custody, |(_, custody)| *custody)
         },

@@ -194,8 +194,11 @@ impl Prover {
         let ring_key =
             ring::signature::Ed25519KeyPair::from_seed_unchecked(&[3; 32]).expect("a key");
         let presentation = identity.presentation();
-        let statement =
-            identity.statement(permguard_host::keys::ring::CONTROL_ATTEST, 1, &[&ring_key]);
+        let statement = identity.statement(
+            permguard_host::keys::ring::testing::CONTROL_ATTEST,
+            1,
+            &[&ring_key],
+        );
         let fingerprint = permguard_client::verify::verify_anchor(
             &presentation,
             &statement,

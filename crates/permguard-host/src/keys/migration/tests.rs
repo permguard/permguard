@@ -13,7 +13,8 @@ use permguard_objects::crypto::suite::SigningKey;
 
 use super::*;
 use crate::keys::KeyProvider as _;
-use crate::keys::ring::{DATA_ATTEST, Policy, Ring, journal_entries};
+use crate::keys::ring::HOST_OPERATIONS;
+use crate::keys::ring::{Policy, Ring, journal_entries};
 use crate::storage::migrate::Phase;
 use crate::time::TimeGuard;
 
@@ -83,7 +84,7 @@ fn legacy_ring(directory: &Path, states: &[&str]) -> Vec<(String, Vec<u8>)> {
 fn ring(volume: &Volume) -> Ring {
     Ring::open(
         volume,
-        DATA_ATTEST,
+        HOST_OPERATIONS,
         Suite::Ed25519Sha256V1,
         Policy {
             publish_ahead: Duration::from_secs(600),
@@ -98,14 +99,14 @@ fn ring(volume: &Volume) -> Ring {
 #[test]
 fn a_legacy_ring_migrates_to_its_journal_keeping_every_key_and_the_old_generation() {
     let root = scratch("migrate");
-    let legacy = root.join("operations/keys/data");
+    let legacy = root.join("operations/keys/operations");
     let keys = legacy_ring(&legacy, &["archived", "retired", "active", "published"]);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    assert!(needs_migration(&volume, DATA_ATTEST, Some(&legacy)).expect("read"));
+    assert!(needs_migration(&volume, HOST_OPERATIONS, Some(&legacy)).expect("read"));
 
     let laid = lay_out(
         &volume,
-        DATA_ATTEST,
+        HOST_OPERATIONS,
         Some(&legacy),
         AssuranceProfile::Development,
         None,
@@ -113,11 +114,11 @@ fn a_legacy_ring_migrates_to_its_journal_keeping_every_key_and_the_old_generatio
     )
     .expect("migrated");
     assert_eq!(laid, Laid::Migrated);
-    assert!(!needs_migration(&volume, DATA_ATTEST, Some(&legacy)).expect("read"));
-    let layout = Layout::open(&volume, &subsystem(DATA_ATTEST)).expect("opens");
+    assert!(!needs_migration(&volume, HOST_OPERATIONS, Some(&legacy)).expect("read"));
+    let layout = Layout::open(&volume, &subsystem(HOST_OPERATIONS)).expect("opens");
     let status = layout.status().expect("status").expect("laid out");
     assert_eq!(status.manifest.active.version, TARGET_VERSION);
-    assert_eq!(status.manifest.active.directory, "host/keys/data.attest");
+    assert_eq!(status.manifest.active.directory, "host/keys/operations");
     assert_eq!(status.phase, Phase::Committed);
     assert!(
         legacy.join(LEGACY_RING).exists(),
@@ -129,7 +130,7 @@ fn a_legacy_ring_migrates_to_its_journal_keeping_every_key_and_the_old_generatio
     assert_eq!(statement.epoch, 4, "one epoch per key the set ever took");
     let published: Vec<String> = statement.keys.iter().map(|key| key.kid.clone()).collect();
     for (kid, public) in &keys {
-        let canonical = thumbprint::kid(DATA_ATTEST, kid);
+        let canonical = thumbprint::kid(HOST_OPERATIONS, kid);
         assert!(published.contains(&canonical), "{canonical}");
         let jwk = statement
             .keys
@@ -144,17 +145,14 @@ fn a_legacy_ring_migrates_to_its_journal_keeping_every_key_and_the_old_generatio
     }
     assert_eq!(
         ring.active_key_id().expect("active").as_str(),
-        thumbprint::kid(DATA_ATTEST, &keys[2].0)
+        thumbprint::kid(HOST_OPERATIONS, &keys[2].0)
     );
     let signature = ring.sign(b"after").expect("the carried key signs");
     Suite::Ed25519Sha256V1
         .verify(&keys[2].1, b"after", signature.bytes())
         .expect("under the same material");
     let slots = FileKeyProvider::new(
-        volume
-            .host()
-            .subdir("keys", false)
-            .and_then(|dir| dir.subdir(DATA_ATTEST, false))
+        crate::keys::ring::directory(&volume, HOST_OPERATIONS)
             .and_then(|dir| dir.subdir(PRIVATE, false))
             .expect("private"),
     )
@@ -169,7 +167,7 @@ fn a_legacy_ring_migrates_to_its_journal_keeping_every_key_and_the_old_generatio
         "only the active and the waiting key's private halves"
     );
     let kinds: Vec<Kind> =
-        journal_entries(&crate::keys::ring::directory(&volume, DATA_ATTEST).expect("dir"))
+        journal_entries(&crate::keys::ring::directory(&volume, HOST_OPERATIONS).expect("dir"))
             .expect("journal")
             .into_iter()
             .map(|entry| entry.kind)
@@ -192,12 +190,12 @@ fn a_legacy_ring_migrates_to_its_journal_keeping_every_key_and_the_old_generatio
 fn a_volume_without_a_legacy_ring_declares_the_ring_at_once() {
     let root = scratch("fresh");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    let legacy = root.join("operations/keys/data");
-    assert!(!needs_migration(&volume, DATA_ATTEST, Some(&legacy)).expect("read"));
+    let legacy = root.join("operations/keys/operations");
+    assert!(!needs_migration(&volume, HOST_OPERATIONS, Some(&legacy)).expect("read"));
     assert_eq!(
         lay_out(
             &volume,
-            DATA_ATTEST,
+            HOST_OPERATIONS,
             Some(&legacy),
             AssuranceProfile::Development,
             None,
@@ -209,7 +207,7 @@ fn a_volume_without_a_legacy_ring_declares_the_ring_at_once() {
     assert_eq!(
         lay_out(
             &volume,
-            DATA_ATTEST,
+            HOST_OPERATIONS,
             Some(&legacy),
             AssuranceProfile::Development,
             None,
@@ -218,7 +216,7 @@ fn a_volume_without_a_legacy_ring_declares_the_ring_at_once() {
         .expect("again"),
         Laid::Current
     );
-    let manifest = Layout::open(&volume, &subsystem(DATA_ATTEST))
+    let manifest = Layout::open(&volume, &subsystem(HOST_OPERATIONS))
         .expect("opens")
         .manifest()
         .expect("read")
@@ -236,7 +234,7 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let refused = lay_out(
         &volume,
-        DATA_ATTEST,
+        HOST_OPERATIONS,
         Some(&outside),
         AssuranceProfile::Development,
         None,
@@ -249,12 +247,12 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
     );
 
     // Production declares a backup first: the preflight takes the profile.
-    let legacy = root.join("operations/keys/data");
+    let legacy = root.join("operations/keys/operations");
     legacy_ring(&legacy, &["active"]);
     assert!(
         lay_out(
             &volume,
-            DATA_ATTEST,
+            HOST_OPERATIONS,
             Some(&legacy),
             AssuranceProfile::Production,
             None,
@@ -263,13 +261,13 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
         .is_err()
     );
     assert!(
-        needs_migration(&volume, DATA_ATTEST, Some(&legacy)).expect("read"),
+        needs_migration(&volume, HOST_OPERATIONS, Some(&legacy)).expect("read"),
         "still to migrate"
     );
     assert_eq!(
         lay_out(
             &volume,
-            DATA_ATTEST,
+            HOST_OPERATIONS,
             Some(&legacy),
             AssuranceProfile::Production,
             Some("snapshot-2026-10-08".to_owned()),
@@ -282,7 +280,7 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
 
     // A kid that is not the thumbprint of its key.
     let root = scratch("refused-kid");
-    let legacy = root.join("operations/keys/data");
+    let legacy = root.join("operations/keys/operations");
     legacy_ring(&legacy, &["active"]);
     let text = std::fs::read_to_string(legacy.join(LEGACY_RING)).expect("read");
     let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
@@ -292,7 +290,7 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
     assert!(
         lay_out(
             &volume,
-            DATA_ATTEST,
+            HOST_OPERATIONS,
             Some(&legacy),
             AssuranceProfile::Development,
             None,
@@ -301,7 +299,7 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
         .is_err()
     );
     assert!(
-        !root.join("host/keys/data.attest/journal.cborseq").exists(),
+        !root.join("host/keys/operations/journal.cborseq").exists(),
         "nothing switched"
     );
     let _ = std::fs::remove_dir_all(root);
@@ -312,54 +310,48 @@ fn a_legacy_ring_that_cannot_migrate_is_refused_before_anything_switches() {
 fn only_a_rings_own_directory_is_a_generation_under_host() {
     use crate::storage::migrate::host_target_admitted;
     assert!(host_target_admitted(
-        "keys-data-attest",
-        "host/keys/data.attest"
+        "keys-host-operations",
+        "host/keys/operations"
     ));
     assert!(!host_target_admitted(
-        "keys-data-attest",
-        "host/keys/control.attest"
+        "keys-host-operations",
+        "host/keys/attest"
     ));
     assert!(!host_target_admitted(
-        "keys-data-attest",
-        "host/keys/data.attest/x"
+        "keys-host-operations",
+        "host/keys/operations/x"
     ));
-    assert!(!host_target_admitted("keys-data-attest", "host/keys/"));
+    assert!(!host_target_admitted("keys-host-operations", "host/keys/"));
     assert!(!host_target_admitted("notes", "host/keys/notes"));
-    assert!(!host_target_admitted("keys-data-attest", "host/layout/x"));
+    assert!(!host_target_admitted(
+        "keys-host-operations",
+        "host/layout/x"
+    ));
 }
 
+/// Only the Host's own ring has a layout: a space's sets are laid out in it at once.
 #[test]
 fn the_declared_layouts_are_the_rings_subsystems() {
-    use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, HOST_OPERATIONS};
     let names: Vec<&str> = layouts().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(
-        names,
-        vec![
-            subsystem(HOST_OPERATIONS),
-            subsystem(CONTROL_ATTEST),
-            subsystem(DATA_ATTEST),
-            subsystem(AUTHORITY_TOKENS),
-            subsystem(AUTHORITY_TRUST)
-        ]
-    );
+    assert_eq!(names, vec![subsystem(HOST_OPERATIONS)]);
 }
 
 #[test]
 fn a_migration_a_crash_left_between_its_declaration_and_its_intent_is_carried_out() {
     let root = scratch("declared");
-    let legacy = root.join("operations/keys/data");
+    let legacy = root.join("operations/keys/operations");
     legacy_ring(&legacy, &["active"]);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     // Version 1 declared where the legacy ring is, and nothing after it.
-    Layout::open(&volume, &subsystem(DATA_ATTEST))
+    Layout::open(&volume, &subsystem(HOST_OPERATIONS))
         .expect("opens")
-        .declare(SOURCE_VERSION, "operations/keys/data", NOW)
+        .declare(SOURCE_VERSION, "operations/keys/operations", NOW)
         .expect("declared");
-    assert!(needs_migration(&volume, DATA_ATTEST, Some(&legacy)).expect("read"));
+    assert!(needs_migration(&volume, HOST_OPERATIONS, Some(&legacy)).expect("read"));
     assert_eq!(
         lay_out(
             &volume,
-            DATA_ATTEST,
+            HOST_OPERATIONS,
             Some(&legacy),
             AssuranceProfile::Development,
             None,

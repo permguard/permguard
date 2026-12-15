@@ -289,12 +289,13 @@ impl App {
     }
 
     /// Supplies how this build keeps zones and ledgers.
-    /// Names how the control plane's signing ring is built.
+    /// Names how the `attest` set of each Control Plane's space is built.
     pub fn with_control_signing_keys_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
+                permguard_host::spaces::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -305,12 +306,13 @@ impl App {
         self
     }
 
-    /// Names how the data plane's signing ring is built.
+    /// Names how the `attest` set of each Data Plane's space is built.
     pub fn with_data_signing_keys_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
+                permguard_host::spaces::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync

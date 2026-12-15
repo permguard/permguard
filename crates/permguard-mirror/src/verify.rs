@@ -42,10 +42,12 @@ pub fn key_set_digest_of(jwks: &[u8], epoch: u64) -> Result<Digest, String> {
 }
 
 /// The digest of the `control.attest` set `ring` publishes at `epoch`: every key published under
-/// `control.attest:<its RFC 7638 thumbprint>`, all of one suite, as the Host digests a ring.
+/// `<plane_id>.control.attest:<its RFC 7638 thumbprint>`, the set of one Control Plane's space, all of one
+/// suite and one space, as the Host digests a ring.
 fn key_set_digest(ring: &JwkSet, epoch: u64) -> Result<Digest, String> {
-    use permguard_objects::crypto::thumbprint::{KeySet, jwk_thumbprint_of};
-    const RING: &str = permguard_host::keys::ring::CONTROL_ATTEST;
+    use permguard_host::keys::ring::{CONTROL_ATTEST, of_kind};
+    use permguard_objects::crypto::thumbprint::{KeySet, jwk_thumbprint_of, split_kid};
+    let mut named: Option<String> = None;
     let mut suite = None;
     let mut thumbprints = Vec::with_capacity(ring.keys.len());
     for key in &ring.keys {
@@ -60,27 +62,36 @@ fn key_set_digest(ring: &JwkSet, epoch: u64) -> Result<Digest, String> {
         };
         let thumbprint = jwk_thumbprint_of(&published)
             .ok_or_else(|| format!("key `{}` is not a key of a pinned profile", key.kid))?;
-        if key.kid != format!("{RING}:{thumbprint}") {
-            return Err(format!(
-                "key `{}` is not published under its thumbprint in `{RING}`",
-                key.kid
-            ));
+        let owner = split_kid(&key.kid)
+            .filter(|(owner, published)| *published == thumbprint && of_kind(owner, CONTROL_ATTEST))
+            .map(|(owner, _)| owner)
+            .ok_or_else(|| {
+                format!(
+                    "key `{}` is not published under its thumbprint in a `{CONTROL_ATTEST}` set",
+                    key.kid
+                )
+            })?;
+        if named.as_deref().is_some_and(|held| held != owner) {
+            return Err(format!("the `{CONTROL_ATTEST}` set mixes two spaces' keys"));
         }
+        named = Some(owner.to_owned());
         let of = Suite::from_jws_alg(&key.alg)
             .filter(|of| key.kty == of.kty() && key.crv.as_deref() == Some(of.crv()))
             .ok_or_else(|| format!("key `{}` is not a pinned profile", key.kid))?;
         if suite.is_some_and(|held| held != of) {
-            return Err(format!("the `{RING}` set mixes two suites"));
+            return Err(format!("the `{CONTROL_ATTEST}` set mixes two suites"));
         }
         suite = Some(of);
         thumbprints.push(thumbprint);
     }
-    let suite = suite.ok_or_else(|| format!("the `{RING}` set is empty"))?;
+    let (Some(named), Some(suite)) = (named, suite) else {
+        return Err(format!("the `{CONTROL_ATTEST}` set is empty"));
+    };
     let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
-    KeySet::new(RING, epoch, suite, &refs)
+    KeySet::new(&named, epoch, suite, &refs)
         .and_then(|set| set.digest())
         .map(Digest::from_raw)
-        .map_err(|error| format!("the `{RING}` set: {error}"))
+        .map_err(|error| format!("the `{named}` set: {error}"))
 }
 
 /// How a refusal of a history that does not continue the one held begins: a head below the
@@ -293,7 +304,9 @@ pub fn verify_anchor(
     const RING: &str = permguard_host::keys::ring::CONTROL_ATTEST;
     let statement = RingStatement::decode(statement)
         .map_err(|error| format!("the ring statement does not parse: {error}"))?;
-    if statement.ring != RING {
+    // The set of a Control Plane's space: the space read from the statement the Host identity
+    // binds, never from the kind.
+    if !permguard_host::keys::ring::of_kind(&statement.ring, RING) {
         return Err(format!(
             "the ring statement is of `{}`, not `{RING}`",
             statement.ring

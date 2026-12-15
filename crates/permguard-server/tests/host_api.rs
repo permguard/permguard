@@ -113,7 +113,8 @@ fn admin_grant() -> permguard_core::authz::TokenGrant {
         tenant: None,
         expires_at: u64::MAX,
         degraded: false,
-        audience: "permguard".to_owned(),
+        audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            .to_owned(),
         confirmation: permguard_core::authz::Confirmation::Bearer,
         details: [
             Resource::host(),
@@ -160,7 +161,7 @@ impl Authenticator for Bearers {
                         tenant: None,
                         expires_at: u64::MAX,
                         degraded: false,
-                        audience: "permguard".to_owned(),
+                        audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                         confirmation: permguard_core::authz::Confirmation::Bearer,
                         details: Vec::new(),
                         ..admin_grant()
@@ -3663,7 +3664,7 @@ impl Authenticator for TokenBearers {
                     tenant: None,
                     expires_at: u64::MAX,
                     degraded: false,
-                    audience: "permguard".to_owned(),
+                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
                     confirmation: permguard_core::authz::Confirmation::Bearer,
                     details: vec![permguard_core::authz::AuthorizationDetail {
                         actions: std::iter::once(operations::LIFECYCLE_READ.to_owned()).collect(),

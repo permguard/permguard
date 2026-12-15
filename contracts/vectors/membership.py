@@ -91,7 +91,7 @@ token_proof = TOKEN_KEY.sign(b"permguard.membership.enroll.v1\n" + COORDINATOR +
 
 # The ring statement the member presents: its data.attest set, one key, and the binding its
 # identity signs (keys.py's shape).
-RING = "data.attest"
+RING = "0198f2aa-0000-7000-8000-000000000002.data.attest"
 SUITE = "pg-ed25519-sha256-v1"
 def thumbprint(pub):
     return b64url(hashlib.sha256(
@@ -257,7 +257,7 @@ ring_binding2 = sign1(_MEMBER_KEY, "permguard.host.ring-binding.v1", b"1",
                       cbor({1: MEMBER, 2: RING, 3: 2, 4: ring_digest2, 5: SUITE, 6: AT + 100,
                             7: AT + 100 + 30 * 86400}))
 ring_statement2 = cbor({1: RING, 2: 2, 3: SUITE, 4: [ring_jwk], 5: ring_binding2})
-repin_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "repin-data.attest-2",
+repin_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: f"repin-{RING}-2",
                       5: ring_statement2, 6: "repin"})
 pin2 = {1: "member", 2: RING, 3: 2, 4: ring_digest2, 5: ring_binding2}
 retiring_pin = dict(pin); retiring_pin[6] = True
@@ -267,7 +267,7 @@ repinned_payload = cbor({1: MEMBERSHIP_ID, 2: coordinator_ref, 3: member_ref, 4:
                          14: AT + 101 + 365 * 86_400, 15: "active", 16: member_record})
 repinned = sign1(OPERATIONS, "permguard.membership.manifest.v1", operations_kid, repinned_payload)
 cutover = cbor({1: RING, 2: 2, 3: [{1: "permguard.decisions", 2: 41}, {1: "permguard.events", 2: 7}]})
-cutover_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 2, 4: "cutover-data.attest-2",
+cutover_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 2, 4: f"cutover-{RING}-2",
                         5: cutover, 6: "cutover"})
 acknowledgement = cbor({1: RING, 2: 2, 3: "permguard.decisions", 4: 40})
 delivered = cbor({1: 2, 2: AT + 102})

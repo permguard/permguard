@@ -593,7 +593,9 @@ fn admin() -> permguard_core::authz::Actor {
             tenant: None,
             expires_at: u64::MAX,
             degraded: false,
-            audience: "permguard".to_owned(),
+            audience:
+                "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+                    .to_owned(),
             confirmation: permguard_core::authz::Confirmation::Bearer,
             details: vec![AuthorizationDetail {
                 actions: operations::ALL
@@ -734,7 +736,10 @@ async fn side_with(
             )
             .expect("the producer");
         // The member seals under its `data.attest`; a coordinator produces nothing here.
-        let producer = if signing.id() == permguard_host::composition::DATA_ATTEST.as_str() {
+        let producer = if permguard_host::keys::ring::of_kind(
+            signing.id(),
+            permguard_host::composition::DATA_ATTEST.as_str(),
+        ) {
             producer
                 .with_signer(Arc::clone(&signing))
                 .expect("its signer")
@@ -1008,7 +1013,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -1144,7 +1149,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -1195,7 +1200,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         &root.join("stranger"),
         &pki,
         "stranger",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -1334,7 +1339,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -1447,10 +1452,19 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         "revoked"
     );
     // The member's rings retired with its identity: their public records kept.
-    assert!(
-        root.join(format!("member/host/keys/retired/{old}/data.attest/public"))
-            .is_dir()
-    );
+    let kept = std::fs::read_dir(root.join("member/spaces"))
+        .expect("the spaces")
+        .flatten()
+        .filter_map(|space| {
+            std::fs::read_dir(space.path().join(format!("keys/retired/{old}"))).ok()
+        })
+        .flatten()
+        .flatten()
+        .any(|ring| {
+            ring.file_name().to_string_lossy().ends_with(".data.attest")
+                && ring.path().join("public").is_dir()
+        });
+    assert!(kept, "the Data Plane space's attest set is kept retired");
     // Recorded on both sides (WP-4.9): the coordinator's revocation, the member's reset.
     assert!(security_actions(&coordinator).contains(&"host.membership.revoked".to_owned()));
     assert!(security_actions(&member).contains(&"host.identity.reset".to_owned()));
@@ -1509,7 +1523,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -1762,7 +1776,7 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         permguard_host::membership::Capabilities::default().declare(
             permguard_host::membership::record::TaskType::DecisionsShip,
             permguard_host::membership::record::Role::Member,
@@ -1940,7 +1954,7 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         &root.join("second"),
         &pki,
         "second",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         permguard_host::membership::Capabilities::default().declare(
             permguard_host::membership::record::TaskType::DecisionsShip,
             permguard_host::membership::record::Role::Member,
@@ -1981,7 +1995,7 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -2052,7 +2066,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -2160,7 +2174,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -2416,7 +2430,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -2596,7 +2610,7 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -2737,7 +2751,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -2945,7 +2959,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -3080,7 +3094,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -3149,7 +3163,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -3218,7 +3232,7 @@ async fn a_host_shipping_no_stream_drains_complete() {
         &root.join("alone"),
         &pki,
         "alone",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -3330,7 +3344,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -3515,7 +3529,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::DecisionsShip, Role::Member),
     )
     .await;
@@ -3783,7 +3797,7 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
     )
     .await;
@@ -3964,7 +3978,7 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
     )
     .await;
@@ -3980,7 +3994,7 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
             .keys
             .rings()
             .iter()
-            .find(|held| held.id() == ring)
+            .find(|held| permguard_host::keys::ring::of_kind(held.id(), ring))
             .cloned()
             .expect("the ring");
         permguard_host::membership::statement_of(&ring)
@@ -4140,7 +4154,7 @@ async fn a_member_keeps_no_acknowledgement_of_another_checkpoint() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
     )
     .await;
@@ -4192,7 +4206,7 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default().declare(TaskType::AuditCheckpoints, Role::Member),
     )
     .await;
@@ -4244,7 +4258,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         "coordinator",
         // The ring a `policy.mirror` manifest pins: what the member verifies head statements
         // under.
-        "control.attest",
+        permguard_host::keys::ring::testing::CONTROL_ATTEST,
         Capabilities::default()
             .declare(TaskType::PolicyMirror, Role::Coordinator)
             .declare(TaskType::DecisionsShip, Role::Coordinator),
@@ -4254,7 +4268,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         &root.join("member"),
         &pki,
         "member",
-        "data.attest",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Capabilities::default()
             .declare(TaskType::PolicyMirror, Role::Member)
             .declare(TaskType::DecisionsShip, Role::Member),
@@ -4366,7 +4380,10 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         assert!(
             jwk["kid"]
                 .as_str()
-                .is_some_and(|kid| kid.starts_with("control.attest:")),
+                .is_some_and(|kid| permguard_host::keys::ring::of_kind(
+                    kid.split_once(':').map_or(kid, |(name, _)| name),
+                    "control.attest"
+                )),
             "{jwk}"
         );
     }

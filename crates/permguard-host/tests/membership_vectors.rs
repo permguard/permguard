@@ -120,7 +120,7 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     assert_eq!(proof.to_vec(), hex(&v["token_proof"]));
 
     let statement = RingStatement {
-        ring: "data.attest".to_owned(),
+        ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
         epoch: 1,
         suite: Suite::Ed25519Sha256V1,
         keys: vec![text(&v["ring_statement"]["jwk"])],
@@ -182,7 +182,7 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         ring_pins: vec![RingPin {
             retiring: false,
             owner: Role::Member,
-            ring: "data.attest".to_owned(),
+            ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
             epoch: 1,
             key_set_digest: ring_digest,
             binding: statement.binding.clone(),
@@ -722,7 +722,7 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
     let r = &v["repin"];
     let membership_id = id(&v["membership_id"]);
     let statement = RingStatement {
-        ring: "data.attest".to_owned(),
+        ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
         epoch: 2,
         suite: Suite::Ed25519Sha256V1,
         keys: vec![text(&v["ring_statement"]["jwk"])],
@@ -735,7 +735,10 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
         membership_id,
         task_id: "decisions".to_owned(),
         epoch: 1,
-        request_id: "repin-data.attest-2".to_owned(),
+        request_id: format!(
+            "repin-{}-2",
+            permguard_host::keys::ring::testing::DATA_ATTEST
+        ),
         body: bytes,
         kind: MessageKind::Repin,
     };
@@ -765,7 +768,7 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
         vec![
             RingPin {
                 owner: Role::Member,
-                ring: "data.attest".to_owned(),
+                ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
                 epoch: 2,
                 key_set_digest: ring_digest,
                 binding: hex(&r["binding"]),
@@ -773,7 +776,7 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
             },
             RingPin {
                 owner: Role::Member,
-                ring: "data.attest".to_owned(),
+                ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
                 epoch: 1,
                 key_set_digest: old_digest,
                 binding: hex(&v["ring_statement"]["binding"]),
@@ -784,7 +787,7 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
     assert_eq!(manifest.encode().expect("encodes"), payload);
 
     let cutover = Cutover {
-        ring: "data.attest".to_owned(),
+        ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
         epoch: 2,
         streams: vec![
             ("permguard.events".to_owned(), 7),
@@ -797,7 +800,10 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
         membership_id,
         task_id: "decisions".to_owned(),
         epoch: 2,
-        request_id: "cutover-data.attest-2".to_owned(),
+        request_id: format!(
+            "cutover-{}-2",
+            permguard_host::keys::ring::testing::DATA_ATTEST
+        ),
         body: bytes,
         kind: MessageKind::Cutover,
     };
@@ -806,7 +812,7 @@ fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
         hex(&r["cutover_message"])
     );
     let acknowledgement = Acknowledgement {
-        ring: "data.attest".to_owned(),
+        ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
         epoch: 2,
         stream: "permguard.decisions".to_owned(),
         through_seq: 40,

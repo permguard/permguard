@@ -162,7 +162,7 @@ impl Remote for EngineRemote {
 fn kid_of(key: &Ed25519KeyPair) -> String {
     use permguard_objects::crypto::{suite::Suite, thumbprint};
     thumbprint::kid(
-        "control.attest",
+        permguard_host::keys::ring::testing::CONTROL_ATTEST,
         &thumbprint::jwk_thumbprint(Suite::Ed25519Sha256V1, key.public_key().as_ref())
             .expect("a thumbprint"),
     )

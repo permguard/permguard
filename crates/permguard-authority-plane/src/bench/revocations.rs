@@ -916,7 +916,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     .expect("provisioned");
     let ring = permguard_host::keys::ring::Ring::open(
         &volume,
-        permguard_host::keys::ring::DATA_ATTEST,
+        permguard_host::keys::ring::testing::DATA_ATTEST,
         Suite::Ed25519Sha256V1,
         permguard_host::keys::ring::Policy {
             publish_ahead: std::time::Duration::from_secs(600),
@@ -927,7 +927,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
     )
     .expect("the ring");
     ring.maintain().expect("its first key");
-    let ring = RingKey(Arc::new(ring));
+    let ring = RingKey(Arc::new(ring), permguard_host::keys::ring::DATA_ATTEST);
     let pem = |label: &str, der: &[u8]| {
         format!(
             "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",

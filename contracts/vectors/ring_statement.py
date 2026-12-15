@@ -5,7 +5,7 @@
 
 Computes what NOTP's `GetRingStatement` answers with Python's standard library and `cryptography`,
 never by calling the Rust codecs, so the Rust tests compare two implementations: the Host's
-presentation, the statement of its `control.attest` ring, the REST document carrying both and the
+presentation, the statement of its Control Plane space's `attest` set, the REST document carrying both and the
 gRPC response's protobuf bytes. The identity is identity.py's, rotated once: the RFC 8032 section
 7.1 test 1 key at epoch 1, the test 2 key at epoch 2, which signs the ring binding; the ring holds
 the test 3 key. A caller pins the epoch-1 fingerprint and follows the rotation through the chain.
@@ -91,8 +91,8 @@ document = cbor({1: host_id, 2: subject, 3: 2, 4: SUITE, 5: PUB_2, 6: fingerprin
 document_envelope = sign1(KEY_2, "permguard.host.identity.v1", b"2", document)
 presentation = cbor({1: document_envelope, 2: [succession_envelope], 3: PUB_1})
 
-# The `control.attest` ring at epoch 1, one key, bound by the epoch-2 identity key.
-RING = "control.attest"
+# The `attest` set of a Control Plane's space at epoch 1, one key, bound by the epoch-2 identity key.
+RING = "0198f2aa-0000-7000-8000-000000000001.control.attest"
 thumbprint = b64url(hashlib.sha256(
     ('{"crv":"Ed25519","kty":"OKP","x":"%s"}' % b64url(RING_PUB)).encode()).digest())
 kid = RING + ":" + thumbprint

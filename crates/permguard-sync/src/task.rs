@@ -481,7 +481,7 @@ mod tests {
     /// The `kid` `key` is published under in the `control.attest` ring.
     fn kid_of(key: &Ed25519KeyPair) -> String {
         permguard_objects::crypto::thumbprint::kid(
-            "control.attest",
+            "0198f2aa-0000-7000-8000-000000000001.control.attest",
             &permguard_objects::crypto::thumbprint::jwk_thumbprint(
                 permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
                 key.public_key().as_ref(),

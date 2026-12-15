@@ -228,7 +228,8 @@ pub enum KeysCommand {
     /// verification takes its keys from a snapshot made *before* the incident, never from the
     /// machine under suspicion, whose endpoint the same attacker could be answering.
     Export {
-        /// The ring's directory on a stopped volume, `<volume>/host/keys/<ring>`.
+        /// The ring's directory on a stopped volume, `<volume>/host/keys/<set>` for the Host's own,
+        /// `<volume>/spaces/<plane_id>/keys/<set>` for a space's.
         #[arg(long, value_name = "DIRECTORY")]
         directory: PathBuf,
     },

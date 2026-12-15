@@ -244,6 +244,9 @@ pub struct HostApi {
     audit: Option<Arc<crate::audit::Engine>>,
     /// The stream engine's reads (WP-5.7a), given once the server composed the engine.
     streams: Option<Arc<dyn streams::StreamReads>>,
+    /// The spaces of this Host, as its registry holds them: what a call about a space's own is
+    /// checked against, the token's `aud` that space's identifier.
+    spaces: Vec<crate::spaces::Space>,
     /// The application-consistent snapshots (WP-7.8), given once the server opened them.
     /// The volume's backups and the file engine whose barrier they raise.
     backups: Option<(
@@ -327,6 +330,7 @@ impl HostApi {
             memberships: composition.memberships,
             audit: composition.audit,
             streams: None,
+            spaces: Vec::new(),
             backups: None,
             backend: permguard_core::volume::Backend::Files,
             backup_labels: (None, None),
@@ -432,6 +436,95 @@ impl HostApi {
     pub fn with_streams(mut self, streams: Arc<dyn streams::StreamReads>) -> Self {
         self.streams = Some(streams);
         self
+    }
+
+    /// The spaces of this Host, as its registry holds them.
+    pub fn with_spaces(mut self, spaces: Vec<crate::spaces::Space>) -> Self {
+        self.spaces = spaces;
+        self
+    }
+
+    /// [`Self::admit`] for a call about what is the Host's own, its configuration, keys, identity,
+    /// backups and plans: a token, when the caller holds one, is for the Host, `…/host/<host_id>`,
+    /// never for one of its spaces (`req1-iam-community.md` APIs).
+    fn admit_host(&self, actor: &Actor, operation: &str) -> Result<Admitted<'_>, Refusal> {
+        self.toward(
+            actor,
+            |audience| audience.kind() == permguard_core::identifier::Kind::Host,
+            "the Host, `…/host/<host_id>`",
+        )?;
+        self.admit(actor, operation)
+    }
+
+    /// [`Self::admit`] for a call about a key set of the space `plane_id`: a token, when the caller
+    /// holds one, is for the Host, whose keys they are, or for that space's identifier, `--space`;
+    /// never for another space.
+    fn admit_space(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        plane_id: crate::spaces::PlaneId,
+    ) -> Result<Admitted<'_>, Refusal> {
+        let space = self
+            .spaces
+            .iter()
+            .find(|space| space.plane_id() == plane_id)
+            .ok_or_else(|| {
+                Refusal::new(
+                    ErrorClass::NotFound,
+                    codes::common::NOT_FOUND,
+                    format!("this Host runs no space {plane_id}"),
+                )
+            })?;
+        self.toward(
+            actor,
+            |audience| {
+                audience.kind() == permguard_core::identifier::Kind::Host
+                    || audience == space.identifier()
+            },
+            &format!("the Host or the space `{}`", space.identifier()),
+        )?;
+        self.admit(actor, operation)
+    }
+
+    /// [`Self::admit`] for a call about the ring `name`: a space's set is that space's own, the
+    /// Host's rings the Host's (`req1-iam-community.md` CLI, `host keys` takes `--space`).
+    fn admit_ring(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        name: &str,
+    ) -> Result<Admitted<'_>, Refusal> {
+        match crate::keys::ring::space_of(name) {
+            Some(plane_id) => self.admit_space(actor, operation, plane_id),
+            None => self.admit_host(actor, operation),
+        }
+    }
+
+    /// Refuses a token whose `aud` is not what the call is about: the operation's right is asked
+    /// toward that destination. A caller with no token, the recovery principal or a public grant,
+    /// is judged by the authorization alone.
+    fn toward(
+        &self,
+        actor: &Actor,
+        about: impl Fn(&permguard_core::identifier::Identifier) -> bool,
+        what: &str,
+    ) -> Result<(), Refusal> {
+        let Actor::Authenticated(context) = actor else {
+            return Ok(());
+        };
+        if context.token().is_none() {
+            return Ok(());
+        }
+        let toward = context
+            .audience()
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok());
+        if toward.as_ref().is_some_and(about) {
+            return Ok(());
+        }
+        Err(Refusal::from(AccessDenial::forbidden(format!(
+            "this call is about {what}: its token is asked toward it"
+        ))))
     }
 
     /// Whether `actor` may do `operation` on the Host itself, with the principal it acts as.
@@ -968,9 +1061,52 @@ pub(crate) mod testing {
     }
 
     /// The bearer of a token of the Authority Plane holding `scopes`.
+    /// The test's Control Plane space, as `keys::ring::testing::spaces` attests it.
+    pub(crate) const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+    /// The test's Data Plane space.
+    pub(crate) const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+
+    /// `actor` with its token for the space whose set `ring` is, or for the Host for a Host ring:
+    /// what a call about that ring asks.
+    pub(crate) fn toward_ring(actor: &Actor, ring: &str) -> Actor {
+        let audience = match crate::keys::ring::space_of(ring) {
+            Some(space) if space == crate::keys::ring::testing::CONTROL_SPACE => CONTROL_PLANE,
+            Some(space) if space == crate::keys::ring::testing::DATA_SPACE => DATA_PLANE,
+            Some(_) => "permguard://localhost/global/local/authority-plane",
+            None => HOST,
+        };
+        match actor {
+            Actor::Authenticated(context) => match context.token() {
+                Some(grant) => {
+                    let mut grant = grant.clone();
+                    grant.audience = audience.to_owned();
+                    Actor::Authenticated(ActorContext::of_token(
+                        context.authorization_principal().clone(),
+                        grant,
+                    ))
+                }
+                None => actor.clone(),
+            },
+            _ => actor.clone(),
+        }
+    }
+
+    /// The Host a test's tokens are for, `…/host/<host_id>`: what a call about the Host's own asks.
+    pub(crate) const HOST: &str =
+        "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+
     pub(crate) fn bearer(
         name: &str,
         scopes: Vec<permguard_core::authz::AuthorizationDetail>,
+    ) -> Actor {
+        bearer_toward(name, scopes, HOST)
+    }
+
+    /// [`bearer`], its token for `audience`: a space's identifier for a call about that space.
+    pub(crate) fn bearer_toward(
+        name: &str,
+        scopes: Vec<permguard_core::authz::AuthorizationDetail>,
+        audience: &str,
     ) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
             principal(name),
@@ -979,7 +1115,7 @@ pub(crate) mod testing {
                 expires_at: u64::MAX,
                 degraded: false,
                 details: scopes,
-                audience: "permguard".to_owned(),
+                audience: audience.to_owned(),
                 confirmation: permguard_core::authz::Confirmation::Bearer,
                 jti: format!("jti-of-{name}"),
                 list_uri: "https://authority.test/authority/v1/status-lists/l".to_owned(),
@@ -1244,11 +1380,18 @@ pub(crate) mod testing {
                 importing: None,
             })],
         });
+        // The test's spaces, whose sets a ring of a space names.
+        let api = api.with_spaces(crate::keys::ring::testing::spaces());
         (api, mutations, volume)
     }
 
     /// The administrator: every operation on the Host, and what [`grant_to`] added.
     pub(crate) fn admin() -> Actor {
+        admin_toward(HOST)
+    }
+
+    /// [`admin`], its token for `audience`: a space's identifier for a call about that space.
+    pub(crate) fn admin_toward(audience: &str) -> Actor {
         let mut scopes = vec![permguard_core::authz::AuthorizationDetail {
             actions: operations::ALL
                 .iter()
@@ -1259,7 +1402,7 @@ pub(crate) mod testing {
         scopes.extend(
             GRANTED.with(|granted| granted.borrow().get(ADMIN).cloned().unwrap_or_default()),
         );
-        bearer(ADMIN, scopes)
+        bearer_toward(ADMIN, scopes, audience)
     }
 }
 
@@ -1382,7 +1525,7 @@ mod tests {
 
     #[test]
     fn the_ring_bindings_are_read_under_identity_read() {
-        let api = facade_with("bindings", vec![crate::keys::ring::DATA_ATTEST]);
+        let api = facade_with("bindings", vec![crate::keys::ring::testing::DATA_ATTEST]);
         let refused = api
             .ring_bindings(&actor("spiffe://acme/nobody"))
             .expect_err("no grant");
@@ -1391,7 +1534,10 @@ mod tests {
         assert!(matches!(refused, Refusal::Denied(denial) if denial.http_status() == 401));
         let bindings = api.ring_bindings(&admin()).expect("served");
         assert_eq!(bindings.bindings.len(), 1);
-        assert_eq!(bindings.bindings[0].ring, crate::keys::ring::DATA_ATTEST);
+        assert_eq!(
+            bindings.bindings[0].ring,
+            crate::keys::ring::testing::DATA_ATTEST
+        );
         assert_eq!(bindings.bindings[0].epoch, 1);
     }
 }

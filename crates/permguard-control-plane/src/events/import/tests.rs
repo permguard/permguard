@@ -30,7 +30,7 @@ const STRANGER: [u8; 16] = [3; 16];
 fn a_pin() -> permguard_host::membership::record::RingPin {
     permguard_host::membership::record::RingPin {
         owner: permguard_host::membership::record::Role::Member,
-        ring: permguard_host::keys::ring::DATA_ATTEST.to_owned(),
+        ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
         epoch: 2,
         key_set_digest: [0xA2; 32],
         binding: vec![0xA2; 8],

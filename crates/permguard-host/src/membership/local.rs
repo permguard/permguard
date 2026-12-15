@@ -571,7 +571,8 @@ mod tests {
 
     use super::*;
     use crate::identity::{self, Identity, Suite};
-    use crate::keys::ring::{CONTROL_ATTEST, Policy};
+    use crate::keys::ring::Policy;
+    use crate::keys::ring::testing::CONTROL_ATTEST;
     use crate::session::Refusal;
     use crate::storage::volume::Volume;
     use crate::time::TimeGuard;
@@ -977,7 +978,7 @@ mod tests {
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
-                "cutovers due control.attest",
+                format!("cutovers due {CONTROL_ATTEST}").as_str(),
                 "due DecisionsShip local true",
                 "answered 1",
                 "answered 2",
@@ -1014,7 +1015,7 @@ mod tests {
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
-                "cutovers due control.attest",
+                format!("cutovers due {CONTROL_ATTEST}").as_str(),
                 "due DecisionsShip local true",
                 "deferred plane/data/tenant/application/profile/native/zone/z/ledger/l",
                 "due EventsShip local true",
@@ -1042,8 +1043,8 @@ mod tests {
         assert_eq!(
             log[..3],
             [
-                "cutovers due control.attest",
-                "journaled control.attest 1",
+                format!("cutovers due {CONTROL_ATTEST}").as_str(),
+                format!("journaled {CONTROL_ATTEST} 1").as_str(),
                 "due DecisionsShip local true",
             ]
         );

@@ -38,7 +38,7 @@ use permguard_host::x509;
 /// The table's name among the Authority Plane's state.
 pub const STORE: &str = "revocations";
 /// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
-pub const DIRECTORY: &str = "revocations";
+pub const DIRECTORY: &str = "trust/revocations";
 /// The mutation domain a Host's revocation runs in.
 pub const DOMAIN: &str = "authority.revocations";
 

@@ -331,40 +331,65 @@ fn host(
     Ok(())
 }
 
-/// Every ring below `host/keys/`, its records and the slots of its private keys, each under the
-/// ring's name; the retired rings' records go with the ring they were. Answers how many rings and
-/// how many slots.
+/// Every ring of the volume, the Host's below `host/keys/` and each space's below
+/// `spaces/<plane_id>/keys/`, its records and the slots of its private keys, each under the ring's
+/// name, read from its journal; the retired rings' records go with the ring they were. Answers how
+/// many rings and how many slots.
 fn rings(volume: &Volume, database: &pg::Database) -> Result<(usize, usize)> {
-    use permguard_host::keys::ring::files::{DIRECTORY, FileRing, PRIVATE, RETIRED};
+    use permguard_host::keys::ring::files::{DIRECTORY, FileRing, PRIVATE, RETIRED, name_in};
 
-    let Some(keys) = existing(volume.host(), DIRECTORY)? else {
-        return Ok((0, 0));
-    };
+    // The Host's sets are named by the Host, `host.<set>`; a space's by its journal's kids,
+    // `<plane_id>.<kind>:<thumbprint>`, its directory naming only the set.
+    let mut homes = Vec::new();
+    if let Some(keys) = existing(volume.host(), DIRECTORY)? {
+        homes.push((keys, true));
+    }
+    let root = Dir::open(volume.root())?;
+    if let Some(spaces) = existing(&root, permguard_host::spaces::DIRECTORY)? {
+        for space in spaces.subdirs()? {
+            if let Some(keys) = existing(&spaces.subdir(&space, false)?, DIRECTORY)? {
+                homes.push((keys, false));
+            }
+        }
+    }
     let (mut rings, mut slots) = (0, 0);
-    for ring in keys.subdirs()? {
-        if ring == RETIRED {
-            continue;
+    for (keys, hosts) in homes {
+        for set in keys.subdirs()? {
+            if set == RETIRED {
+                continue;
+            }
+            let dir = keys.subdir(&set, false)?;
+            let ring = if hosts {
+                format!("host.{set}")
+            } else {
+                let Some(ring) = name_in(&dir)
+                    .map_err(said)
+                    .with_context(|| format!("reading the ring of `{set}`"))?
+                else {
+                    continue;
+                };
+                ring
+            };
+            let private = existing(&dir, PRIVATE)?;
+            let records = FileRing::open(dir, &ring)
+                .map_err(said)?
+                .export()
+                .map_err(said)
+                .with_context(|| format!("reading the ring `{ring}`"))?;
+            pg::ring::PostgresRing::new(database.clone(), &ring)
+                .import(&records)
+                .map_err(said)
+                .with_context(|| format!("importing the ring `{ring}`"))?;
+            if let Some(private) = private {
+                slots += permguard_host::keys::slots::copy_into(
+                    &permguard_host::keys::slots::files::FileSlots::new(private),
+                    &pg::slots::PostgresSlots::new(database.clone(), &ring),
+                )
+                .map_err(said)
+                .with_context(|| format!("importing the slots of the ring `{ring}`"))?;
+            }
+            rings += 1;
         }
-        let dir = keys.subdir(&ring, false)?;
-        let private = existing(&dir, PRIVATE)?;
-        let records = FileRing::open(dir, &ring)
-            .map_err(said)?
-            .export()
-            .map_err(said)
-            .with_context(|| format!("reading the ring `{ring}`"))?;
-        pg::ring::PostgresRing::new(database.clone(), &ring)
-            .import(&records)
-            .map_err(said)
-            .with_context(|| format!("importing the ring `{ring}`"))?;
-        if let Some(private) = private {
-            slots += permguard_host::keys::slots::copy_into(
-                &permguard_host::keys::slots::files::FileSlots::new(private),
-                &pg::slots::PostgresSlots::new(database.clone(), &ring),
-            )
-            .map_err(said)
-            .with_context(|| format!("importing the slots of the ring `{ring}`"))?;
-        }
-        rings += 1;
     }
     Ok((rings, slots))
 }

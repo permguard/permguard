@@ -396,7 +396,9 @@ impl Checkpoint {
             let mut pins = Vec::with_capacity(named.len());
             for value in named {
                 let pin = RingPin::read(value)?;
-                if pin.owner != Role::Member || pin.ring != crate::keys::ring::DATA_ATTEST {
+                if pin.owner != Role::Member
+                    || !crate::keys::ring::of_kind(&pin.ring, crate::keys::ring::DATA_ATTEST)
+                {
                     return Err(RecordError(
                         "a checkpoint origin's pins are its own `data.attest`".to_owned(),
                     ));
@@ -460,7 +462,7 @@ pub fn verify_checkpoint(
     pin: &RingPin,
 ) -> Result<Checkpoint, MembershipError> {
     let unverified = |detail: &str| MembershipError::Unverified(format!("a checkpoint: {detail}"));
-    if pin.ring != CONTROL_ATTEST {
+    if !crate::keys::ring::of_kind(&pin.ring, CONTROL_ATTEST) {
         return Err(unverified("the pin is not of `control.attest`"));
     }
     let statement = statements
@@ -715,7 +717,11 @@ pub fn verify_origins(
     let pin = manifest
         .ring_pins
         .iter()
-        .find(|pin| pin.owner == Role::Coordinator && pin.ring == CONTROL_ATTEST && !pin.retiring)
+        .find(|pin| {
+            pin.owner == Role::Coordinator
+                && crate::keys::ring::of_kind(&pin.ring, CONTROL_ATTEST)
+                && !pin.retiring
+        })
         .ok_or_else(|| unverified("the manifest pins no coordinator `control.attest`"))?;
     let checkpoint = verify_checkpoint(&answer.checkpoint, statements, pin)?;
     if checkpoint.coordinator != coordinator.host_id {
@@ -789,11 +795,10 @@ pub fn verify_origins(
 pub fn origin_pins(history: &[Manifest]) -> Vec<RingPin> {
     let mut pins: Vec<RingPin> = Vec::new();
     for manifest in history {
-        for pin in manifest
-            .ring_pins
-            .iter()
-            .filter(|pin| pin.owner == Role::Member && pin.ring == crate::keys::ring::DATA_ATTEST)
-        {
+        for pin in manifest.ring_pins.iter().filter(|pin| {
+            pin.owner == Role::Member
+                && crate::keys::ring::of_kind(&pin.ring, crate::keys::ring::DATA_ATTEST)
+        }) {
             if !pins.iter().any(|held| {
                 held.epoch == pin.epoch
                     && held.key_set_digest == pin.key_set_digest

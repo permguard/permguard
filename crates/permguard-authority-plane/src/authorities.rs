@@ -35,7 +35,7 @@ pub const STORE: &str = "authorities";
 /// The domain the authorities' changes run in.
 pub const DOMAIN: &str = "authority.authorities";
 /// The directory of the table on a volume, below `spaces/<plane_id>/data/`.
-pub const DIRECTORY: &str = "authorities";
+pub const DIRECTORY: &str = "trust/authorities";
 /// The most prefixes one authority names.
 pub const MAX_PREFIXES: usize = 256;
 /// The most certificates one anchor holds.

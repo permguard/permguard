@@ -30,7 +30,8 @@ use std::time::Duration;
 
 use permguard_core::keys::Sign as _;
 use permguard_host::composition::StreamCutovers as _;
-use permguard_host::keys::ring::{DATA_ATTEST, Policy};
+use permguard_host::keys::ring::Policy;
+use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_stream::engine::{Fence, Producer, Sealing};
 

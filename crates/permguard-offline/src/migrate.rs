@@ -94,7 +94,7 @@ pub enum MigrateCommand {
     },
 }
 
-/// `migrate keys` (WP-3.1): every legacy ring with a `ring.json` migrated into `host/keys/<ring>`
+/// `migrate keys` (WP-3.1): the Host's legacy ring with a `ring.json` migrated into `host/keys/<set>`
 /// with the backup declared, offline, on `volume`, held by the caller.
 pub fn migrate_keys_on(
     volume: &permguard_host::storage::volume::Volume,
@@ -103,20 +103,17 @@ pub fn migrate_keys_on(
     out: &mut dyn Write,
 ) -> Result<()> {
     use permguard_host::keys::migration::{lay_out, needs_migration};
-    use permguard_host::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS};
+    use permguard_host::keys::ring::HOST_OPERATIONS;
 
     let volume_root = volume.root();
     if backup.trim().is_empty() {
         anyhow::bail!("`--backup` names the external backup taken before the migration");
     }
-    let mut directories = vec![
-        (
-            HOST_OPERATIONS,
-            volume_root.join("operations/keys/operations"),
-        ),
-        (CONTROL_ATTEST, volume_root.join("operations/keys/control")),
-        (DATA_ATTEST, volume_root.join("operations/keys/data")),
-    ];
+    // The Host's own ring alone: a Plane's space is new in this release, its sets laid out in it.
+    let mut directories = vec![(
+        HOST_OPERATIONS,
+        volume_root.join("operations/keys/operations"),
+    )];
     for given in overrides {
         let (ring, directory) = given
             .split_once('=')
@@ -147,9 +144,10 @@ pub fn migrate_keys_on(
         .with_context(|| format!("migrating the legacy ring of {ring}"))?;
         writeln!(
             out,
-            "{ring}: migrated from {} into host/keys/{ring}; the private halves of its retired \
+            "{ring}: migrated from {} into {}; the private halves of its retired \
              keys stay in the old directory until `migrate finalize --subsystem {}` removes it",
             directory.display(),
+            permguard_host::keys::migration::target(ring),
             permguard_host::keys::migration::subsystem(ring)
         )
         .context("writing the result")?;

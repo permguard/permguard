@@ -541,7 +541,9 @@ fn volume_keys(host: &Path) -> Result<Keys, String> {
     let keys_dir = host.join(crate::keys::ring::DIRECTORY);
     let mut keys = Keys::default();
     let mut unread = Vec::new();
-    match crate::keys::ring::export(&keys_dir.join(crate::keys::ring::HOST_OPERATIONS)) {
+    match crate::keys::ring::export(&keys_dir.join(crate::keys::ring::set_of(
+        crate::keys::ring::HOST_OPERATIONS,
+    ))) {
         Ok(text) => keys.absorb(Keys::from_document(&text)?, "this Host's ring"),
         Err(error) => unread.push(error.to_string()),
     }
@@ -585,7 +587,9 @@ fn volume_keys(host: &Path) -> Result<Keys, String> {
 fn host_above(directory: &Path) -> Option<PathBuf> {
     let ring = |host: &Path| {
         host.join(crate::keys::ring::DIRECTORY)
-            .join(crate::keys::ring::HOST_OPERATIONS)
+            .join(crate::keys::ring::set_of(
+                crate::keys::ring::HOST_OPERATIONS,
+            ))
             .is_dir()
     };
     directory.ancestors().find_map(|ancestor| {

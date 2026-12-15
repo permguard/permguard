@@ -2418,18 +2418,20 @@ pub enum KeysAction {
     List,
     /// Print one ring's public keys, epoch and binding, and beside them where each key stands.
     #[command(
-        after_help = "Examples:\n  permguard host keys show host.operations\n  permguard host keys show data.attest -o json"
+        after_help = "Examples:\n  permguard host keys show host.operations\n  permguard host keys show 0198f2aa-0000-7000-8000-000000000002.data.attest -o json"
     )]
     Show {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
     },
     /// Rotate a ring: its next key is prepublished, then activated.
     #[command(
-        after_help = "Examples:\n  permguard host keys rotate host.operations --expected-epoch 3\n  permguard host keys rotate control.attest --expected-epoch 1 -o json"
+        after_help = "Examples:\n  permguard host keys rotate host.operations --expected-epoch 3\n  permguard host keys rotate 0198f2aa-0000-7000-8000-000000000001.control.attest --expected-epoch 1 -o json"
     )]
     Rotate {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
         /// The ring's epoch the operator read; a ring that moved is refused.
         #[arg(long)]
@@ -2452,10 +2454,11 @@ pub enum KeysAction {
 pub enum KeyRevokeAction {
     /// Plan a key's revocation and write its private confirmation file.
     #[command(
-        after_help = "Examples:\n  permguard host keys revoke plan host.operations 9f2c… --reason compromise --out revoke.json\n  permguard host keys revoke plan data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json -o json"
+        after_help = "Examples:\n  permguard host keys revoke plan host.operations 9f2c… --reason compromise --out revoke.json\n  permguard host keys revoke plan 0198f2aa-0000-7000-8000-000000000002.data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json -o json"
     )]
     Plan {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
         /// The key's id, as `host keys show` prints it.
         kid: String,
@@ -2474,10 +2477,11 @@ pub enum KeyRevokeAction {
     },
     /// Run a planned key revocation.
     #[command(
-        after_help = "Examples:\n  permguard host keys revoke run host.operations --confirm-file revoke.json\n  permguard host keys revoke run data.attest --confirm-file revoke.json -o json"
+        after_help = "Examples:\n  permguard host keys revoke run host.operations --confirm-file revoke.json\n  permguard host keys revoke run 0198f2aa-0000-7000-8000-000000000002.data.attest --confirm-file revoke.json -o json"
     )]
     Run {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
         /// The private plan file written by `revoke plan`.
         #[arg(long, value_name = "FILE")]
