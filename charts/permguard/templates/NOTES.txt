@@ -7,12 +7,23 @@ Permguard {{ .Chart.AppVersion }} is installed as {{ .Release.Name }}.
 {{ if .Values.allInOne.enabled -}}
 The all-in-one runtime:
 
-  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "permguard.fullname" . }}-all-in-one {{ .Values.allInOne.ports.controlHttp }}:{{ .Values.allInOne.ports.controlHttp }} {{ .Values.allInOne.ports.dataHttp }}:{{ .Values.allInOne.ports.dataHttp }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "permguard.fullname" . }}-all-in-one{{ range $port := list .Values.allInOne.ports.controlHttp .Values.allInOne.ports.dataHttp .Values.allInOne.ports.authority }} {{ $port }}:{{ $port }}{{ end }}
+{{- range $space := list "platform" "audit" "inventory" }}
+  kubectl --namespace {{ $.Release.Namespace }} port-forward svc/{{ include "permguard.fullname" $ }}-{{ $space }}-plane {{ get $.Values.allInOne.ports $space }}:{{ get $.Values.allInOne.ports $space }}
+{{- end }}
   permguard inspect
 {{- else -}}
-The two planes, each with a service of its own:
+The planes, each with a service of its own:
 {{ if .Values.controlPlane.enabled }}
-  control  {{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.http }}
+  control  {{ include "permguard.fullname" . }}-control-plane:{{ .Values.controlPlane.ports.http }}  (Peer API {{ .Values.controlPlane.ports.peer }}{{ with .Values.controlPlane.identifier }}, {{ . }}{{ end }})
+{{- end }}
+{{- if .Values.platformPlane.enabled }}
+  platform {{ include "permguard.fullname" . }}-platform-plane:{{ .Values.platformPlane.ports.http }}
+{{- end }}
+{{- range $kind, $plane := dict "audit" .Values.auditPlane "inventory" .Values.inventoryPlane }}
+{{- if $plane.enabled }}
+  {{ printf "%-8s" $kind }} {{ include "permguard.fullname" $ }}-{{ $kind }}-plane:{{ $plane.ports.http }}  (Peer API {{ $plane.ports.peer }})
+{{- end }}
 {{- end }}
 {{- $groups := list }}
 {{- if .Values.dataPlane.enabled }}
@@ -55,14 +66,25 @@ that volume as that user, keep it where only you read it, then delete the file:
   kubectl --namespace {{ .Release.Namespace }} exec "$POD" -c admin-key -- sh -c 'rm /v/volume/spaces/*/data/admin.key'
 
 Then act as `admin` through the Authority Plane the Platform Plane names, its attestation proved under
-the platform's anchor (the `{{ .Values.platform.anchor.key }}` of Secret `{{ .Values.platform.anchor.secretName }}`):
+the platform's anchor ({{ if include "permguard.developmentLocal" . }}the volume's local authority, `volume/tls/ca.pem`{{ else }}the `{{ .Values.platform.anchor.key }}` of Secret `{{ .Values.platform.anchor.secretName }}`{{ end }}):
 
-  permguard --platform-endpoint {{ .Values.platform.url }} --platform {{ .Values.platform.identifier }} --platform-anchor {{ .Values.platform.anchor.key }} --access-key "$(sed -n 's/^access_key: //p' admin.key)" --secret-key-file admin.key authority service-accounts list
+  permguard --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor {{ .Values.platform.anchor.key }} --access-key "$(sed -n 's/^access_key: //p' admin.key)" --secret-key-file admin.key authority service-accounts list
 {{- if not (include "permguard.persists" (dict "root" . "plane" (ternary .Values.allInOne .Values.controlPlane .Values.allInOne.enabled))) }}
 
 With persistence off the volume is an emptyDir: a restart makes `admin` anew, with another key.
 {{- end }}
 {{- end }}
+
+Every Host reads the partition's Authority, Audit and Inventory Plane from the Platform Plane
+{{ .Values.platform.identifier }}, at {{ include "permguard.platformUrl" . }}. No configuration holds a right: the member
+rows this release's Hosts and Planes need (each Host toward the Audit and Inventory Plane, each Plane
+toward the Audit Plane, each coordinator toward the Authority Plane, and each data plane group
+toward the Control Plane it follows) are the `permguard authority rights set` commands of the
+ConfigMap `{{ include "permguard.fullname" . }}-member-rights`. Run them once, as an administrator:
+
+  kubectl --namespace {{ .Release.Namespace }} get configmap {{ include "permguard.fullname" . }}-member-rights -o jsonpath='{.data.rights\.sh}' > rights.sh
+  sh rights.sh --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --tls-cert-file <administrator.pem> --tls-key-file <administrator.key>
+
 
 The Server Host operations surface has a service of its own and is never part of the public plane
 service. It answers process discovery, liveness, readiness, version and metrics on

@@ -33,6 +33,18 @@ use permguard_host::session::Refusal;
 
 use super::in_process::{Authority, Parts, Registrants};
 
+/// Whether a coordinating Plane runs degraded: no read of the revocations since its start, or
+/// none within `revocation.max_staleness`.
+pub const DEGRADED: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_revocations_degraded",
+    "1 while a coordinating Plane has not read the Authority Plane's revocations since its start \
+     or within revocation.max_staleness, refusing every write a revocation would refuse; 0 \
+     otherwise. By the Plane's kind.",
+);
+
+/// The capability a coordinating Plane reports degraded meanwhile.
+pub const CAPABILITY: &str = "revocations";
+
 /// The revocations' path at the Authority Plane.
 const REVOCATIONS: &str = "/authority/v1/revocations";
 /// The most revocations one page asks for.
@@ -155,6 +167,45 @@ pub trait Learning: Send + Sync + 'static {
     fn degraded(&self) -> bool;
 }
 
+/// Where a coordinating Plane says how it stands toward the revocations: its health, degraded
+/// [`CAPABILITY`] meanwhile, and the gauge [`DEGRADED`].
+pub struct Observed {
+    pub health: permguard_core::plane::PlaneHealth,
+    pub metrics: permguard_core::Metrics,
+}
+
+impl Observed {
+    /// What the Plane under `context` reports through.
+    pub fn of(context: &permguard_core::plane::PlaneContext<'_>) -> Self {
+        Self {
+            health: context.health(),
+            metrics: context.metrics().clone(),
+        }
+    }
+
+    /// Reports the Plane `identifier`, `degraded` or not.
+    fn report(&self, identifier: &Identifier, degraded: bool) {
+        self.metrics.set(
+            &DEGRADED,
+            &[(
+                permguard_core::metrics::labels::SPACE,
+                identifier.kind().as_str(),
+            )],
+            f64::from(u8::from(degraded)),
+        );
+        if degraded {
+            self.health.degrade(
+                CAPABILITY,
+                "the Authority Plane's revocations have not been read since start, or within \
+                 revocation.max_staleness: every write a revocation would refuse is refused \
+                 until a read succeeds",
+            );
+        } else {
+            self.health.restore(CAPABILITY);
+        }
+    }
+}
+
 /// One tick: the calls made, if not yet, the revocations read and applied.
 fn tick(
     parts: &Parts,
@@ -193,6 +244,7 @@ pub fn watch(
     plane: Arc<dyn Learning>,
     every: Duration,
     component: &'static str,
+    observed: Observed,
 ) -> Watching {
     let registrants = Arc::new(Mutex::new(None));
     let parts = Arc::new(parts);
@@ -201,17 +253,20 @@ pub fn watch(
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            let (parts, registrants, plane) = (
+            let (parts, registrants, learning) = (
                 Arc::clone(&parts),
                 Arc::clone(&registrants),
                 Arc::clone(&plane),
             );
             let runtime = tokio::runtime::Handle::current();
             let ticked = tokio::task::spawn_blocking(move || {
-                let answer = tick(&parts, &registrants, plane.as_ref(), &runtime);
-                (answer, plane.degraded())
+                let answer = tick(&parts, &registrants, learning.as_ref(), &runtime);
+                (answer, learning.degraded())
             })
             .await;
+            if let Ok((_, degraded)) = &ticked {
+                observed.report(plane.identifier(), *degraded);
+            }
             match ticked {
                 Ok((Ok(None), _)) => {}
                 Ok((Ok(Some(learnt)), _)) => tracing::info!(
@@ -255,6 +310,85 @@ mod tests {
 
     const HOST: &str =
         "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+
+    /// The last value of each gauge recorded, by its name.
+    #[derive(Debug, Default)]
+    struct Gauges(Mutex<std::collections::HashMap<&'static str, (String, f64)>>);
+
+    impl permguard_core::Recorder for Gauges {
+        fn record(
+            &self,
+            metric: &permguard_core::Metric,
+            labels: &[permguard_core::Label<'_>],
+            value: f64,
+        ) {
+            let labelled = labels
+                .iter()
+                .map(|(name, value)| format!("{}={value}", name.as_str()))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(metric.name(), (labelled, value));
+        }
+
+        fn snapshot(&self) -> Vec<permguard_core::Sample> {
+            Vec::new()
+        }
+    }
+
+    /// `req1-iam-community.md` Revocation (the degraded mode); D-684: a coordinating Plane that has
+    /// not read the revocations within `revocation.max_staleness` says so on its health, the
+    /// capability `revocations` degraded, and in the gauge `permguard_revocations_degraded` by its
+    /// kind; once it reads them again, neither.
+    #[test]
+    fn sec_008_a_coordinator_past_max_staleness_is_degraded_in_its_health_and_its_gauge() {
+        let health = permguard_core::server::Health::new();
+        health.lifecycle().enter(
+            "audit",
+            permguard_core::lifecycle::Kind::Plane,
+            true,
+            permguard_core::lifecycle::Phase::Serving,
+        );
+        let gauges = Arc::new(Gauges::default());
+        let observed = Observed {
+            health: permguard_core::plane::PlaneHealth::new(health.clone(), "audit"),
+            metrics: permguard_core::Metrics::new(gauges.clone()),
+        };
+        let audit = Identifier::parse("permguard://acme.com/global/eu-west-1/audit-plane")
+            .expect("the Audit Plane");
+        let degraded = |component: &permguard_core::lifecycle::Component| {
+            component
+                .degraded
+                .iter()
+                .any(|degraded| degraded.capability == CAPABILITY)
+        };
+        observed.report(&audit, true);
+        assert!(degraded(
+            &health.lifecycle().component("audit").expect("the Plane")
+        ));
+        assert_eq!(
+            gauges
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(DEGRADED.name()),
+            Some(&("space=audit-plane".to_owned(), 1.0))
+        );
+        observed.report(&audit, false);
+        assert!(!degraded(
+            &health.lifecycle().component("audit").expect("the Plane")
+        ));
+        assert_eq!(
+            gauges
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(DEGRADED.name()),
+            Some(&("space=audit-plane".to_owned(), 0.0))
+        );
+    }
 
     /// An Authority Plane that answers each request with the next of `pages`, in order, over plain
     /// HTTP on the loopback: the path the reader asks names the page token it was given.

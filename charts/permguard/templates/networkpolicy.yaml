@@ -20,11 +20,28 @@ break those or grow into an allow-everything.
 */}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $components := dict }}
+{{- $peers := dict }}
+{{- $listeners := dict }}
 {{- if .Values.controlPlane.enabled }}
 {{- $_ := set $components "control-plane" (list .Values.controlPlane.ports.http .Values.controlPlane.ports.grpc .Values.controlPlane.ports.authority .Values.controlPlane.ports.telemetry) }}
+{{- $_ := set $peers "control-plane" .Values.controlPlane.ports.peer }}
+{{- $_ := set $listeners "control-plane" .Values.controlPlane.hostListener }}
+{{- end }}
+{{- if .Values.platformPlane.enabled }}
+{{- $_ := set $components "platform-plane" (list .Values.platformPlane.ports.http .Values.platformPlane.ports.telemetry) }}
+{{- end }}
+{{- range $component, $plane := dict "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
+{{- if $plane.enabled }}
+{{- $_ := set $components $component (list $plane.ports.http $plane.ports.grpc $plane.ports.telemetry) }}
+{{- $_ := set $peers $component $plane.ports.peer }}
+{{- $_ := set $listeners $component $plane.hostListener }}
+{{- end }}
 {{- end }}
 {{- if .Values.allInOne.enabled }}
-{{- $_ := set $components "all-in-one" (list .Values.allInOne.ports.controlHttp .Values.allInOne.ports.dataHttp .Values.allInOne.ports.authority .Values.allInOne.ports.telemetry) }}
+{{- $aio := .Values.allInOne.ports }}
+{{- $_ := set $components "all-in-one" (list $aio.controlHttp $aio.dataHttp $aio.authority $aio.platform $aio.audit $aio.inventory $aio.telemetry) }}
+{{- $_ := set $peers "all-in-one" $aio.peer }}
+{{- $_ := set $listeners "all-in-one" .Values.allInOne.hostListener }}
 {{- end }}
 {{- range $component, $ports := $components }}
 {{- $telemetry := last $ports }}
@@ -57,7 +74,17 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-    {{- $listener := (ternary $.Values.controlPlane.hostListener $.Values.allInOne.hostListener (eq $component "control-plane")) }}
+    {{- with get $peers $component }}
+    # The Peer API: the Hosts of the partition.
+    - ports:
+        - port: {{ int . }}
+          protocol: TCP
+      {{- with $.Values.networkPolicy.peer.from }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- $listener := get $listeners $component | default dict }}
     {{- if $listener.enabled }}
     - ports:
         - port: {{ int $listener.port }}

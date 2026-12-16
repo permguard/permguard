@@ -366,6 +366,61 @@
                     }
                   }
                 }
+              },
+              "identifier": {
+                "type": "string",
+                "description": "The group's Data Plane identifier, the URI SAN of its attestation; `\u2026/data-plane/<name>` of `platform.identifier` unless stated.",
+                "pattern": "^permguard://"
+              },
+              "attestations": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+                "properties": {
+                  "host": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "secretName": {
+                        "type": "string",
+                        "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                      },
+                      "key": {
+                        "type": "string",
+                        "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                        "pattern": "^((pkcs11|kms):.+)?$"
+                      }
+                    }
+                  },
+                  "data": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "secretName": {
+                        "type": "string",
+                        "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                      },
+                      "key": {
+                        "type": "string",
+                        "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                        "pattern": "^((pkcs11|kms):.+)?$"
+                      }
+                    }
+                  }
+                }
+              },
+              "control": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "The Control Plane followed: `url` its Peer API, `identifier` who must answer there.",
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "identifier": {
+                    "type": "string"
+                  }
+                }
               }
             },
             "required": [
@@ -713,6 +768,56 @@
               }
             }
           }
+        },
+        "control": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The Control Plane followed: `url` its Peer API, `identifier` who must answer there.",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "identifier": {
+              "type": "string"
+            }
+          }
+        },
+        "attestations": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -780,6 +885,390 @@
             },
             "key": {
               "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "controlPlane": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "description": "The Control Plane's identifier, the URI SAN of its attestation."
+        },
+        "attestations": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "control": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "authority": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "allInOne": {
+      "type": "object",
+      "properties": {
+        "attestations": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "platform": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "authority": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "audit": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "inventory": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "control": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "platformPlane": {
+      "type": "object",
+      "properties": {
+        "attestations": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "platform": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            }
+          }
+        },
+        "authority": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "identifier": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          }
+        },
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "identifier": {
+              "type": "string"
+            },
+            "peer": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "history": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "identifier",
+                  "url"
+                ],
+                "properties": {
+                  "identifier": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "inventory": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "identifier": {
+              "type": "string"
+            },
+            "peer": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "history": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "identifier",
+                  "url"
+                ],
+                "properties": {
+                  "identifier": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "auditPlane": {
+      "type": "object",
+      "properties": {
+        "attestations": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "audit": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "inventoryPlane": {
+      "type": "object",
+      "properties": {
+        "attestations": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "properties": {
+            "host": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
+            },
+            "inventory": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string",
+                  "description": "A Secret with `tls.crt` and `ca.crt` (by ordinal in a group that keeps a volume, `<ordinal>.crt`), and the key file beside them under `development` only."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "The private key in the Host's custody, `pkcs11:<label>` or `kms:<name>`, `{ordinal}` naming a group replica's; empty, the Secret's key file.",
+                  "pattern": "^((pkcs11|kms):.+)?$"
+                }
+              }
             }
           }
         }

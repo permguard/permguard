@@ -14,6 +14,10 @@ recovery drain (`shutdown.recover_drain`), which never restarts.
 {{- $g := .group -}}
 {{- $dp := .dp -}}
 {{- $stateful := .stateful }}
+{{- /* Each replica a Host of its own: its attestations by its ordinal, in a group that keeps a volume. */ -}}
+{{- $ordinal := "" }}
+{{- if $stateful }}{{ $ordinal = ternary "__ORDINAL__" "$(POD_INDEX)" (eq (toString .recover) "true") }}{{ end }}
+{{- $attestations := dict "attestations" $g.attestations "spaces" (list "host" "data") "ordinal" $ordinal }}
 serviceAccountName: {{ include "permguard.serviceAccountName" $root }}
 {{- with $root.Values.image.pullSecrets }}
 imagePullSecrets:
@@ -52,7 +56,17 @@ initContainers:
         mountPath: /var/lib/permguard
 {{- end }}
 {{- if $provisions }}
-  {{- include "permguard.identityInit" (dict "root" $root "resources" $g.resources "extraEnv" $g.extraEnv "extraVolumeMounts" $dp.extraVolumeMounts "publicTls" $dp.tls.secretName "hostTls" $dp.hostListener.enabled) | nindent 2 }}
+  {{- $initEnv := $g.extraEnv | default list }}
+  {{- if $stateful }}
+  {{- /* It checks the configuration the server starts with: the replica's attestations too. */ -}}
+  {{- $attestationEnv := include "permguard.attestationEnv" $attestations | fromYamlArray }}
+  {{- if and $attestationEnv (not .recover) }}
+  {{- $initEnv = concat (list (dict "name" "POD_INDEX" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.labels['apps.kubernetes.io/pod-index']")))) $attestationEnv $initEnv }}
+  {{- else }}
+  {{- $initEnv = concat $attestationEnv $initEnv }}
+  {{- end }}
+  {{- end }}
+  {{- include "permguard.identityInit" (dict "root" $root "resources" $g.resources "extraEnv" $initEnv "extraVolumeMounts" $dp.extraVolumeMounts "publicTls" $dp.tls.secretName "hostTls" $dp.hostListener.enabled "attestations" $attestations) | nindent 2 }}
 {{- end }}
 containers:
   - name: data-plane
@@ -67,8 +81,8 @@ containers:
       # environment names the mount, and the environment is read over the file.
       - name: PERMGUARD_WORKING_DIR
         value: /var/lib/permguard/volume
-      {{- if and (not .recover) $provisions }}
-      # The replica's ordinal: what names its own witness.
+      {{- if and (not .recover) (or $provisions (and $stateful (include "permguard.attestations" $attestations | fromJson).attestations)) }}
+      # The replica's ordinal: what names its own witness and its own attestations.
       - name: POD_INDEX
         valueFrom:
           fieldRef:
@@ -80,6 +94,9 @@ containers:
       # drain Job reads the witness of the ordinal whose claim it drains.
       - name: PERMGUARD_HOST_IDENTITY_WITNESS_FILE
         value: {{ ternary "/etc/permguard-identity/witness-__ORDINAL__" "/etc/permguard-identity/witness-$(POD_INDEX)" (eq (toString .recover) "true") | quote }}
+      {{- end }}
+      {{- if $stateful }}
+      {{- include "permguard.attestationEnv" $attestations | nindent 6 }}
       {{- end }}
       {{- if .recover }}
       # A recovery drain (TD-2): stop once started, and print the receipt of a complete drain.
@@ -134,6 +151,7 @@ containers:
         readOnly: true
       {{- end }}
       {{- include "permguard.platformAnchorMount" $root | nindent 6 }}
+      {{- include "permguard.attestationMounts" $attestations | nindent 6 }}
       {{- if $provisions }}
       - name: identity
         mountPath: /etc/permguard-identity
@@ -168,6 +186,7 @@ volumes:
       secretName: {{ $dp.hostListener.tls.secretName }}
   {{- end }}
   {{- include "permguard.platformAnchorVolume" $root | nindent 2 }}
+  {{- include "permguard.attestationVolumes" $attestations | nindent 2 }}
   {{- if $provisions }}
   # The replicas' witnesses, `witness-<ordinal>`: optional, since none is recorded before the
   # first replica printed its own.

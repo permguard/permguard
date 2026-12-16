@@ -4,12 +4,16 @@
 #
 # The chart on a real cluster (TD-1): a data plane group scaled `3 → 1` and back, on kind.
 #
-#   scripts/chart-e2e.sh [image]
+#   scripts/chart-e2e.sh [image] [platform image]
 #
 # `image` is a data plane image already built (default `permguard/data-plane:e2e`; build it with
 # `docker build --build-arg PACKAGE=permguard-data-plane-server --build-arg BIN=permguard-data-plane
-# -t permguard/data-plane:e2e .`). The script creates a disposable kind cluster, loads the image,
-# installs one stateful group of three replicas, and proves, each step named as it runs:
+# -t permguard/data-plane:e2e .`), `platform image` the Platform Plane's (default
+# `permguard/platform-plane:e2e`, `PACKAGE=permguard-platform-plane-server`,
+# `BIN=permguard-platform-plane`). The script creates a disposable kind cluster, loads the images,
+# installs the partition's Platform Plane, its attestation signed by an authority the run makes
+# (`scripts/chart-pki.sh`), and one stateful group of three replicas that read their platform
+# record there, and proves, each step named as it runs:
 #
 #   every Pod start moves the volume's claim forward (the init container's claim: 1, then 2 for a new Pod)
 #   every replica publishes its profile in discovery
@@ -19,20 +23,25 @@
 #   uninstalling keeps the claims
 #   an upgrade from the single-group chart keeps its claim (LEGACY_REF, the last commit of that chart)
 #
-# It needs docker, kind, kubectl, helm and jq. The cluster is deleted at the end unless KEEP=1.
+# The Platform Plane names an Authority, Audit and Inventory Plane this run does not start: the
+# replicas hold the record and never call them. It needs docker, kind, kubectl, helm, jq and
+# openssl. The cluster is deleted at the end unless KEEP=1.
 set -euo pipefail
 
 image="${1:-permguard/data-plane:e2e}"
+platform_image="${2:-permguard/platform-plane:e2e}"
 cluster="${CLUSTER:-permguard-e2e}"
 namespace=permguard
 release=pg
 group=e2e
 workload="${release}-permguard-data-plane-${group}"
 
-for tool in docker kind kubectl helm jq; do
+for tool in docker kind kubectl helm jq openssl; do
     command -v "${tool}" >/dev/null || { echo "chart-e2e: ${tool} is required" >&2; exit 2; }
 done
 cd "$(git rev-parse --show-toplevel)"
+# shellcheck source=scripts/chart-pki.sh
+source scripts/chart-pki.sh
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -49,7 +58,20 @@ echo "kubeconfig ${KUBECONFIG}"
 kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
 kind create cluster --name "${cluster}" --wait 120s
 kind load docker-image "${image}" --name "${cluster}"
+kind load docker-image "${platform_image}" --name "${cluster}"
 kubectl create namespace "${namespace}"
+kubectl create namespace legacy
+
+step "the partition's Platform Plane, attested by the run's authority"
+pki="$(mktemp -d)"
+pki_init "${pki}"
+pki_issue "${pki}" platform-plane \
+    "URI:permguard://localhost/global/local/platform-plane,DNS:${release}-permguard-platform-plane,DNS:old-permguard-platform-plane" \
+    serverAuth,clientAuth
+for space in "${namespace}" legacy; do
+    pki_anchor "${space}" platform-anchor "${pki}"
+    pki_secret "${space}" platform-plane "${pki}" platform-plane
+done
 
 # The development profile and a stateful group: a volume per replica, no evidence material to
 # supply, which is what this test needs — the claims, the drain and the identities, not shipping.
@@ -59,6 +81,19 @@ developmentMode: true
 autogenerate: true
 controlPlane: { enabled: false }
 image: { registry: "", pullPolicy: Never, tag: "${image##*:}" }
+# The development partition's Platform Plane, served by this release; what it names is not
+# started here, the replicas only hold the record.
+platform:
+  identifier: permguard://localhost/global/local/platform-plane
+  anchor: { secretName: platform-anchor }
+platformPlane:
+  enabled: true
+  repository: "${platform_image%:*}"
+  assurance: { profile: development }
+  attestations: { platform: { secretName: platform-plane } }
+  authority: { url: "https://authority.permguard-e2e.invalid:8443" }
+  audit: { peer: "https://audit.permguard-e2e.invalid:5445", url: "https://audit.permguard-e2e.invalid:9443" }
+  inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }
 dataPlane:
   repository: "${image%:*}"
   groups:
@@ -159,7 +194,6 @@ step "an upgrade from the single-group chart keeps its claim"
 legacy_ref="${LEGACY_REF:-f4662a6e}"
 legacy="$(mktemp -d)"
 git archive "${legacy_ref}" charts/permguard | tar -x -C "${legacy}"
-kubectl create namespace legacy
 # The single-group chart with its one claim, `old-permguard-data-plane`: what an operator upgrades.
 helm install old "${legacy}/charts/permguard" --namespace legacy \
     --set developmentMode=true,autogenerate=true,controlPlane.enabled=false \

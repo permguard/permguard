@@ -136,10 +136,33 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
       "pullMode" (toString (dig "mode" "local" $pull))
       "pullLedgers" (dig "ledgers" list $pull | default list)
       "identity" ($g.identity | default dict)
+      "identifier" (toString ($g.identifier | default (printf "%s/data-plane/%s" (include "permguard.partitionBase" $root) $name)))
+      "attestations" (mergeOverwrite (deepCopy (ternary ($dp.attestations | default dict) (omit ($dp.attestations | default dict) "host") $flag.persistence)) (deepCopy ($g.attestations | default dict)))
+      "control" (include "permguard.groupControl" (dict "root" $root "group" $g) | fromJson)
 -}}
 {{- $groups = append $groups $resolved -}}
 {{- end -}}
 {{- dict "groups" $groups "legacy" $legacy | toJson -}}
+{{- end -}}
+
+{{/*
+The Control Plane a group follows (`req1-iam-community.md` Run a Plane with its attestation), its
+own `control` over `dataPlane.control`, and both left empty this release's Control Plane: its
+Service's Peer API and `controlPlane.identifier`. `{"url", "identifier"}` as JSON, both empty when
+it follows none.
+*/}}
+{{- define "permguard.groupControl" -}}
+{{- $root := .root -}}
+{{- $stated := mergeOverwrite (deepCopy ($root.Values.dataPlane.control | default dict)) (deepCopy (.group.control | default dict)) -}}
+{{- $url := toString ($stated.url | default "") -}}
+{{- $identifier := toString ($stated.identifier | default "") -}}
+{{- if and $root.Values.controlPlane.enabled (not $url) -}}
+{{- $url = include "permguard.serviceUrl" (dict "root" $root "name" "control-plane" "port" $root.Values.controlPlane.ports.peer) -}}
+{{- end -}}
+{{- if and $root.Values.controlPlane.enabled (not $identifier) -}}
+{{- $identifier = toString $root.Values.controlPlane.identifier -}}
+{{- end -}}
+{{- dict "url" $url "identifier" $identifier | toJson -}}
 {{- end -}}
 
 {{/*
@@ -341,13 +364,14 @@ The assurance values of the control plane or the all-in-one, resolved as a group
 {{/*
 Every Host this release configures, for the checks a configuration answers whatever its Plane:
 `{"units": [{"label", "kind", "extraConfig", "extraEnv", "persists", "assurance", "tls"}]}` as JSON.
-`kind` is `controlPlane`, `allInOne` or `dataPlane`; a data plane group's `label` is
+`kind` is `controlPlane`, `allInOne`, `platformPlane`, `auditPlane`, `inventoryPlane` or
+`dataPlane`; a data plane group's `label` is
 `dataPlane.groups[<name>]` and its configuration and environment are the merged ones.
 */}}
 {{- define "permguard.configUnits" -}}
 {{- $root := . -}}
 {{- $units := list -}}
-{{- range $kind, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne -}}
+{{- range $kind, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane -}}
 {{- if $plane.enabled -}}
 {{- $units = append $units (dict
       "label" $kind
@@ -357,7 +381,7 @@ Every Host this release configures, for the checks a configuration answers whate
       "extraEnv" ($plane.extraEnv | default list)
       "persists" (not (empty (include "permguard.persists" (dict "root" $root "plane" $plane))))
       "assurance" (include "permguard.planeAssurance" $plane | fromJson)
-      "tls" $plane.tls
+      "tls" ($plane.tls | default dict)
 ) -}}
 {{- end -}}
 {{- end -}}

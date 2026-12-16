@@ -2,7 +2,7 @@
 Copyright (c) 2022 Nitro Agility S.r.l.
 SPDX-License-Identifier: Apache-2.0
 */}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane }}
+{{- range $component, $plane := dict "control-plane" .Values.controlPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
 {{- if and $plane.enabled $plane.podDisruptionBudget.enabled }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget

@@ -21,7 +21,9 @@ use permguard_server::plane::settings::{
     plane_settings, producer_keys,
 };
 
-/// Every `config.*.yml` beside the four server crates.
+/// Every `config.*.yml` beside the server crates of the Authority, Control and Data Planes and the
+/// all-in-one, and the template of the partition's Platform, Audit and Inventory Planes, whose
+/// local files run beside the others on one machine, on ports of their own.
 fn shipped() -> Vec<PathBuf> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -47,10 +49,17 @@ fn shipped() -> Vec<PathBuf> {
             }
         }
     }
+    for crate_name in [
+        "permguard-platform-plane",
+        "permguard-audit-plane",
+        "permguard-inventory-plane",
+    ] {
+        files.push(crates.join(crate_name).join("config.template.yml"));
+    }
     files.sort();
     assert!(
         files.len() >= 30,
-        "the four crates ship every environment, plus the Dogwood variant: {files:?}"
+        "the crates ship every environment, plus the Dogwood variant: {files:?}"
     );
 
     files

@@ -164,7 +164,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Inventory>> {
         shared.as_deref(),
         registrar::INVENTORY_DOMAIN,
     ) {
-        Ok(registrar) => registrar,
+        Ok(registrar) => registrar.metered(context.metrics().clone()),
         Err(error) => {
             fail("its enrollments do not open", &error);
             return None;

@@ -230,6 +230,14 @@ impl AuthorityTrust {
         self
     }
 
+    /// Whether the Plane runs degraded at `now`: a list it holds is older than
+    /// `revocation.max_staleness` (`req1-iam-community.md` Revocation, the degraded mode).
+    pub fn stale(&self, now: u64) -> bool {
+        self.standing(now)
+            .oldest_age
+            .is_some_and(|age| age > self.max_staleness)
+    }
+
     /// A trust kept in `store`, what it held restored: the Authority Plane's Host identity it
     /// trusts, whatever issuer it was trusted at, the key sets bound to it when they still verify
     /// at `now`, the published authorities that verify under them, then every list that still
@@ -1024,6 +1032,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         root
+    }
+
+    #[test]
+    fn sec_008_a_plane_whose_list_is_past_max_staleness_runs_degraded() {
+        let pair = pair();
+        let trust = AuthorityTrust::in_memory(Some(&format!("{ISSUER}/")), DEFAULT_AUDIENCE)
+            .authority_plane(crate::authz::testing::authority_plane())
+            .max_staleness(std::time::Duration::from_secs(300));
+        assert!(!trust.stale(*NOW), "no list held, nothing stale");
+        trust
+            .accept_keys(&jwks(&pair), *NOW, Contact::Attested)
+            .expect("held");
+        assert!(
+            trust
+                .accept_list(&list_token(&pair, *NOW, &[]), *NOW)
+                .expect("held")
+        );
+        assert!(!trust.stale(*NOW + 300), "within revocation.max_staleness");
+        assert!(trust.stale(*NOW + 301), "past it: degraded");
     }
 
     #[test]

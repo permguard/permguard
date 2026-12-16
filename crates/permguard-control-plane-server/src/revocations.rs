@@ -34,7 +34,7 @@ use permguard_host::composition::{Registration, RevokedHosts};
 use permguard_host::membership::registration::report;
 use permguard_host::membership::registration::revocations::Revoked;
 use permguard_server::plane::in_process::{Authority, Parts};
-use permguard_server::plane::revocations::{Learning, Reporting, Watching, watch};
+use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watching, watch};
 
 const COMPONENT: &str = "control-plane";
 
@@ -136,6 +136,7 @@ impl PlaneTask for Revocations {
                 }),
                 context.config().revocation_refresh(),
                 COMPONENT,
+                Observed::of(context),
             );
             *self.watching.lock().unwrap_or_else(PoisonError::into_inner) = Some(watching);
             Ok(())

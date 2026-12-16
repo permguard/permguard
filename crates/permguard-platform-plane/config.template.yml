@@ -15,6 +15,12 @@ working_dir: /var/lib/permguard
 host:
   addr: 0.0.0.0:5443
 
+# Contracts this build carries whose shapes have not yet proven stable: this Plane serves no ledger,
+# so nothing here is served either way; written out, as in every shipped configuration.
+experimental:
+  dogwood:
+    enabled: "false"
+
 runtime:
   planes:
     - platform
@@ -25,12 +31,53 @@ platform:
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
   # The certificate of the authority that attests the Platform Plane and the Authority Plane.
   anchor: /etc/permguard/attestation/chain.pem
+  # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
+  # Audit or Inventory Plane only as the succession its `history` declares.
+  # refresh: "5m"
 
 # The Host's own attestation.
 attestation:
   cert: /etc/permguard/attestation/host.pem
+  # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
   key: /etc/permguard/attestation/host.key
   chain: /etc/permguard/attestation/chain.pem
+  # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
+  # spiffe:
+  #   socket: unix:///run/spire/sockets/agent.sock
+  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+
+# The revocation and DPoP bounds this Host keeps: the status lists and keys read every `refresh`,
+# degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed every
+# `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them.
+# revocation:
+#   refresh: "30s"                     # the default
+#   max_staleness: "5m"                # the default
+# dpop:
+#   nonce_lifetime: "5m"               # the default
+#   jti_cache: 100000                  # the default
+#   jti_per_principal: 1000            # the default, at most jti_cache
+
+# The Host's clock guard: how far a Plane's clock may differ from another's.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# The Host's Operations API, for operators on a private network only, `5444` by convention; never
+# reached by other Hosts. None unless stated.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation
+
+# This Host's own trail and report: shipped to the Audit Plane, a batch or a heartbeat every
+# `audit.ship_interval`, a checkpoint of each trail sealed every `audit.checkpoint_interval` even
+# with nothing to record; reported to the Inventory Plane every `inventory.report_interval`.
+# audit:
+#   ship_interval: "60s"               # the default
+#   checkpoint_interval: "1h"          # the default
+# inventory:
+#   report_interval: "60s"             # the default
 
 platformPlane:
   # Its own attestation: its identifier, which gives the org and partition every Plane it names

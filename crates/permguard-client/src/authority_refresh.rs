@@ -17,7 +17,7 @@
 //! | identity    | the first Host identity the key sets are bound to trusted and recorded in the Host's trail, `attested` over a connection proved under `platform.anchor`; any other refused until an operator confirms it |
 //! | size        | a key set over 256 KiB, a list over 1 MiB, a platform document over 64 KiB, refused       |
 //! | failure     | counted, retried from 5 s, doubling up to `revocation.refresh`; what is held serves until a list's `exp`; the lists fetched under the held key set when a new one fails, each list on its own |
-//! | reported    | every 15 s: `degraded: token-status` on the Host while a held list has expired, the platform record's standing, and the metrics below |
+//! | reported    | every 15 s: `degraded: token-status` on the Host while a held list has expired, `degraded: revocation.stale` while one is older than `revocation.max_staleness`, the platform record's standing (`platform.unreachable`, `platform_changed`), and the metrics below |
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,6 +73,32 @@ pub const PLATFORM_FAILURES: permguard_core::Metric = permguard_core::Metric::co
     "permguard_platform_refresh_failures_total",
     "Reads of the Platform Plane's document that failed or were not followed; the platform record held serves meanwhile.",
 );
+
+/// Whether the Plane runs degraded: a status list it holds is older than
+/// `revocation.max_staleness`.
+pub const REVOCATION_DEGRADED: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_revocation_degraded",
+    "1 while a status list this Host holds is older than revocation.max_staleness: every \
+     operation but decision.evaluate refused, and decisions too under regulated; 0 otherwise.",
+);
+
+/// Whether the Platform Plane answers.
+pub const PLATFORM_UNREACHABLE: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_platform_unreachable",
+    "1 while the Platform Plane did not answer the last read: the platform record held serves; \
+     0 otherwise.",
+);
+
+/// Whether the Platform Plane publishes a document the Host does not follow.
+pub const PLATFORM_CHANGED: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_platform_changed",
+    "1 while the Platform Plane publishes a document this Host does not follow \
+     (platform_changed): the record held serves; 0 otherwise.",
+);
+
+/// The capability the Host reports degraded while a status list it holds is past
+/// `revocation.max_staleness`.
+pub const STALE: &str = "revocation.stale";
 
 /// The key sets and published authorities refused, by reason.
 pub const PUBLISHED_REFUSED: permguard_core::Metric = permguard_core::Metric::counter(
@@ -183,7 +209,7 @@ pub fn drive(
         loop {
             interval.tick().await;
             report(&trust, &observing);
-            source.platform.report(observing.health.lifecycle());
+            report_platform(&source.platform, &observing);
         }
     }));
     Ok(Refreshing(tasks))
@@ -242,7 +268,7 @@ async fn read_platform(source: Source, observing: Observing) {
                 pause
             }
         };
-        source.platform.report(observing.health.lifecycle());
+        report_platform(&source.platform, &observing);
         let until = std::time::Instant::now() + next;
         while std::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -253,10 +279,32 @@ async fn read_platform(source: Source, observing: Observing) {
     }
 }
 
-/// Reports the held lists once: the metrics, and `degraded: token-status` on the Host while a
-/// held list has expired.
+/// Reports how the Host stands toward its Platform Plane: on its health, and as the gauges
+/// [`PLATFORM_UNREACHABLE`] and [`PLATFORM_CHANGED`].
+pub fn report_platform(platform: &HeldPlatform, observing: &Observing) {
+    platform.report(observing.health.lifecycle());
+    observing.metrics.set(
+        &PLATFORM_UNREACHABLE,
+        &[],
+        f64::from(u8::from(platform.is_unreachable())),
+    );
+    observing.metrics.set(
+        &PLATFORM_CHANGED,
+        &[],
+        f64::from(u8::from(platform.is_changed())),
+    );
+}
+
+/// Reports the held lists once: the metrics, `degraded: token-status` on the Host while a held
+/// list has expired, and `degraded: revocation.stale` while one is older than
+/// `revocation.max_staleness` (`req1-iam-community.md` Revocation, the degraded mode).
 pub fn report(trust: &AuthorityTrust, observing: &Observing) {
-    let standing = trust.standing(observing.time.now_secs());
+    let now = observing.time.now_secs();
+    let standing = trust.standing(now);
+    let stale = trust.stale(now);
+    observing
+        .metrics
+        .set(&REVOCATION_DEGRADED, &[], f64::from(u8::from(stale)));
     observing
         .metrics
         .set(&LIST_AGE, &[], standing.oldest_age.unwrap_or(0) as f64);
@@ -276,6 +324,20 @@ pub fn report(trust: &AuthorityTrust, observing: &Observing) {
         );
     }
     let lifecycle = observing.health.lifecycle();
+    if stale {
+        lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            STALE,
+            format!(
+                "a status list of the Authority Plane is {} s old, past revocation.max_staleness: \
+                 every operation but decision.evaluate is refused, and decisions too under \
+                 regulated, until a fresh one is read",
+                standing.oldest_age.unwrap_or(0)
+            ),
+        );
+    } else {
+        lifecycle.restore(permguard_core::lifecycle::HOST, STALE);
+    }
     if standing.expired.is_empty() {
         lifecycle.restore(
             permguard_core::lifecycle::HOST,

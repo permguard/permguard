@@ -8,6 +8,7 @@
 //! | Every            | What                                                                       |
 //! | ---------------- | -------------------------------------------------------------------------- |
 //! | five seconds     | readiness held `infrastructure_mismatch` while the record names it neither active nor in its `history`, released once it does |
+//! | minute           | the Hosts that ship here by liveness, and the quarantine's bytes, measured (`permguard_audit_hosts`, `permguard_audit_quarantine_bytes`) |
 //! | hour             | a quarantined batch past `audit.quarantine.retention` keeps its digest only, unless a hold keeps it |
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +20,8 @@ use crate::{AuditPlane, COMPONENT, Composition};
 
 /// How often the pass reads the platform record again for the Plane's readiness.
 const STANDING_EVERY: Duration = Duration::from_secs(5);
+/// How often the Hosts' liveness and the quarantine are measured.
+const MEASURE_EVERY: Duration = Duration::from_secs(60);
 /// How often the quarantine's retention is applied.
 const QUARANTINE_EVERY: Duration = Duration::from_secs(3600);
 /// The key and capability the Plane's readiness is held under while the record does not name it.
@@ -63,6 +66,7 @@ impl PlaneTask for Upkeep {
                 return Ok(());
             };
             let health = context.health();
+            let metrics = context.metrics().clone();
             report(&plane, &health);
             // What the quarantine's retention keeps: the Host's holds, which this Plane declared
             // it reads (`req1-iam-community.md` Audit Plane, Hold).
@@ -71,10 +75,24 @@ impl PlaneTask for Upkeep {
                 .and_then(|registration| registration.holds());
             let task = tokio::spawn(async move {
                 let mut standing = tokio::time::interval(STANDING_EVERY);
+                let mut measure = tokio::time::interval(MEASURE_EVERY);
                 let mut quarantine = tokio::time::interval(QUARANTINE_EVERY);
                 loop {
                     tokio::select! {
                         _ = standing.tick() => report(&plane, &health),
+                        _ = measure.tick() => {
+                            let (plane, metrics) = (Arc::clone(&plane), metrics.clone());
+                            let measured =
+                                tokio::task::spawn_blocking(move || plane.measure(&metrics)).await;
+                            if let Ok(Err(error)) = measured {
+                                tracing::warn!(
+                                    event.name = "audit.measure_failed",
+                                    component = COMPONENT,
+                                    error = %error,
+                                    "the Hosts and the quarantine could not be measured: the next pass tries again"
+                                );
+                            }
+                        }
                         _ = quarantine.tick() => {
                             let Some(holds) = holds.clone() else {
                                 tracing::warn!(

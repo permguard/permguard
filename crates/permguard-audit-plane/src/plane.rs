@@ -93,6 +93,23 @@ pub fn liveness(settings: &Settings, last_contact: u64, now: u64) -> &'static st
     }
 }
 
+/// The Hosts that ship here, by their liveness.
+pub const HOSTS: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_audit_hosts",
+    "The Hosts that ship to this Audit Plane, by liveness: live, stale after three \
+     audit.ship_interval without a batch or a heartbeat, dead after audit.host_dead_after.",
+);
+
+/// What the quarantine holds, every Host's batches together.
+pub const QUARANTINE_BYTES: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_audit_quarantine_bytes",
+    "The bytes of the batches this Audit Plane refused and keeps as evidence, every Host's, at \
+     most audit.quarantine.quota.",
+);
+
+/// How many Hosts one page of the measurement reads.
+const MEASURE_PAGE: usize = 1000;
+
 /// The Audit Plane.
 pub struct AuditPlane {
     own: Identifier,
@@ -891,6 +908,37 @@ impl AuditPlane {
     /// digest, size and arrival, but of a batch one of the Host's `holds` keeps
     /// (`req1-iam-community.md` Audit Plane, Hold): answers how many lost them. Holds that cannot
     /// be read drop nothing, as they sweep nothing from a Control Plane's ledgers.
+    /// Records the Hosts that ship here by their liveness ([`HOSTS`]) and what the quarantine
+    /// holds ([`QUARANTINE_BYTES`]) in `metrics`: a Host gone stale or dead, and a quarantine
+    /// filling, seen without a read of the API.
+    pub fn measure(&self, metrics: &permguard_core::Metrics) -> Result<(), StoreError> {
+        use permguard_core::metrics::labels;
+        let now = self.now();
+        let (mut live, mut stale, mut dead) = (0_u64, 0_u64, 0_u64);
+        let mut after = None;
+        loop {
+            let page = self.store.contacts(after.as_ref(), MEASURE_PAGE)?;
+            for (_, last_contact) in &page {
+                match liveness(&self.settings, *last_contact, now) {
+                    "live" => live += 1,
+                    "stale" => stale += 1,
+                    _ => dead += 1,
+                }
+            }
+            if page.len() < MEASURE_PAGE {
+                break;
+            }
+            after = page.last().map(|(host_id, _)| *host_id);
+        }
+        for (state, count) in [("live", live), ("stale", stale), ("dead", dead)] {
+            metrics.set(&HOSTS, &[(labels::LIVENESS, state)], count as f64);
+        }
+        // Every Host's bytes together, asked beside no Host's own.
+        let (_, all) = self.store.quarantine_usage(&[0; 16])?;
+        metrics.set(&QUARANTINE_BYTES, &[], all as f64);
+        Ok(())
+    }
+
     pub fn expire_quarantine(&self, holds: &dyn HoldStore) -> Result<u64, StoreError> {
         let now = self.now();
         let holds = holds.list().map_err(|error| {
@@ -1015,7 +1063,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
     let shared = context.extension::<SharedRegistrations>();
     let registrar =
         match registrar::of_plane(&registration, shared.as_deref(), registrar::AUDIT_DOMAIN) {
-            Ok(registrar) => registrar,
+            Ok(registrar) => registrar.metered(context.metrics().clone()),
             Err(error) => {
                 fail("its registrations do not open", &error);
                 return None;

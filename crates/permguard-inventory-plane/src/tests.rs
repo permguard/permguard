@@ -581,6 +581,43 @@ fn reports_are_ordered_by_generation_boot_and_sequence_and_taken_once() {
     );
 }
 
+/// The last value of each gauge, by its name and its one label's value.
+#[derive(Debug, Default)]
+struct Gauges(std::sync::Mutex<std::collections::HashMap<(&'static str, String), f64>>);
+
+impl Gauges {
+    fn get(&self, metric: &str, label: &str) -> Option<f64> {
+        self.0
+            .lock()
+            .expect("the gauges")
+            .iter()
+            .find(|((name, value), _)| *name == metric && value == label)
+            .map(|(_, reading)| *reading)
+    }
+}
+
+impl permguard_core::Recorder for Gauges {
+    fn record(
+        &self,
+        metric: &permguard_core::Metric,
+        labels: &[permguard_core::Label<'_>],
+        value: f64,
+    ) {
+        let label = labels
+            .first()
+            .map(|(_, value)| (*value).to_owned())
+            .unwrap_or_default();
+        self.0
+            .lock()
+            .expect("the gauges")
+            .insert((metric.name(), label), value);
+    }
+
+    fn snapshot(&self) -> Vec<permguard_core::Sample> {
+        Vec::new()
+    }
+}
+
 /// Each Host's endpoints, its last contact and its state: `live`, `stale` after three intervals
 /// without a contact, `dead` after `inventory.host_dead_after`, live again at the next contact.
 #[test]
@@ -607,6 +644,20 @@ fn a_hosts_endpoints_last_contact_and_liveness_are_kept() {
     assert_eq!(read(1_180).state, State::Live);
     assert_eq!(read(1_181).state, State::Stale);
     assert_eq!(read(1_901).state, State::Dead);
+    // Measured as read: the one Host live, then stale, then dead.
+    let measured = |at: u64| {
+        let gauges = Arc::new(Gauges::default());
+        bench
+            .at(at, now)
+            .measure(&permguard_core::Metrics::new(
+                Arc::clone(&gauges) as Arc<dyn permguard_core::Recorder>
+            ))
+            .expect("measured");
+        ["live", "stale", "dead"].map(|state| gauges.get(crate::inventory::HOSTS.name(), state))
+    };
+    assert_eq!(measured(1_180), [Some(1.0), Some(0.0), Some(0.0)]);
+    assert_eq!(measured(1_181), [Some(0.0), Some(1.0), Some(0.0)]);
+    assert_eq!(measured(1_901), [Some(0.0), Some(0.0), Some(1.0)]);
     let beat = Heartbeat {
         host_id: HOST_ID,
         boot_id: BOOT,

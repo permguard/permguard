@@ -1843,11 +1843,11 @@ impl Composition {
         let mut watched = Vec::new();
         for (space, config) in spaces {
             if let Some((socket, id)) = svid_of(&config, &space).map_err(anyhow::Error::msg)? {
-                watched.push((space.what, Watched::Svid { socket, id }));
+                watched.push((space.kind.as_str(), Watched::Svid { socket, id }));
             } else if let Some(path) =
                 certificate_of(&config, &space).map_err(anyhow::Error::msg)?
             {
-                watched.push((space.what, Watched::Certificate(path)));
+                watched.push((space.kind.as_str(), Watched::Certificate(path)));
             }
         }
         Ok(crate::attestation::Attestations::new(
@@ -3971,7 +3971,8 @@ impl Composition {
         // The Host's attestation and its spaces', warned of near their end and recorded, then
         // recorded once expired.
         let _attesting = crate::attestation::watch(
-            self.attestations(config)?,
+            self.attestations(config)?
+                .metered(context.metrics().clone()),
             recorder.clone(),
             Arc::clone(&time),
         );

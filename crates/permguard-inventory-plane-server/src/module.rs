@@ -129,6 +129,8 @@ impl PlaneModule for InventoryPlaneModule {
             Box::new(crate::revocations::Revocations::new(Arc::clone(
                 &self.composition,
             ))),
+            // The Hosts measured by their liveness.
+            Box::new(crate::measure::Measure::new(Arc::clone(&self.composition))),
         ]
     }
 

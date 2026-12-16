@@ -15,6 +15,12 @@ working_dir: /var/lib/permguard
 host:
   addr: 0.0.0.0:5443
 
+# Contracts this build carries whose shapes have not yet proven stable: this Plane serves no ledger,
+# so nothing here is served either way; written out, as in every shipped configuration.
+experimental:
+  dogwood:
+    enabled: "false"
+
 runtime:
   planes:
     - audit
@@ -25,18 +31,62 @@ platform:
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
   # The certificate of the authority that attests the Platform Plane and the Authority Plane.
   anchor: /etc/permguard/attestation/chain.pem
+  # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
+  # Audit or Inventory Plane only as the succession its `history` declares.
+  # refresh: "5m"
 
 # The Host's own attestation.
 attestation:
   cert: /etc/permguard/attestation/host.pem
+  # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
   key: /etc/permguard/attestation/host.key
   chain: /etc/permguard/attestation/chain.pem
+  # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
+  # spiffe:
+  #   socket: unix:///run/spire/sockets/agent.sock
+  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
-# Every `refresh` the Audit Plane reads the Authority Plane's revocations with its own token, and
+# The revocation and DPoP bounds this Host keeps: the status lists and keys read every `refresh`,
+# degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed every
+# `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them. Every
+# `refresh` the Audit Plane also reads the Authority Plane's revocations with its own token, and
 # reports the keys of each revoked Host enrolled here until acknowledged: give it
-# `key-reporter@plane/authority` toward `…/authority-plane` (`req1-iam-community.md` Revocation).
+# `key-reporter@plane/authority` toward `…/authority-plane`, or past `max_staleness` it accepts no
+# write (`req1-iam-community.md` Revocation).
 # revocation:
 #   refresh: "30s"                     # the default
+#   max_staleness: "5m"                # the default
+# dpop:
+#   nonce_lifetime: "5m"               # the default
+#   jti_cache: 100000                  # the default
+#   jti_per_principal: 1000            # the default, at most jti_cache
+
+# The Host's clock guard: how far a Plane's clock may differ from another's.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# The Host's Operations API, for operators on a private network only, `5444` by convention; never
+# reached by other Hosts. None unless stated.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation
+
+# The Host's Peer API, `5445` by convention: where every Host of the partition ships its trails (`audit.ship`) and registers its keys,
+# each connection showing this Plane's attestation, picked by the DNS name the caller asks, so its
+# certificate names that DNS name beside its URI SAN. Its address is the `peer` the Platform Plane
+# publishes for it.
+peer:
+  addr: 0.0.0.0:5445
+  public_url: "https://audit.acme.internal:5445"
+
+# Where it keeps the trails it receives: `files`, a volume with one writer, the default; or
+# `postgresql-s3`, any instance behind one address answering, with `storage.postgresql` and
+# `storage.s3` as for the Control Plane.
+# storage:
+#   backend: postgresql-s3
 
 # What the Audit Plane keeps of each Host: its liveness, `live`, `stale` after three
 # `ship_interval` without a batch or a heartbeat, `dead` after `host_dead_after`; and the
@@ -46,11 +96,17 @@ attestation:
 # `host-member@plane/audit/*`.
 audit:
   ship_interval: 60s
+  # A checkpoint of each trail of this Host sealed every interval, even with nothing to record.
+  checkpoint_interval: 1h
   host_dead_after: 15m
   quarantine:
     retention: 30d
     host_quota: 1G
     quota: 20G
+
+# This Host's report to the Inventory Plane, a report or a heartbeat every interval.
+# inventory:
+#   report_interval: "60s"             # the default
 
 auditPlane:
   # Its own attestation: its identifier, which every batch and registration names, and the

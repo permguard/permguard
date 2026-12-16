@@ -45,7 +45,7 @@ working_dir: /var/lib/permguard
 # private: owned by the process's non-root user, directories 0700, files 0600, no symbolic link,
 # nothing mounted inside; from `production` a breach stops the start, below it is logged.
 # storage:
-#   backend: files                    # where this process keeps its state: files, the default, or postgresql-s3 for a Control Plane and its Authority Plane
+#   backend: files                    # where this process keeps its state: files, the default, or postgresql-s3 for a Control, Authority, Audit or Inventory Plane
 #   postgresql:                        # on postgresql-s3, the database (PERMGUARD_STORAGE_POSTGRESQL_<KEY>)
 #     host: db.internal                # required
 #     port: 5432                       # 5432 by default

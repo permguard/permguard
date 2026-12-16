@@ -140,15 +140,25 @@ working_dir: /var/lib/permguard/data-plane
 #   report_interval: "60s"             # the default
 #   host_dead_after: "15m"             # the default
 
+# The Host's clock guard (`req1-iam-community.md` Revocation bounds): how far a Plane's clock may
+# differ from another's, added wherever an instant read on one machine bounds a read on another; a
+# backward step of the wall clock larger than it is a clock anomaly, `degraded: time`.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# The Host's Operations API: `/host/v1` and `permguard.host.v1`, for operators on a private
+# network only, every route deciding by the caller's token for the space or for `…/host/<host_id>`;
+# `5444` by convention, never reached by other Hosts, which use the Peer API. None unless stated.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation          # off a development loopback
+
 log:
   level: info
   format: json
-
-# Where this Server verifies access tokens (`2-security/8`): the Authority Plane's URL, which every
-# token names as its issuer; its keys and status lists are fetched from there over HTTPS, checked
-# against `tls.ca` beside the system's authorities. Without it every token is refused here.
-#   tls:
-#     ca: tls/ca.pem
 
 # The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
 # Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this

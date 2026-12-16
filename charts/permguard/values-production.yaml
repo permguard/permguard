@@ -22,6 +22,14 @@ controlPlane:
   # ingress or a mesh sidecar that terminates TLS, `terminatedUpstream: true` instead.
   tls:
     secretName: permguard-control-plane-tls
+  # Each attestation's certificate from its Secret, its key in the Host's custody: from `production`
+  # a key file a Secret mounts, readable by the Pod's group, is refused (The key is the identity).
+  # The `pkcs11` or `kms` custody itself is configured under `assurance.custody` or
+  # `extraConfig.operations.keys`, as for the Host's rings.
+  attestations:
+    host: { secretName: permguard-control-plane-host-attestation, key: "pkcs11:control-plane-host" }
+    control: { secretName: permguard-control-plane-attestation, key: "pkcs11:control-plane" }
+    authority: { secretName: permguard-authority-plane-attestation, key: "pkcs11:authority-plane" }
   # One on a volume, and not a compromise: see the note beside `controlPlane.replicaCount` in
   # values.yaml. The budget below and a fast restart are what availability means there; on
   # `storage.backend: postgresql-s3` the state is in what arbitrates and several replicas serve.
@@ -64,6 +72,10 @@ dataPlane:
   # TLS from a `kubernetes.io/tls` Secret, as the control plane (WP-2.11).
   tls:
     secretName: permguard-data-plane-tls
+  # Each replica its own, by its ordinal: `<ordinal>.crt` in the Secrets, `{ordinal}` in the key.
+  attestations:
+    host: { secretName: permguard-data-plane-host-attestations, key: "pkcs11:data-plane-host-{ordinal}" }
+    data: { secretName: permguard-data-plane-attestations, key: "pkcs11:data-plane-{ordinal}" }
   resources:
     requests:
       cpu: 500m

@@ -169,7 +169,7 @@ spec:
                 - "--tls-ca-file"
                 - "/etc/permguard-reclaim-tls/ca.crt"
                 - "--platform-endpoint"
-                - {{ $.Values.platform.url | quote }}
+                - {{ include "permguard.platformUrl" $ | quote }}
                 - "--platform-anchor"
                 - {{ include "permguard.platformAnchorPath" $ | quote }}
                 - "--platform"

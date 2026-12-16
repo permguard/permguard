@@ -73,6 +73,45 @@ impl Projection for Records {
 }
 
 /// A coordinating space: its registrar on a volume, and what its trail took.
+/// What a coordinator counted, by the metric's name and its one label's value.
+#[derive(Debug, Default)]
+struct Counted(Mutex<std::collections::HashMap<(&'static str, String), f64>>);
+
+impl Counted {
+    fn get(&self, metric: &str, label: &str) -> f64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|((name, value), _)| *name == metric && value == label)
+            .map_or(0.0, |(_, count)| *count)
+    }
+}
+
+impl permguard_core::Recorder for Counted {
+    fn record(
+        &self,
+        metric: &permguard_core::Metric,
+        labels: &[permguard_core::Label<'_>],
+        value: f64,
+    ) {
+        let label = labels
+            .first()
+            .map(|(_, value)| (*value).to_owned())
+            .unwrap_or_default();
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((metric.name(), label))
+            .or_default() += value;
+    }
+
+    fn snapshot(&self) -> Vec<permguard_core::Sample> {
+        Vec::new()
+    }
+}
+
 struct TestCoordinator {
     registrar: Arc<Registrar>,
     records: Arc<Records>,
@@ -82,6 +121,11 @@ struct TestCoordinator {
 
 impl TestCoordinator {
     fn new(root: std::path::PathBuf) -> Self {
+        Self::metered(root, permguard_core::Metrics::none())
+    }
+
+    /// A coordinator counting what its registrar answers in `metrics`.
+    fn metered(root: std::path::PathBuf, metrics: permguard_core::Metrics) -> Self {
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let records = Arc::new(Records::default());
         let engine = Arc::new(
@@ -100,7 +144,8 @@ impl TestCoordinator {
             Arc::new(VolumeRegistrations::new(&root, space)),
             handle,
         )
-        .expect("opens");
+        .expect("opens")
+        .metered(metrics);
         Self {
             registrar: Arc::new(registrar),
             records,
@@ -450,7 +495,11 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
 fn sec_007_a_live_clone_is_refused_at_registration() {
     let root = scratch("sec-007");
     let host = TestHost::new(root.join("host"));
-    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let counted = Arc::new(Counted::default());
+    let coordinator = TestCoordinator::metered(
+        root.join("coordinator"),
+        permguard_core::Metrics::new(Arc::clone(&counted) as Arc<dyn permguard_core::Recorder>),
+    );
     let space = data_space(&host);
     let data = RingKey(
         Arc::clone(&host.data),
@@ -504,6 +553,18 @@ fn sec_007_a_live_clone_is_refused_at_registration() {
     )
     .expect_err("a live clone");
     assert_eq!(refused.code, codes::iam::REGISTRATION_CLONE, "{refused}");
+    // Counted, so a clone shows in the coordinator's metrics, not only in its answer.
+    assert_eq!(
+        counted.get(
+            super::registrar::REGISTRATIONS_REFUSED.name(),
+            codes::iam::REGISTRATION_CLONE
+        ),
+        1.0
+    );
+    assert_eq!(
+        counted.get(super::registrar::REGISTRATIONS.name(), "accepted"),
+        1.0
+    );
 
     // The held boot's session ended: the new boot registers under the claim held or a higher one,
     // never a lower one nor one of the other kind.

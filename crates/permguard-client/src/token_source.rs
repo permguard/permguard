@@ -190,7 +190,16 @@ pub struct TokenSource {
     /// The key an access key's tokens are bound to once the client binds one: generated for this
     /// source, never written anywhere, kept for its life.
     bound: OnceLock<Arc<ProofKey>>,
+    metrics: permguard_core::Metrics,
 }
+
+/// The tokens a source asked the Authority Plane for, its first and every renewal, by outcome:
+/// `accepted`, or `failed` while the token held, if any, serves until it ends.
+pub const RENEWALS: permguard_core::Metric = permguard_core::Metric::counter(
+    "permguard_token_renewals_total",
+    "Tokens asked at the Authority Plane by a workload of this process, the first and every \
+     renewal, by outcome: accepted, or failed while the token held serves until it ends.",
+);
 
 impl std::fmt::Debug for TokenSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -267,7 +276,15 @@ impl TokenSource {
             tls,
             held: Mutex::new(HashMap::new()),
             bound: OnceLock::new(),
+            metrics: permguard_core::Metrics::none(),
         })
+    }
+
+    /// The same source, counting each token it asks in `metrics` ([`RENEWALS`]).
+    #[must_use]
+    pub fn metered(mut self, metrics: permguard_core::Metrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// The same source, binding its access key's tokens to a key of its own from the first one
@@ -394,6 +411,17 @@ impl TokenSource {
             }
             obtained => obtained,
         };
+        self.metrics.count(
+            &RENEWALS,
+            &[(
+                permguard_core::metrics::labels::OUTCOME,
+                if obtained.is_ok() {
+                    "accepted"
+                } else {
+                    "failed"
+                },
+            )],
+        );
         match obtained {
             Ok(issued) => {
                 self.held

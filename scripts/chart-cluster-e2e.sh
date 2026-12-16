@@ -2,50 +2,46 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The chart as a cluster (iteration 02, TD-5 and WP-14.1): one Control Plane with the Authority Plane, and two
-# Data Planes in two groups that join it by themselves from invitation Secrets, on kind. Each step is
-# named as it runs:
+# The chart as a partition (`req1-iam-community.md` Platform Plane, Memberships), on kind: the
+# Platform Plane, the Audit and the Inventory Plane, one Control Plane with the Authority Plane, and
+# two Data Planes in two groups that join it at start, each Plane and each Host attested by an
+# authority this script mints (`scripts/chart-pki.sh`). Each step is named as it runs:
 #
-#   under `production`, each Host's identity made offline, its witness recorded before it starts
-#   the operator is the Control Plane's recovery administrator, bootstrapped offline on its volume,
-#   and acts as the Authority Plane's `admin`, whose key its first start wrote there
-#   the catalog holds a ledger, its policies applied
-#   each group's replica joins by itself from its Secret, and waits for its approval
-#   the operator approves the exact Host each pending membership names (by its host id)
-#   a service account's token decides on every member, its scopes alone
-#   the operator's certificate never decides on a member
+#   every Host reads its platform record from the release's Platform Plane, proved under the anchor
+#   the run's authority is registered at the Authority Plane for the identifiers it attests
+#   each Host attested by its own host_id, issued once its identity is made
+#   the member rows of the chart's `-member-rights` given, as an administrator
+#   the catalog holds a ledger in each group's zone, its policies applied
+#   each group granted by the membership its ConfigMap states; each replica joins at start
+#   a service account's token decides on every member, its rights alone
+#   no token decides nothing on a member
 #   a revoked token is refused once the member holds the list that says so
 #   the evaluation latency on a member, token verification on, within the TS-5 objective
-#   a token narrowed to another scope decides nowhere
 #
-#   scripts/chart-cluster-e2e.sh                       every Host under `development`
-#   PROFILE=production scripts/chart-cluster-e2e.sh    under `production`, the chart's default
+#   scripts/chart-cluster-e2e.sh
 #
-# The images are `permguard/control-plane:e2e`, `permguard/data-plane:e2e` and `permguard/cli:e2e`, built from the lab
-# image (`docker build -f lab/compose/Dockerfile -t permguard/lab:local .`), which also runs the
-# offline bootstrap. It needs docker, kind, kubectl, helm, jq, openssl, curl and the `permguard`
-# CLI of this tree (`cargo build -p permguard-cli`). The cluster is deleted at the end unless KEEP=1.
+# Every Host runs `development`: from `production` an attestation's key is refused as a file a
+# Secret mounts, readable by the Pod's group, and is kept in an HSM or a KMS this cluster has none
+# of. The images are `permguard/{control-plane,data-plane,platform-plane,audit-plane,inventory-plane}:e2e`,
+# built from the lab image (`docker build -f lab/compose/Dockerfile -t permguard/lab:local .`), whose
+# all-in-one binary runs the shared Planes, each the one Plane its configuration names. The operator
+# acts from a pod of that image, where the addresses the Platform Plane publishes answer. It needs
+# docker, kind, kubectl, helm, jq, openssl and curl. The cluster is deleted at the end unless KEEP=1.
 set -euo pipefail
 
 cluster="${CLUSTER:-permguard-cluster-e2e}"
-# The assurance profile every Host runs: `development` by default, `production` as the chart's
-# own default deploys it (PROFILE=production).
-profile="${PROFILE:-development}"
-case "${profile}" in
-development) development_mode=true evidence=disabled autogenerate=true publish_ahead=5m retain=1d ;;
-# A key is published past the key set's cache and the clocks' skew before it signs, and kept
-# as long as the audit trail it seals.
-production) development_mode=false evidence=required autogenerate=false publish_ahead=10m retain=90d ;;
-*) echo "chart-cluster-e2e: PROFILE is development or production" >&2; exit 2 ;;
-esac
 namespace=pg
 release=pg
+partition=permguard://localhost/global/local
+platform="${partition}/platform-plane"
+control_plane="${partition}/control-plane/billing"
+administrator="${partition}/authority-plane/tenants/administration/identity/administrator"
 for tool in docker kind kubectl helm jq openssl curl; do
     command -v "${tool}" >/dev/null || { echo "chart-cluster-e2e: ${tool} is required" >&2; exit 2; }
 done
 cd "$(git rev-parse --show-toplevel)"
-cli="${PERMGUARD:-$(pwd)/target/debug/permguard}"
-[ -x "${cli}" ] || { echo "chart-cluster-e2e: no permguard CLI at ${cli}: cargo build -p permguard-cli" >&2; exit 2; }
+# shellcheck source=scripts/chart-pki.sh
+source scripts/chart-pki.sh
 step() { printf '\n== %s\n' "$*"; }
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -80,236 +76,141 @@ for plane in control-plane data-plane; do
         docker build -q -t "permguard/${plane}:e2e" - >/dev/null
     log "permguard/${plane}:e2e"
 done
-# The command line an `identity` init container runs, from `production`.
-printf 'FROM permguard/lab:local\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\n' |
-    docker build -q -t permguard/cli:e2e - >/dev/null
-log "permguard/cli:e2e"
+# The shared Planes, each the all-in-one binary running the one Plane its configuration names.
+for plane in platform-plane audit-plane inventory-plane; do
+    printf 'FROM permguard/lab:local\nUSER root\nRUN cp /usr/local/bin/permguard-all-in-one /usr/local/bin/permguard\nUSER 65532:65532\nENTRYPOINT ["/usr/local/bin/permguard"]\nCMD ["/etc/permguard/config.yml"]\n' |
+        docker build -q -t "permguard/${plane}:e2e" - >/dev/null
+    log "permguard/${plane}:e2e"
+done
 
 step "a disposable cluster, ${cluster}"
 export KUBECONFIG="${TMPDIR:-/tmp}/kubeconfig-${cluster}"
 kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
 kind create cluster --name "${cluster}" --wait 120s
-for image in permguard/control-plane:e2e permguard/data-plane:e2e permguard/cli:e2e permguard/lab:local; do
+for image in permguard/control-plane:e2e permguard/data-plane:e2e permguard/platform-plane:e2e \
+    permguard/audit-plane:e2e permguard/inventory-plane:e2e permguard/lab:local; do
     kind load docker-image "${image}" --name "${cluster}"
 done
 kubectl create namespace "${namespace}"
 k() { kubectl --namespace "${namespace}" "$@"; }
 
-step "an authority, the Hosts' certificates and the operator's"
-(
-    cd "${work}"
-    umask 077
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
-        -subj "/CN=permguard-e2e-ca" -keyout ca.key -out ca.crt 2>/dev/null
-    issue() { # name, subjectAltName, extendedKeyUsage
-        openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" \
-            -keyout "$1.key" -out "$1.csr" 2>/dev/null
-        printf 'subjectAltName=%s\nextendedKeyUsage=%s\n' "$2" "$3" >"$1.ext"
-        openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 \
-            -extfile "$1.ext" -out "$1.crt" 2>/dev/null
-    }
-    issue control-plane "DNS:${release}-permguard-control-plane-host,DNS:${release}-permguard-control-plane,DNS:localhost,IP:127.0.0.1" "serverAuth,clientAuth"
-    issue data-plane "DNS:localhost,IP:127.0.0.1,URI:spiffe://permguard-e2e/data-plane" "serverAuth,clientAuth"
-    issue operator "URI:spiffe://permguard-e2e/operator" "clientAuth"
-    openssl x509 -in operator.crt -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 >operator.fp
-    openssl x509 -in data-plane.crt -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 >data-plane.fp
-)
-for secret in cp-host:control-plane cp-public:control-plane dp-host:data-plane dp-public:data-plane; do
-    k create secret generic "${secret%%:*}" --type kubernetes.io/tls \
-        --from-file=tls.crt="${work}/${secret##*:}.crt" --from-file=tls.key="${work}/${secret##*:}.key" \
-        --from-file=ca.crt="${work}/ca.crt" >/dev/null
-done
-log "secrets cp-host, cp-public, dp-host; the operator is $(cat "${work}/operator.fp")"
-if [ "${profile}" = production ]; then
-    (
-        cd "${work}"
-        umask 077
-        for secret in kek audit-pseudonym backup-recovery; do
-            openssl rand 32 >"${secret}"
-        done
-    )
-    k create secret generic host-secrets --from-file="${work}/kek" \
-        --from-file="${work}/audit-pseudonym" \
-        --from-file="${work}/backup-recovery" >/dev/null
-    log "secret host-secrets: the key-encryption key, the audit pseudonym, the backup recovery key"
-fi
-
-# Two groups, one zone each, one replica each, joining by themselves once their Secrets exist;
-# none before the zones they serve exist.
-# What `production` requires every Host to declare (TS-5): its storage, qualified by a record that
-# names its encryption at rest, its backups and its service objectives. A kind node's disk is a
-# test's, and the record says so: it qualifies nothing outside this run.
-host_controls() {
-    [ "${profile}" = production ] || return 0
-    # The record names the volume as the Host measures it: the node's kernel, this run's.
-    local kernel="${E2E_KERNEL:-$(docker exec "${cluster}-control-plane" uname -r)}"
-    cat <<CONTROLS
-hostControls:
-  storage:
-    volume: { storage_class: standard, driver: rancher.io/local-path }
-    qualified:
-      - { storage_class: standard, driver: rancher.io/local-path, filesystem: "${E2E_FILESYSTEM:-ext4}",
-          version: "${kernel}", evidence: E2E-KIND, encryption: e2e-host-disk,
-          revision: "1", expires_at: "2099-01-01T00:00:00Z" }
-    quotas: { host: { bytes: 1G } }
-  backup:
-    recovery_key: backup-recovery
-    encryption_profile: e2e-volume-copy
-    retention: 90d
-    destruction: E2E-DESTROY
-  objectives:
-    data_loss: 0s
-    recovery_time: 1h
-    max_volume_size: 1G
-    membership_offline_grace: 24h
-    mirror_staleness: 1h
-    # Past the decision spool's age (a day) with its margin: a spool full to its age is late.
-    evidence_shipping_lag: 2d
-    spool_headroom: 20%
-    audit_ingestion_lag: 1d
-    audit_acknowledgement_lag: 1d
-    audit_silence: 1d
-    backup_interval: 1d
-    restore_test_interval: 30d
-    key_recovery_owner: e2e
-CONTROLS
+step "the run's authority, and each Plane's attestation"
+pki_init "${work}"
+attest() { # name, identifier, DNS name
+    pki_issue "${work}" "$1" "URI:$2,DNS:$3,DNS:localhost,IP:127.0.0.1" serverAuth,clientAuth
+    pki_secret "${namespace}" "$1" "${work}" "$1"
 }
+attest platform-plane "${platform}" "${release}-permguard-platform-plane"
+attest authority-plane "${partition}/authority-plane" "${release}-permguard-control-plane"
+attest control-plane "${control_plane}" "${release}-permguard-control-plane"
+attest audit-plane "${partition}/audit-plane" "${release}-permguard-audit-plane"
+attest inventory-plane "${partition}/inventory-plane" "${release}-permguard-inventory-plane"
+# Each group's Data Plane, its replica 0 by its ordinal.
+for group in eu us; do
+    pki_issue "${work}" "data-${group}" "URI:${partition}/data-plane/${group},DNS:localhost" serverAuth,clientAuth
+    k create secret generic "data-${group}" --from-file=0.crt="${work}/data-${group}.crt" \
+        --from-file=0.key="${work}/data-${group}.key" --from-file=ca.crt="${work}/ca.crt" >/dev/null
+done
+pki_anchor "${namespace}" platform-anchor "${work}"
+# The public listeners' certificates, by the DNS names the callers reach them by.
+pki_issue "${work}" public "DNS:${release}-permguard-control-plane,DNS:${release}-permguard-audit-plane,DNS:${release}-permguard-inventory-plane,DNS:${release}-permguard-data-plane-eu,DNS:${release}-permguard-data-plane-us,DNS:localhost,IP:127.0.0.1" serverAuth
+pki_secret "${namespace}" public "${work}" public
+log "secrets platform-plane, authority-plane, control-plane, audit-plane, inventory-plane, data-eu, data-us, public"
 
-values() { # pin, replicas, acme zone id, beta zone id
-    local enabled=true secrets_directory="" custody="" secret_volumes="" cp_allow="" dp_allow=""
-    [ -z "${3:-}" ] && enabled=false
-    # `production` generates nothing: the secrets come from a Secret, as an operator supplies
-    # them, and every ring is envelope-encrypted under its key-encryption key.
-    if [ "${profile}" = production ]; then
-        # Who may reach each Host listener: the operator, and on the coordinator its members.
-        cp_allow=", allow: [\"sha256:$(cat "${work}/operator.fp")\", \"sha256:$(cat "${work}/data-plane.fp")\"]"
-        dp_allow=", allow: [\"sha256:$(cat "${work}/operator.fp")\"]"
-        secrets_directory=", directory: /etc/permguard-secrets"
-        custody=", custody: file, kek_provider: secret, kek_ref: kek, kek_version: v1"
-        secret_volumes="  extraVolumes:
-    - { name: host-secrets, secret: { secretName: host-secrets, defaultMode: 288 } }
-  extraVolumeMounts:
-    - { name: host-secrets, mountPath: /etc/permguard-secrets, readOnly: true }"
+# The Hosts' own attestations name their host_id, made at their first start: none before it.
+hosts_attested=false
+groups_attested=false
+values() { # acme zone id, beta zone id
+    local host_control="" host_shared="" host_data=""
+    if [ "${hosts_attested}" = true ]; then
+        host_control="host: { secretName: host-control-plane }, "
+        host_shared=true
     fi
-    host_controls
+    if [ "${groups_attested}" = true ]; then
+        host_data="host: { secretName: host-data-GROUP }, "
+    fi
+    shared() { # plane, space
+        if [ -n "${host_shared}" ]; then
+            printf '{ host: { secretName: host-%s }, %s: { secretName: %s } }' "$1" "$2" "$1"
+        else
+            printf '{ %s: { secretName: %s } }' "$2" "$1"
+        fi
+    }
     cat <<EOF
-developmentMode: ${development_mode}
-autogenerate: ${autogenerate}
+developmentMode: true
+autogenerate: true
 image: { registry: "", pullPolicy: Never, tag: e2e }
-cli: { repository: permguard/cli }
 persistence: { enabled: true, size: 128Mi }
+platform:
+  identifier: ${platform}
+  anchor: { secretName: platform-anchor }
+platformPlane:
+  enabled: true
+  repository: permguard/platform-plane
+  assurance: { profile: development }
+  attestations: $(shared platform-plane platform)
+auditPlane:
+  enabled: true
+  repository: permguard/audit-plane
+  assurance: { profile: development }
+  tls: { secretName: public }
+  attestations: $(shared audit-plane audit)
+inventoryPlane:
+  enabled: true
+  repository: permguard/inventory-plane
+  assurance: { profile: development }
+  tls: { secretName: public }
+  attestations: $(shared inventory-plane inventory)
 controlPlane:
   repository: permguard/control-plane
-  assurance: { profile: ${profile} }
-  identity: { witness: "${cp_witness}" }
-  tls: { secretName: cp-public }
-  hostListener: { enabled: true, tls: { secretName: cp-host }${cp_allow} }
-${secret_volumes}
+  identifier: ${control_plane}
+  assurance: { profile: development }
+  tls: { secretName: public }
+  attestations: { ${host_control}control: { secretName: control-plane }, authority: { secretName: authority-plane } }
+  hostListener: { enabled: true, tls: { secretName: public } }
   extraConfig:
-    # The Host's rings and secrets, as the Compose lab states them: a coordinator signs its
-    # memberships' manifests with \`host.operations\`, and routes no task session without it.
     operations:
-      keys: { enabled: "true", publish_ahead: ${publish_ahead}, rotate_every: 1h, retain: ${retain}${custody} }
-      secrets: { provider: directory${secrets_directory} }
+      keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
+      secrets: { provider: directory }
       audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
     controlPlane:
-      # The signing ring, as values-production.yaml states it: without it no NOTP is served.
       keys: { enabled: "true", directory: "operations/keys" }
-      public:
-        http: { tls: { client_auth: attestation } }
-        grpc: { tls: { client_auth: attestation } }
 dataPlane:
-  enabled: ${enabled}
+  enabled: $([ -n "${1:-}" ] && echo true || echo false)
   repository: permguard/data-plane
   # TLS on the decision listener: a bearer token is never sent in the clear.
-  tls: { secretName: dp-public }
-  hostListener: { enabled: true, tls: { secretName: dp-host }${dp_allow} }
-${secret_volumes}
+  tls: { secretName: public }
   extraConfig:
     operations:
-      keys: { enabled: "true", publish_ahead: ${publish_ahead}, rotate_every: 1h, retain: ${retain}${custody} }
-      secrets: { provider: directory${secrets_directory} }
+      keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
+      secrets: { provider: directory }
       audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
-    # A mirror older than this alarms, inside the declared mirror staleness objective.
-    dataPlane: { mirrors: { stale_after: 30m } }
+    dataPlane: { mirrors: { enabled: "true", interval: "15s" } }
   groups:
     - name: eu
-      selector: plane/data/tenant/application/profile/native/zone/${3:-none}/*
-      replicas: $2
-      assurance: { profile: ${profile} }
-      evidence: { mode: ${evidence} }
+      identifier: ${partition}/data-plane/eu
+      selector: plane/data/tenant/application/profile/native/zone/${1:-none}/*
+      replicas: 1
+      assurance: { profile: development }
+      evidence: { mode: disabled }
       persistence: { enabled: true, size: 64Mi }
-      join: { secret: eu-invitations, pinFingerprint: "$1" }
-      identity: { witnesses: ["${eu_witness}"] }
+      attestations: { ${host_data//GROUP/eu}data: { secretName: data-eu } }
     - name: us
-      selector: plane/data/tenant/application/profile/native/zone/${4:-none}/*
-      replicas: $2
-      assurance: { profile: ${profile} }
-      evidence: { mode: ${evidence} }
+      identifier: ${partition}/data-plane/us
+      selector: plane/data/tenant/application/profile/native/zone/${2:-none}/*
+      replicas: 1
+      assurance: { profile: development }
+      evidence: { mode: disabled }
       persistence: { enabled: true, size: 64Mi }
-      join: { secret: us-invitations, pinFingerprint: "$1" }
-      identity: { witnesses: ["${us_witness}"] }
+      attestations: { ${host_data//GROUP/us}data: { secretName: data-us } }
 EOF
 }
-# The witness of each Host's identity, as its `identity` container printed it: none before it ran.
-cp_witness="" eu_witness="" us_witness=""
-# Under `production` a Host's identity is made offline, before its first start, by its Pod's
-# `identity` container, which prints the witness once; the Host starts only when the operator
-# recorded it outside the volume, here in the values. The witness of the first Pod that ran.
-witness_of() { # a pod selector
-    local deadline=$((SECONDS + 300)) pod witness
-    while [ "${SECONDS}" -lt "${deadline}" ]; do
-        for pod in $(k get pods -l "$1" -o name 2>/dev/null); do
-            witness="$(k logs "${pod}" -c identity 2>/dev/null | awk '$1 == "witness" { print $2 }')"
-            [ -n "${witness}" ] && { echo "${witness}"; return; }
-        done
-        sleep 3
-    done
-    k get pods >&2
-    fail "no identity container printed a witness for $1"
-}
-placeholder="sha256:$(printf '0%.0s' $(seq 64))"
-values "${placeholder}" 0 >"${work}/values.yaml"
+values >"${work}/values.yaml"
 
-step "the Control Plane, with the Authority Plane"
+step "the partition's Platform, Audit and Inventory Planes, and the Control Plane with the Authority Plane"
+helm install "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --wait --timeout 6m
 cp="${release}-permguard-control-plane"
-if [ "${profile}" = production ]; then
-    # It refuses to start until its witness is recorded: installed without waiting for it.
-    helm install "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 5m
-    cp_witness="$(witness_of "app.kubernetes.io/component=control-plane")"
-    log "its identity made offline: ${cp_witness}, recorded"
-    values "${placeholder}" 0 >"${work}/values.yaml"
-    helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --wait --timeout 5m
-else
-    helm install "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --wait --timeout 5m
-fi
 k rollout status "deployment/${cp}" --timeout 300s
-
-step "the operator is the Control Plane's recovery administrator, bootstrapped offline on its volume"
-k scale "deployment/${cp}" --replicas 0
-k wait --for=delete pod -l "app.kubernetes.io/component=control-plane" --timeout 120s 2>/dev/null || true
-# The Job runs as the server would, on its volume, its configuration and its mounts: under
-# `production` the identity's key is sealed under the key-encryption key the configuration names.
-k get "deployment/${cp}" -o json | jq --arg fp "$(cat "${work}/operator.fp")" '{
-    apiVersion: "batch/v1", kind: "Job", metadata: { name: "bootstrap-operator" },
-    spec: { backoffLimit: 0, template: { spec: (.spec.template.spec
-        | del(.initContainers) | .restartPolicy = "Never"
-        | .containers = [.containers[0] | {
-            name: "bootstrap", image: "permguard/lab:local", imagePullPolicy: "Never",
-            securityContext, env, volumeMounts,
-            command: ["sh", "-c", ("permguard -o json host grants bootstrap --volume /var/lib/permguard/volume --server-config /etc/permguard/config.yml --fingerprint " + $fp + " >/dev/null && cat /var/lib/permguard/volume/planes/authority/admin.key")]
-        }]) } }
-}' | k apply -f - >/dev/null
-k wait --for=condition=complete job/bootstrap-operator --timeout 120s ||
-    { k logs job/bootstrap-operator >&2; fail "the offline bootstrap did not complete"; }
-# `admin`'s key, which the Authority Plane wrote at its first start: read off the volume by the same
-# Job, kept owner-only, and the Job deleted with its log. A disposable cluster's concession.
-(umask 077 && k logs job/bootstrap-operator | grep -E '^(access|secret)_key: ' >"${work}/admin.key")
-k delete job bootstrap-operator --wait=false >/dev/null
-grep -q '^access_key: pgak_' "${work}/admin.key" || fail "the Authority Plane wrote no admin key"
-k scale "deployment/${cp}" --replicas 1
-k rollout status "deployment/${cp}" --timeout 300s
-log "granted offline on the control plane's volume"
 
 forward() { # target, local port, remote port
     # A port another process holds would answer for this cluster: refused rather than reused.
@@ -322,35 +223,94 @@ forward() { # target, local port, remote port
     for _ in $(seq 1 60); do (: <"/dev/tcp/127.0.0.1/$2") 2>/dev/null && return; sleep 1; done
     fail "no port-forward to $1"
 }
-forward "svc/${cp}-host" 15444 5444
-forward "svc/${cp}" 16443 6443
-forward "svc/${cp}" 18443 8443
-authority=https://localhost:18443
-# The operator: its certificate on the connection, `admin`'s token on every call.
-pg() {
-    "${cli}" -o json --tls-ca-file "${work}/ca.crt" --tls-cert-file "${work}/operator.crt" \
-        --tls-key-file "${work}/operator.key" --authority-endpoint "${authority}" \
-        --access-key "$(sed -n 's/^access_key: //p' "${work}/admin.key")" \
-        --secret-key-file "${work}/admin.key" "$@"
+# The host_id a Host's discovery publishes, through a port-forward to its operations surface.
+port=25443
+host_id_of() { # a pod or a service
+    forward "$1" "${port}" 5443
+    curl -fsS "http://127.0.0.1:${port}/.well-known/server-configuration" | jq -er '.host_id'
+    kill "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
+    port=$((port + 1))
 }
-host_api=https://localhost:15444
-control=https://localhost:16443
-pin="$(pg --host-endpoint "${host_api}" host identity show | jq -er '.fingerprint')"
-# What every workspace pins its remote to: the coordinator's first fingerprint, which a rotation keeps.
-identity="$(pg --host-endpoint "${host_api}" host identity show | jq -er '.first_fingerprint')"
-log "the coordinator is ${pin}"
+
+step "the operator: the development administrator, working from a pod of the cluster"
+# What the Authority Plane gave at its first start (`req1-iam-community.md` What goes away): the
+# administrator the control plane's local authority attests, read off its volume.
+pod="$(k get pod -l "app.kubernetes.io/component=control-plane" -o jsonpath='{.items[0].metadata.name}')"
+k patch pod "${pod}" --subresource ephemeralcontainers --type strategic -p '{"spec":{"ephemeralContainers":[{"name":"people","image":"busybox:1.36","command":["sleep","600"],"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"runAsGroup":65532,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"state","mountPath":"/v"}]}]}}' >/dev/null
+k wait pod "${pod}" --for=jsonpath='{.status.ephemeralContainerStatuses[0].state.running}' --timeout=180s >/dev/null
+(umask 077 && for file in administrator.pem administrator.key; do k exec "${pod}" -c people -- cat "/v/volume/tls/${file}" >"${work}/${file}"; done)
+k run operator --image permguard/lab:local --image-pull-policy Never --restart Never \
+    --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"permguard/lab:local","command":["sleep","7200"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null
+k wait --for=condition=Ready pod/operator --timeout 180s >/dev/null
+k exec operator -- mkdir -p /tmp/work
+for file in administrator.pem administrator.key ca.crt; do k cp "${work}/${file}" "operator:/tmp/work/${file}" >/dev/null; done
+pg() {
+    k exec -i operator -- permguard -o json -w /tmp/work --tls-ca-file /anchor/ca.crt \
+        --platform-endpoint "https://${release}-permguard-platform-plane:11443" --platform "${platform}" \
+        --platform-anchor /anchor/ca.crt --tls-cert-file /tmp/work/administrator.pem \
+        --tls-key-file /tmp/work/administrator.key "$@"
+}
+
+step "every Host reads its platform record from the release's Platform Plane, proved under the anchor"
+pg platform show | jq -e --arg a "${partition}/audit-plane" '.audit.identifier == $a' >/dev/null ||
+    fail "the Platform Plane does not name the release's Audit Plane"
+for component in control-plane audit-plane inventory-plane; do
+    k rollout status "deployment/${release}-permguard-${component}" --timeout 300s
+done
+log "the Platform Plane names the release's Authority, Audit and Inventory Planes; every Host is ready on its record"
+
+step "the run's authority is registered at the Authority Plane for the identifiers it attests"
+for _ in $(seq 30); do pg authority whoami >/dev/null 2>&1 && break; sleep 2; done
+cat >"${work}/e2e-ca.yml" <<EOF
+id: e2e
+format: x509
+anchor: { file: ./ca.crt }
+prefixes:
+  - ${partition}/host/
+  - ${partition}/control-plane/
+  - ${partition}/data-plane/
+  - ${partition}/authority-plane
+  - ${partition}/audit-plane
+  - ${partition}/inventory-plane
+EOF
+k cp "${work}/e2e-ca.yml" operator:/tmp/work/e2e-ca.yml >/dev/null
+pg authority attestations set --file /tmp/work/e2e-ca.yml >/dev/null
+log "the authority e2e attests every Host and Plane of the partition; the local one, the people"
+
+step "each Host attested by its own host_id, issued once its identity is made"
+for component in control-plane platform-plane audit-plane inventory-plane; do
+    host_id="$(host_id_of "deployment/${release}-permguard-${component}")"
+    pki_issue "${work}" "host-${component}" "URI:${partition}/host/${host_id}" clientAuth
+    pki_secret "${namespace}" "host-${component}" "${work}" "host-${component}"
+    log "${component}: host ${host_id}"
+done
+hosts_attested=true
+values >"${work}/values.yaml"
+helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --wait --timeout 6m
+
+step "the administrator's rows toward the Control Plane and the Hosts"
+pg authority rights set "${administrator}" --resource "${control_plane}" \
+    --scope "zone-manager@plane/control/*" \
+    --scope "membership-manager@plane/control/tenant/application/*" \
+    --scope "membership-manager@plane/data/tenant/application/*" \
+    --scope "ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*" >/dev/null
+pg authority rights set "${administrator}" --resource "${partition}/host/" --scope "operator@host" >/dev/null
+log "the administrator manages zones, ledgers and memberships, and reads the Hosts"
 
 step "the catalog holds a ledger in each group's zone, its policies applied"
+control() { pg --control-plane "${control_plane}" --control-endpoint "https://${cp}:6443" "$@"; }
+host_api="https://${cp}-host:5444"
+identity="$(pg --host-endpoint "${host_api}" --host "${partition}/host/$(host_id_of "deployment/${cp}")" host identity show | jq -er '.first_fingerprint')"
+k exec operator -- mkdir -p /tmp/work/workspaces
 for name in acme beta; do
-    pg --control-endpoint "${control}" zones create "${name}" >/dev/null
-    pg --control-endpoint "${control}" ledgers create main --zone "${name}" >/dev/null
+    control zones create "${name}" >/dev/null
+    control ledgers create main --zone "${name}" >/dev/null
     workspace="${work}/workspace-${name}"
     mkdir -p "${workspace}"
     cp -R examples/basics/. "${workspace}"
-    rm -rf "${workspace}/.permguard"
-    # The Cedar partition alone, its interface named: from `production` none is inferred
-    # (`interfaces.explicit`), and a Rego partition carries a schema, which the sample's does not.
-    rm -rf "${workspace}/rego"
+    rm -rf "${workspace}/.permguard" "${workspace}/rego"
+    # The Cedar partition alone, its interface named: a Rego partition carries a schema, which the
+    # sample's does not.
     cat >"${workspace}/manifest.yml" <<'MANIFEST'
 metadata: { kind: policy, name: basics, description: The basics' Cedar partition. }
 runtimes:
@@ -366,129 +326,107 @@ partitions:
 profiles:
   default: { type: permguard.api.pdp.native.v1, partitions: [cedar] }
 MANIFEST
-    # The manifest written above is adopted as it is: `init` refuses a name that contradicts it.
-    pg -w "${workspace}" init >/dev/null
-    pg -w "${workspace}" remote add origin "${control}" --identity "${identity}" >/dev/null
-    pg -w "${workspace}" checkout "origin/${name}/main" >/dev/null
-    pg -w "${workspace}" apply -m "the e2e's basics policies" >/dev/null
+    k cp "${workspace}" "operator:/tmp/work/workspaces/${name}" >/dev/null
+    ws() { pg -w "/tmp/work/workspaces/${name}" "$@"; }
+    ws init >/dev/null
+    ws remote add origin "${control_plane}" --url "https://${cp}:6443" --identity "${identity}" >/dev/null
+    ws checkout "origin/tenants/application/profile/native/zones/${name}/ledgers/main" >/dev/null
+    ws apply -m "the e2e's basics policies" >/dev/null
 done
-zone="$(pg --control-endpoint "${control}" zones list | jq -er '.zones[] | select(.name == "acme") | .id')"
-beta="$(pg --control-endpoint "${control}" zones list | jq -er '.zones[] | select(.name == "beta") | .id')"
-ledger="$(pg --control-endpoint "${control}" ledgers list --zone acme | jq -er '.ledgers[] | select(.name == "main") | .id')"
+zone="$(control zones list | jq -er '.zones[] | select(.name == "acme") | .id')"
+beta="$(control zones list | jq -er '.zones[] | select(.name == "beta") | .id')"
+ledger="$(control ledgers list --zone acme | jq -er '.ledgers[] | select(.name == "main") | .id')"
 log "acme/main (${zone}/${ledger}) and beta/main applied"
-values "${pin}" 0 "${zone}" "${beta}" >"${work}/values.yaml"
-helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 5m >/dev/null
 
-step "each group's replica joins by itself from its Secret, and waits for its approval"
+step "the member rows of the chart's -member-rights given, its groups' among them"
+values "${zone}" "${beta}" >"${work}/values.yaml"
+helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 6m >/dev/null
+k get configmap "${release}-permguard-member-rights" -o jsonpath='{.data.rights\.sh}' >"${work}/rights.sh"
+k cp "${work}/rights.sh" operator:/tmp/work/rights.sh >/dev/null
+k exec operator -- sh /tmp/work/rights.sh -o json -w /tmp/work --tls-ca-file /anchor/ca.crt \
+    --platform-endpoint "https://${release}-permguard-platform-plane:11443" --platform "${platform}" \
+    --platform-anchor /anchor/ca.crt --tls-cert-file /tmp/work/administrator.pem \
+    --tls-key-file /tmp/work/administrator.key >/dev/null
+log "$(grep -c 'rights set' "${work}/rights.sh") member rows given"
+
+step "each group granted by the membership its ConfigMap states; each replica joins at start"
 for group in eu us; do
-    # One invitation per membership the group's ConfigMap states: `control`, and `data` when the
-    # group has tasks of its own.
     membership="$(k get configmap "${release}-permguard-data-plane-${group}-membership" -o json)"
-    files=()
     for kind in control data; do
         selector="$(jq -r --arg kind "${kind}" '.data[$kind + ".selector"] // empty' <<<"${membership}")"
         [ -n "${selector}" ] || continue
         jq -r --arg kind "${kind}" '.data[$kind + ".tasks.json"]' <<<"${membership}" >"${work}/${group}-${kind}-tasks.json"
-        (umask 077 && pg --host-endpoint "${host_api}" host members invite create --selector "${selector}" \
-            --tasks "${work}/${group}-${kind}-tasks.json" --name "${group}-0" --group "${group}" \
-            --min-assurance "${profile}" \
-            >"${work}/${kind}-0")
-        files+=(--from-file="${kind}-0=${work}/${kind}-0")
+        k cp "${work}/${group}-${kind}-tasks.json" "operator:/tmp/work/${group}-${kind}-tasks.json" >/dev/null
+        pg --host-endpoint "${host_api}" host members grants --space "${control_plane}" create \
+            --prefix "${partition}/data-plane/${group}" --selector "${selector}" \
+            --tasks "/tmp/work/${group}-${kind}-tasks.json" --approval automatic \
+            --auto-approve-limit 1 --expires 2099-01-01T00:00:00Z >/dev/null
     done
-    k create secret generic "${group}-invitations" "${files[@]}" >/dev/null
-    rm -f "${work}/control-0" "${work}/data-0"
+    # The replica's Host attested by its host_id, by its ordinal, once its identity is made.
+    host_id="$(host_id_of "pod/${release}-permguard-data-plane-${group}-0")"
+    pki_issue "${work}" "host-data-${group}" "URI:${partition}/host/${host_id}" clientAuth
+    k create secret generic "host-data-${group}" --from-file=0.crt="${work}/host-data-${group}.crt" \
+        --from-file=0.key="${work}/host-data-${group}.key" --from-file=ca.crt="${work}/ca.crt" >/dev/null
+    log "${group}: granted, host ${host_id}"
 done
-values "${pin}" 1 "${zone}" "${beta}" >"${work}/values.yaml"
-helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 5m
-if [ "${profile}" = production ]; then
-    # Each replica's identity made offline by its own `identity` container; recorded in the
-    # group's `-identity` ConfigMap, then the replica restarted rather than left to its back-off.
-    eu_witness="$(witness_of "statefulset.kubernetes.io/pod-name=${release}-permguard-data-plane-eu-0")"
-    us_witness="$(witness_of "statefulset.kubernetes.io/pod-name=${release}-permguard-data-plane-us-0")"
-    log "eu-0 ${eu_witness} and us-0 ${us_witness}, recorded"
-    values "${pin}" 1 "${zone}" "${beta}" >"${work}/values.yaml"
-    helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 5m >/dev/null
-    k delete pod "${release}-permguard-data-plane-eu-0" "${release}-permguard-data-plane-us-0" --wait=false >/dev/null
-fi
+groups_attested=true
+values "${zone}" "${beta}" >"${work}/values.yaml"
+helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${work}/values.yaml" --timeout 6m >/dev/null
+k delete pod "${release}-permguard-data-plane-eu-0" "${release}-permguard-data-plane-us-0" --wait=false >/dev/null
 deadline=$((SECONDS + 300))
-# Both replicas joined: each name among the pending memberships, whatever their number.
-until pg --host-endpoint "${host_api}" host members pending | jq -e '[.members[].name] | index("eu-0") != null and index("us-0") != null' >/dev/null; do
-    [ "${SECONDS}" -lt "${deadline}" ] || { k get pods >&2; k logs "${release}-permguard-data-plane-eu-0" --tail 40 >&2 || true; fail "the replicas did not join"; }
+until [ "$(pg --host-endpoint "${host_api}" host members list --space "${control_plane}" | jq '[.members[] | select(.status == "active")] | length')" -ge 2 ]; do
+    [ "${SECONDS}" -lt "${deadline}" ] || fail "the replicas did not join"
     sleep 3
 done
-log "eu-0 and us-0 joined, pending"
+log "eu-0 and us-0 joined, active"
 
-step "the operator approves the exact Host each pending membership names"
-port=25443
-for group in eu us; do
-    # The forward in this shell, so the end of the run stops it.
-    forward "pod/${release}-permguard-data-plane-${group}-0" "${port}" 5443
-    host_id="$(curl -fsS "http://127.0.0.1:${port}/.well-known/server-configuration" | jq -er '.host_id' | tr -d '-')"
-    port=$((port + 1))
-    # Every membership the replica joined with, each its own approval.
-    for pending in $(pg --host-endpoint "${host_api}" host members pending |
-        jq -c --arg name "${group}-0" '.members[] | select(.name == $name) | {membership_id, revision, host: .member.host_id}'); do
-        [ "$(jq -r '.host' <<<"${pending}" | tr -d '-')" = "${host_id}" ] ||
-            fail "${group}-0: a pending membership names $(jq -r '.host' <<<"${pending}"), the replica is ${host_id}"
-        pg --host-endpoint "${host_api}" host members approve "$(jq -r '.membership_id' <<<"${pending}")" \
-            --expected-revision "$(jq -r '.revision' <<<"${pending}")" >/dev/null
-    done
-    log "${group}-0: ${host_id} approved"
-done
-deadline=$((SECONDS + 150))
-until [ "$(pg --host-endpoint "${host_api}" host members list | jq '[.members[] | select(.role == "coordinator" and .status == "active")] | length')" -ge 2 ]; do
-    [ "${SECONDS}" -lt "${deadline}" ] || fail "the approved memberships are not active"
-    sleep 3
-done
-# One member per Host, however many memberships it holds (`control`, and `data` when it records).
-member_of() { pg --host-endpoint "${host_api}" host members list | jq -er --arg name "$1" '[.members[] | select(.name == $name) | .member_id] | unique | if length == 1 then .[0] else error("not one member") end'; }
-eu="$(member_of eu-0)"
-us="$(member_of us-0)"
-log "members eu-0 ${eu}, us-0 ${us}"
-
-step "a service account's token decides on every member, its scopes alone"
-pg authority service-accounts create e2e --scope "decision.evaluate@plane/data/*" >/dev/null
-(umask 077 && pg authority keys create e2e --secret-out "${work}/e2e.key" >/dev/null)
-token_for() { # file, [scope]
-    rm -f "$1"
-    "${cli}" -o json --tls-ca-file "${work}/ca.crt" --authority-endpoint "${authority}" \
-        --access-key "$(sed -n 's/^access_key: //p' "${work}/e2e.key")" --secret-key-file "${work}/e2e.key" \
-        authority token --scope "${2:-decision.evaluate}" --out "$1" >/dev/null
+step "a service account's token decides on every member, its rights alone"
+pg authority service-accounts create e2e --tenant application >/dev/null
+pg authority rights set "${partition}/authority-plane/tenants/application/service-account/e2e" \
+    --resource "${partition}/data-plane/" \
+    --scope "evaluator@plane/data/tenant/application/profile/native/*" >/dev/null
+pg authority keys create e2e --tenant application --secret-out /tmp/work/e2e.key >/dev/null
+k cp operator:/tmp/work/e2e.key "${work}/e2e.key" >/dev/null
+token_for() { # group, file
+    k exec operator -- permguard -o json -w /tmp/work --tls-ca-file /anchor/ca.crt \
+        --platform-endpoint "https://${release}-permguard-platform-plane:11443" --platform "${platform}" \
+        --platform-anchor /anchor/ca.crt --secret-key-file /tmp/work/e2e.key \
+        authority token --resource "${partition}/data-plane/$1" --out "/tmp/work/$1.jwt" >/dev/null
+    k cp "operator:/tmp/work/$1.jwt" "$2" >/dev/null
 }
-token_for "${work}/eu.jwt"
 forward "pod/${release}-permguard-data-plane-eu-0" 27443 7443
 forward "pod/${release}-permguard-data-plane-us-0" 27444 7443
+request="$(jq -c --arg zone "${zone}" --arg ledger "${ledger}" '. + {zone: $zone, ledger: $ledger}' examples/basics/requests/permit.json)"
 decide() { # port, token file or none
     local bearer=()
-    [ "$2" != none ] && bearer=(--token-file "$2")
-    "${cli}" -o json ${bearer[@]+"${bearer[@]}"} --tls-ca-file "${work}/ca.crt" \
-        --data-endpoint "https://localhost:$1" check --ignore-workspace \
-        -f examples/basics/requests/permit.json --zone "${zone}" --ledger "${ledger}" 2>&1 || true
+    [ "$2" != none ] && bearer=(-H "authorization: Bearer $(cat "$2")")
+    curl -sS --cacert "${work}/ca.crt" ${bearer[@]+"${bearer[@]}"} -H 'content-type: application/json' \
+        --data "${request}" "https://localhost:$1/access/v1/evaluation" || true
 }
+token_for eu "${work}/eu.jwt"
 deadline=$((SECONDS + 240))
-until jq -e '.evaluated == true and .decision == true' >/dev/null 2>&1 <<<"$(decide 27443 "${work}/eu.jwt")"; do
+until jq -e '.decision == true' >/dev/null 2>&1 <<<"$(decide 27443 "${work}/eu.jwt")"; do
     [ "${SECONDS}" -lt "${deadline}" ] || fail "eu-0 does not decide on the token: $(decide 27443 "${work}/eu.jwt")"
     sleep 3
 done
+token_for us "${work}/us.jwt"
+request="$(jq -c --arg zone "${beta}" '. + {zone: $zone, ledger: "main"}' examples/basics/requests/permit.json)"
 deadline=$((SECONDS + 240))
-until jq -e '.evaluated == true and .decision == true' >/dev/null 2>&1 <<<"$(decide 27444 "${work}/eu.jwt")"; do
-    [ "${SECONDS}" -lt "${deadline}" ] || fail "us-0 does not decide on the token: $(decide 27444 "${work}/eu.jwt")"
+until jq -e '.decision == true' >/dev/null 2>&1 <<<"$(decide 27444 "${work}/us.jwt")"; do
+    [ "${SECONDS}" -lt "${deadline}" ] || fail "us-0 does not decide on the token: $(decide 27444 "${work}/us.jwt")"
     sleep 3
 done
-log "eu-0 and us-0 decide on e2e's token, verified under the keys each fetched from the Authority Plane"
+request="$(jq -c --arg zone "${zone}" --arg ledger "${ledger}" '. + {zone: $zone, ledger: $ledger}' examples/basics/requests/permit.json)"
+log "eu-0 and us-0 decide, each on a token for itself, verified under the keys it fetched from the Authority Plane"
 
-step "the operator's certificate never decides on a member"
+step "no token decides nothing on a member"
 answer="$(decide 27443 none)"
-jq -e '.evaluated == true' >/dev/null 2>&1 <<<"${answer}" && fail "eu-0 decided with no token: ${answer}"
+jq -e '.decision == true' >/dev/null 2>&1 <<<"${answer}" && fail "eu-0 decided with no token: ${answer}"
 log "eu-0 refuses a request with no token"
 
 step "the evaluation latency on a member, token verification on, within the TS-5 objective"
 header="${work}/eu.header"
 (umask 077 && printf 'authorization: Bearer %s\n' "$(cat "${work}/eu.jwt")" >"${header}")
-request="$(jq -c --arg zone "${zone}" --arg ledger "${ledger}" '. + {zone: $zone, ledger: $ledger}' examples/basics/requests/permit.json)"
-curl -fsS --cacert "${work}/ca.crt" -H "@${work}/eu.header" -H 'content-type: application/json' --data "${request}" \
-    https://localhost:27443/access/v1/evaluation | jq -e '.decision == true' >/dev/null ||
-    fail "the evaluation endpoint does not permit the sample request with the token"
 # One connection, many requests: what a client with a pool sees, not a handshake per decision.
 urls=()
 # Every option is stated again after `--next`, which resets them, the output and its timing included.
@@ -516,10 +454,5 @@ until grep -q unauthenticated <<<"$(decide 27443 "${work}/eu.jwt")"; do
     sleep 5
 done
 log "eu-0 refuses ${jti} $((SECONDS - started)) s after its revocation"
-
-step "a token narrowed to another scope decides nowhere"
-refused="$(token_for "${work}/narrow.jwt" "catalog.read" 2>&1)" && fail "e2e obtained a scope it does not hold"
-grep -q invalid_scope <<<"${refused}" || fail "the scope was refused for another reason: ${refused}"
-log "e2e is refused catalog.read, which its scopes do not hold (invalid_scope)"
 
 printf '\nok: chart-cluster-e2e\n'

@@ -493,6 +493,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                 server_name: Some("localhost".to_owned()),
                 ..TlsOptions::default()
             };
+            let renewals = Arc::new(Accepted::default());
             let source = Arc::new(
                 TokenSource::new(
                     AuthorityPlane {
@@ -507,7 +508,10 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                     Renewal::Workload,
                     anchors.clone(),
                 )
-                .expect("a source"),
+                .expect("a source")
+                .metered(permguard_core::Metrics::new(
+                    Arc::clone(&renewals) as Arc<dyn permguard_core::Recorder>
+                )),
             );
             let client = permguard_client::authority::client(
                 &format!("{scheme}://{front_address}"),
@@ -534,6 +538,12 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                 endpoint_seen.issued.load(Ordering::SeqCst),
                 issued + 1,
                 "{transport}: one token for both calls"
+            );
+            // Counted once, accepted: a token renewed is a token asked.
+            assert_eq!(
+                renewals.0.load(Ordering::SeqCst),
+                1,
+                "{transport}: permguard_token_renewals_total{{outcome=accepted}}"
             );
             let outcomes = outcomes.outcomes.lock().expect("the record").clone();
             let made = connections.load(Ordering::SeqCst) - before;
@@ -885,6 +895,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
                 server_name: Some("localhost".to_owned()),
                 ..TlsOptions::default()
             };
+            let renewals = Arc::new(Accepted::default());
             let source = Arc::new(
                 TokenSource::new(
                     AuthorityPlane {
@@ -899,7 +910,10 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
                     Renewal::Workload,
                     anchors.clone(),
                 )
-                .expect("a source"),
+                .expect("a source")
+                .metered(permguard_core::Metrics::new(
+                    Arc::clone(&renewals) as Arc<dyn permguard_core::Recorder>
+                )),
             );
             let client = permguard_client::authority::client(
                 &format!("{scheme}://{plane_address}"),
@@ -941,4 +955,27 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
         .stop(Duration::from_secs(5))
         .await
         .expect("the token endpoint stops");
+}
+
+/// Counts the tokens a source asked and was given.
+#[derive(Debug, Default)]
+struct Accepted(std::sync::atomic::AtomicU64);
+
+impl permguard_core::Recorder for Accepted {
+    fn record(
+        &self,
+        metric: &permguard_core::Metric,
+        labels: &[permguard_core::Label<'_>],
+        value: f64,
+    ) {
+        if metric.name() == permguard_client::token_source::RENEWALS.name()
+            && labels.iter().any(|(_, value)| *value == "accepted")
+        {
+            self.0.fetch_add(value as u64, Ordering::SeqCst);
+        }
+    }
+
+    fn snapshot(&self) -> Vec<permguard_core::Sample> {
+        Vec::new()
+    }
 }

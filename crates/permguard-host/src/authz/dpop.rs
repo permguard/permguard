@@ -54,6 +54,14 @@ pub const NONCE_SATURATION: Metric = Metric::counter(
     "DPoP proofs refused `use_dpop_nonce` because the replica's jti cache filled and its nonce changed.",
 );
 
+/// How full a replica's `jti` cache is: the pressure that, at `dpop.jti_cache`, changes its nonce
+/// and costs every client a retry.
+pub const JTI_CACHE: Metric = Metric::gauge(
+    "permguard_dpop_jti_cache_entries",
+    "The DPoP proofs' jti this replica remembers under its current nonce, at most dpop.jti_cache; \
+     the nonce changes and the cache empties when it fills.",
+);
+
 /// The bounds of a replica's DPoP state, from `dpop.*` (`req1-iam-community.md` Configuration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -509,12 +517,14 @@ impl Replica {
         }
         if state.seen.len() >= self.settings.jti_cache as usize {
             state.renew(now, true);
+            self.metrics.set(&JTI_CACHE, &[], state.seen.len() as f64);
             drop(state);
             self.saturation();
             return Err(Refusal::Saturated);
         }
         state.seen.insert(digest);
         state.spent.insert(expected.principal.to_owned(), spent + 1);
+        self.metrics.set(&JTI_CACHE, &[], state.seen.len() as f64);
         Ok(Proved { jkt: claims.jkt })
     }
 

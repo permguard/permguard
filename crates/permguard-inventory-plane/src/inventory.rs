@@ -32,7 +32,7 @@ use permguard_host::platform::HeldPlatform;
 use permguard_host::session;
 use permguard_host::time::TimeGuard;
 
-use crate::hosts::{Arrival, Counted, HISTORY, HostStore, Kept, Step, VERSION};
+use crate::hosts::{Arrival, Counted, HISTORY, HostStore, Kept, Step, StoreError, VERSION};
 use crate::views::{self, HostView, PartitionView, ReportView, TenantView};
 
 /// The Plane every selector of the Inventory Plane names.
@@ -186,6 +186,15 @@ impl Liveness {
     }
 }
 
+/// The Hosts that report here, by their liveness: what shows a Host gone stale or dead without
+/// a read of the API.
+pub const HOSTS: permguard_core::Metric = permguard_core::Metric::gauge(
+    "permguard_inventory_hosts",
+    "The Hosts that report to this Inventory Plane, by liveness: live, stale after three \
+     inventory.report_interval without a report or a heartbeat, dead after \
+     inventory.host_dead_after.",
+);
+
 /// The Inventory Plane: the Hosts it keeps, read and changed under the token of each call.
 pub struct Inventory {
     own: Identifier,
@@ -261,6 +270,30 @@ impl Inventory {
         self.revocations
             .stands(self.time.now_secs())
             .map_err(Refusal::of_registration)
+    }
+
+    /// Records the Hosts kept here by their liveness in `metrics` ([`HOSTS`]).
+    pub fn measure(&self, metrics: &permguard_core::Metrics) -> Result<(), StoreError> {
+        use crate::views::Liveness as State;
+        use permguard_core::metrics::labels;
+        let now = self.time.now_secs();
+        let (mut live, mut stale, mut dead) = (0_u64, 0_u64, 0_u64);
+        for kept in self.hosts.all()? {
+            match State::of(
+                kept.last_contact,
+                now,
+                self.liveness.report_interval,
+                self.liveness.host_dead_after,
+            ) {
+                State::Live => live += 1,
+                State::Stale => stale += 1,
+                State::Dead => dead += 1,
+            }
+        }
+        for (state, count) in [("live", live), ("stale", stale), ("dead", dead)] {
+            metrics.set(&HOSTS, &[(labels::LIVENESS, state)], count as f64);
+        }
+        Ok(())
     }
 
     /// Key registration's coordinator for this Plane's space.

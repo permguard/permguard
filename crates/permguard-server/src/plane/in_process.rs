@@ -89,6 +89,7 @@ pub struct Parts {
     in_process: Option<Arc<InProcess>>,
     platform: Option<Arc<HeldPlatform>>,
     attestations: Option<Arc<SpaceAttestations>>,
+    metrics: permguard_core::Metrics,
 }
 
 impl Parts {
@@ -99,6 +100,7 @@ impl Parts {
             in_process: context.extension::<InProcess>(),
             platform: context.extension::<HeldPlatform>(),
             attestations: context.extension::<SpaceAttestations>(),
+            metrics: context.metrics().clone(),
         }
     }
 }
@@ -138,7 +140,8 @@ impl Registrants {
                 Arc::clone(&platform),
                 Arc::clone(&anchor),
                 Arc::clone(&attestations),
-            ),
+            )
+            .metered(parts.metrics.clone()),
             platform,
             anchor,
             attestations,

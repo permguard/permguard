@@ -239,7 +239,7 @@ impl Composition {
             let shared = context.extension::<SharedRegistrations>();
             let registrar =
                 match registrar::of_plane(&registration, shared.as_deref(), registrar::DOMAIN) {
-                    Ok(registrar) => registrar,
+                    Ok(registrar) => registrar.metered(context.metrics().clone()),
                     Err(error) => return unserved(&error),
                 };
             let config = context.config();

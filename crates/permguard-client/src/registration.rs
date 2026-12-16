@@ -61,6 +61,7 @@ pub struct SpaceSources {
     anchor: Arc<PlatformAnchor>,
     attestations: Arc<SpaceAttestations>,
     made: Mutex<HashMap<Option<PlaneId>, Made>>,
+    metrics: permguard_core::Metrics,
 }
 
 /// One registrant's source, with the Authority Plane's address it was made for.
@@ -85,7 +86,15 @@ impl SpaceSources {
             anchor,
             attestations,
             made: Mutex::new(HashMap::new()),
+            metrics: permguard_core::Metrics::none(),
         }
+    }
+
+    /// The same sources, each counting the tokens it asks in `metrics`.
+    #[must_use]
+    pub fn metered(mut self, metrics: permguard_core::Metrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// The sources of the Host composed under `context` with `config`: its platform record,
@@ -104,7 +113,7 @@ impl SpaceSources {
         let attestations = context
             .extension::<SpaceAttestations>()
             .ok_or("the Host read no attestation")?;
-        Ok(Self::new(platform, anchor, attestations))
+        Ok(Self::new(platform, anchor, attestations).metered(context.metrics().clone()))
     }
 
     /// The tokens of the attestation of the space `space`, the Host's own under `None`.
@@ -152,7 +161,8 @@ impl SpaceSources {
                 Renewal::Workload,
                 tls,
             )
-            .map_err(|failure| failure.detail)?,
+            .map_err(|failure| failure.detail)?
+            .metered(self.metrics.clone()),
         );
         made.insert(space, (url, Arc::clone(&source)));
         Ok(source)

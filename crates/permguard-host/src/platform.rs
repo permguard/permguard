@@ -452,6 +452,23 @@ impl HeldPlatform {
         Offered::Refused(reason)
     }
 
+    /// Whether the Platform Plane did not answer the last read: the record held serves meanwhile.
+    pub fn is_unreachable(&self) -> bool {
+        self.unreachable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Whether the Platform Plane publishes a document the Host does not follow
+    /// (`platform_changed`).
+    pub fn is_changed(&self) -> bool {
+        self.changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Reports how the Host stands toward its Platform Plane on `lifecycle`: readiness held while it
     /// has never held a record; `platform_changed` while the Platform Plane publishes a document it
     /// does not follow; the Platform Plane unreachable while it does not answer.

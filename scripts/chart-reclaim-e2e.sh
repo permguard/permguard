@@ -4,30 +4,37 @@
 #
 # The drain controller on a real cluster (TD-2), on kind.
 #
-#   scripts/chart-reclaim-e2e.sh [data-plane image] [control-plane image] [cli image]
+#   scripts/chart-reclaim-e2e.sh [data-plane image] [control-plane image] [cli image] [platform image]
 #
-# Defaults `permguard/{data-plane,control-plane,cli}:e2e`, built from the repository's Dockerfile
-# with PACKAGE and BIN. A control plane running the Authority Plane and one group of two replicas
-# that keep evidence, each with its Host listener and its public listener over TLS from Secrets this
-# script mints, and the drain controller's CronJob every minute, acting as the service account
-# `reclaim`. The group scales `2 → 1`, and each step is named as it runs:
+# Defaults `permguard/{data-plane,control-plane,cli,platform-plane}:e2e`, built from the
+# repository's Dockerfile with PACKAGE and BIN, and the operator's shell, `permguard/lab:local`
+# (`lab/compose/Dockerfile`). The partition's Platform Plane, a control plane running the Authority
+# Plane, its attestation signed by an authority this script mints (`scripts/chart-pki.sh`), and one
+# group of two replicas that keep evidence, each with its Host listener and its public listener
+# over TLS from Secrets this script mints, and the drain controller's CronJob every minute, acting
+# as the service account `reclaim`. Every CLI call starts at the Platform Plane, from a pod of the
+# cluster: the address it publishes for the Authority Plane is the control plane's Service. The
+# group scales `2 → 1`, and each step is named as it runs:
 #
 #   admin's key read out of the control plane's volume, as the chart's notes say
-#   the service account `reclaim`, scoped to read the memberships and the streams, its key a Secret
+#   the service account `reclaim` of `administration`, given the reads of the memberships and the
+#   streams toward every Host, its key a Secret
 #   the controller creates a fenced drain Job for the retained claim
 #   the drain Job claims a new generation, recovers and prints a signed drain receipt
 #   a receipt the coordinator cannot vouch for keeps the claim (it holds no membership of the replica)
 #   a forced timeout never deletes an evidence claim (the Job held by an unschedulable Pod until
 #     its deadline ends it; the controller keeps the claim and the Job)
 #
-# It needs docker, kind, kubectl, helm, jq, openssl and cargo (the command line that makes the
-# service account is built from this checkout; PG names another), and pulls busybox for the
-# ephemeral container that reads admin's key. The cluster is deleted at the end unless KEEP=1.
+# It needs docker, kind, kubectl, helm, jq and openssl, and pulls busybox for the ephemeral
+# container that reads admin's key. The cluster is deleted at the end unless KEEP=1.
 set -euo pipefail
 
 data_plane="${1:-permguard/data-plane:e2e}"
 control_plane="${2:-permguard/control-plane:e2e}"
 cli="${3:-permguard/cli:e2e}"
+platform_image="${4:-permguard/platform-plane:e2e}"
+operator_image="${OPERATOR_IMAGE:-permguard/lab:local}"
+partition=permguard://localhost/global/local
 cluster="${CLUSTER:-permguard-reclaim}"
 namespace=permguard
 release=pg
@@ -36,10 +43,12 @@ workload="${release}-permguard-data-plane-${group}"
 claim="state-${workload}-1"
 job="${workload}-drain-1"
 
-for tool in docker kind kubectl helm jq openssl cargo; do
+for tool in docker kind kubectl helm jq openssl; do
     command -v "${tool}" >/dev/null || { echo "chart-reclaim-e2e: ${tool} is required" >&2; exit 2; }
 done
 cd "$(git rev-parse --show-toplevel)"
+# shellcheck source=scripts/chart-pki.sh
+source scripts/chart-pki.sh
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -48,9 +57,7 @@ k() { kubectl --namespace "${namespace}" "$@"; }
 # under `pipefail` a match would read as a failure.
 log_of() { k logs "$@" 2>/dev/null || true; }
 
-forwarded=""
 cleanup() {
-    [ -n "${forwarded}" ] && kill "${forwarded}" 2>/dev/null || true
     if [ "${KEEP:-0}" != "1" ]; then kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true; rm -f "${TMPDIR:-/tmp}/kubeconfig-${cluster}"; fi
 }
 trap cleanup EXIT
@@ -61,25 +68,23 @@ export KUBECONFIG="${TMPDIR:-/tmp}/kubeconfig-${cluster}"
 echo "kubeconfig ${KUBECONFIG}"
 kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
 kind create cluster --name "${cluster}" --wait 120s
-for image in "${data_plane}" "${control_plane}" "${cli}"; do
+for image in "${data_plane}" "${control_plane}" "${cli}" "${platform_image}" "${operator_image}"; do
     kind load docker-image "${image}" --name "${cluster}"
 done
 k create namespace "${namespace}" >/dev/null 2>&1 || kubectl create namespace "${namespace}"
 
-step "a private authority, the Host listeners' certificates and the controller's"
+step "a private authority, the Platform and Authority Planes' attestations, the listeners' certificates"
 pki="$(mktemp -d)"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
-    -subj "/CN=permguard-e2e-ca" -keyout "${pki}/ca.key" -out "${pki}/ca.crt" 2>/dev/null
-issue() { # name, subject, SANs, usage
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-        -subj "/CN=$2" -keyout "${pki}/$1.key" -out "${pki}/$1.csr" 2>/dev/null
-    printf 'subjectAltName=%s\nextendedKeyUsage=%s\n' "$3" "$4" >"${pki}/$1.ext"
-    openssl x509 -req -in "${pki}/$1.csr" -CA "${pki}/ca.crt" -CAkey "${pki}/ca.key" \
-        -CAcreateserial -days 2 -extfile "${pki}/$1.ext" -out "${pki}/$1.crt" 2>/dev/null
-    k create secret generic "$1" --type=kubernetes.io/tls \
-        --from-file=tls.crt="${pki}/$1.crt" --from-file=tls.key="${pki}/$1.key" \
-        --from-file=ca.crt="${pki}/ca.crt" >/dev/null
+pki_init "${pki}"
+issue() { # name, subject (unused: the SANs say who), SANs, usage
+    pki_issue "${pki}" "$1" "$3" "$4"
+    pki_secret "${namespace}" "$1" "${pki}" "$1"
 }
+issue platform-plane "${release}-permguard-platform-plane" \
+    "URI:${partition}/platform-plane,DNS:${release}-permguard-platform-plane" "serverAuth,clientAuth"
+issue authority-plane "${release}-permguard-control-plane" \
+    "URI:${partition}/authority-plane,DNS:${release}-permguard-control-plane" "serverAuth,clientAuth"
+pki_anchor "${namespace}" platform-anchor "${pki}"
 issue control-plane-host "${release}-permguard-control-plane-host" \
     "DNS:${release}-permguard-control-plane-host,DNS:${release}-permguard-control-plane-host.${namespace}.svc,DNS:${release}-permguard-control-plane-host.${namespace}.svc.cluster.local" \
     "serverAuth,clientAuth"
@@ -102,9 +107,24 @@ cat >"${values}" <<EOF
 developmentMode: true
 autogenerate: true
 image: { registry: "", pullPolicy: IfNotPresent, tag: e2e }
+# The development partition's Platform Plane, served by this release: it names the control plane's
+# Authority Plane; the Audit and Inventory Planes this run does not start.
+platform:
+  identifier: ${partition}/platform-plane
+  anchor: { secretName: platform-anchor }
+platformPlane:
+  enabled: true
+  repository: "${platform_image%:*}"
+  assurance: { profile: development }
+  attestations: { platform: { secretName: platform-plane } }
+  audit: { peer: "https://audit.permguard-e2e.invalid:5445", url: "https://audit.permguard-e2e.invalid:9443" }
+  inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }
 controlPlane:
   repository: "${control_plane%:*}"
+  identifier: ${partition}/control-plane/local
   assurance: { profile: development }
+  # Its Authority Plane's listener serves this attestation, proved under the anchor.
+  attestations: { authority: { secretName: authority-plane } }
   tls: { secretName: control-plane-tls }
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
 dataPlane:
@@ -141,25 +161,31 @@ step "admin's key read out of the control plane's volume, as the chart's notes s
 pod="$(k get pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=control-plane" -o jsonpath='{.items[0].metadata.name}')"
 k patch pod "${pod}" --subresource ephemeralcontainers --type strategic -p '{"spec":{"ephemeralContainers":[{"name":"admin-key","image":"busybox:1.36","command":["sleep","600"],"securityContext":{"runAsNonRoot":true,"runAsUser":65532,"runAsGroup":65532,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},"volumeMounts":[{"name":"state","mountPath":"/v"}]}]}}' >/dev/null
 k wait pod "${pod}" --for=jsonpath='{.status.ephemeralContainerStatuses[0].state.running}' --timeout=180s >/dev/null
-(umask 077; k exec "${pod}" -c admin-key -- cat /v/volume/planes/authority/admin.key >"${pki}/admin.key")
-k exec "${pod}" -c admin-key -- rm /v/volume/planes/authority/admin.key
+(umask 077; k exec "${pod}" -c admin-key -- sh -c 'cat /v/volume/spaces/*/data/admin.key' >"${pki}/admin.key")
+k exec "${pod}" -c admin-key -- sh -c 'rm /v/volume/spaces/*/data/admin.key'
 grep -q '^access_key: pgak_' "${pki}/admin.key" || fail "the volume held no key for admin"
 echo "admin's key read and removed from the volume"
 
-step "the service account reclaim, scoped to read the memberships and the streams, its key a Secret"
-cargo build --locked --quiet -p permguard-cli --bin permguard
-pg="${PG:-${CARGO_TARGET_DIR:-target}/debug/permguard}"
-port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-k port-forward "svc/${release}-permguard-control-plane" "${port}:8443" >/dev/null 2>&1 &
-forwarded=$!
+step "the service account reclaim of administration, given the reads it needs, its key a Secret"
+# The operator works from a pod of the cluster, where the address the Platform Plane publishes for
+# the Authority Plane, the control plane's Service, answers.
+k run operator --image "${operator_image}" --image-pull-policy IfNotPresent --restart Never \
+    --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65532},"containers":[{"name":"operator","image":"'"${operator_image}"'","command":["sleep","3600"],"volumeMounts":[{"name":"anchor","mountPath":"/anchor","readOnly":true}]}],"volumes":[{"name":"anchor","secret":{"secretName":"platform-anchor"}}]}}' >/dev/null
+k wait --for=condition=Ready pod/operator --timeout 180s >/dev/null
+k cp "${pki}/admin.key" operator:/tmp/admin.key >/dev/null
 as_admin() {
-    "${pg}" --workdir "${pki}" --tls-ca-file "${pki}/ca.crt" --authority-endpoint "https://127.0.0.1:${port}" \
-        --secret-key-file "${pki}/admin.key" authority "$@"
+    k exec operator -- permguard --workdir /tmp --tls-ca-file /anchor/ca.crt \
+        --platform-endpoint "https://${release}-permguard-platform-plane:11443" \
+        --platform "${partition}/platform-plane" --platform-anchor /anchor/ca.crt \
+        --access-key "$(sed -n 's/^access_key: //p' "${pki}/admin.key")" \
+        --secret-key-file /tmp/admin.key authority "$@"
 }
-for _ in $(seq 30); do as_admin service-accounts get admin >/dev/null 2>&1 && break; sleep 2; done
-as_admin service-accounts create reclaim --description "the drain controller" \
-    --scope "membership.read@host" --scope "streams.read@plane/data/*"
-as_admin keys create reclaim --secret-out "${pki}/reclaim.key"
+for _ in $(seq 30); do as_admin whoami >/dev/null 2>&1 && break; sleep 2; done
+as_admin service-accounts create reclaim --tenant administration --description "the drain controller"
+as_admin rights set "${partition}/authority-plane/tenants/administration/service-account/reclaim" \
+    --resource "${partition}/host/" --scope "membership.read,streams.read@host"
+as_admin keys create reclaim --tenant administration --secret-out /tmp/reclaim.key
+k cp operator:/tmp/reclaim.key "${pki}/reclaim.key" >/dev/null
 k create secret generic reclaim-key --from-file=secret.key="${pki}/reclaim.key" >/dev/null
 helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${values}" \
     --set dataPlane.drainController.enabled=true --wait --timeout 6m

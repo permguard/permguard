@@ -103,14 +103,17 @@ fn settings(cache: u32, per_principal: u32) -> Settings {
     }
 }
 
-/// Counts what is recorded against [`NONCE_SATURATION`].
+/// Counts what is recorded against [`NONCE_SATURATION`], and keeps the last [`JTI_CACHE`].
 #[derive(Debug, Default)]
-struct Saturations(AtomicU64);
+struct Saturations(AtomicU64, AtomicU64);
 
 impl permguard_core::Recorder for Saturations {
     fn record(&self, metric: &Metric, _labels: &[permguard_core::Label<'_>], value: f64) {
         if metric.name() == NONCE_SATURATION.name() && value > 0.0 {
             self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        if metric.name() == JTI_CACHE.name() {
+            self.1.store(value as u64, Ordering::SeqCst);
         }
     }
 
@@ -443,11 +446,21 @@ fn sec_014_one_principal_never_spends_anothers_share_and_saturation_is_counted()
     prove("b-0", &nonce, b).expect("b, beside a full share of a");
     prove("b-1", &nonce, b).expect("b");
     assert_eq!(counted.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        counted.1.load(Ordering::SeqCst),
+        4,
+        "the cache's pressure, full"
+    );
     // The whole cache is full: C's proof changes the nonce, refused and counted.
     let refused = prove("c-0", &nonce, c).expect_err("saturated");
     assert_eq!(refused, Refusal::Saturated);
     assert_eq!(refused.code(), codes::iam::USE_DPOP_NONCE);
     assert_eq!(counted.0.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        counted.1.load(Ordering::SeqCst),
+        0,
+        "emptied with its nonce"
+    );
     let renewed = replica.nonce(NOW).expect("the new nonce");
     assert_ne!(renewed, nonce);
     // A retry still under the retired nonce is refused the same way, and counted.

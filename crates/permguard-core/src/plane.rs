@@ -175,6 +175,19 @@ impl PlaneHealth {
             .wait(self.plane, requirement, reason, now);
     }
 
+    /// Names the Plane's `capability` unavailable for `reason`, its phase and readiness untouched:
+    /// what serves keeps serving, and the paths that need the capability refuse on their own.
+    pub fn degrade(&self, capability: &str, reason: impl Into<String>) {
+        self.health
+            .lifecycle()
+            .degrade(self.plane, capability, reason);
+    }
+
+    /// Withdraws a [`PlaneHealth::degrade`].
+    pub fn restore(&self, capability: &str) {
+        self.health.lifecycle().restore(self.plane, capability);
+    }
+
     /// Holds the process's readiness under `key`, reported as the Host's degraded `capability`
     /// with `reason`, until [`PlaneHealth::release`] (BUG-0046, DEC-0009).
     pub fn hold(&self, key: &str, capability: &str, reason: impl Into<String>) {

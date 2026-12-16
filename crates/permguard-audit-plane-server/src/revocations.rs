@@ -27,7 +27,7 @@ use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::membership::registration::report;
 use permguard_host::membership::registration::revocations::Revoked;
 use permguard_server::plane::in_process::{Authority, Parts};
-use permguard_server::plane::revocations::{Learning, Reporting, Watching, watch};
+use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watching, watch};
 
 /// The Audit Plane as it learns the revocations.
 struct Learns(Arc<AuditPlane>);
@@ -98,6 +98,7 @@ impl PlaneTask for Revocations {
                 Arc::new(Learns(plane)),
                 context.config().revocation_refresh(),
                 COMPONENT,
+                Observed::of(context),
             );
             *self.watching.lock().unwrap_or_else(PoisonError::into_inner) = Some(watching);
             Ok(())

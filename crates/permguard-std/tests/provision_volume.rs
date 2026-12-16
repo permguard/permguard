@@ -488,3 +488,88 @@ fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
     }
     assert_owner_only(&root);
 }
+
+/// The Subject Key Identifier of the certificate at `path`, and its Authority Key Identifier.
+fn key_identifiers(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    use x509_parser::extensions::ParsedExtension;
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let pem = fs::read(path).expect("the certificate reads");
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).expect("a PEM");
+    let (_, certificate) = X509Certificate::from_der(&pem.contents).expect("a certificate");
+    let mut subject = None;
+    let mut authority = None;
+    for extension in certificate.extensions() {
+        match extension.parsed_extension() {
+            ParsedExtension::SubjectKeyIdentifier(id) => subject = Some(id.0.to_vec()),
+            ParsedExtension::AuthorityKeyIdentifier(id) => {
+                authority = id.key_identifier.as_ref().map(|id| id.0.to_vec());
+            }
+            _ => {}
+        }
+    }
+    (subject, authority)
+}
+
+/// Every certificate the local authority makes passes a strict X.509 verifier, as Python 3.13 and
+/// newer verify by default (`VERIFY_X509_STRICT`): the authority states its key usage and its
+/// Subject Key Identifier, and each certificate it signs, the server's, every space's attestation
+/// and the two people's, carries its own Subject Key Identifier and names the authority's as its
+/// Authority Key Identifier (RFC 5280, section 4.2.1). Checked by reading the extensions, then by
+/// `openssl verify -x509_strict`.
+#[test]
+fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
+    use permguard_host::attestation::{
+        AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, DEVELOPMENT_PEOPLE, HOST,
+    };
+
+    let root = volume("strict");
+    let config = generating(
+        &root,
+        &[
+            ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
+            ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
+        ],
+    );
+    prepare(&config).expect("the volume is prepared");
+    permguard_std::provision::prepare_host_attestation(
+        &config,
+        "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+    )
+    .expect("the Host's attestation");
+
+    let authority = root.join("tls/ca.pem");
+    let (authority_key, _) = key_identifiers(&authority);
+    let authority_key = authority_key.expect("the authority carries its Subject Key Identifier");
+    let mut signed = vec!["tls/server.pem"];
+    signed.extend(
+        [HOST, AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE]
+            .map(|space| space.development.0)
+            .into_iter()
+            .chain(DEVELOPMENT_PEOPLE.map(|person| person.development.0)),
+    );
+    for file in signed {
+        let path = root.join(file);
+        let (subject, issuer) = key_identifiers(&path);
+        assert!(
+            subject.is_some(),
+            "{file} carries no Subject Key Identifier"
+        );
+        assert_eq!(
+            issuer.as_deref(),
+            Some(authority_key.as_slice()),
+            "{file} does not name the local authority's key"
+        );
+        let verified = std::process::Command::new("openssl")
+            .args(["verify", "-x509_strict", "-CAfile"])
+            .arg(&authority)
+            .arg(&path)
+            .output()
+            .expect("openssl runs: install it and put it on the PATH");
+        assert!(
+            verified.status.success(),
+            "{file} fails a strict verifier: {}{}",
+            String::from_utf8_lossy(&verified.stdout),
+            String::from_utf8_lossy(&verified.stderr)
+        );
+    }
+}

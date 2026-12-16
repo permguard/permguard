@@ -10,7 +10,7 @@ exposes the Server Host operations surface to Prometheus and the kubelet. It is 
 NetworkPolicy, an ingress or a mesh can allow one without allowing the other: process discovery and
 metrics describe the inside of the process, and health tells an attacker when it is struggling.
 */}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane }}
+{{- range $component, $plane := dict "control-plane" .Values.controlPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
 {{- if $plane.enabled }}
 apiVersion: v1
 kind: Service
@@ -31,7 +31,7 @@ spec:
       port: {{ $plane.ports.http }}
       targetPort: http
       protocol: TCP
-    {{- if ne (int $plane.ports.grpc) (int $plane.ports.http) }}
+    {{- if and $plane.ports.grpc (ne (int $plane.ports.grpc) (int $plane.ports.http)) }}
     - name: grpc
       port: {{ $plane.ports.grpc }}
       targetPort: grpc
@@ -41,6 +41,14 @@ spec:
     - name: authority
       port: {{ $plane.ports.authority }}
       targetPort: authority
+      protocol: TCP
+    {{- end }}
+    {{- with $plane.ports.peer }}
+    # The Host's Peer API. TCP passes through: each connection shows the attestation of the space
+    # whose name the caller asks, and proves it end to end.
+    - name: peer
+      port: {{ . }}
+      targetPort: peer
       protocol: TCP
     {{- end }}
 ---
@@ -74,7 +82,7 @@ spec:
       port: {{ $plane.ports.http }}
       targetPort: http
       protocol: TCP
-    {{- if ne (int $plane.ports.grpc) (int $plane.ports.http) }}
+    {{- if and $plane.ports.grpc (ne (int $plane.ports.grpc) (int $plane.ports.http)) }}
     - name: grpc
       port: {{ $plane.ports.grpc }}
       targetPort: grpc
@@ -127,7 +135,37 @@ spec:
     - name: authority
       port: {{ .Values.allInOne.ports.authority }}
       targetPort: authority
+    - name: peer
+      port: {{ .Values.allInOne.ports.peer }}
+      targetPort: peer
 ---
+{{- /*
+The all-in-one's shared Planes, each under the name its own workload's Service takes: the Hosts of
+the partition reach each by that name, and the Peer API shows the attestation of the space the name
+picks, so each space is a name of its own beside the one process.
+*/ -}}
+{{- range $space := list "platform" "audit" "inventory" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "permguard.fullname" $ }}-{{ $space }}-plane
+  labels:
+    {{- include "permguard.componentLabels" (dict "root" $ "component" "all-in-one") | nindent 4 }}
+spec:
+  type: {{ $.Values.allInOne.service.type }}
+  selector:
+    {{- include "permguard.selectorLabels" (dict "root" $ "component" "all-in-one") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ get $.Values.allInOne.ports $space }}
+      targetPort: {{ $space }}
+    {{- if ne $space "platform" }}
+    - name: peer
+      port: {{ $.Values.allInOne.ports.peer }}
+      targetPort: peer
+    {{- end }}
+---
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -150,7 +188,7 @@ The Host listener's Service (TD-2), for the control plane and the all-in-one: wh
 member Hosts and the drain controller reach the coordinator. TCP passes through: the peer proof
 stays on one end-to-end TLS connection, which nothing in between terminates.
 */ -}}
-{{- range $component, $plane := dict "control-plane" .Values.controlPlane "all-in-one" .Values.allInOne }}
+{{- range $component, $plane := dict "control-plane" .Values.controlPlane "all-in-one" .Values.allInOne "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
 {{- if and $plane.enabled $plane.hostListener.enabled }}
 ---
 apiVersion: v1

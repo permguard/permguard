@@ -523,7 +523,22 @@ pub struct Registrar {
     mutations: MutationHandle,
     /// Serializes this process's changes; the store's revision fences other instances'.
     serial: Mutex<()>,
+    metrics: permguard_core::Metrics,
 }
+
+/// The registrations a coordinator answered, by outcome.
+pub const REGISTRATIONS: permguard_core::Metric = permguard_core::Metric::counter(
+    "permguard_registrations_total",
+    "Key registrations of a space this coordinator answered, by outcome: accepted or refused.",
+);
+
+/// The registrations it refused, by their code: `registration_clone` for another boot beside a
+/// live session, two copies of one volume running at once (SEC-007).
+pub const REGISTRATIONS_REFUSED: permguard_core::Metric = permguard_core::Metric::counter(
+    "permguard_registrations_refused_total",
+    "Key registrations this coordinator refused, by code: registration_clone for a clone, \
+     registration_stale for a lower generation, and the codes of every other refusal.",
+);
 
 impl std::fmt::Debug for Registrar {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -571,6 +586,7 @@ impl Registrar {
             store,
             mutations,
             serial: Mutex::new(()),
+            metrics: permguard_core::Metrics::none(),
         })
     }
 
@@ -704,6 +720,37 @@ impl Registrar {
     /// Step 2, space registration: the space's keys bound to its enrolled Host, its plane id and
     /// its boot, with the space's own token, on its own connection.
     pub fn register(
+        &self,
+        caller: Caller<'_>,
+        registration: &[u8],
+        sessions: &dyn Sessions,
+        now: u64,
+    ) -> Result<Registered, Refusal> {
+        use permguard_core::metrics::labels;
+        let answered = self.registered(caller, registration, sessions, now);
+        match &answered {
+            Ok(_) => self
+                .metrics
+                .count(&REGISTRATIONS, &[(labels::OUTCOME, "accepted")]),
+            Err(refusal) => {
+                self.metrics
+                    .count(&REGISTRATIONS, &[(labels::OUTCOME, "refused")]);
+                self.metrics
+                    .count(&REGISTRATIONS_REFUSED, &[(labels::REASON, refusal.code)]);
+            }
+        }
+        answered
+    }
+
+    /// The same registrar, counting what it answers in `metrics` ([`REGISTRATIONS`],
+    /// [`REGISTRATIONS_REFUSED`]).
+    #[must_use]
+    pub fn metered(mut self, metrics: permguard_core::Metrics) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    fn registered(
         &self,
         caller: Caller<'_>,
         registration: &[u8],

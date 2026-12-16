@@ -23,14 +23,27 @@ use std::sync::Arc;
 use crate::composition::SvidClient;
 use std::time::Duration;
 
-use permguard_core::Subject;
 use permguard_core::lifecycle::HOST;
+use permguard_core::metrics::labels;
 use permguard_core::server::AuditRecorder;
+use permguard_core::{Metric, Metrics, Subject};
 use permguard_host::attestation::{AUDIT_ATTESTATION_EXPIRED, AUDIT_ATTESTATION_EXPIRING};
 use permguard_host::time::TimeGuard;
 
 /// How often the certificates are read.
 const EVERY: Duration = Duration::from_secs(60);
+
+/// When each attestation stops being valid, by the kind of the space it attests: what an alert
+/// reads, ahead of the warning the Host writes in its trail.
+///
+/// ```promql
+/// (permguard_attestation_expiry_timestamp_seconds - time()) / 86400 < 10
+/// ```
+pub const EXPIRY: Metric = Metric::gauge(
+    "permguard_attestation_expiry_timestamp_seconds",
+    "When the attestation of the Host or of one of its spaces stops being valid, in seconds since \
+     the epoch, by the space's kind.",
+);
 
 /// Where a certificate stands at an instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +85,13 @@ impl Watched {
     }
 }
 
-/// The attestations of a Host and its spaces, each named by what it attests, and the standing
-/// last recorded of each.
+/// The attestations of a Host and its spaces, each named by the kind of the space it attests, and
+/// the standing last recorded of each.
 pub struct Attestations {
     watched: Vec<(&'static str, Watched)>,
     svids: Option<Arc<dyn SvidClient>>,
     recorded: std::sync::Mutex<HashMap<String, (u64, Standing)>>,
+    metrics: Metrics,
 }
 
 impl Attestations {
@@ -87,7 +101,14 @@ impl Attestations {
             watched,
             svids,
             recorded: std::sync::Mutex::new(HashMap::new()),
+            metrics: Metrics::none(),
         }
+    }
+
+    /// The same, recording when each attestation ends in `metrics` ([`EXPIRY`]).
+    pub fn metered(mut self, metrics: Metrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// When `watched` starts and stops being valid.
@@ -127,6 +148,8 @@ impl Attestations {
                     continue;
                 }
             };
+            self.metrics
+                .set(&EXPIRY, &[(labels::SPACE, *what)], not_after as f64);
             let standing = Standing::of(not_before, not_after, now);
             let named = watched.named();
             if standing == Standing::Valid || recorded.get(&named) == Some(&(not_after, standing)) {
@@ -206,6 +229,28 @@ mod tests {
 
     const DAY: u64 = 86_400;
 
+    /// The last value of each gauge, by its name and its `space`.
+    #[derive(Debug, Default)]
+    struct Gauges(std::sync::Mutex<HashMap<(&'static str, String), f64>>);
+
+    impl permguard_core::Recorder for Gauges {
+        fn record(&self, metric: &Metric, labels: &[permguard_core::Label<'_>], value: f64) {
+            let space = labels
+                .iter()
+                .find(|(name, _)| name.as_str() == "space")
+                .map(|(_, value)| (*value).to_owned())
+                .unwrap_or_default();
+            self.0
+                .lock()
+                .expect("the gauges")
+                .insert((metric.name(), space), value);
+        }
+
+        fn snapshot(&self) -> Vec<permguard_core::Sample> {
+            Vec::new()
+        }
+    }
+
     /// A certificate warned of with a third of its validity left, recorded as expired from its
     /// `notAfter`.
     #[test]
@@ -261,6 +306,22 @@ mod tests {
             [AUDIT_ATTESTATION_EXPIRED]
         );
         assert!(watched.check(start + 31 * DAY).is_empty(), "recorded once");
+        // Each reading says when it ends, by the space's kind.
+        let gauges = Arc::new(Gauges::default());
+        let metered = Attestations::new(
+            vec![("data-plane", Watched::Certificate(path.clone()))],
+            None,
+        )
+        .metered(Metrics::new(gauges.clone()));
+        let _ = metered.check(start);
+        assert_eq!(
+            gauges
+                .0
+                .lock()
+                .expect("the gauges")
+                .get(&(EXPIRY.name(), "data-plane".to_owned())),
+            Some(&((start + 30 * DAY) as f64))
+        );
         // Renewed: valid again, nothing to record; near its own end, recorded again.
         write(90);
         assert!(watched.check(start + 31 * DAY).is_empty());

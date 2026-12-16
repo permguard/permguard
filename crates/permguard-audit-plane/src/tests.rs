@@ -2289,6 +2289,55 @@ fn a_host_over_its_quarantine_quota_has_its_next_batches_refused_never_another_h
         )
         .unwrap();
     assert_eq!(records.records.len(), 1, "the refused batches kept nothing");
+
+    // Measured: the one Host that shipped here, live, and the quarantine's bytes, every Host's.
+    let gauges = Arc::new(Gauges::default());
+    w.plane
+        .measure(&permguard_core::Metrics::new(
+            Arc::clone(&gauges) as Arc<dyn permguard_core::Recorder>
+        ))
+        .unwrap();
+    assert_eq!(gauges.get(crate::plane::HOSTS.name(), "live"), Some(1.0));
+    assert_eq!(gauges.get(crate::plane::HOSTS.name(), "stale"), Some(0.0));
+    assert_eq!(gauges.get(crate::plane::HOSTS.name(), "dead"), Some(0.0));
+    assert_eq!(
+        gauges.get(crate::plane::QUARANTINE_BYTES.name(), ""),
+        Some(128.0)
+    );
+}
+
+/// The last value of each gauge, by its name and its one label's value.
+#[derive(Debug, Default)]
+struct Gauges(Mutex<std::collections::HashMap<(&'static str, String), f64>>);
+
+impl Gauges {
+    fn get(&self, metric: &str, label: &str) -> Option<f64> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|((name, value), _)| *name == metric && value == label)
+            .map(|(_, reading)| *reading)
+    }
+}
+
+impl permguard_core::Recorder for Gauges {
+    fn record(
+        &self,
+        metric: &permguard_core::Metric,
+        labels: &[permguard_core::Label<'_>],
+        value: f64,
+    ) {
+        let label = labels
+            .first()
+            .map(|(_, value)| (*value).to_owned())
+            .unwrap_or_default();
+        self.0.lock().unwrap().insert((metric.name(), label), value);
+    }
+
+    fn snapshot(&self) -> Vec<permguard_core::Sample> {
+        Vec::new()
+    }
 }
 
 /// A status list as a test stands it: one index revoked, and degraded or not.

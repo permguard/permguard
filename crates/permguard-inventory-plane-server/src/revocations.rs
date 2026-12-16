@@ -26,7 +26,7 @@ use permguard_host::membership::registration::revocations::Revoked;
 use permguard_inventory_plane::plane::Composition;
 use permguard_inventory_plane::{COMPONENT, Inventory};
 use permguard_server::plane::in_process::{Authority, Parts};
-use permguard_server::plane::revocations::{Learning, Watching, watch};
+use permguard_server::plane::revocations::{Learning, Observed, Watching, watch};
 
 /// The Inventory Plane as it learns the revocations.
 struct Learns(Arc<Inventory>);
@@ -84,6 +84,7 @@ impl PlaneTask for Revocations {
                 Arc::new(Learns(inventory)),
                 context.config().revocation_refresh(),
                 COMPONENT,
+                Observed::of(context),
             );
             *self.watching.lock().unwrap_or_else(PoisonError::into_inner) = Some(watching);
             Ok(())

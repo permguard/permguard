@@ -99,9 +99,10 @@ jobs:
           set -euo pipefail
           docker build --build-arg BINARY_SOURCE=prebuilt --build-arg BIN=permguard-data-plane -t permguard/data-plane:e2e .
           docker build --build-arg BINARY_SOURCE=prebuilt --build-arg BIN=permguard-control-plane -t permguard/control-plane:e2e .
+          docker build --build-arg BINARY_SOURCE=prebuilt --build-arg BIN=permguard-platform-plane -t permguard/platform-plane:e2e .
           docker build --build-arg BINARY_SOURCE=prebuilt --build-arg BIN=permguard -t permguard/cli:e2e .
           docker build --build-arg BINARY_SOURCE=prebuilt -f lab/compose/Dockerfile -t permguard/lab:local .
-          docker save permguard/data-plane:e2e permguard/control-plane:e2e permguard/cli:e2e | gzip > e2e-images.tar.gz
+          docker save permguard/data-plane:e2e permguard/control-plane:e2e permguard/platform-plane:e2e permguard/cli:e2e | gzip > e2e-images.tar.gz
           docker save permguard/lab:local | gzip > lab-image.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -136,9 +137,10 @@ jobs:
       - name: the images, built once by the `images` job
         run: gunzip -c e2e-images.tar.gz | docker load
       # A group scaled 3 → 1 and back: drained replicas, retained claims, the same identities, and
-      # an upgrade from the single-group chart that keeps its claim (TD-1).
+      # an upgrade from the single-group chart that keeps its claim (TD-1); every replica reads its
+      # platform record from the release's Platform Plane.
       - name: scale a group down and up
-        run: ./scripts/chart-e2e.sh permguard/data-plane:e2e
+        run: ./scripts/chart-e2e.sh permguard/data-plane:e2e permguard/platform-plane:e2e
 
   compose-lab:
     name: compose lab (linux)

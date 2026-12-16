@@ -45,7 +45,7 @@ working_dir: /var/lib/permguard/control-plane
 # private: owned by the process's non-root user, directories 0700, files 0600, no symbolic link,
 # nothing mounted inside; from `production` a breach stops the start, below it is logged.
 # storage:
-#   backend: files                    # where this process keeps its state: files, the default, or postgresql-s3 for a Control Plane and its Authority Plane
+#   backend: files                    # where this process keeps its state: files, the default, or postgresql-s3 for a Control, Authority, Audit or Inventory Plane
 #   postgresql:                        # on postgresql-s3, the database (PERMGUARD_STORAGE_POSTGRESQL_<KEY>)
 #     host: db.internal                # required
 #     port: 5432                       # 5432 by default
@@ -183,6 +183,22 @@ working_dir: /var/lib/permguard/control-plane
 #   fence:
 #     ack_timeout: "5m"                # the default
 
+# The Host's clock guard (`req1-iam-community.md` Revocation bounds): how far a Plane's clock may
+# differ from another's, added wherever an instant read on one machine bounds a read on another; a
+# backward step of the wall clock larger than it is a clock anomaly, `degraded: time`.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# The Host's Operations API: `/host/v1` and `permguard.host.v1`, for operators on a private
+# network only, every route deciding by the caller's token for the space or for `…/host/<host_id>`;
+# `5444` by convention, never reached by other Hosts, which use the Peer API. None unless stated.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation          # off a development loopback
+
 log:
   level: info
   format: json
@@ -193,6 +209,17 @@ log:
 # runtime:
 #   planes: [authority, control]
 # authorityPlane:
+#   # Its own attestation, `…/authority-plane`, whose certificate its listener serves too; the
+#   # authorities it trusts are runtime state (`permguard authority attestations`).
+#   attestation:
+#     cert: /etc/permguard/attestation/authority-plane.pem
+#     key: /etc/permguard/attestation/authority-plane.key
+#     chain: /etc/permguard/attestation/chain.pem
+#   # The private networks its trust fetcher may reach, addresses or CIDR networks: none unless
+#   # listed, so no bundle or CRL address that resolves to a loopback, private, link-local or
+#   # unspecified address is fetched.
+#   egress:
+#     allow: [10.20.0.0/16]
 #   public:
 #     http: { addr: 0.0.0.0:8443, tls: { cert: tls/server.pem, key: tls/server.key } }
 #     grpc: { addr: 0.0.0.0:8443, tls: { cert: tls/server.pem, key: tls/server.key } }

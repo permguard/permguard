@@ -14,6 +14,7 @@
 mod grpc;
 mod http;
 mod in_process;
+mod measure;
 mod module;
 mod revocations;
 mod wire;

@@ -416,6 +416,13 @@ fn authority_params() -> Result<rcgen::CertificateParams> {
     let mut params = rcgen::CertificateParams::new(Vec::new())
         .context("describing the local certificate authority")?;
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    // What a strict verifier (RFC 5280, OpenSSL's `x509_strict`, Python 3.13's default) asks of an
+    // authority: the use of its key stated, and its Subject Key Identifier, which rcgen writes for
+    // every authority and which each certificate it signs names as its Authority Key Identifier.
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
     params.distinguished_name.push(
         rcgen::DnType::CommonName,
         "permguard local development authority",
@@ -504,6 +511,7 @@ fn attest(
         ));
     }
     params.extended_key_usages = usages.to_vec();
+    names_its_issuer(&mut params);
     let key = rcgen::KeyPair::generate().context("generating the attestation key")?;
     let certificate = params
         .signed_by(&key, &issuer)
@@ -549,6 +557,7 @@ fn issue(
     server_params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "localhost");
+    names_its_issuer(&mut server_params);
     let server_key = rcgen::KeyPair::generate().context("generating the server key")?;
     let server_certificate = server_params
         .signed_by(&server_key, &issuer)
@@ -560,6 +569,14 @@ fn issue(
     write_public(revocations, &empty_revocation_list(&issuer)?)?;
 
     Ok(())
+}
+
+/// Makes a certificate the local authority signs one a strict verifier accepts (RFC 5280,
+/// section 4.2.1): it says it is no authority and carries its own Subject Key Identifier, and it
+/// names its issuer's key by the Authority Key Identifier, the issuer's Subject Key Identifier.
+fn names_its_issuer(params: &mut rcgen::CertificateParams) {
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    params.use_authority_key_identifier_extension = true;
 }
 
 /// Issues a revocation list that revokes nothing.
