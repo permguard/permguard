@@ -92,7 +92,12 @@ impl EventReader for GrpcEventSink {
             ..ListRecordsRequest::default()
         };
         match scope {
-            ReadScope::Tenant { zone, ledger } => {
+            ReadScope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => {
+                request.tenant = tenant.to_string();
                 request.zone.clone_from(zone);
                 request.ledger.clone_from(ledger);
                 // On a tenant read these narrow; on a stream read they select the scope, and
@@ -101,12 +106,14 @@ impl EventReader for GrpcEventSink {
                 request.instance = window.filters.instance.clone().unwrap_or_default();
             }
             ReadScope::Stream {
+                tenant,
                 zone,
                 ledger,
                 class,
                 producer,
                 instance,
             } => {
+                request.tenant = tenant.to_string();
                 request.zone.clone_from(zone);
                 request.ledger.clone_from(ledger);
                 request.producer_class.clone_from(class);
@@ -157,11 +164,13 @@ impl EventReader for GrpcEventSink {
 
     fn signers(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         zone: &str,
         ledger: &str,
         ask: &crate::events::SignersAsk,
     ) -> Result<serde_json::Value, ReadError> {
         let request = crate::v1::GetSignersRequest {
+            tenant: tenant.to_string(),
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
             from_seq: ask.from_seq,
@@ -239,6 +248,7 @@ impl EventReader for GrpcEventSink {
 
     fn get(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         zone: &str,
         ledger: &str,
         event_id: &str,
@@ -246,6 +256,7 @@ impl EventReader for GrpcEventSink {
         let answer = self.endpoint.run(
             "EventLog/GetRecord",
             self.client().get_record(Request::new(GetRecordRequest {
+                tenant: tenant.to_string(),
                 zone: zone.to_owned(),
                 ledger: ledger.to_owned(),
                 event_id: event_id.to_owned(),

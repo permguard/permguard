@@ -49,10 +49,12 @@ pub struct EventArchive {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ArchiveScope {
     Tenant {
+        tenant: String,
         zone: String,
         ledger: String,
     },
     Stream {
+        tenant: String,
         zone: String,
         ledger: String,
         producer_class: String,

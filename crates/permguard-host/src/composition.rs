@@ -4099,8 +4099,15 @@ pub trait StreamConsumerReads: Send + Sync {
     /// The runs held over `resource`, by producer and then the order they opened.
     fn runs(&self, resource: &Resource) -> Result<Vec<ConsumedRun>, String>;
 
-    /// The resource over which `producer`'s run `run` is held, when it is.
-    fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String>;
+    /// The resource of `tenant` over which `producer`'s run `run` is held, when it is: read from
+    /// that tenant's runs alone, never another tenant's (Tenants on the volume, At rest, by
+    /// directory).
+    fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String>;
 
     /// Removes every run held of `tenant`'s resources, `tenants/<tenant>/` whole, deleting the
     /// tenant (`req1-iam-community.md`, Tenants on the volume); answers whether any was held. A
@@ -4324,8 +4331,14 @@ impl StreamConsumer {
         self.reads.admitted_at(resource, producer, run)
     }
 
-    pub fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
-        self.reads.locate(producer, run)
+    /// [`StreamConsumerReads::locate`].
+    pub fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
+        self.reads.locate(tenant, producer, run)
     }
 
     /// [`StreamConsumerReads::remove_tenant`].
@@ -6119,7 +6132,12 @@ mod tests {
                     oldest_retained: 1,
                 }])
             }
-            fn locate(&self, _: &[u8; 16], _: &[u8; 16]) -> Result<Option<Resource>, String> {
+            fn locate(
+                &self,
+                _: permguard_core::identifier::Tenant,
+                _: &[u8; 16],
+                _: &[u8; 16],
+            ) -> Result<Option<Resource>, String> {
                 Ok(None)
             }
             fn records(

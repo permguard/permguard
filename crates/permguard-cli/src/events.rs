@@ -283,14 +283,19 @@ pub fn report_checked(
 
     EventsReport {
         scope: match scope {
-            ReadScope::Tenant { zone, ledger } => format!("{zone}/{ledger}"),
+            ReadScope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!("{tenant}/{zone}/{ledger}"),
             ReadScope::Stream {
+                tenant,
                 zone,
                 ledger,
                 producer,
                 instance,
                 ..
-            } => format!("{zone}/{ledger} · {producer}/{instance}"),
+            } => format!("{tenant}/{zone}/{ledger} · {producer}/{instance}"),
         },
         events: read
             .records
@@ -569,13 +574,14 @@ fn valid_occurrence(record: &record::Record) -> bool {
 
 fn scope_contains(scope: &ReadScope, stream: &permguard_events::Stream) -> bool {
     match scope {
-        ReadScope::Tenant { zone, ledger } => stream.zone == *zone && stream.ledger == *ledger,
+        ReadScope::Tenant { zone, ledger, .. } => stream.zone == *zone && stream.ledger == *ledger,
         ReadScope::Stream {
             zone,
             ledger,
             class,
             producer,
             instance,
+            ..
         } => {
             stream.zone == *zone
                 && stream.ledger == *ledger

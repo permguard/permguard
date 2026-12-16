@@ -85,6 +85,7 @@ fn test_pdp_native_v1_document_describes_what_the_wire_types_serialise() {
         request_id: Some("entry-1".to_owned()),
     };
     let mut request = CheckRequest {
+        tenant: Some("application".to_owned()),
         zone: Some("zone".to_owned()),
         ledger: Some("ledger".to_owned()),
         profile: Some("default".to_owned()),

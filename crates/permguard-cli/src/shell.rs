@@ -646,6 +646,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
             profile,
             list,
             remote,
+            tenant,
             zone,
             ledger,
         } => workspace_command(
@@ -656,6 +657,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
                 profile,
                 list,
                 remote,
+                tenant,
                 zone,
                 ledger,
             },

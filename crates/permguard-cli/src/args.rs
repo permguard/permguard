@@ -614,7 +614,7 @@ pub enum Command {
     /// formed, this answers whether it is *right*, against the same engines a data plane uses and
     /// before anything is pushed.
     #[command(
-        after_help = "Examples:\n  permguard test\n  permguard -w examples/release-pipeline test\n  permguard test tests/release.yml\n  permguard test --name separation -v\n  permguard test --remote\n  permguard test -o json | jq '.failed'"
+        after_help = "Examples:\n  permguard test\n  permguard -w examples/release-pipeline test\n  permguard test tests/release.yml\n  permguard test --name separation -v\n  permguard test --remote\n  permguard test --remote --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline\n  permguard test -o json | jq '.failed'"
     )]
     Test {
         /// The case files or folders to run. The workspace's `tests` folder when left out.
@@ -646,6 +646,10 @@ pub enum Command {
         /// them in.
         #[arg(long)]
         remote: bool,
+
+        /// The tenant of the zone `--zone` names: `application` when left out, or a UUID.
+        #[arg(long, value_name = "TENANT", requires = "zone")]
+        tenant: Option<String>,
 
         /// The zone to ask, overriding the workspace.
         #[arg(long, alias = "zone-id", value_name = "ZONE", requires = "remote")]
@@ -693,7 +697,7 @@ pub enum Command {
     Verify,
     /// Ask a data plane for an authorization decision.
     #[command(
-        after_help = "Examples:\n  permguard check -f request.json\n  cat request.json | permguard check -f -\n  permguard check -f request.json --zone delivery --ledger release-pipeline -o json\n  permguard check --profile pipeline --subject Workload:ci-pipeline --action artifact:upload --resource Release:v2.4.0"
+        after_help = "Examples:\n  permguard check -f request.json\n  cat request.json | permguard check -f -\n  permguard check -f request.json --zone delivery --ledger release-pipeline -o json\n  permguard check -f request.json --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline\n  permguard check --profile pipeline --subject Workload:ci-pipeline --action artifact:upload --resource Release:v2.4.0"
     )]
     Check(CheckArgs),
     /// Read the decisions a data plane recorded.
@@ -783,7 +787,7 @@ pub enum Command {
 pub enum DecisionsAction {
     /// List a page of decisions, oldest first.
     #[command(
-        after_help = "Examples:\n  permguard decisions list --zone delivery --ledger release-pipeline\n  permguard decisions list --decision deny --since 2026-08-01T00:00:00Z"
+        after_help = "Examples:\n  permguard decisions list --zone delivery --ledger release-pipeline\n  permguard decisions list --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline\n  permguard decisions list --decision deny --since 2026-08-01T00:00:00Z"
     )]
     List(DecisionsQuery),
     /// Follow the decisions as they arrive.
@@ -812,7 +816,7 @@ pub enum DecisionsAction {
     /// The offset-ranged companion to `verify --keys`: fetched once and kept, it names exactly
     /// the keys a range of records needs, without reaching the producer that signed them.
     #[command(
-        after_help = "Examples:\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c --from-seq 1000 -o json"
+        after_help = "Examples:\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c --from-seq 1000 -o json\n  permguard decisions signers --tenant 0198f2aa-0000-7000-8000-000000000077 --pdp pdp-eu-1 --instance 7f3c"
     )]
     Signers {
         #[command(flatten)]
@@ -858,7 +862,7 @@ pub enum DecisionsAction {
 pub enum EventsAction {
     /// List a page of events, oldest first.
     #[command(
-        after_help = "Examples:\n  permguard events list --zone acme --ledger agent-governance\n  permguard events list --event-type permguard.dogwood.event.v1 --kind request"
+        after_help = "Examples:\n  permguard events list --zone acme --ledger agent-governance\n  permguard events list --tenant 0198f2aa-0000-7000-8000-000000000077 --zone acme --ledger agent-governance\n  permguard events list --event-type permguard.dogwood.event.v1 --kind request"
     )]
     List(EventsQuery),
     /// Follow the events as they arrive.
@@ -931,6 +935,11 @@ pub enum EventsAction {
 /// What to read, and how to narrow it.
 #[derive(Debug, clap::Args)]
 pub struct EventsQuery {
+    /// The tenant of the zone `--zone` names: `application` when left out, or a UUID. Only that
+    /// tenant's events are read.
+    #[arg(long, value_name = "TENANT", requires = "zone")]
+    pub tenant: Option<String>,
+
     /// The zone whose events to read, overriding the workspace.
     #[arg(long, alias = "zone-id", value_name = "ZONE")]
     pub zone: Option<String>,
@@ -1046,6 +1055,11 @@ impl From<Decision> for crate::decisions::Outcome {
 /// Which decisions, and how they are checked.
 #[derive(Debug, clap::Args)]
 pub struct DecisionsQuery {
+    /// The tenant of the zone `--zone` names, or of the producer stream `--pdp` names:
+    /// `application` when left out, or a UUID. Only that tenant's decisions are read.
+    #[arg(long, value_name = "TENANT")]
+    pub tenant: Option<String>,
+
     /// The zone whose decisions to read, overriding the workspace.
     #[arg(long, alias = "zone-id", value_name = "ZONE")]
     pub zone: Option<String>,
@@ -1115,6 +1129,11 @@ pub struct DecisionsQuery {
 /// honour: an offset, a page size or a scope it ignored would answer as if it had (BUG-0378).
 #[derive(Debug, clap::Args)]
 pub struct SignersQuery {
+    /// The tenant whose runs the producer's run is looked for among: `application` when left
+    /// out, or a UUID.
+    #[arg(long, value_name = "TENANT")]
+    pub tenant: Option<String>,
+
     /// The producer whose run to name keys for, as the records print it.
     #[arg(long, value_name = "PDP_ID")]
     pub pdp: Option<String>,
@@ -1614,6 +1633,10 @@ pub struct CheckArgs {
         conflicts_with_all = ["subject", "action", "resource", "context"]
     )]
     pub file: Option<String>,
+
+    /// The tenant of the zone `--zone` names: `application` when left out, or a UUID.
+    #[arg(long, value_name = "TENANT", requires = "zone")]
+    pub tenant: Option<String>,
 
     /// The zone to ask about, overriding the workspace and the document.
     #[arg(long, alias = "zone-id", value_name = "ZONE")]

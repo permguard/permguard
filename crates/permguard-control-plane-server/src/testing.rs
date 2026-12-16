@@ -544,13 +544,22 @@ pub mod events {
                 .collect())
         }
 
-        fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+        fn locate(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+            producer: &[u8; 16],
+            run: &[u8; 16],
+        ) -> Result<Option<Resource>, String> {
             Ok(self
                 .runs
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|held| held.run.producer == *producer && held.run.run == *run)
+                .find(|held| {
+                    held.resource.tenant() == Some(tenant)
+                        && held.run.producer == *producer
+                        && held.run.run == *run
+                })
                 .map(|held| held.resource.clone()))
         }
 

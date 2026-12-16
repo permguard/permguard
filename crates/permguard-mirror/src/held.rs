@@ -227,8 +227,18 @@ pub fn identity_of(mirror_path: &Path) -> Option<Identity> {
 /// guessed at: it is a mirror mid-creation, or one written by something that
 /// is not this loop, and either way it is not something to serve from.
 pub fn mirrors(root: &Path) -> Vec<Mirror> {
-    let mut held: Vec<Mirror> = crate::layout::on_disk(root)
-        .unwrap_or_default()
+    identified(root, crate::layout::on_disk(root).unwrap_or_default())
+}
+
+/// [`mirrors`] of `tenant` alone, reading that tenant's directory and no other
+/// (`req1-iam-community.md` Tenants on the volume, At rest, by directory).
+pub fn mirrors_of(root: &Path, tenant: permguard_core::identifier::Tenant) -> Vec<Mirror> {
+    identified(root, crate::layout::on_disk_of(root, tenant))
+}
+
+/// The mirrors of `on_disk` that carry a readable identity, in path order.
+fn identified(root: &Path, on_disk: Vec<crate::layout::Mirror>) -> Vec<Mirror> {
+    let mut held: Vec<Mirror> = on_disk
         .into_iter()
         .filter_map(|mirror| {
             let path = mirror.path(root);
@@ -291,25 +301,44 @@ fn alias_of(root: &Path, zone: &str, ledger: &str) -> Option<Alias> {
 }
 
 /// The mirrors that answer to `zone`/`ledger`: every mirror answering to the names, or, where an
-/// alias assigns the pair, only the one of its authority — never another claimant.
-fn answering(root: &Path, zone: &str, ledger: &str) -> Vec<Mirror> {
+/// alias assigns the pair, only the one of its authority — never another claimant. A call that
+/// names its tenant reads that tenant's mirrors alone; one whose route names none, every tenant's.
+fn answering(
+    root: &Path,
+    tenant: Option<permguard_core::identifier::Tenant>,
+    zone: &str,
+    ledger: &str,
+) -> Vec<Mirror> {
     let alias = alias_of(root, zone, ledger);
-    mirrors(root)
-        .into_iter()
-        .filter(|mirror| mirror.answers_to(zone, ledger))
-        .filter(|mirror| {
-            alias.as_ref().is_none_or(|alias| {
-                mirror.identity.authority.as_deref() == Some(alias.authority.as_str())
-            })
+    match tenant {
+        Some(tenant) => mirrors_of(root, tenant),
+        None => mirrors(root),
+    }
+    .into_iter()
+    .filter(|mirror| mirror.answers_to(zone, ledger))
+    .filter(|mirror| {
+        alias.as_ref().is_none_or(|alias| {
+            mirror.identity.authority.as_deref() == Some(alias.authority.as_str())
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// The mirrors that answer to `zone`/`ledger` when more than one does (WP-7.2a): empty when one
 /// or none does. What a refusal names, so a contested ledger is not mistaken for one this plane
 /// never mirrored. An alias settles the pair it assigns (WP-7.2d).
 pub fn contested(root: &Path, zone: &str, ledger: &str) -> Vec<String> {
-    let answering = answering(root, zone, ledger);
+    contested_in(root, None, zone, ledger)
+}
+
+/// [`contested`] among the mirrors of `tenant` alone, when the call names one.
+pub fn contested_in(
+    root: &Path,
+    tenant: Option<permguard_core::identifier::Tenant>,
+    zone: &str,
+    ledger: &str,
+) -> Vec<String> {
+    let answering = answering(root, tenant, zone, ledger);
     if answering.len() > 1 {
         answering
             .into_iter()
@@ -324,7 +353,7 @@ pub fn contested(root: &Path, zone: &str, ledger: &str) -> Vec<String> {
 /// ledger deleted or replaced under the same names, which an alias cannot settle, since an alias
 /// names an authority and both share it.
 pub fn contested_within_one_authority(root: &Path, zone: &str, ledger: &str) -> bool {
-    let answering = answering(root, zone, ledger);
+    let answering = answering(root, None, zone, ledger);
     answering.len() > 1
         && answering
             .windows(2)
@@ -358,10 +387,22 @@ pub fn contests(root: &Path) -> Vec<((String, String), Vec<String>)> {
 
 /// The mirror a request names, if this plane holds it.
 pub fn find(root: &Path, zone: &str, ledger: &str) -> Option<Mirror> {
+    find_in(root, None, zone, ledger)
+}
+
+/// The mirror a request names in `tenant`, reading that tenant's mirrors alone, when the call
+/// names its tenant: a mirror of another tenant is, to that call, one this plane does not hold.
+/// `None` reads every tenant's, for a surface whose route names no tenant.
+pub fn find_in(
+    root: &Path,
+    tenant: Option<permguard_core::identifier::Tenant>,
+    zone: &str,
+    ledger: &str,
+) -> Option<Mirror> {
     // Exactly one, or none: two mirrors answering to the same names — two authorities claiming
     // one ledger — are never told apart by the order a directory lists them in (WP-7.2a). Neither is served until one of them goes, or an alias
     // says which authority the names mean (WP-7.2d).
-    let mut answering = answering(root, zone, ledger).into_iter();
+    let mut answering = answering(root, tenant, zone, ledger).into_iter();
     let first = answering.next()?;
     answering.next().is_none().then_some(first)
 }

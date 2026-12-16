@@ -20,7 +20,8 @@
 //! ```
 //!
 //! A read names one ledger, always: `?producer_class&producer&instance` narrow it to one producer
-//! stream, read in that stream's own order. The tenant read is physically isolated: it is served
+//! stream, read in that stream's own order. Every route takes `?tenant=`, the tenant the zone
+//! belongs to, `application` when left out: only that tenant's data is read. The tenant read is physically isolated: it is served
 //! from that tenant's own view directory, so a bug would have to be a bug in `open` to cross the
 //! boundary.
 //!
@@ -152,7 +153,15 @@ async fn signers(
     let answered = {
         let facade = facade.clone();
         tokio::task::spawn_blocking(move || {
-            facade.signers_of(&actor, &zone, &ledger, from_seq, until_seq, &wanted)
+            facade.signers_of(
+                &actor,
+                asked.tenant,
+                &zone,
+                &ledger,
+                from_seq,
+                until_seq,
+                &wanted,
+            )
         })
         .await
         .unwrap_or_else(|error| {
@@ -196,7 +205,7 @@ async fn document(State(facade): State<EventFacade>) -> Response {
 }
 
 /// How far a reader wants to go, from where, and narrowed to what.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Asked {
     from: Option<String>,
     /// The export's bound as presented: the read opens it with its own key, scope and filters
@@ -206,6 +215,8 @@ struct Asked {
     limit_bytes: Option<u64>,
     proof: bool,
     filters: Filters,
+    /// The tenant the zone belongs to, `?tenant=`: `application` when left out.
+    tenant: permguard_core::identifier::Tenant,
     query: crate::query::Query,
 }
 
@@ -228,12 +239,23 @@ impl Asked {
 /// The filters a read of events narrows by: the list the configuration document publishes.
 use super::configuration::FILTERS;
 
-/// Reads the query string of a read taking `names`, strictly (WP-5.5): a parameter it does not
-/// name, one given twice (but `event_type`, which a reader repeats to ask for several), or a value
-/// that does not parse is refused.
+/// Reads the query string of a read taking `names` and `tenant`, strictly (WP-5.5): a parameter
+/// it does not name, one given twice (but `event_type`, which a reader repeats to ask for
+/// several), or a value that does not parse is refused.
 fn asked_of(query: Option<&str>, names: &[&str]) -> Result<Asked, ApiError> {
-    let query = crate::query::parse(query, names, &["event_type"])?;
-    let mut asked = Asked::default();
+    let mut named = names.to_vec();
+    named.push("tenant");
+    let query = crate::query::parse(query, &named, &["event_type"])?;
+    let mut asked = Asked {
+        from: None,
+        until: None,
+        limit_records: None,
+        limit_bytes: None,
+        proof: false,
+        filters: Filters::default(),
+        tenant: crate::query::tenant_of(query.value("tenant").as_deref())?,
+        query: crate::query::Query::default(),
+    };
     if names.contains(&"from") {
         asked.from = query.value("from");
         asked.until = crate::query::until_of(query.value("until"))?;
@@ -296,9 +318,17 @@ async fn records(
         named("producer"),
         named("instance"),
     ) {
-        (None, ..) => (Scope::Tenant { zone, ledger }, "tenant"),
+        (None, ..) => (
+            Scope::Tenant {
+                tenant: asked.tenant,
+                zone,
+                ledger,
+            },
+            "tenant",
+        ),
         (Some(class), Some(producer), Some(instance)) => (
             Scope::Stream {
+                tenant: asked.tenant,
                 zone,
                 ledger,
                 class,
@@ -328,13 +358,19 @@ async fn record(
     Path((zone, ledger, event_id)): Path<(String, String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    if let Err(error) = asked_of(query.as_deref(), &[]) {
-        return refuse(&facade, error);
-    }
+    let tenant = match asked_of(query.as_deref(), &[]) {
+        Ok(asked) => asked.tenant,
+        Err(error) => return refuse(&facade, error),
+    };
     // Resolved like every other read, and like the gRPC `get` beside it. Without this the two
     // transports answered the same request differently: gRPC found the record by name, REST looked
     // for a directory named after it and reported the occurrence missing.
-    let scope = match facade.gate(&actor, Scope::Tenant { zone, ledger }) {
+    let asked = Scope::Tenant {
+        tenant,
+        zone,
+        ledger,
+    };
+    let scope = match facade.gate(&actor, asked) {
         Ok(scope) => scope,
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied("record");
@@ -346,12 +382,7 @@ async fn record(
     let found = {
         let (facade, scope) = (facade.clone(), scope.clone());
         tokio::task::spawn_blocking(move || {
-            read::get(
-                &facade.sources(&facade.reaches(&actor)),
-                &scope,
-                &event_id,
-                &facade.cursor_key,
-            )
+            read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
         })
         .await
         .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())))
@@ -412,7 +443,7 @@ async fn serve(
                     tokio::task::spawn_blocking(move || {
                         let scope = facade.gate(&actor, scope)?;
                         facade
-                            .read(&actor, &scope, &filters, &window, kind)
+                            .read(&scope, &filters, &window, kind)
                             .map_err(crate::evidence::Gated::Refused)
                     })
                     .await
@@ -1186,6 +1217,7 @@ mod gate {
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
             event_id: "e-1".to_owned(),
+            tenant: String::new(),
         });
         let refused = EventLog::get_record(&crate::served::Served(held.clone()), nobody)
             .await
@@ -1195,6 +1227,7 @@ mod gate {
             zone: "acme".to_owned(),
             ledger: "audit".to_owned(),
             event_id: "e-1".to_owned(),
+            tenant: String::new(),
         });
         nobody.extensions_mut().insert(auditor());
         let refused = EventLog::get_record(&crate::served::Served(held.clone()), nobody)
@@ -1321,6 +1354,7 @@ mod gate {
                 zone: "acme".to_owned(),
                 ledger: name.to_owned(),
                 event_id: "e-1".to_owned(),
+                tenant: String::new(),
             });
             asked.extensions_mut().insert(auditor());
             asked
@@ -1340,5 +1374,39 @@ mod gate {
             .await
             .expect_err("not held");
         assert_eq!(refused.code(), tonic::Code::NotFound);
+
+        // CL CLI (`events`: `--tenant` beside `--zone`): `?tenant=` names the zone's tenant,
+        // `application` when left out; under another tenant the zone is one nothing holds, on
+        // both transports, and a ledger grant of `application` reaches nothing of that tenant.
+        assert_eq!(
+            status(&ledger, &format!("{}?tenant=application", records("main"))).await,
+            StatusCode::OK
+        );
+        let theirs = "0198f2aa-0000-7000-8000-000000000077";
+        for path in [
+            format!("{}?tenant={theirs}", records("main")),
+            format!("{}?tenant={theirs}", record("main")),
+            format!(
+                "/events/v1alpha1/zones/{}/ledgers/{}/records?tenant={theirs}",
+                zone.id, main.id
+            ),
+        ] {
+            assert_eq!(status(&plane, &path).await, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(
+                status(&ledger, &path).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let mut elsewhere = get("main");
+        elsewhere.get_mut().tenant = theirs.to_owned();
+        let refused = EventLog::get_record(&crate::served::Served(plane.clone()), elsewhere)
+            .await
+            .expect_err("not held in that tenant");
+        assert_eq!(refused.code(), tonic::Code::NotFound);
+        assert_eq!(
+            status(&plane, &format!("{}?tenant=Application", records("main"))).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

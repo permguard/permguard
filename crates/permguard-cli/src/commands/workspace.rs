@@ -34,6 +34,8 @@ enum Decider {
 struct Plane {
     client: Box<dyn permguard_client::pdp::Pdp>,
     endpoint: String,
+    /// The tenant of the zone asked: its mirrors alone answer.
+    tenant: permguard_core::identifier::Tenant,
     zone: String,
     ledger: String,
     origin: &'static str,
@@ -49,8 +51,8 @@ impl Decider {
         match self {
             Decider::Local(_) => "these sources, compiled here".to_owned(),
             Decider::Remote(plane) => format!(
-                "{} about {}/{} [{}]",
-                plane.endpoint, plane.zone, plane.ledger, plane.origin
+                "{} about {}/{}/{} [{}]",
+                plane.endpoint, plane.tenant, plane.zone, plane.ledger, plane.origin
             ),
         }
     }
@@ -97,6 +99,10 @@ impl Plane {
             }
         };
         if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "tenant".to_owned(),
+                serde_json::Value::String(self.tenant.to_string()),
+            );
             object.insert(
                 "zone".to_owned(),
                 serde_json::Value::String(self.zone.clone()),
@@ -352,6 +358,7 @@ fn semantic_named(semantic: permguard_languages::Semantic) -> &'static str {
 fn remote_plane(
     globals: &Globals,
     trace: &Trace,
+    tenant: Option<String>,
     zone: Option<String>,
     ledger: Option<String>,
     snapshot: &crate::engine::workspace::Snapshot,
@@ -360,6 +367,7 @@ fn remote_plane(
     let target = crate::target::resolve(
         crate::target::Plane::Data,
         &crate::target::Asked {
+            tenant,
             zone,
             ledger,
             ignore_workspace: false,
@@ -374,7 +382,10 @@ fn remote_plane(
         ));
     };
 
-    trace.say(format!("asking {} about {zone}/{ledger}", target.endpoint));
+    trace.say(format!(
+        "asking {} about {}/{zone}/{ledger}",
+        target.endpoint, target.tenant
+    ));
 
     let client = permguard_client::pdp::client(
         &target.endpoint,
@@ -386,6 +397,7 @@ fn remote_plane(
     Ok(Plane {
         client,
         endpoint: target.endpoint.to_string(),
+        tenant: target.tenant,
         zone,
         ledger,
         origin: target.origin,
@@ -446,6 +458,7 @@ pub enum WorkspaceOp {
         profile: Option<String>,
         list: bool,
         remote: bool,
+        tenant: Option<String>,
         zone: Option<String>,
         ledger: Option<String>,
     },
@@ -1582,6 +1595,7 @@ pub fn workspace_command(
             profile,
             list,
             remote,
+            tenant,
             zone,
             ledger,
         } => {
@@ -1665,7 +1679,9 @@ pub fn workspace_command(
             // Two ways to reach an answer, one way to judge it: `cases::judge` is what
             // decides whether a case passed, whoever decided the request.
             let decider = if remote {
-                Decider::Remote(remote_plane(globals, trace, zone, ledger, &snapshot)?)
+                Decider::Remote(remote_plane(
+                    globals, trace, tenant, zone, ledger, &snapshot,
+                )?)
             } else {
                 trace.say("compiling the working tree, the way a plane compiles a ledger");
                 Decider::Local(Box::new(

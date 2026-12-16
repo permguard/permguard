@@ -293,7 +293,11 @@ impl Submitter {
                 }
             }
             for record in picked {
-                let Ok(loaded) = self.decider.loaded(&zone, &ledger, &record.profile).await else {
+                let Ok(loaded) = self
+                    .decider
+                    .loaded(None, &zone, &ledger, &record.profile)
+                    .await
+                else {
                     continue;
                 };
                 let this = Arc::clone(self);
@@ -537,7 +541,7 @@ impl Submitter {
             return Ok(settled);
         }
 
-        let loaded = self.decider.loaded(&zone, &ledger, &profile).await?;
+        let loaded = self.decider.loaded(None, &zone, &ledger, &profile).await?;
         // Everything synchronous the submission does — validating the occurrence against every
         // addressed partition, appending it, taking its turn, rebuilding the history and evaluating
         // it — runs here, on the shared blocking pool, as one unit.

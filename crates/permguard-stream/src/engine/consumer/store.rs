@@ -168,6 +168,11 @@ pub trait Runs: Send + Sync {
     /// The components runs are held under.
     fn components(&self) -> Result<Vec<String>, StreamError>;
 
+    /// The components runs of `tenant` are held under, `tenants/<tenant>/…`, listed from that
+    /// tenant's directory or rows alone, never another's (Tenants on the volume, At rest, by
+    /// directory).
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError>;
+
     /// The producers runs are held of under `component`.
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError>;
 
@@ -349,11 +354,23 @@ impl Runs for FileRuns {
         };
         let mut found = Vec::new();
         for tenant in tenants.subdirs()? {
-            for resource in tenants.subdir(&tenant, false)?.subdirs()? {
-                found.push(format!("{TENANTS}/{tenant}/{resource}"));
-            }
+            found.extend(self.components_of(&tenant)?);
         }
         Ok(found)
+    }
+
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError> {
+        let Some(tenants) = child(&self.dir, TENANTS, false)? else {
+            return Ok(Vec::new());
+        };
+        let Some(held) = child(&tenants, tenant, false)? else {
+            return Ok(Vec::new());
+        };
+        Ok(held
+            .subdirs()?
+            .into_iter()
+            .map(|resource| format!("{TENANTS}/{tenant}/{resource}"))
+            .collect())
     }
 
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {

@@ -580,8 +580,16 @@ pub fn report(
 
     DecisionsReport {
         scope: match scope {
-            ReadScope::Tenant { zone, ledger } => format!("{zone}/{ledger}"),
-            ReadScope::Stream { pdp_id, instance } => format!("{pdp_id} · {instance}"),
+            ReadScope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!("{tenant}/{zone}/{ledger}"),
+            ReadScope::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => format!("{pdp_id} · {instance} ({tenant})"),
         },
         decisions,
         events,

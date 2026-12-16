@@ -1320,6 +1320,10 @@ impl Runs for Reopened {
         self.0.components()
     }
 
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError> {
+        self.0.components_of(tenant)
+    }
+
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
         self.0.producers(component)
     }

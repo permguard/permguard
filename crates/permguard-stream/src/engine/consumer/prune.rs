@@ -81,7 +81,16 @@ fn resource_of(run: &dyn RunFiles) -> Result<Option<String>, StreamError> {
 impl<C: RecordCodec> Consumer<C> {
     /// Every run this consumer holds: `(key, run)`.
     pub(super) fn runs(&self) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
-        self.runs_under(None)
+        self.runs_in(self.runs.components()?, None)
+    }
+
+    /// Every run this consumer holds of `tenant`'s resources, reading that tenant's directory
+    /// alone, never another tenant's (Tenants on the volume, At rest, by directory).
+    pub(super) fn runs_of_tenant(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
+        self.runs_in(self.runs.components_of(&tenant.to_string())?, None)
     }
 
     /// The runs this consumer holds of `resource`, reading its directory alone, never another
@@ -91,19 +100,16 @@ impl<C: RecordCodec> Consumer<C> {
         resource: &Resource,
     ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
         let component = self.descriptor.key(resource, [0; 16])?.consumer_component();
-        self.runs_under(Some((&component, resource)))
+        self.runs_in(vec![component], Some(resource))
     }
 
-    /// The runs held, of one resource when `only` names it with its directory: then only that
-    /// directory is opened.
-    fn runs_under(
+    /// The runs held under `components`; of one resource when `only` names it, the one component
+    /// its directory is.
+    fn runs_in(
         &self,
-        only: Option<(&str, &Resource)>,
+        components: Vec<String>,
+        only: Option<&Resource>,
     ) -> Result<Vec<(StreamKey, [u8; 16])>, StreamError> {
-        let components = match only {
-            Some((component, _)) => vec![component.to_owned()],
-            None => self.runs.components()?,
-        };
         let mut found = Vec::new();
         for component in components {
             for producer in self.runs.producers(&component)? {
@@ -123,7 +129,7 @@ impl<C: RecordCodec> Consumer<C> {
                         // A run started past its beginning holds no batch until the origin ships
                         // again (BUG-0128): its directory is the resource asked for, by its digest.
                         None => match only {
-                            Some((_, resource)) if held.view(super::START)?.is_some() => {
+                            Some(resource) if held.view(super::START)?.is_some() => {
                                 resource.clone()
                             }
                             _ => continue,

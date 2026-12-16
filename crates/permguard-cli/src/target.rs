@@ -12,6 +12,7 @@
 //! ```text
 //! endpoint:    flag  >  environment  >  configuration file  >  compiled default
 //! zone/ledger: flag  >  workspace  >  whatever the request states
+//! tenant:      --tenant beside the flags, `application` when left out  >  the workspace's
 //! ```
 //!
 //! The endpoint follows the layered pipeline every setting in this CLI
@@ -38,6 +39,8 @@ use crate::trace::Trace;
 /// What a command was told, before the workspace and the settings are read.
 #[derive(Debug, Default, Clone)]
 pub struct Asked {
+    /// `--tenant`, when the caller named one: the tenant of `--zone`, or of a producer stream.
+    pub tenant: Option<String>,
     /// `--zone`, when the caller named one.
     pub zone: Option<String>,
     /// `--ledger`, when the caller named one.
@@ -53,6 +56,9 @@ pub struct Target {
     pub endpoint: String,
     /// The Plane's identifier: what its token is asked for.
     pub identifier: permguard_core::identifier::Identifier,
+    /// The tenant of the zone to act on: `--tenant`, `application` when left out, or the tenant
+    /// the workspace tracks (`req1-iam-community.md` CL CLI: "`--tenant` beside `--zone`").
+    pub tenant: permguard_core::identifier::Tenant,
     /// The zone to act on, when anything named one.
     pub zone: Option<String>,
     /// The ledger to act on, when anything named one.
@@ -218,12 +224,15 @@ pub fn resolve(
     store: &Store,
     trace: &Trace,
 ) -> Result<Target, Failure> {
+    // Read before anything is reached: a tenant that is none is the caller's to fix.
+    let tenant_asked = tenant(asked.tenant.as_deref())?;
     let reached = plane(plane_of, globals, store, trace)?;
     let endpoint = reached.endpoint.clone();
     let identifier = reached.identifier;
-    let target = |zone, ledger, ids, origin| Target {
+    let target = |tenant, zone, ledger, ids, origin| Target {
         endpoint: endpoint.clone(),
         identifier: identifier.clone(),
+        tenant,
         zone,
         ledger,
         ids,
@@ -232,9 +241,10 @@ pub fn resolve(
 
     // The flags win, always: they are the most specific thing anybody said.
     if let (Some(zone), Some(ledger)) = (&asked.zone, &asked.ledger) {
-        trace.say(format!("store = {zone}/{ledger} [flags]"));
+        trace.say(format!("store = {tenant_asked}/{zone}/{ledger} [flags]"));
 
         return Ok(target(
+            tenant_asked,
             Some(zone.clone()),
             Some(ledger.clone()),
             None,
@@ -250,7 +260,7 @@ pub fn resolve(
     if asked.ignore_workspace {
         trace.say("store = whatever the request states [--ignore-workspace]");
 
-        return Ok(target(None, None, None, "payload"));
+        return Ok(target(tenant_asked, None, None, None, "payload"));
     }
 
     // A person standing in a checked-out ledger means this ledger.
@@ -259,14 +269,31 @@ pub fn resolve(
     if let Ok(config) = workspace.config()
         && let Some(tracked) = config.ledger
     {
+        // The workspace names its ledger's tenant with its zone: a `--tenant` alone would name
+        // the tenant of a zone nobody named.
+        if asked.tenant.is_some() {
+            return Err(Failure::usage(
+                "--tenant names the tenant of --zone: state --zone and --ledger with it, or leave \
+                 it out to act on the ledger this workspace tracks, in its own tenant",
+            ));
+        }
+        let tracked_tenant = permguard_core::identifier::Tenant::parse(&tracked.tenant)
+            .ok_or_else(|| {
+                Failure::usage(format!(
+                    "the workspace tracks a ledger of the tenant `{}`, which is not a tenant: \
+                     check it out again",
+                    tracked.tenant
+                ))
+            })?;
         trace.say(format!(
-            "store = {}/{} [workspace]",
-            tracked.zone, tracked.ledger
+            "store = {}/{}/{} [workspace]",
+            tracked_tenant, tracked.zone, tracked.ledger
         ));
 
         let ids = (!tracked.zone_id.is_empty() && !tracked.ledger_id.is_empty())
             .then(|| (tracked.zone_id.clone(), tracked.ledger_id.clone()));
         return Ok(target(
+            tracked_tenant,
             Some(tracked.zone),
             Some(tracked.ledger),
             ids,
@@ -276,7 +303,7 @@ pub fn resolve(
 
     trace.say("store = whatever the request states [no workspace]");
 
-    Ok(target(None, None, None, "payload"))
+    Ok(target(tenant_asked, None, None, None, "payload"))
 }
 
 /// What a connection toward `resource`, a Plane's or a Host's identifier, the Authority Plane when
@@ -666,5 +693,116 @@ pub fn check_class(command: &str, class: Class, globals: &Globals) -> Result<(),
             class.reaches()
         ))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use permguard_core::identifier::Tenant;
+
+    const THEIRS: &str = "0198f2aa-0000-7000-8000-000000000077";
+
+    /// A workspace in a fresh directory, tracking `acme/main` of the tenant `THEIRS`.
+    fn tracking(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "permguard-target-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("created");
+        let store = FsStore::new(&dir);
+        let workspace = Workspace::open(&store);
+        let mut config = crate::engine::workspace::config::WorkspaceConfig::new();
+        config.ledger = Some(crate::engine::workspace::config::LedgerConfig {
+            remote: "origin".to_owned(),
+            tenant: THEIRS.to_owned(),
+            zone: "acme".to_owned(),
+            ledger: "main".to_owned(),
+            zone_id: String::new(),
+            ledger_id: String::new(),
+        });
+        workspace.save_config(&config).expect("saved");
+        dir
+    }
+
+    fn globals(workdir: std::path::PathBuf) -> Globals {
+        Globals {
+            output: crate::output::OutputFormat::Terminal,
+            verbose: false,
+            workdir,
+            config: None,
+            control_plane: None,
+            control_endpoint: None,
+            data_plane: Some("permguard://localhost/global/local/data-plane/local".to_owned()),
+            data_endpoint: Some("http://127.0.0.1:1".to_owned()),
+            spiffe_socket: None,
+            spiffe_id: None,
+            platform_anchor: None,
+            host_endpoint: None,
+            volume: None,
+            token_file: None,
+            access_key: None,
+            secret_key_file: None,
+            platform: None,
+            platform_endpoint: None,
+            accept_identity: None,
+            authority_tls_ca_file: None,
+            authority_tls_server_name: None,
+            tls_ca_file: None,
+            tls_cert_file: None,
+            tls_key_file: None,
+            tls_server_name: None,
+            tls_skip_verify: false,
+        }
+    }
+
+    fn asked(tenant: Option<&str>, zone: Option<&str>) -> Asked {
+        Asked {
+            tenant: tenant.map(str::to_owned),
+            zone: zone.map(str::to_owned),
+            ledger: zone.map(|_| "main".to_owned()),
+            ignore_workspace: false,
+        }
+    }
+
+    /// `req1-iam-community.md` CL CLI ("`--tenant` is taken wherever a zone is named, and is
+    /// `application` when left out"): the tenant goes with the zone that names it, the flags' or
+    /// the workspace's, and a `--tenant` alone never re-tenants the workspace's zone.
+    #[test]
+    fn the_tenant_goes_with_the_zone_that_names_it() {
+        let dir = tracking("tenant");
+        let globals = globals(dir.clone());
+        let store = Store::open(dir.join("absent-config.yml")).expect("an empty configuration");
+        let trace = Trace::new(false);
+        let resolve = |asked: &Asked| {
+            resolve(Plane::Data, asked, &globals, &store, &trace).map_err(|failure| failure.message)
+        };
+
+        let workspace = resolve(&asked(None, None)).expect("the workspace's ledger");
+        assert_eq!(
+            (workspace.tenant.to_string(), workspace.origin),
+            (THEIRS.to_owned(), "workspace")
+        );
+        let flags = resolve(&asked(None, Some("acme"))).expect("the flags' ledger");
+        assert_eq!(
+            (flags.tenant, flags.origin),
+            (Tenant::Application, "flag"),
+            "left out beside --zone: application"
+        );
+        let named = resolve(&asked(Some(THEIRS), Some("acme"))).expect("named beside --zone");
+        assert_eq!(named.tenant.to_string(), THEIRS);
+        let alone = resolve(&asked(Some("application"), None))
+            .map(|target| target.origin)
+            .expect_err("a tenant alone in a workspace");
+        assert!(alone.contains("--zone"), "{alone}");
+        let malformed = resolve(&asked(Some("Application"), Some("acme")))
+            .map(|target| target.origin)
+            .expect_err("no tenant");
+        assert!(malformed.contains("is not a tenant"), "{malformed}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

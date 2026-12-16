@@ -502,7 +502,13 @@ fn rest() -> Router {
         )
         .route(
             "/decisions/v1/zones/acme/ledgers/main-ledger/records",
-            get(json(page(DECISION))),
+            get({
+                let held = page(DECISION);
+                move |query: axum::extract::RawQuery| {
+                    let held = held.clone();
+                    async move { in_tenant(query.0.as_deref(), held) }
+                }
+            }),
         )
         // The Control Plane's answer for a ledger it does not hold (BUG-0127).
         .route(
@@ -517,7 +523,13 @@ fn rest() -> Router {
         )
         .route(
             "/events/v1alpha1/zones/acme/ledgers/main-ledger/records",
-            get(json(page(EVENT))),
+            get({
+                let held = page(EVENT);
+                move |query: axum::extract::RawQuery| {
+                    let held = held.clone();
+                    async move { in_tenant(query.0.as_deref(), held) }
+                }
+            }),
         )
         .route(
             "/notp/v1/zones/z/ledgers/l/push/negotiate",
@@ -882,6 +894,51 @@ fn empty_profile(profile: Option<&str>) -> bool {
 }
 
 /// The fake's REST evaluation: a permit, or the plane's refusal of an empty profile.
+/// A tenant the fake planes hold nothing of: a read or a decision naming it is answered as the
+/// planes answer a zone that tenant does not hold.
+const ELSEWHERE: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+
+/// A read's page, or the Control Plane's refusal of a scope its tenant does not hold.
+fn in_tenant(
+    query: Option<&str>,
+    page: String,
+) -> (
+    axum::http::StatusCode,
+    [(&'static str, &'static str); 1],
+    String,
+) {
+    if query.is_some_and(|query| {
+        query
+            .split('&')
+            .any(|pair| pair == format!("tenant={ELSEWHERE}"))
+    }) {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [("content-type", "application/json")],
+            r#"{"class":"not_found","code":"scope_unknown","message":"no ledger `acme/main-ledger` in that tenant"}"#.to_owned(),
+        );
+    }
+    (
+        axum::http::StatusCode::OK,
+        [("content-type", "application/json")],
+        page,
+    )
+}
+
+/// The gRPC refusal of a scope or a ledger the tenant `ELSEWHERE` does not hold.
+fn not_held_in(code: &str) -> Status {
+    let mut status = Status::not_found("not held in that tenant");
+    status.metadata_mut().insert(
+        permguard_core::GRPC_ERROR_CLASS,
+        "not_found".parse().expect("ascii"),
+    );
+    status.metadata_mut().insert(
+        permguard_core::GRPC_ERROR_CODE,
+        code.parse().expect("ascii"),
+    );
+    status
+}
+
 fn evaluation(
     body: &[u8],
 ) -> (
@@ -890,6 +947,13 @@ fn evaluation(
     String,
 ) {
     let asked: Value = serde_json::from_slice(body).unwrap_or_default();
+    if asked.get("tenant").and_then(Value::as_str) == Some(ELSEWHERE) {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [("content-type", "application/json")],
+            r#"{"class":"not_found","code":"ledger_not_served","message":"this plane does not serve `acme/main-ledger`"}"#.to_owned(),
+        );
+    }
     if empty_profile(asked.get("profile").and_then(Value::as_str)) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -918,6 +982,9 @@ impl PolicyDecisionPoint for Plane {
         &self,
         request: Request<pdp::EvaluateRequest>,
     ) -> Result<Response<pdp::EvaluateResponse>, Status> {
+        if request.get_ref().tenant == ELSEWHERE {
+            return Err(not_held_in("ledger_not_served"));
+        }
         if empty_profile(request.get_ref().profile.as_deref()) {
             let mut status = Status::invalid_argument(NO_SUCH_PROFILE);
             status.metadata_mut().insert(
@@ -969,6 +1036,9 @@ impl DecisionLog for Plane {
         &self,
         request: Request<proto::ReadRequest>,
     ) -> Result<Response<proto::ReadResponse>, Status> {
+        if request.get_ref().tenant == ELSEWHERE {
+            return Err(not_held_in("scope_unknown"));
+        }
         // The Control Plane's answer for a ledger it does not hold (BUG-0127).
         if request.get_ref().ledger == "nosuch" {
             let mut status = Status::not_found("no ledger `acme/nosuch`");
@@ -1003,8 +1073,11 @@ impl DecisionLog for Plane {
 impl EventLog for Plane {
     async fn list_records(
         &self,
-        _request: Request<proto::ListRecordsRequest>,
+        request: Request<proto::ListRecordsRequest>,
     ) -> Result<Response<proto::ListRecordsResponse>, Status> {
+        if request.get_ref().tenant == ELSEWHERE {
+            return Err(not_held_in("scope_unknown"));
+        }
         Ok(Response::new(proto::ListRecordsResponse {
             records: vec![EVENT.as_bytes().to_vec()],
             next: "n-1".into(),
@@ -1445,6 +1518,71 @@ fn an_empty_profile_reaches_the_plane_and_its_refusal_names_the_profiles() {
         }
         let answered = ask(None);
         assert!(answered.status.success(), "{scheme}: {answered:?}");
+    }
+}
+
+/// `req1-iam-community.md` CL CLI (`check`, `decisions`, `events`: `--tenant` beside `--zone`;
+/// only that tenant's data is read): the tenant reaches the plane on both transports, and a
+/// tenant the plane holds nothing of is answered as such; left out, it is `application`'s.
+#[test]
+fn the_tenant_beside_the_zone_reaches_the_plane_on_both_transports() {
+    let dir = scratch("tenant-beside-zone");
+    let pki = pki(&dir);
+    let address = serve(rest().merge(grpc()), &pki, Seen::default());
+    std::fs::write(
+        dir.join("whole.json"),
+        r#"{"subject":{"type":"u","id":"a"},"action":{"name":"read"},"resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("written");
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let data = data_endpoint(&endpoint);
+        let ask = |command: &[&str], tenant: Option<&str>| {
+            let target = match command[0] {
+                "check" => ["--data-endpoint".to_owned(), data.clone()],
+                _ => ["--control-endpoint".to_owned(), endpoint.clone()],
+            };
+            let mut args: Vec<String> = vec![
+                "--tls-ca-file".to_owned(),
+                pki.authority.display().to_string(),
+            ];
+            args.extend(target);
+            args.extend(command.iter().map(|arg| (*arg).to_owned()));
+            args.extend(["--zone", "acme", "--ledger", "main-ledger"].map(str::to_owned));
+            if let Some(tenant) = tenant {
+                args.extend(["--tenant".to_owned(), tenant.to_owned()]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            cli(&dir, &args)
+        };
+        for (command, code) in [
+            (&["check", "--file", "whole.json"][..], "ledger_not_served"),
+            (&["decisions", "list"][..], "scope_unknown"),
+            (&["events", "list"][..], "scope_unknown"),
+        ] {
+            for tenant in [None, Some("application")] {
+                let answered = ask(command, tenant);
+                assert!(
+                    answered.status.success(),
+                    "{scheme} {command:?} {tenant:?}: {answered:?}"
+                );
+            }
+            let refused = ask(command, Some(ELSEWHERE));
+            let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+            assert!(!refused.status.success(), "{scheme} {command:?}: {said}");
+            assert!(said.contains(code), "{scheme} {command:?}: {said}");
+            let malformed = ask(command, Some("Application"));
+            let said = String::from_utf8_lossy(&malformed.stderr).into_owned();
+            assert_eq!(
+                malformed.status.code(),
+                Some(64),
+                "{scheme} {command:?}: {said}"
+            );
+            assert!(
+                said.contains("is not a tenant"),
+                "{scheme} {command:?}: {said}"
+            );
+        }
     }
 }
 

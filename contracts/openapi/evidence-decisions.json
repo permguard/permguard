@@ -33,6 +33,16 @@
             "x-grpc-field": "instance"
           },
           {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant whose runs the producer's run is looked for among: `administration`, `application` or a UUID in lower case; `application` when absent.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
+          },
+          {
             "name": "from",
             "in": "query",
             "required": false,
@@ -228,6 +238,16 @@
             "x-grpc-field": "ledger"
           },
           {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
+          },
+          {
             "name": "from",
             "in": "query",
             "required": false,
@@ -421,6 +441,16 @@
               "type": "string"
             },
             "x-grpc-field": "instance"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant whose runs the producer's run is looked for among: `administration`, `application` or a UUID in lower case; `application` when absent.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           },
           {
             "name": "from_seq",

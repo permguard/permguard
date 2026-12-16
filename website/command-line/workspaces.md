@@ -160,6 +160,7 @@ permguard test [OPTIONS] [PATH]...
 | `--profile <PROFILE>` | asks every case under this profile, whatever its request names              |
 | `--list`              | lists the cases and what they expect, and decides nothing                   |
 | `--remote`            | asks the tracked Data Plane instead of deciding here                        |
+| `--tenant <TENANT>`   | the tenant of the zone `--zone` names: `application` when left out         |
 | `--zone <ZONE>`       | the zone to ask, overriding the workspace                                   |
 | `--ledger <LEDGER>`   | the ledger to ask, overriding the workspace                                 |
 
@@ -167,8 +168,11 @@ permguard test [OPTIONS] [PATH]...
 permguard test
 permguard test tests/release.yml
 permguard test --name separation -v
+permguard test --remote --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline
 permguard test -o json | jq '.failed'
 ```
+
+With `--remote`, the Data Plane asked is `data-plane.identifier`, and each case names the ledger's tenant beside its zone: the workspace's, or `--tenant` beside `--zone`.
 
 A run with a failing case exits 2, so a pipeline stops on it.
 Each occurrence's `event.type` is read as the plane reads it: a type the plane does not accept, or a version the partition's manifest does not declare as its input, is refused `event_type_unsupported`, and a version 2 occurrence is decided on a version 2 partition.

@@ -417,6 +417,10 @@ pub struct EvaluationBody {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRequest {
+    /// The tenant the zone belongs to: `application` when absent (`req1-iam-community.md`
+    /// Tenants). The zone is looked for among that tenant's alone.
+    #[serde(default)]
+    pub tenant: Option<String>,
     /// The zone — by name or by identity. Required.
     #[serde(default)]
     pub zone: Option<String>,

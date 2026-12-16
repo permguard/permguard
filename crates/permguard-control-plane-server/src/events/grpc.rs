@@ -84,7 +84,7 @@ impl EventLog for crate::served::Served<EventFacade> {
                         tokio::task::spawn_blocking(move || {
                             let scope = facade.gate(&actor, scope)?;
                             facade
-                                .read(&actor, &scope, &filters, &window, kind)
+                                .read(&scope, &filters, &window, kind)
                                 .map_err(crate::evidence::Gated::Refused)
                         })
                         .await
@@ -147,12 +147,15 @@ impl EventLog for crate::served::Served<EventFacade> {
                 self.0.disclosure,
             ));
         }
+        let tenant = crate::query::tenant_of(Some(&asked.tenant))
+            .map_err(|error| status_of(&error, self.0.disclosure))?;
         // Resolved the same way the HTTP surface resolves it, so a reader gets one answer whichever
         // transport asked: a name and an identity address the same ledger, and a scope nobody holds
         // is a refusal rather than an empty answer.
         let scope = match self.0.gate(
             &actor,
             Scope::Tenant {
+                tenant,
                 zone: asked.zone,
                 ledger: asked.ledger,
             },
@@ -170,12 +173,7 @@ impl EventLog for crate::served::Served<EventFacade> {
         let facade = self.0.clone();
         let event_id = asked.event_id;
         let found = tokio::task::spawn_blocking(move || {
-            read::get(
-                &facade.sources(&facade.reaches(&actor)),
-                &scope,
-                &event_id,
-                &facade.cursor_key,
-            )
+            read::get(&facade.sources(), &scope, &event_id, &facade.cursor_key)
         })
         .await
         .unwrap_or_else(|error| Err(read::ReadError::Unavailable(error.to_string())));
@@ -235,12 +233,15 @@ impl EventLog for crate::served::Served<EventFacade> {
             instance: filter(asked.instance),
             after,
         };
+        let tenant = crate::query::tenant_of(Some(&asked.tenant))
+            .map_err(|error| status_of(&error, self.0.disclosure))?;
         let (facade, zone, ledger, disclosure) =
             (self.0.clone(), asked.zone, asked.ledger, self.0.disclosure);
         let denied = self.0.clone();
         let document = tokio::task::spawn_blocking(move || {
             facade.signers_of(
                 &actor,
+                tenant,
                 &zone,
                 &ledger,
                 asked.from_seq,
@@ -370,6 +371,7 @@ impl EventLog for crate::served::Served<EventFacade> {
 /// Which records a request is asking for. A refusal is a typed one, so it reaches the caller with
 /// the class and code the REST list answers with.
 fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiError> {
+    let tenant = crate::query::tenant_of(Some(&asked.tenant))?;
     if !asked.producer.is_empty() && !asked.instance.is_empty() {
         if asked.zone.is_empty() || asked.ledger.is_empty() {
             return Err(ApiError::new(
@@ -381,6 +383,7 @@ fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiErro
 
         return Ok((
             Scope::Stream {
+                tenant,
                 zone: asked.zone.clone(),
                 ledger: asked.ledger.clone(),
                 class: match asked.producer_class.is_empty() {
@@ -403,6 +406,7 @@ fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiErro
 
     Ok((
         Scope::Tenant {
+            tenant,
             zone: asked.zone.clone(),
             ledger: asked.ledger.clone(),
         },

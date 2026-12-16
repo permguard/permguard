@@ -41,6 +41,16 @@
               "type": "string"
             },
             "x-grpc-field": "event_id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           }
         ],
         "responses": {
@@ -147,6 +157,16 @@
               "type": "string"
             },
             "x-grpc-field": "ledger"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           },
           {
             "name": "producer_class",
@@ -454,6 +474,16 @@
               "type": "string"
             },
             "x-grpc-field": "ledger"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           },
           {
             "name": "from_seq",

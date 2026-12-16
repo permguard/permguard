@@ -44,8 +44,18 @@ pub struct DecisionArchive {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DecisionArchiveScope {
-    Tenant { zone: String, ledger: String },
-    Stream { pdp: String, instance: String },
+    /// One ledger's records, of the zone of `tenant`.
+    Tenant {
+        tenant: String,
+        zone: String,
+        ledger: String,
+    },
+    /// One producer run, looked for among the runs of `tenant`.
+    Stream {
+        tenant: String,
+        pdp: String,
+        instance: String,
+    },
 }
 
 /// Where an export stopped, and whether it reached the end of its snapshot.
@@ -550,6 +560,7 @@ mod tests {
         });
         let report = crate::decisions::report(
             &permguard_client::decisions::ReadScope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "z".to_owned(),
                 ledger: "l".to_owned(),
             },
@@ -572,6 +583,7 @@ mod tests {
         // The server named the member: the line carries it, and the terminal says the name.
         let named = crate::decisions::report(
             &permguard_client::decisions::ReadScope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "z".to_owned(),
                 ledger: "l".to_owned(),
             },
@@ -641,6 +653,7 @@ mod tests {
         ];
         let report = crate::decisions::report(
             &permguard_client::decisions::ReadScope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "z".to_owned(),
                 ledger: "l".to_owned(),
             },
@@ -810,6 +823,7 @@ mod tests {
         };
         let built = report(
             &ReadScope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "acme".to_owned(),
                 ledger: "main-ledger".to_owned(),
             },

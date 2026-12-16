@@ -238,20 +238,19 @@ fn tail(globals: &Globals, query: &EventsQuery, follow: bool) -> Result<ExitCode
 fn get(globals: &Globals, query: &EventsQuery, event_id: &str) -> Result<ExitCode, Failure> {
     let trace = Trace::new(globals.verbose);
     let (reader, scope) = connect(globals, query, &trace)?;
-    let (zone, ledger) = match &scope {
-        ReadScope::Tenant { zone, ledger } | ReadScope::Stream { zone, ledger, .. } => {
-            (zone.clone(), ledger.clone())
-        }
-    };
+    let (tenant, zone, ledger) = ledger_of(&scope);
 
-    match reader.get(&zone, &ledger, event_id).map_err(read_failure)? {
+    match reader
+        .get(tenant, &zone, &ledger, event_id)
+        .map_err(read_failure)?
+    {
         Some(record) => {
             render(&EventReport { record }, globals.output, &trace)?;
 
             Ok(ExitCode::from(EXIT_READY))
         }
         None => Err(Failure::usage(format!(
-            "no event in `{zone}/{ledger}` carries the identifier `{event_id}`"
+            "no event in `{tenant}/{zone}/{ledger}` carries the identifier `{event_id}`"
         ))
         .named("not_found", permguard_core::codes::stream::EVENT_NOT_FOUND)),
     }
@@ -267,11 +266,7 @@ fn signers(
 ) -> Result<ExitCode, Failure> {
     let trace = Trace::new(globals.verbose);
     let (reader, scope) = connect(globals, query, &trace)?;
-    let (zone, ledger) = match &scope {
-        ReadScope::Tenant { zone, ledger } | ReadScope::Stream { zone, ledger, .. } => {
-            (zone.clone(), ledger.clone())
-        }
-    };
+    let (tenant, zone, ledger) = ledger_of(&scope);
     let after = after
         .map(|held| {
             permguard_stream::StreamPosition::parse(held)
@@ -293,10 +288,12 @@ fn signers(
         after,
     };
 
-    let document = reader.signers(&zone, &ledger, &ask).map_err(read_failure)?;
+    let document = reader
+        .signers(tenant, &zone, &ledger, &ask)
+        .map_err(read_failure)?;
     render(
         &SignersReport {
-            scope: format!("{zone}/{ledger}"),
+            scope: format!("{tenant}/{zone}/{ledger}"),
             document,
         },
         globals.output,
@@ -404,7 +401,7 @@ fn verify_file(globals: &Globals, query: &EventsQuery, file: &str) -> Result<Exi
             permguard_core::codes::client::EVENT_EXPORT_MALFORMED,
         ),
     })?;
-    let scope = read_scope(&archive.scope_binding);
+    let scope = read_scope(&archive.scope_binding)?;
     let keys = verification_keys(globals, query)?;
     let read = Read {
         members: Default::default(),
@@ -485,6 +482,7 @@ fn connect(
     let target = target::resolve(
         crate::target::Plane::Control,
         &Asked {
+            tenant: query.tenant.clone(),
             zone: query.zone.clone(),
             ledger: query.ledger.clone(),
             ignore_workspace: query.ignore_workspace,
@@ -500,7 +498,11 @@ fn connect(
             "which events? name a zone and a ledger (--zone/--ledger), or stand in a workspace",
         ));
     };
-    trace.say(format!("reading {zone}/{ledger} from {}", target.endpoint));
+    let tenant = target.tenant;
+    trace.say(format!(
+        "reading {tenant}/{zone}/{ledger} from {}",
+        target.endpoint
+    ));
 
     let reader = events::client(
         &target.endpoint,
@@ -512,6 +514,7 @@ fn connect(
     // A producer stream is named outright; anything else is one tenant's records.
     let scope = match (&query.producer, &query.instance) {
         (Some(producer), Some(instance)) => ReadScope::Stream {
+            tenant,
             zone,
             ledger,
             class: query
@@ -521,10 +524,31 @@ fn connect(
             producer: producer.clone(),
             instance: instance.clone(),
         },
-        _ => ReadScope::Tenant { zone, ledger },
+        _ => ReadScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        },
     };
 
     Ok((reader, scope))
+}
+
+/// The tenant, the zone and the ledger a scope reads: a producer stream lives inside a ledger.
+fn ledger_of(scope: &ReadScope) -> (permguard_core::identifier::Tenant, String, String) {
+    match scope {
+        ReadScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        }
+        | ReadScope::Stream {
+            tenant,
+            zone,
+            ledger,
+            ..
+        } => (*tenant, zone.clone(), ledger.clone()),
+    }
 }
 
 /// The scope a read is verified against: resolved to ids when the read is verified, as it is,
@@ -553,6 +577,7 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
         let target = target::resolve(
             crate::target::Plane::Control,
             &Asked {
+                tenant: query.tenant.clone(),
                 zone: query.zone.clone(),
                 ledger: query.ledger.clone(),
                 ignore_workspace: query.ignore_workspace,
@@ -570,7 +595,7 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
             &target.endpoint,
             &target::plane_tls(globals, &store, trace, &target.identifier).ok()?,
             crate::narrator::for_run(globals.verbose),
-            None,
+            Some(&target.tenant.to_string()),
         )
         .ok()?;
         let held = catalog.get_ledger(&zone, &ledger).ok()?;
@@ -584,16 +609,19 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
         return scope.clone();
     };
     match scope.clone() {
-        ReadScope::Tenant { .. } => ReadScope::Tenant {
+        ReadScope::Tenant { tenant, .. } => ReadScope::Tenant {
+            tenant,
             zone: zone_id,
             ledger: ledger_id,
         },
         ReadScope::Stream {
+            tenant,
             class,
             producer,
             instance,
             ..
         } => ReadScope::Stream {
+            tenant,
             zone: zone_id,
             ledger: ledger_id,
             class,
@@ -605,17 +633,24 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
 
 fn archive_scope(scope: &ReadScope) -> ArchiveScope {
     match scope {
-        ReadScope::Tenant { zone, ledger } => ArchiveScope::Tenant {
+        ReadScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => ArchiveScope::Tenant {
+            tenant: tenant.to_string(),
             zone: zone.clone(),
             ledger: ledger.clone(),
         },
         ReadScope::Stream {
+            tenant,
             zone,
             ledger,
             class,
             producer,
             instance,
         } => ArchiveScope::Stream {
+            tenant: tenant.to_string(),
             zone: zone.clone(),
             ledger: ledger.clone(),
             producer_class: class.clone(),
@@ -625,26 +660,41 @@ fn archive_scope(scope: &ReadScope) -> ArchiveScope {
     }
 }
 
-fn read_scope(scope: &ArchiveScope) -> ReadScope {
-    match scope {
-        ArchiveScope::Tenant { zone, ledger } => ReadScope::Tenant {
+/// The read scope an archive's records were bound to: refused when the tenant it names is none.
+fn read_scope(scope: &ArchiveScope) -> Result<ReadScope, Failure> {
+    let tenant_of = |named: &str| {
+        permguard_core::identifier::Tenant::parse(named).ok_or_else(|| {
+            Failure::usage(format!(
+                "the archive is bound to the tenant `{named}`, which is not a tenant"
+            ))
+        })
+    };
+    Ok(match scope {
+        ArchiveScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => ReadScope::Tenant {
+            tenant: tenant_of(tenant)?,
             zone: zone.clone(),
             ledger: ledger.clone(),
         },
         ArchiveScope::Stream {
+            tenant,
             zone,
             ledger,
             producer_class,
             producer,
             instance,
         } => ReadScope::Stream {
+            tenant: tenant_of(tenant)?,
             zone: zone.clone(),
             ledger: ledger.clone(),
             class: producer_class.clone(),
             producer: producer.clone(),
             instance: instance.clone(),
         },
-    }
+    })
 }
 
 /// The producers' keys, when `--keys` named any (BUG-0038, BUG-0165): every file together.
@@ -815,6 +865,7 @@ mod host_verify {
 
     fn tenant() -> ReadScope {
         ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
         }
@@ -846,6 +897,7 @@ mod host_verify {
     fn a_scope_read_by_names_is_checked_against_the_ids_it_resolves_to() {
         let key = Key::new("k1");
         let named = ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme-by-name".to_owned(),
             ledger: "gov1".to_owned(),
         };
@@ -904,6 +956,7 @@ mod host_verify {
         let verified = check(&tenant(), &read, Some(&[key.jwk()]));
         assert_eq!((verified.included, verified.not_included), (2, 0));
         let run = ReadScope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -1027,6 +1080,7 @@ mod host_verify {
     fn a_host_run_read_as_a_stream_verifies_its_chain() {
         let key = Key::new("k1");
         let scope = ReadScope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),

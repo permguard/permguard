@@ -68,6 +68,7 @@ impl DecisionFacade {
     /// `until_seq` of zero means "from `from_seq` onward"; both zero means the whole history.
     pub fn signers_of(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
@@ -83,23 +84,27 @@ impl DecisionFacade {
             ));
         }
         // A Host run named by its `host_id` and run, as the read names it (WP-6.3b): answered from
-        // the consumer's signer observations of the run's resource. A run it does not hold is a
-        // `404`, not an empty manifest: an empty answer reads as "held, nothing signed yet", and a
-        // typo in a producer name must not read as that.
-        self.host_signers(pdp_id, instance, from_seq, until_seq)?
+        // the consumer's signer observations of the run's resource, among the runs of `tenant`
+        // alone. A run it does not hold is a `404`, not an empty manifest: an empty answer reads
+        // as "held, nothing signed yet", and a typo in a producer name must not read as that.
+        self.host_signers(tenant, pdp_id, instance, from_seq, until_seq)?
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorClass::NotFound,
                     permguard_core::codes::stream::STREAM_UNKNOWN,
-                    format!("the Host's stream holds no run `{pdp_id}/{instance}`"),
+                    format!(
+                        "the Host's stream holds no run `{pdp_id}/{instance}` in the tenant \
+                         `{tenant}`"
+                    ),
                 )
             })
     }
 
     /// The signers of the Host run `pdp_id`/`instance` names in hex, when the consumer holds it
-    /// (WP-6.3b); `None` for a pair naming no run it holds.
+    /// among `tenant`'s runs (WP-6.3b); `None` for a pair naming no run it holds there.
     fn host_signers(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
@@ -119,7 +124,7 @@ impl DecisionFacade {
                 error,
             )
         };
-        let Some(resource) = host.locate(&producer, &run).map_err(unavailable)? else {
+        let Some(resource) = host.locate(tenant, &producer, &run).map_err(unavailable)? else {
             return Ok(None);
         };
         let Some(held) = host
@@ -157,47 +162,25 @@ impl DecisionFacade {
         }))
     }
 
-    /// Where its reads find their records: the Host's consumer, and the catalog, opened only in
-    /// the tenants `reaches` admits.
-    fn sources<'a>(
-        &'a self,
-        reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
-    ) -> read::Sources<'a> {
+    /// Where its reads find their records: the Host's consumer, and the catalog.
+    fn sources(&self) -> read::Sources<'_> {
         read::Sources {
             host: self.host.as_ref(),
             catalog: self.catalog.as_ref(),
-            reaches,
         }
     }
 
-    /// The tenants `actor` reaches under `evidence.read`: the only ones its reads open.
-    fn reaches<'a>(
-        &'a self,
-        actor: &'a permguard_core::authz::Actor,
-    ) -> impl Fn(permguard_core::identifier::Tenant) -> bool + 'a {
-        crate::catalog::gate::reached_by(
-            &self.authorization,
-            actor,
-            permguard_core::authz::operations::EVIDENCE_READ,
-        )
-    }
-
-    /// Reads one bounded block of `scope` from the Host's consumer (WP-6.1b), in the tenants
-    /// `reaches` admits: what both transports answer.
-    pub fn read(
-        &self,
-        reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
-        scope: &Scope,
-        window: &Window,
-    ) -> Result<read::Page, read::ReadError> {
-        read::read_with(&self.sources(reaches), scope, &self.cursor_key, window)
+    /// Reads one bounded block of `scope` from the Host's consumer (WP-6.1b), in its tenant alone:
+    /// what both transports answer.
+    pub fn read(&self, scope: &Scope, window: &Window) -> Result<read::Page, read::ReadError> {
+        read::read_with(&self.sources(), scope, &self.cursor_key, window)
     }
 
     /// The scope `actor` may read under `evidence.read`, resolved to ids (WP-6.3c): refused before
-    /// any lookup when nothing is granted under the plane; an unknown scope `not_found` only
-    /// under a whole-plane grant; a tenant on its ledger; a stream on the ledger of the Host run
-    /// it names, or, for a run the consumer does not hold, `not_found` only under a whole-plane
-    /// grant, as an unknown scope.
+    /// any lookup when nothing is granted under the plane, or nothing in the scope's tenant; an
+    /// unknown scope `not_found` only under a whole-plane grant; a tenant on its ledger; a stream
+    /// on the ledger of the Host run it names, or, for a run the consumer does not hold,
+    /// `not_found` only under a whole-plane grant, as an unknown scope.
     pub fn gate(
         &self,
         actor: &permguard_core::authz::Actor,
@@ -205,9 +188,8 @@ impl DecisionFacade {
     ) -> Result<Scope, crate::evidence::Gated<read::ReadError>> {
         use crate::evidence::{self, Gated};
 
-        evidence::admitted(&self.authorization, actor).map_err(Gated::Denied)?;
-        let reaches = self.reaches(actor);
-        let scope = match read::canonical(&self.sources(&reaches), scope) {
+        evidence::admitted_in(&self.authorization, actor, scope.tenant()).map_err(Gated::Denied)?;
+        let scope = match read::canonical(&self.sources(), scope) {
             Ok(scope) => scope,
             Err(error @ read::ReadError::Unknown(_)) => {
                 evidence::unknown(&self.authorization, actor).map_err(Gated::Denied)?;
@@ -216,21 +198,32 @@ impl DecisionFacade {
             Err(error) => return Err(Gated::Refused(error)),
         };
         let allowed = match &scope {
-            Scope::Tenant { zone, ledger } => evidence::on_ledger(
+            Scope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => evidence::on_ledger(
                 &self.authorization,
-                self.catalog.as_deref(),
                 self.fences.as_deref(),
                 actor,
+                *tenant,
                 zone,
                 ledger,
             ),
-            Scope::Stream { pdp_id, instance } => {
-                match self.run_ledger(pdp_id, instance).map_err(Gated::Refused)? {
+            Scope::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => {
+                match self
+                    .run_ledger(*tenant, pdp_id, instance)
+                    .map_err(Gated::Refused)?
+                {
                     Some((zone_id, ledger_id)) => evidence::on_ledger(
                         &self.authorization,
-                        self.catalog.as_deref(),
                         self.fences.as_deref(),
                         actor,
+                        *tenant,
                         &zone_id,
                         &ledger_id,
                     ),
@@ -242,9 +235,11 @@ impl DecisionFacade {
         Ok(scope)
     }
 
-    /// The ledger of the Host run `pdp_id`/`instance` names in hex, when the consumer holds it.
+    /// The ledger of the Host run `pdp_id`/`instance` names in hex, when the consumer holds it
+    /// among `tenant`'s runs.
     fn run_ledger(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
     ) -> Result<Option<(String, String)>, read::ReadError> {
@@ -257,7 +252,7 @@ impl DecisionFacade {
         };
         Ok(
             match host
-                .locate(&producer, &run)
+                .locate(tenant, &producer, &run)
                 .map_err(read::ReadError::Unavailable)?
             {
                 Some(permguard_core::authz::Resource::Ledger {
@@ -277,7 +272,7 @@ impl DecisionFacade {
         window: &Window,
     ) -> Result<read::Page, crate::evidence::Gated<read::ReadError>> {
         let scope = self.gate(actor, scope)?;
-        self.read(&self.reaches(actor), &scope, window)
+        self.read(&scope, window)
             .map_err(crate::evidence::Gated::Refused)
     }
 }

@@ -76,6 +76,9 @@ Under `operations.dual_control` a `stopped` barrier takes a second principal: `e
 
 ## Evidence
 
+`check`, `test --remote`, `decisions` and `events` take `--tenant` beside `--zone`, `application` when left out, or the workspace's tenant when the workspace names the zone; `decisions` takes it beside `--pdp` too.
+Only that tenant's data is read or decided: a zone of another tenant is one the Plane does not hold.
+
 | Command                       | Grant           | State   | Why |
 | ----------------------------- | --------------- | ------- | --- |
 | `decisions list`              | `evidence.read` | present |     |

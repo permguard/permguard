@@ -5026,20 +5026,35 @@ fn the_consumer_answers_its_runs_records_and_batches() {
             .expect("read"),
         None
     );
+    let application = permguard_core::identifier::Tenant::Application;
     assert_eq!(
         consumer
-            .locate(&host.identity.host_id(), &second_run)
+            .locate(application, &host.identity.host_id(), &second_run)
             .expect("located"),
         Some(ledger(1))
     );
+    // A run is located in its resource's tenant alone: another tenant holds none of it.
     assert_eq!(
         consumer
-            .locate(&host.identity.host_id(), &[9; 16])
+            .locate(
+                permguard_core::identifier::Tenant::Administration,
+                &host.identity.host_id(),
+                &second_run
+            )
+            .expect("read"),
+        None,
+        "the run of another tenant"
+    );
+    assert_eq!(
+        consumer
+            .locate(application, &host.identity.host_id(), &[9; 16])
             .expect("read"),
         None
     );
     assert_eq!(
-        consumer.locate(&[7; 16], &second_run).expect("read"),
+        consumer
+            .locate(application, &[7; 16], &second_run)
+            .expect("read"),
         None,
         "the run of another producer"
     );

@@ -3770,6 +3770,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
 
     fn locate(
         &self,
+        _: permguard_core::identifier::Tenant,
         _: &[u8; 16],
         _: &[u8; 16],
     ) -> Result<Option<permguard_core::authz::Resource>, String> {
@@ -5207,10 +5208,11 @@ impl permguard_host::composition::StreamConsumerReads for ConfiguredImport {
 
     fn locate(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         producer: &[u8; 16],
         run: &[u8; 16],
     ) -> Result<Option<permguard_core::authz::Resource>, String> {
-        self.held.locate(producer, run)
+        self.held.locate(tenant, producer, run)
     }
 
     fn records(

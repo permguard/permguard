@@ -137,6 +137,17 @@ pub fn until_of(value: Option<String>) -> Result<Option<String>, ApiError> {
     }
 }
 
+/// The tenant an evidence read names, `?tenant=` over HTTP and `tenant` over gRPC, on every
+/// transport: `application` when it names none, as a call that leaves the tenant out names
+/// (`req1-iam-community.md` Tenants; CL CLI, `decisions` and `events`); anything else than
+/// `administration`, `application` or a UUID in lower case refused `invalid_argument`.
+pub fn tenant_of(named: Option<&str>) -> Result<permguard_core::identifier::Tenant, ApiError> {
+    crate::fences::tenant_of(named).map_err(|refusal| match refusal {
+        crate::refusal::Refusal::Api(error) => error,
+        crate::refusal::Refusal::Denied(denial) => invalid(denial.message().to_owned()),
+    })
+}
+
 /// A tail's wait of `wait_ms` milliseconds, on every transport: refused beside `until`, since an
 /// export never waits (iteration 04, `7-contracts/5` Request).
 pub fn wait_of(wait_ms: u64, until: bool) -> Result<std::time::Duration, ApiError> {

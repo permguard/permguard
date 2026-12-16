@@ -8,8 +8,10 @@
 //! The records are the runs the Host's consumer received of each ledger, under
 //! `streams/<type>/<version>/consumer/tenants/<tenant>/`, the only copy of their bytes
 //! (`req1-iam-community.md`, Tenants on the volume): a read names positions in those runs, a run
-//! and a sequence in it, and copies nothing. A tenant scope reads every run of its ledger, in its
-//! zone's tenant, by producer and opening order; a stream scope reads the one run it names.
+//! and a sequence in it, and copies nothing. Every scope names its tenant, `application` when the
+//! call names none, and reads that tenant's runs alone (Tenants on the volume, At rest, by
+//! directory): a tenant scope every run of its ledger, by producer and opening order; a stream
+//! scope the one run it names.
 //!
 //! # Falling off retention is answered, not discovered
 //!
@@ -32,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use permguard_core::authz::Resource;
+use permguard_core::identifier::Tenant;
 use permguard_decisions::merkle;
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
 use permguard_stream::cursor::{
@@ -45,9 +48,11 @@ use permguard_stream::{Block, Coverage, Frontier, Window};
 /// Which records a reader is asking for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    /// One run the Host's consumer holds, by its producer's `host_id` and the run's id, in hex:
-    /// the privileged read of one producer's chain.
+    /// One run the Host's consumer holds of `tenant`'s, by its producer's `host_id` and the run's
+    /// id, in hex: the privileged read of one producer's chain.
     Stream {
+        /// The tenant whose runs alone are looked in.
+        tenant: Tenant,
         /// The producer's `host_id`.
         pdp_id: String,
         /// The run.
@@ -55,6 +60,8 @@ pub enum Scope {
     },
     /// One ledger's records, from every run of it.
     Tenant {
+        /// The tenant the zone belongs to.
+        tenant: Tenant,
         /// The zone that owns them.
         zone: String,
         /// The ledger they were decided from.
@@ -66,8 +73,23 @@ impl Scope {
     /// A stable name for this scope, which an offset is bound to.
     pub fn key(&self) -> String {
         match self {
-            Self::Stream { pdp_id, instance } => format!("stream:{pdp_id}:{instance}"),
-            Self::Tenant { zone, ledger } => format!("tenant:{zone}:{ledger}"),
+            Self::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => format!("stream:{tenant}:{pdp_id}:{instance}"),
+            Self::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!("tenant:{tenant}:{zone}:{ledger}"),
+        }
+    }
+
+    /// The tenant the scope names, whose data alone it reads.
+    pub fn tenant(&self) -> Tenant {
+        match self {
+            Self::Stream { tenant, .. } | Self::Tenant { tenant, .. } => *tenant,
         }
     }
 }
@@ -190,16 +212,13 @@ pub fn refusal(error: &ReadError) -> (permguard_core::ErrorClass, &'static str) 
 }
 
 /// Where a read finds its records: the Host's consumer of the decision stream, when one is
-/// composed (WP-6.1b), and the catalog its tenant scopes are resolved through.
+/// composed (WP-6.1b), and the catalog its tenant scopes are resolved through, in the scope's
+/// tenant alone.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub host: Option<&'a StreamConsumer>,
-    /// What turns a tenant route's names into the ids, and the tenant, the consumer's runs are
-    /// filed by.
+    /// What turns a tenant route's names into the ids the consumer's runs are filed by.
     pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
-    /// The tenants the read's caller reaches: the only ones whose catalog directories it opens
-    /// (`req1-iam-community.md`, Tenants on the volume, At rest, by directory).
-    pub reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
 }
 
 /// One run of the Host's consumer a read covers, and the name its position is kept under.
@@ -246,46 +265,40 @@ pub(crate) fn host_key(run: &ConsumedRun) -> String {
     format!("host:{}:{}", hex(&run.producer), hex(&run.run))
 }
 
-/// The resource the records of the ledger `zone`/`ledger` are filed under: the Data Plane's
-/// ledger, in its zone's tenant (`req1-iam-community.md`, Tenants on the volume, By resource).
-pub(crate) fn ledger_resource(
-    catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
-    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
-    zone: &str,
-    ledger: &str,
-) -> Result<Resource, ReadError> {
-    let tenant =
-        crate::evidence::zone_tenant(catalog.map(|catalog| catalog.as_ref()), zone, reaches)
-            .map_err(|error| {
-                ReadError::Unavailable(format!(
-                    "the catalog could not name the tenant of this zone: {error}"
-                ))
-            })?;
-    Ok(Resource::ledger("data", tenant, zone, ledger))
+/// The resource the records of the ledger `zone`/`ledger` of `tenant` are filed under: the Data
+/// Plane's ledger (`req1-iam-community.md`, Tenants on the volume, By resource).
+pub(crate) fn ledger_resource(tenant: Tenant, zone: &str, ledger: &str) -> Resource {
+    Resource::ledger("data", tenant, zone, ledger)
 }
 
-/// The consumer runs `scope` covers: a stream scope the one run it names, when the consumer
-/// holds it; a tenant scope, already by concrete ids, every run of its ledger by producer and
-/// opening order (owner decision of 2026-10-18), read from its tenant's directory alone.
+/// The consumer runs `scope` covers, of its tenant alone: a stream scope the one run it names,
+/// when the consumer holds it; a tenant scope, already by concrete ids, every run of its ledger
+/// by producer and opening order (owner decision of 2026-10-18), read from its tenant's directory
+/// alone.
 fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadError> {
     let unavailable = |error: String| ReadError::Unavailable(error);
     let Some(host) = sources.host else {
         return Ok(Vec::new());
     };
     let (resource, only) = match scope {
-        Scope::Stream { pdp_id, instance } => {
+        Scope::Stream {
+            tenant,
+            pdp_id,
+            instance,
+        } => {
             let (Some(producer), Some(run)) = (unhex16(pdp_id), unhex16(instance)) else {
                 return Ok(Vec::new());
             };
-            let Some(resource) = host.locate(&producer, &run).map_err(unavailable)? else {
+            let Some(resource) = host.locate(*tenant, &producer, &run).map_err(unavailable)? else {
                 return Ok(Vec::new());
             };
             (resource, Some((producer, run)))
         }
-        Scope::Tenant { zone, ledger } => (
-            ledger_resource(sources.catalog, sources.reaches, zone, ledger)?,
-            None,
-        ),
+        Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => (ledger_resource(*tenant, zone, ledger), None),
     };
     Ok(host
         .runs(&resource)
@@ -303,41 +316,52 @@ fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadErr
 }
 
 /// The tenant scope by the ledger's concrete ids (WP-6.3a, owner decision of 2026-10-20), what a
-/// read is keyed and bound by: names resolved through the catalog; ids taken as they are when the
-/// catalog holds the ledger or the consumer holds runs of it, so a deleted ledger's evidence stays
-/// readable by its ids; anything else `not_found`. A stream scope, and any scope with no catalog
+/// read is keyed and bound by: names resolved through the catalog, in the scope's tenant alone;
+/// ids taken as they are when the catalog holds the ledger in that tenant or the consumer holds
+/// runs of it there, so a deleted ledger's evidence stays readable by its ids; anything else, a
+/// zone of another tenant included, `not_found`. A stream scope, and any scope with no catalog
 /// composed, is returned as it is.
 pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError> {
     use permguard_core::catalog::{CatalogError, Selector};
 
-    let Scope::Tenant { zone, ledger } = scope else {
+    let Scope::Tenant {
+        tenant,
+        zone,
+        ledger,
+    } = scope
+    else {
         return Ok(scope);
     };
     let Some(catalog) = sources.catalog else {
-        return Ok(Scope::Tenant { zone, ledger });
+        return Ok(Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        });
     };
     let unknown = || {
         ReadError::Unknown(format!(
-            "`{zone}/{ledger}` is not a ledger this store holds: a name the catalog does not \
-             hold, or ids neither the catalog nor the Host's stream holds"
+            "`{zone}/{ledger}` is not a ledger this store holds in the tenant `{tenant}`: a name \
+             the catalog does not hold there, or ids neither the catalog nor the Host's stream \
+             holds there"
         ))
     };
-    // The route names no tenant: the zone's own, the one whose zones hold it.
-    let found = crate::catalog::gate::zone_in_its_tenant(
-        catalog.as_ref(),
-        &Selector::parse(&zone),
-        sources.reaches,
-    )
-    .and_then(|found| {
-        let held = catalog.get_ledger(
-            found.tenant,
-            &Selector::Id(found.id.clone()),
-            &Selector::parse(&ledger),
-        )?;
-        Ok((found.id, held.id))
-    });
+    let found = catalog
+        .get_zone(tenant, &Selector::parse(&zone))
+        .and_then(|found| {
+            let held = catalog.get_ledger(
+                tenant,
+                &Selector::Id(found.id.clone()),
+                &Selector::parse(&ledger),
+            )?;
+            Ok((found.id, held.id))
+        });
     match found {
-        Ok((zone, ledger)) => Ok(Scope::Tenant { zone, ledger }),
+        Ok((zone, ledger)) => Ok(Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        }),
         Err(CatalogError::NotFound { .. }) => {
             let (Selector::Id(zone_id), Selector::Id(ledger_id)) =
                 (Selector::parse(&zone), Selector::parse(&ledger))
@@ -345,6 +369,7 @@ pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError
                 return Err(unknown());
             };
             let scope = Scope::Tenant {
+                tenant,
                 zone: zone_id,
                 ledger: ledger_id,
             };
@@ -391,7 +416,9 @@ pub fn read_with(
     let scope = &canonical(sources, scope.clone())?;
     let host_runs = runs_of(sources, scope)?;
     // A run nobody holds is not an empty one (WP-6.3c, after the review).
-    if let Scope::Stream { pdp_id, instance } = scope
+    if let Scope::Stream {
+        pdp_id, instance, ..
+    } = scope
         && host_runs.is_empty()
     {
         return Err(ReadError::NotHeld(format!(
@@ -799,13 +826,22 @@ mod host_reads {
                 .collect())
         }
 
-        fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+        fn locate(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+            producer: &[u8; 16],
+            run: &[u8; 16],
+        ) -> Result<Option<Resource>, String> {
             Ok(self
                 .runs
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|held| held.run.producer == *producer && held.run.run == *run)
+                .find(|held| {
+                    held.resource.tenant() == Some(tenant)
+                        && held.run.producer == *producer
+                        && held.run.run == *run
+                })
                 .map(|held| held.resource.clone()))
         }
 
@@ -979,7 +1015,6 @@ mod host_reads {
                 &Sources {
                     host: Some(&self.consumer),
                     catalog: Some(&self.catalog),
-                    reaches: &|_| true,
                 },
                 scope,
                 &self.keys,
@@ -990,6 +1025,7 @@ mod host_reads {
 
     fn tenant() -> Scope {
         Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "governance".to_owned(),
         }
@@ -1127,6 +1163,7 @@ mod host_reads {
 
         // A read of the copy's run alone returns all of it.
         let stream = Scope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: hex(&[0xa1; 16]),
             instance: carried.clone(),
         };
@@ -1207,8 +1244,12 @@ mod host_reads {
     fn by_id(resource: &Resource) -> Scope {
         match resource {
             Resource::Ledger {
-                zone_id, ledger_id, ..
+                tenant,
+                zone_id,
+                ledger_id,
+                ..
             } => Scope::Tenant {
+                tenant: *tenant,
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
             },
@@ -1223,10 +1264,12 @@ mod host_reads {
         let fixture = Fixture::new("unknown");
         for scope in [
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "acme".to_owned(),
                 ledger: "nowhere".to_owned(),
             },
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "elsewhere".to_owned(),
                 ledger: "governance".to_owned(),
             },
@@ -1251,7 +1294,7 @@ mod host_reads {
         }
         // Deleted from the catalog, its evidence stays with its ids.
         let held = by_id(&fixture.resource);
-        let Scope::Tenant { zone, ledger } = &held else {
+        let Scope::Tenant { zone, ledger, .. } = &held else {
             unreachable!("a tenant")
         };
         fixture
@@ -1266,9 +1309,10 @@ mod host_reads {
         assert_eq!(named(&page).len(), 5);
     }
 
-    /// SEC-023 (Tenants on the volume, By resource): a tenant scope reads the runs filed under its
-    /// zone's tenant, a zone of a UUID tenant's included, and no run of the same ids filed under
-    /// another tenant; a zone deleted, its evidence is read under the tenant its tombstone names.
+    /// SEC-023 (Tenants on the volume, By resource): a tenant scope reads the runs filed under the
+    /// tenant it names, a UUID tenant's included, and no run of the same ids filed under another
+    /// tenant; the zone named under another tenant is one nothing holds; a zone deleted, its
+    /// evidence is read by its ids under its tenant.
     #[test]
     fn sec_023_a_tenant_read_takes_the_runs_of_its_zones_tenant_alone() {
         let fixture = Fixture::new("sec-023");
@@ -1301,6 +1345,7 @@ mod host_reads {
             ));
         }
         let by_name = Scope::Tenant {
+            tenant: theirs,
             zone: "theirs".to_owned(),
             ledger: "governance".to_owned(),
         };
@@ -1309,6 +1354,31 @@ mod host_reads {
             named(&page),
             vec![(hex(&[0xd4; 16]), 1), (hex(&[0xd4; 16]), 2)],
             "the runs of the zone's tenant, and no other's"
+        );
+        // Named under another tenant, by its name or its ids, the zone is one nothing holds
+        // there; the runs filed under that tenant with the same ids are that tenant's alone.
+        let elsewhere = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone: "theirs".to_owned(),
+            ledger: "governance".to_owned(),
+        };
+        assert!(matches!(
+            fixture.read(&elsewhere, &Window::default()),
+            Err(ReadError::Unknown(_))
+        ));
+        let mirrored = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone: zone.id.clone(),
+            ledger: ledger.id.clone(),
+        };
+        assert_eq!(
+            named(&fixture.read(&mirrored, &Window::default()).expect("a page")),
+            vec![
+                (hex(&[0xe5; 16]), 1),
+                (hex(&[0xe5; 16]), 2),
+                (hex(&[0xe5; 16]), 3)
+            ],
+            "the same ids under another tenant read that tenant's runs alone"
         );
         fixture
             .catalog
@@ -1328,7 +1398,7 @@ mod host_reads {
         assert_eq!(
             named(&page),
             vec![(hex(&[0xd4; 16]), 1), (hex(&[0xd4; 16]), 2)],
-            "read by its ids under the tenant its tombstone names"
+            "read by its ids under its tenant, once the zone is deleted"
         );
     }
 
@@ -1380,6 +1450,7 @@ mod host_reads {
         assert_ne!(recreated.id, ledger, "an id is never reused");
 
         let by_ids = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: zone.clone(),
             ledger: ledger.clone(),
         };
@@ -1419,6 +1490,7 @@ mod host_reads {
             )
             .expect("renamed");
         let renamed = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "audit".to_owned(),
         };
@@ -1474,6 +1546,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     pdp_id: hex(&[0xa1; 16]),
                     instance: hex(&[0x01; 16]),
                 },
@@ -1509,6 +1582,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     pdp_id: hex(&[0xb2; 16]),
                     instance: hex(&[0x02; 16]),
                 },
@@ -1525,7 +1599,14 @@ mod host_reads {
             (hex(&[0xb2; 16]), hex(&[0x09; 16])),
         ] {
             let neither = fixture
-                .read(&Scope::Stream { pdp_id, instance }, &Window::default())
+                .read(
+                    &Scope::Stream {
+                        tenant: permguard_core::identifier::Tenant::Application,
+                        pdp_id,
+                        instance,
+                    },
+                    &Window::default(),
+                )
                 .expect_err("no such run");
             assert!(matches!(neither, ReadError::NotHeld(_)), "{neither:?}");
             assert_eq!(
@@ -1546,6 +1627,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     pdp_id: hex(&[0xa1; 16]),
                     instance: hex(&[0x01; 16]),
                 },
@@ -1731,6 +1813,7 @@ mod host_reads {
             )
             .expect("a page");
         let stream = Scope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: hex(&[0xa1; 16]),
             instance: hex(&[0x01; 16]),
         };
@@ -1791,6 +1874,7 @@ mod host_reads {
     fn a_host_position_behind_retention_is_answered() {
         let fixture = Fixture::new("expired");
         let scope = Scope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: hex(&[0xa1; 16]),
             instance: hex(&[0x01; 16]),
         };

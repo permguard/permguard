@@ -76,9 +76,17 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
             ));
         }
 
+        let tenant = crate::query::tenant_of(Some(&asked.tenant))
+            .map_err(|error| api_status(&error, self.0.disclosure))?;
         let (facade, disclosure) = (self.0.clone(), self.0.disclosure);
         let view = tokio::task::spawn_blocking(move || {
-            facade.signers_of(&asked.pdp, &asked.instance, asked.from_seq, asked.until_seq)
+            facade.signers_of(
+                tenant,
+                &asked.pdp,
+                &asked.instance,
+                asked.from_seq,
+                asked.until_seq,
+            )
         })
         .await
         .map_err(|error| {
@@ -123,13 +131,17 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
     async fn read(&self, request: Request<ReadRequest>) -> Result<Response<ReadResponse>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
+        let tenant = crate::query::tenant_of(Some(&asked.tenant))
+            .map_err(|error| api_status(&error, self.0.disclosure))?;
         let scope = if !asked.pdp.is_empty() && !asked.instance.is_empty() {
             Scope::Stream {
+                tenant,
                 pdp_id: asked.pdp,
                 instance: asked.instance,
             }
         } else if !asked.zone.is_empty() && !asked.ledger.is_empty() {
             Scope::Tenant {
+                tenant,
                 zone: asked.zone,
                 ledger: asked.ledger,
             }

@@ -9,6 +9,9 @@
 //! GET  /decisions/v1/zones/{zone}/ledgers/{ledger}/records       read, one tenant
 //! ```
 //!
+//! Every route takes `?tenant=`, `application` when left out: the read is of that tenant's data
+//! alone, a zone of another tenant or a run filed under another being, to it, one nothing holds.
+//!
 //! The producer-stream route exists because somebody has to be able to verify a
 //! whole producer stream. It is the most powerful read in the system — every
 //! tenant's decisions, which is *who accessed what* — and it is the one place
@@ -114,11 +117,17 @@ async fn records(
     Path((pdp_id, instance)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let (window, _) = match window_of(query.as_deref(), &[]) {
+    let (window, tenant) = match window_of(query.as_deref(), &["tenant"])
+        .and_then(|(window, query)| Ok((window, tenant_in(&query)?)))
+    {
         Ok(parsed) => parsed,
         Err(error) => return refuse(&facade, error),
     };
-    let scope = Scope::Stream { pdp_id, instance };
+    let scope = Scope::Stream {
+        tenant,
+        pdp_id,
+        instance,
+    };
 
     serve(facade, actor, scope, window, "stream").await
 }
@@ -129,10 +138,15 @@ async fn signers(
     Path((pdp_id, instance)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let query = match crate::query::parse(query.as_deref(), &["from_seq", "until_seq"], &[]) {
-        Ok(query) => query,
-        Err(error) => return refuse(&facade, error),
-    };
+    let (query, tenant) =
+        match crate::query::parse(query.as_deref(), &["from_seq", "until_seq", "tenant"], &[])
+            .and_then(|query| {
+                let tenant = tenant_in(&query)?;
+                Ok((query, tenant))
+            }) {
+            Ok(parsed) => parsed,
+            Err(error) => return refuse(&facade, error),
+        };
     let named = |wanted: &str| query.value(wanted);
     let bound = |name: &str| -> Result<u64, String> {
         match named(name) {
@@ -157,7 +171,7 @@ async fn signers(
     let answered = {
         let facade = facade.clone();
         tokio::task::spawn_blocking(move || {
-            facade.signers_of(&pdp_id, &instance, from_seq, until_seq)
+            facade.signers_of(tenant, &pdp_id, &instance, from_seq, until_seq)
         })
         .await
         .unwrap_or_else(|error| {
@@ -180,13 +194,24 @@ async fn tenant_records(
     Path((zone, ledger)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let scope = Scope::Tenant { zone, ledger };
-    let (window, _) = match window_of(query.as_deref(), &[]) {
+    let (window, tenant) = match window_of(query.as_deref(), &["tenant"])
+        .and_then(|(window, query)| Ok((window, tenant_in(&query)?)))
+    {
         Ok(parsed) => parsed,
         Err(error) => return refuse(&facade, error),
     };
+    let scope = Scope::Tenant {
+        tenant,
+        zone,
+        ledger,
+    };
 
     serve(facade, actor, scope, window, "tenant").await
+}
+
+/// The tenant a read names, `?tenant=`: `application` when it names none.
+fn tenant_in(query: &crate::query::Query) -> Result<permguard_core::identifier::Tenant, ApiError> {
+    crate::query::tenant_of(query.value("tenant").as_deref())
 }
 
 async fn serve(
@@ -949,17 +974,21 @@ mod strict {
 
         fn locate(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             producer: &[u8; 16],
             run: &[u8; 16],
         ) -> Result<Option<permguard_core::authz::Resource>, String> {
-            Ok((*producer == [0xa1; 16] && *run == [0x01; 16]).then(|| {
-                permguard_core::authz::Resource::ledger(
-                    "data",
-                    permguard_core::identifier::Tenant::Application,
-                    "acme",
-                    "main",
-                )
-            }))
+            Ok((tenant == permguard_core::identifier::Tenant::Application
+                && *producer == [0xa1; 16]
+                && *run == [0x01; 16])
+                .then(|| {
+                    permguard_core::authz::Resource::ledger(
+                        "data",
+                        permguard_core::identifier::Tenant::Application,
+                        "acme",
+                        "main",
+                    )
+                }))
         }
 
         fn records(
@@ -1261,6 +1290,7 @@ mod strict {
                 instance: permguard_core::encoding::hex(&[0x01; 16]),
                 from_seq: 0,
                 until_seq: 0,
+                tenant: String::new(),
             }))
             .await
             .expect("answered")
@@ -1416,6 +1446,40 @@ mod strict {
         let (status, body) = get(&plane, "/decisions/v1/zones/acme/ledgers/nowhere/records").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["code"], permguard_core::codes::stream::SCOPE_UNKNOWN);
+
+        // CL CLI (`--tenant` beside `--zone`): `?tenant=` names the zone's tenant, `application`
+        // when left out; under another tenant the zone is one nothing holds, by name or by ids,
+        // and a ledger grant of `application` reaches nothing of that tenant.
+        let (status, _) = get(
+            &ledger,
+            "/decisions/v1/zones/acme/ledgers/main/records?tenant=application",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let theirs = "0198f2aa-0000-7000-8000-000000000077";
+        for path in [
+            format!("/decisions/v1/zones/acme/ledgers/main/records?tenant={theirs}"),
+            format!(
+                "/decisions/v1/zones/{}/ledgers/{}/records?tenant={theirs}",
+                zone.id, main.id
+            ),
+        ] {
+            let (status, body) = get(&plane, &path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+            assert_eq!(body["code"], permguard_core::codes::stream::SCOPE_UNKNOWN);
+            let (status, _) = get(&ledger, &path).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let (status, body) = get(
+            &plane,
+            "/decisions/v1/zones/acme/ledgers/main/records?tenant=Application",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["code"],
+            permguard_core::codes::common::INVALID_ARGUMENT
+        );
     }
 
     /// WP-6.3c: a stream read takes the grant of the ledger of the Host run it names; a pair

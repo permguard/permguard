@@ -609,6 +609,8 @@ permguard decisions get  <decision-id> --zone acme --ledger main-ledger
 permguard decisions list --zone acme --ledger main-ledger --verify --keys data-plane-keys.json
 ```
 
+A zone of a tenant other than `application` is read with `--tenant` beside `--zone`, as `check` asks it: only that tenant's decisions are read.
+
 The `decision id` a caller gets back is the one the record carries: an answer and its evidence are joined by an identifier, not by a timestamp and a guess.
 Each line also names the data plane that answered, its member id and its name, resolved by the Control Plane from the Host id the record carries; the record itself is untouched, so what the data plane signed is what a reader verifies.
 

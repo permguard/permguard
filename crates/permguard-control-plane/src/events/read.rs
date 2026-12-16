@@ -8,7 +8,8 @@
 //! The records are the runs the Host's consumer received of each ledger, under
 //! `streams/<type>/<version>/consumer/tenants/<tenant>/`, the only copy of their bytes
 //! (`req1-iam-community.md`, Tenants on the volume): a read names positions in them, a run and a
-//! sequence, by the ledger's concrete ids, in its zone's tenant, and copies nothing.
+//! sequence, by the ledger's concrete ids, in the tenant the read names and that tenant's runs
+//! alone, and copies nothing.
 //!
 //! # Filtering does not stall pagination
 //!
@@ -42,6 +43,7 @@ use serde_json::Value;
 
 use super::index::EventIndex;
 use crate::decisions::read::{HostRun, carried_copy_held, host_key, ledger_resource, unhex16};
+use permguard_core::identifier::Tenant;
 use permguard_host::composition::StreamConsumer;
 
 /// The API family an event-log offset belongs to.
@@ -59,6 +61,8 @@ pub enum Scope {
     /// One run of a ledger the Host's consumer holds, by its producer's class, `host_id` and the
     /// run's id: the privileged read of one producer's chain.
     Stream {
+        /// The tenant the zone belongs to, whose runs alone are read.
+        tenant: Tenant,
         zone: String,
         ledger: String,
         class: String,
@@ -66,7 +70,12 @@ pub enum Scope {
         instance: String,
     },
     /// One ledger's records, from every run of it.
-    Tenant { zone: String, ledger: String },
+    Tenant {
+        /// The tenant the zone belongs to, whose runs alone are read.
+        tenant: Tenant,
+        zone: String,
+        ledger: String,
+    },
 }
 
 impl Scope {
@@ -74,13 +83,32 @@ impl Scope {
     pub fn key(&self) -> String {
         match self {
             Self::Stream {
+                tenant,
                 zone,
                 ledger,
                 class,
                 producer,
                 instance,
-            } => format!("stream:{zone}:{ledger}:{class}:{producer}:{instance}"),
-            Self::Tenant { zone, ledger } => format!("tenant:{zone}:{ledger}"),
+            } => format!("stream:{tenant}:{zone}:{ledger}:{class}:{producer}:{instance}"),
+            Self::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!("tenant:{tenant}:{zone}:{ledger}"),
+        }
+    }
+
+    /// The tenant the scope names, whose data alone it reads.
+    pub fn tenant(&self) -> Tenant {
+        match self {
+            Self::Stream { tenant, .. } | Self::Tenant { tenant, .. } => *tenant,
+        }
+    }
+
+    /// The zone and the ledger the scope reads, a stream living inside a ledger.
+    pub fn ledger(&self) -> (&str, &str) {
+        match self {
+            Self::Stream { zone, ledger, .. } | Self::Tenant { zone, ledger, .. } => (zone, ledger),
         }
     }
 }
@@ -309,9 +337,6 @@ pub type Page = Block<Value>;
 pub struct Sources<'a> {
     pub host: Option<&'a StreamConsumer>,
     pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
-    /// The tenants the read's caller reaches: the only ones whose catalog directories it opens
-    /// (`req1-iam-community.md`, Tenants on the volume, At rest, by directory).
-    pub reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
     /// The event-type index; `None` on a backend with no volume, where a typed read walks the
     /// runs.
     pub index: Option<&'a EventIndex>,
@@ -324,8 +349,9 @@ pub(crate) fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRu
     let Some(host) = sources.host else {
         return Ok(Vec::new());
     };
-    let (zone, ledger, only) = match scope {
+    let (tenant, zone, ledger, only) = match scope {
         Scope::Stream {
+            tenant,
             zone,
             ledger,
             class,
@@ -338,18 +364,15 @@ pub(crate) fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRu
             if class != permguard_events::PRODUCER_CLASS_DATA_PLANE {
                 return Ok(Vec::new());
             }
-            (zone, ledger, Some((producer, run)))
+            (tenant, zone, ledger, Some((producer, run)))
         }
-        Scope::Tenant { zone, ledger } => (zone, ledger, None),
+        Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => (tenant, zone, ledger, None),
     };
-    let resource = ledger_resource(sources.catalog, sources.reaches, zone, ledger).map_err(
-        |error| match error {
-            crate::decisions::read::ReadError::Unavailable(detail) => {
-                ReadError::Unavailable(detail)
-            }
-            other => ReadError::Unavailable(other.to_string()),
-        },
-    )?;
+    let resource = ledger_resource(*tenant, zone, ledger);
     Ok(host
         .runs(&resource)
         .map_err(ReadError::Unavailable)?
@@ -772,7 +795,7 @@ const SEARCH_PAGES: usize = 10_000;
 /// what it stands for.
 fn identify(
     catalog: &std::sync::Arc<dyn permguard_core::catalog::Catalog>,
-    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
+    tenant: Tenant,
     zone: &str,
     ledger: &str,
 ) -> Result<(String, String), ReadError> {
@@ -784,21 +807,16 @@ fn identify(
         return Ok((zone.clone(), ledger.clone()));
     }
 
-    // The route names no tenant: the zone's own, the one whose zones hold it.
-    let found = crate::catalog::gate::zone_in_its_tenant(catalog.as_ref(), &selected_zone, reaches)
-        .and_then(|found| {
-            let held = catalog.get_ledger(
-                found.tenant,
-                &Selector::Id(found.id.clone()),
-                &selected_ledger,
-            )?;
-            Ok((found.id, held.id))
-        });
+    // In the read's tenant alone: a zone of another tenant names nothing here.
+    let found = catalog.get_zone(tenant, &selected_zone).and_then(|found| {
+        let held = catalog.get_ledger(tenant, &Selector::Id(found.id.clone()), &selected_ledger)?;
+        Ok((found.id, held.id))
+    });
 
     found.map_err(|_| {
         ReadError::Unknown(format!(
-            "`{zone}/{ledger}` is not a ledger this plane holds. A zone and a ledger may be named \
-             by name or by identity, and neither form matched"
+            "`{zone}/{ledger}` is not a ledger this plane holds in the tenant `{tenant}`. A zone \
+             and a ledger may be named by name or by identity, and neither form matched"
         ))
     })
 }
@@ -810,6 +828,7 @@ fn identify(
 pub fn held_by_ids(
     catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
     sources: &Sources<'_>,
+    tenant: Tenant,
     zone: &str,
     ledger: &str,
 ) -> Result<bool, ReadError> {
@@ -824,24 +843,19 @@ pub fn held_by_ids(
         return Ok(true);
     }
     let catalogued = catalog.is_some_and(|catalog| {
-        crate::catalog::gate::zone_in_its_tenant(
-            catalog.as_ref(),
-            &Selector::Id(zone.to_owned()),
-            sources.reaches,
-        )
-        .and_then(|found| {
-            catalog.get_ledger(
-                found.tenant,
+        catalog
+            .get_ledger(
+                tenant,
                 &Selector::Id(zone.to_owned()),
                 &Selector::Id(ledger.to_owned()),
             )
-        })
-        .is_ok()
+            .is_ok()
     });
     if catalogued {
         return Ok(true);
     }
     let scope = Scope::Tenant {
+        tenant,
         zone: zone.to_owned(),
         ledger: ledger.to_owned(),
     };
@@ -856,7 +870,6 @@ pub fn held_by_ids(
 /// records sat under their identities.
 pub fn canonical(
     catalog: Option<&std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
-    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
     scope: Scope,
 ) -> Result<Scope, ReadError> {
     let Some(catalog) = catalog else {
@@ -864,21 +877,31 @@ pub fn canonical(
     };
 
     match scope {
-        Scope::Tenant { zone, ledger } => {
-            let (zone, ledger) = identify(catalog, reaches, &zone, &ledger)?;
+        Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => {
+            let (zone, ledger) = identify(catalog, tenant, &zone, &ledger)?;
 
-            Ok(Scope::Tenant { zone, ledger })
+            Ok(Scope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            })
         }
         Scope::Stream {
+            tenant,
             zone,
             ledger,
             class,
             producer,
             instance,
         } => {
-            let (zone, ledger) = identify(catalog, reaches, &zone, &ledger)?;
+            let (zone, ledger) = identify(catalog, tenant, &zone, &ledger)?;
 
             Ok(Scope::Stream {
+                tenant,
                 zone,
                 ledger,
                 class,
@@ -959,8 +982,8 @@ mod tests {
 
         let by_name = canonical(
             Some(&catalog),
-            &|_| true,
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "acme".to_owned(),
                 ledger: "agent-governance".to_owned(),
             },
@@ -968,8 +991,8 @@ mod tests {
         .expect("a ledger the catalog holds resolves");
         let by_id = canonical(
             Some(&catalog),
-            &|_| true,
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
             },
@@ -984,6 +1007,7 @@ mod tests {
         assert_eq!(
             by_name,
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: zone_id,
                 ledger: ledger_id
             },
@@ -1003,8 +1027,8 @@ mod tests {
         ] {
             let refused = canonical(
                 Some(&catalog),
-                &|_| true,
                 Scope::Tenant {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
                 },
@@ -1020,11 +1044,12 @@ mod tests {
     #[test]
     fn without_a_catalog_the_scope_is_left_as_it_was_given() {
         let scope = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "agent-governance".to_owned(),
         };
         assert_eq!(
-            canonical(None, &|_| true, scope.clone()).expect("no catalog is not a refusal"),
+            canonical(None, scope.clone()).expect("no catalog is not a refusal"),
             scope
         );
     }
@@ -1051,8 +1076,8 @@ mod scope_tests {
 
         let resolved = canonical(
             Some(&catalog),
-            &|_| true,
             Scope::Stream {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "acme".to_owned(),
                 ledger: "agent-governance".to_owned(),
                 class: "data-plane".to_owned(),
@@ -1065,6 +1090,7 @@ mod scope_tests {
         assert_eq!(
             resolved,
             Scope::Stream {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: zone_id,
                 ledger: ledger_id,
                 class: "data-plane".to_owned(),
@@ -1097,8 +1123,8 @@ mod scope_tests {
 
         let resolved = canonical(
             Some(&catalog),
-            &|_| true,
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
             },
@@ -1107,6 +1133,7 @@ mod scope_tests {
         assert_eq!(
             resolved,
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: zone_id,
                 ledger: ledger_id
             }
@@ -1116,8 +1143,8 @@ mod scope_tests {
             matches!(
                 canonical(
                     Some(&catalog),
-                    &|_| true,
                     Scope::Tenant {
+                        tenant: permguard_core::identifier::Tenant::Application,
                         zone: "acme".to_owned(),
                         ledger: "agent-governance".to_owned(),
                     },

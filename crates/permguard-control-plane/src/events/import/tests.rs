@@ -107,7 +107,12 @@ impl StreamConsumerReads for Held {
             .collect())
     }
 
-    fn locate(&self, _: &[u8; 16], _: &[u8; 16]) -> Result<Option<Resource>, String> {
+    fn locate(
+        &self,
+        _: permguard_core::identifier::Tenant,
+        _: &[u8; 16],
+        _: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
         Ok(None)
     }
 

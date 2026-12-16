@@ -1646,6 +1646,53 @@ mod surface {
         assert_eq!(body["code"], json!("ledger_not_served"));
     }
 
+    /// CL CLI (`check`: `--tenant` beside `--zone`): a request names the tenant of its zone,
+    /// `application` when it names none, and is decided only from that tenant's mirrors: the
+    /// same names under another tenant are a ledger this plane does not serve, and a tenant that
+    /// is none is refused before anything is looked up.
+    #[tokio::test]
+    async fn a_request_is_decided_from_the_mirrors_of_the_tenant_it_names() {
+        let root = scratch("http-tenant").join("mirrors");
+        let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+        provision(
+            &root,
+            "acme",
+            "main-ledger",
+            &manifest,
+            &[("app", vec![&CEDAR_READ], None)],
+        );
+        let asked = |tenant: Option<&str>| {
+            let mut payload = json!({
+                "zone": "acme", "ledger": "main-ledger",
+                "subject": {"type": "user", "id": "alice"},
+                "resource": {"type": "document", "id": "budget"},
+                "action": {"name": "read"}
+            });
+            if let Some(tenant) = tenant {
+                payload["tenant"] = json!(tenant);
+            }
+            payload
+        };
+
+        for tenant in [None, Some("application")] {
+            let (status, body, _) = post(&root, "/access/v1/evaluation", asked(tenant)).await;
+            assert_eq!(status, StatusCode::OK, "{tenant:?}");
+            assert_eq!(body["decision"], json!(true));
+        }
+        let (status, body, _) = post(
+            &root,
+            "/access/v1/evaluation",
+            asked(Some("0198f2aa-0000-7000-8000-000000000077")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], json!("ledger_not_served"));
+        let (status, body, _) =
+            post(&root, "/access/v1/evaluation", asked(Some("Application"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_argument"));
+    }
+
     #[tokio::test]
     async fn an_unserveable_ledger_is_a_503_which_is_not_a_deny() {
         let root = scratch("http-503").join("mirrors");

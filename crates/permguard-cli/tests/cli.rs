@@ -1241,6 +1241,16 @@ fn a_value_that_cannot_mean_anything_is_refused_before_any_network() {
             vec!["check", "-f", "request.json", "--subject", "user:alice"],
             "cannot be used with",
         ),
+        // `--tenant` names the tenant of `--zone`: never a tenant alone.
+        (
+            vec!["check", "-f", "request.json", "--tenant", "application"],
+            "--zone",
+        ),
+        (
+            vec!["test", "--remote", "--tenant", "application"],
+            "--zone",
+        ),
+        (vec!["events", "list", "--tenant", "application"], "--zone"),
     ];
     let mut cases = cases;
     for (flag, value, said) in [
@@ -1907,7 +1917,7 @@ fn an_event_export_is_verified_offline_in_every_output_format() {
         &archive,
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
           "summary":{
             "scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":0,"scan_bounded":false}
@@ -1951,7 +1961,7 @@ fn event_verification_refuses_to_trust_proof_material_without_a_producer_key() {
         dir.join("events.json"),
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
           "summary":{"scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":0,"scan_bounded":false}},
           "records":[],"envelopes":[],"inclusion":[]
@@ -2625,7 +2635,7 @@ fn a_failed_verification_exits_two() {
         dir.join("events.json"),
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
           "summary":{"scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":1,"scan_bounded":false}},
           "records":[{"kind":"request","seq":1,"id":"e-1","at":"2026-01-01T00:00:00Z"}],

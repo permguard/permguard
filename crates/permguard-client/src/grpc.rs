@@ -2510,6 +2510,7 @@ fn to_proto(
     request: &permguard_language_core::CheckRequest,
 ) -> Result<pdp::EvaluateRequest, String> {
     Ok(pdp::EvaluateRequest {
+        tenant: text(&request.tenant),
         zone: text(&request.zone),
         ledger: text(&request.ledger),
         // Sent as stated, even empty, for the plane to refuse naming the ledger's (BUG-0012).

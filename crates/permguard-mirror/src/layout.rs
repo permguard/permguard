@@ -85,19 +85,29 @@ pub fn on_disk(root: &Path) -> Result<Vec<Mirror>> {
         let Some(held) = Tenant::parse(&tenant.file_name().to_string_lossy()) else {
             continue;
         };
-        for zone in subdirectories(&tenant.path().join(ZONES)) {
-            for ledger in subdirectories(&tenant.path().join(ZONES).join(&zone).join(LEDGERS)) {
-                found.push(Mirror {
-                    tenant: held,
-                    zone_id: zone.clone(),
-                    ledger_id: ledger,
-                });
-            }
-        }
+        found.extend(on_disk_of(root, held));
     }
 
     found.sort();
     Ok(found)
+}
+
+/// Every mirror of `tenant` on disk, reading that tenant's directory alone, never another's
+/// (`req1-iam-community.md` Tenants on the volume, At rest, by directory).
+pub fn on_disk_of(root: &Path, tenant: Tenant) -> Vec<Mirror> {
+    let zones = tenant_path(root, tenant).join(ZONES);
+    let mut found = Vec::new();
+    for zone in subdirectories(&zones) {
+        for ledger in subdirectories(&zones.join(&zone).join(LEDGERS)) {
+            found.push(Mirror {
+                tenant,
+                zone_id: zone.clone(),
+                ledger_id: ledger,
+            });
+        }
+    }
+    found.sort();
+    found
 }
 
 /// The names of the directories below `path`; none when it cannot be read.

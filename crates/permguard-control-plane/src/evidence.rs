@@ -7,11 +7,13 @@
 //! resource: the ledger in this plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`,
 //! the resource `catalog.read` takes, by the ids the scope resolves to. The checks run in the
 //! catalog's order (WP-2.4), so authorization precedes any lookup that could say whether another
-//! tenant's ledger exists:
+//! tenant's ledger exists. Every read names its tenant, `application` when the call names none,
+//! and reads that tenant's data alone: a zone of another tenant is, to it, one nothing holds.
 //!
 //! | Step                  | Check                                    | Refused as                     |
 //! | --------------------- | ---------------------------------------- | ------------------------------ |
-//! | before any lookup     | anything granted under the plane         | `401` or `403`, the denial     |
+//! | before any lookup     | anything granted under the plane, and in | `401` or `403`, the denial     |
+//! |                       | the read's tenant                        |                                |
 //! | the scope is unknown  | a grant covering the whole plane         | the same denial as a foreign   |
 //! |                       |                                          | ledger; `not_found` otherwise  |
 //! | the scope is resolved | the ledger exactly, or the whole plane   | `403`                          |
@@ -61,70 +63,32 @@ pub fn unknown(authorization: &Authorization, actor: &Actor) -> Result<(), Acces
     authorization.not_found_or_forbidden(actor, operations::EVIDENCE_READ, &plane())
 }
 
-/// The tenant the zone `zone_id` is of, which its evidence is filed under: the zone's, while the
-/// catalog holds it; the tenant its tombstone names, once it is deleted, so its evidence stays
-/// readable by its ids; `application` when no catalog is composed or neither names one, as a zone
-/// created under no tenant is (`req1-iam-community.md`, Tenants). A catalog that fails to answer
-/// is an error, never read as another tenant.
-pub(crate) fn zone_tenant(
-    catalog: Option<&dyn permguard_core::catalog::Catalog>,
-    zone_id: &str,
-    reaches: &dyn Fn(permguard_core::identifier::Tenant) -> bool,
-) -> Result<permguard_core::identifier::Tenant, permguard_core::catalog::CatalogError> {
-    use permguard_core::catalog::{CatalogError, Selector};
-    use permguard_core::identifier::Tenant;
-
-    let Some(catalog) = catalog else {
-        return Ok(Tenant::Application);
-    };
-    match crate::catalog::gate::zone_in_its_tenant(
-        catalog,
-        &Selector::Id(zone_id.to_owned()),
-        reaches,
-    ) {
-        Ok(zone) => return Ok(zone.tenant),
-        Err(CatalogError::NotFound { .. }) => {}
-        Err(error) => return Err(error),
-    }
-    for tenant in catalog
-        .tenants()?
-        .into_iter()
-        .filter(|tenant| reaches(*tenant))
-    {
-        if catalog.zone_tombstone(tenant, zone_id)?.is_some() {
-            return Ok(tenant);
-        }
-    }
-    Ok(Tenant::Application)
+/// Refuses a caller granted nothing for `evidence.read` in `tenant` on the plane, before any
+/// lookup: a read names its tenant, and only that tenant's data is read
+/// (`req1-iam-community.md` CL CLI, `decisions` and `events`; Tenants on the volume).
+pub fn admitted_in(
+    authorization: &Authorization,
+    actor: &Actor,
+    tenant: permguard_core::identifier::Tenant,
+) -> Result<(), AccessDenial> {
+    admitted(authorization, actor)?;
+    authorization.may_act_under(
+        actor,
+        operations::EVIDENCE_READ,
+        &Resource::plane_tenant(crate::PLANE, tenant),
+    )
 }
 
-/// Authorizes a read of the ledger `zone_id`/`ledger_id`, exactly, under its zone's tenant
-/// ([`zone_tenant`]), and as that tenant's fence serves the read. A catalog that fails to answer
-/// refuses the read, never reads it under another tenant. Without a catalog composed there are no
-/// fences either.
+/// Authorizes a read of the ledger `zone_id`/`ledger_id` of `tenant`, exactly, and as that
+/// tenant's fence serves the read. Without a catalog composed there are no fences either.
 pub(crate) fn on_ledger(
     authorization: &Authorization,
-    catalog: Option<&dyn permguard_core::catalog::Catalog>,
     fences: Option<&crate::fences::Fences>,
     actor: &Actor,
+    tenant: permguard_core::identifier::Tenant,
     zone_id: &str,
     ledger_id: &str,
 ) -> Result<(), AccessDenial> {
-    let reaches = crate::catalog::gate::reached_by(authorization, actor, operations::EVIDENCE_READ);
-    let tenant = zone_tenant(catalog, zone_id, &reaches).map_err(|error| {
-        tracing::warn!(
-            event.name = "evidence.zone_unread",
-            component = "control-plane",
-            error = %error,
-            "the catalog did not answer which tenant a zone is of: the evidence read is refused"
-        );
-        AccessDenial::Unavailable {
-            code: permguard_core::codes::common::UNAVAILABLE,
-            message: "the catalog did not answer which tenant the zone is of: the read is \
-                      refused rather than made under another tenant"
-                .to_owned(),
-        }
-    })?;
     authorization.authorize(
         actor,
         operations::EVIDENCE_READ,
@@ -369,7 +333,7 @@ mod tests {
     /// and no legacy stream; an unknown scope answers the same denial as a foreign ledger.
     #[test]
     fn a_ledger_grant_reads_its_ledger_and_nothing_else() {
-        let (catalog, ids) = held();
+        let (_, ids) = held();
         let fences = crate::fences::Fences::open_for_tests();
         let (z1, z2) = (&ids["zone-z1"], &ids["zone-z2"]);
         let (l1, l2) = (&ids["zone-z1/ledger-l1"], &ids["zone-z1/ledger-l2"]);
@@ -379,9 +343,9 @@ mod tests {
         let read = |zone: &str, ledger_id: &str, authorization: &Authorization| {
             on_ledger(
                 authorization,
-                Some(catalog.as_ref()),
                 Some(&fences),
                 &actor(),
+                permguard_core::identifier::Tenant::Application,
                 zone,
                 ledger_id,
             )
@@ -404,7 +368,7 @@ mod tests {
                 .http_status(),
             read(z1, l2, &ledger).expect_err("foreign").http_status()
         );
-        // A zone the catalog does not hold is read under the tenant its evidence is kept under.
+        // A zone the catalog does not hold is read under the tenant the read names.
         assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &ledger).is_err());
         let kept = granted(
             "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-0000000000ff/*",
@@ -412,166 +376,85 @@ mod tests {
         assert!(read("0198f2aa-0000-7000-8000-0000000000ff", l1, &kept).is_ok());
     }
 
-    /// A catalog that holds every zone and fails to answer: its errors are its own.
-    struct Failing;
-
-    impl permguard_core::catalog::Catalog for Failing {
-        fn name(&self) -> &'static str {
-            "failing"
-        }
-
-        fn create_zone_with(
-            &self,
-            _: &str,
-            _: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
-            Err(unanswered())
-        }
-
-        fn list_zones(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-        ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn get_zone(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
-            Err(unanswered())
-        }
-
-        fn rename_zone_with(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &str,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
-            Err(unanswered())
-        }
-
-        fn delete_zone_with(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
-            Err(unanswered())
-        }
-
-        fn create_ledger_with(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &str,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn list_ledgers(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-        ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn get_ledger(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &permguard_core::catalog::Selector,
-        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn rename_ledger_with(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &permguard_core::catalog::Selector,
-            _: &str,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn delete_ledger_with(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &permguard_core::catalog::Selector,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn set_ledger_state_with(
-            &self,
-            _tenant: permguard_core::identifier::Tenant,
-            _: &permguard_core::catalog::Selector,
-            _: &permguard_core::catalog::Selector,
-            _: permguard_core::catalog::LedgerState,
-            _: &permguard_core::catalog::Write<'_>,
-        ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError>
-        {
-            Err(unanswered())
-        }
-
-        fn tenants(
-            &self,
-        ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
-        {
-            Ok(vec![permguard_core::identifier::Tenant::Application])
-        }
-    }
-
-    fn unanswered() -> permguard_core::catalog::CatalogError {
-        permguard_core::catalog::CatalogError::Unavailable {
-            detail: "the database did not answer".to_owned(),
-        }
-    }
-
-    /// D-252, fail closed: a zone's evidence falls back to the tenant its runs are kept under only
-    /// when the catalog answers it holds no such zone; a catalog that fails to answer refuses the
-    /// read `503`, even to a caller whose grant `application`'s resource would pass.
+    /// CL CLI (`decisions`, `events`: `--tenant` beside `--zone`; only that tenant's data is
+    /// read), SEC-022: a read names its tenant, and a caller holding nothing in that tenant is
+    /// refused before any lookup; a ledger of another tenant is never authorized by a grant of
+    /// this one, whatever its ids.
     #[test]
-    fn evidence_of_a_zone_falls_back_to_its_kept_tenant_only_when_the_catalog_holds_none() {
+    fn sec_022_a_read_names_its_tenant_and_reaches_no_other() {
         const ZONE: &str = "0198f2aa-0000-7000-8000-0000000000ff";
-        let kept = granted(&format!(
+        let theirs =
+            permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000077")
+                .expect("a tenant");
+        let application = permguard_core::identifier::Tenant::Application;
+        let mine = granted(&format!(
             "plane/control/tenant/application/profile/native/zone/{ZONE}/*"
         ));
+        assert!(admitted_in(&mine, &actor(), application).is_ok());
+        assert_eq!(
+            admitted_in(&mine, &actor(), theirs)
+                .expect_err("nothing of theirs")
+                .http_status(),
+            403
+        );
         let fences = crate::fences::Fences::open_for_tests();
-        let refused = on_ledger(&kept, Some(&Failing), Some(&fences), &actor(), ZONE, "l1")
-            .expect_err("the catalog did not answer");
+        assert!(on_ledger(&mine, Some(&fences), &actor(), application, ZONE, "l1").is_ok());
+        assert_eq!(
+            on_ledger(&mine, Some(&fences), &actor(), theirs, ZONE, "l1")
+                .expect_err("the same ids, another tenant")
+                .http_status(),
+            403
+        );
+        // A whole-plane grant reaches every tenant, `administration`'s included.
+        let plane = granted("plane/control/*");
+        for tenant in [
+            application,
+            theirs,
+            permguard_core::identifier::Tenant::Administration,
+        ] {
+            assert!(admitted_in(&plane, &actor(), tenant).is_ok());
+        }
+        // A principal of `application` naming another tenant reaches outside its own, whatever
+        // its elements say: `tenant_forbidden`.
+        let lucia = principal_of_application("plane/control/*");
+        let closed = Authorization::closed();
+        assert!(admitted_in(&closed, &lucia, application).is_ok());
+        let refused = admitted_in(&closed, &lucia, theirs).expect_err("outside its tenant");
         assert_eq!(
             (refused.code(), refused.http_status()),
-            (permguard_core::codes::common::UNAVAILABLE, 503)
+            (permguard_core::codes::iam::TENANT_FORBIDDEN, 403)
         );
-        let (catalog, _) = held();
-        assert!(
-            on_ledger(
-                &kept,
-                Some(catalog.as_ref()),
-                Some(&fences),
-                &actor(),
-                ZONE,
-                "l1"
+    }
+
+    /// A principal of the tenant `application`, its token holding `evidence.read` on `selector`.
+    fn principal_of_application(selector: &str) -> Actor {
+        use permguard_core::authz::{AuthorizationDetail, Confirmation, TenantClaim, TokenGrant};
+        Actor::Authenticated(ActorContext::of_token(
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/application/identity/lucia",
             )
-            .is_ok(),
-            "a zone the catalog does not hold is read under `application`"
-        );
+            .expect("a principal"),
+            TokenGrant {
+                tenant: Some(TenantClaim {
+                    id: permguard_core::identifier::Tenant::Application,
+                    r#type: permguard_core::identifier::TenantType::Application,
+                }),
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(operations::EVIDENCE_READ.to_owned()).collect(),
+                    selector: Selector::parse(selector).expect("a selector"),
+                }],
+                jti: "j".to_owned(),
+                list_uri: "u".to_owned(),
+                list_iat: 1,
+                list_digest: [0; 32],
+                list_index: 0,
+            },
+        ))
     }
 
     /// WP-6.3c: a grant covering the whole plane reads every ledger and every legacy stream, and is
@@ -580,7 +463,17 @@ mod tests {
     fn a_whole_plane_grant_reads_everything_and_learns_what_does_not_exist() {
         let plane = granted("plane/control/*");
         assert!(admitted(&plane, &actor()).is_ok());
-        assert!(on_ledger(&plane, None, None, &actor(), "z9", "l9").is_ok());
+        assert!(
+            on_ledger(
+                &plane,
+                None,
+                &actor(),
+                permguard_core::identifier::Tenant::Application,
+                "z9",
+                "l9"
+            )
+            .is_ok()
+        );
         assert!(on_plane(&plane, &actor()).is_ok());
         assert!(unknown(&plane, &actor()).is_ok(), "its own not_found");
     }

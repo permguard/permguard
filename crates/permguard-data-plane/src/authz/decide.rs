@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use permguard_core::identifier::Tenant;
 use permguard_core::{ApiError, ErrorClass, Metrics, Subject};
 use permguard_languages::attestation::Evidence;
 #[cfg(feature = "decision-evidence")]
@@ -90,11 +91,12 @@ impl Loading {
     fn load(
         &self,
         root: Option<&std::path::Path>,
+        tenant: Option<Tenant>,
         zone: &str,
         ledger: &str,
         profile: &str,
     ) -> Result<Loaded, ApiError> {
-        let contested = root.map(|root| (root, store::contested(root, zone, ledger)));
+        let contested = root.map(|root| (root, store::contested_in(root, tenant, zone, ledger)));
         if let Some((root, contested)) = contested
             && !contested.is_empty()
         {
@@ -111,7 +113,7 @@ impl Loading {
             return Err(contested_ledger(root, zone, ledger));
         }
         let mirror = root
-            .and_then(|root| store::find(root, zone, ledger))
+            .and_then(|root| store::find_in(root, tenant, zone, ledger))
             .ok_or_else(|| {
                 self.metrics.count(
                     &super::measure::REFUSALS,
@@ -1092,6 +1094,9 @@ impl Decider {
         // Shared, never copied. The plan below runs on a blocking thread and needs the request to
         // outlive this frame; cloning it copied every evaluation's subject, resource and context
         // a second time, on top of the entity stores the contract already shares.
+        // The tenant the request names, `application` when it names none: its mirrors alone
+        // answer to the zone and the ledger it names.
+        let tenant = super::gate::tenant_of(request.tenant.as_deref())?;
         let resolved = Arc::new(request.resolve(self.max_evaluations).map_err(|malformed| {
             self.metrics.count(
                 &super::measure::REFUSALS,
@@ -1164,7 +1169,12 @@ impl Decider {
             head,
             partitions,
         } = self
-            .loaded(&resolved.zone, &resolved.ledger, &resolved.profile)
+            .loaded(
+                Some(tenant),
+                &resolved.zone,
+                &resolved.ledger,
+                &resolved.profile,
+            )
             .await?;
         if let Some((zone_id, ledger_id)) = authorized
             && (&mirror.identity.zone_id, &mirror.identity.ledger_id) != (zone_id, ledger_id)
@@ -1623,8 +1633,12 @@ impl Decider {
     /// once for the stateless path and once for the temporal one — the second copy would be the
     /// one that forgets the expiry bound, or the block list, and a plane would answer from a state
     /// the other half of itself refuses.
+    ///
+    /// `tenant` is the one the call names, whose mirrors alone are looked in; `None` for a call
+    /// whose route names none, the temporal interface's, which looks in every tenant's.
     pub async fn loaded(
         &self,
+        tenant: Option<Tenant>,
         zone: &str,
         ledger: &str,
         profile: &str,
@@ -1649,7 +1663,7 @@ impl Decider {
         // unbounded meant the ceiling could be reached by work the pool was not counting.
         self.blocking
             .run(&[], move || {
-                held.load(root.as_deref(), &zone, &ledger, &profile)
+                held.load(root.as_deref(), tenant, &zone, &ledger, &profile)
             })
             .await
             .unwrap_or_else(|refused| {

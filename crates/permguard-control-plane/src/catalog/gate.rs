@@ -644,12 +644,6 @@ mod tests {
             .ledger_in_its_tenant(&everyone, operations::CATALOG_READ, &billing.id, "main")
             .expect("by id, the tenant that holds it answers");
         assert_eq!(found.tenant, Tenant::Application);
-        let reaches = |tenant: Tenant| tenant == Tenant::Application;
-        assert_eq!(
-            crate::evidence::zone_tenant(Some(&catalog), &billing.id, &reaches)
-                .expect("the zone's tenant"),
-            Tenant::Application
-        );
         if unreadable {
             // Their zone, asked by a caller that reaches them, is not answered as absent.
             assert!(

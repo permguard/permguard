@@ -119,13 +119,22 @@ impl StreamConsumerReads for Held {
             .collect())
     }
 
-    fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+    fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
         Ok(self
             .runs
             .lock()
             .unwrap()
             .iter()
-            .find(|held| held.run.producer == *producer && held.run.run == *run)
+            .find(|held| {
+                held.resource.tenant() == Some(tenant)
+                    && held.run.producer == *producer
+                    && held.run.run == *run
+            })
             .map(|held| held.resource.clone()))
     }
 
@@ -270,7 +279,6 @@ impl Fixture {
             host: Some(&self.consumer),
             catalog: None,
             index: Some(&self.index),
-            reaches: &|_| true,
         }
     }
 
@@ -281,6 +289,7 @@ impl Fixture {
 
 fn tenant() -> Scope {
     Scope::Tenant {
+        tenant: permguard_core::identifier::Tenant::Application,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
     }
@@ -336,6 +345,7 @@ fn pages_resume_across_runs_without_a_gap_or_a_repeat() {
 fn a_stream_read_names_one_host_run() {
     let fixture = Fixture::new("stream");
     let scope = Scope::Stream {
+        tenant: permguard_core::identifier::Tenant::Application,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
         class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -348,6 +358,7 @@ fn a_stream_read_names_one_host_run() {
     // A run the consumer does not hold is no stream: `not_found`, never an empty page (WP-6.3c,
     // after the review).
     let unknown = Scope::Stream {
+        tenant: permguard_core::identifier::Tenant::Application,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
         class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -481,6 +492,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
     let document = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
+            permguard_core::identifier::Tenant::Application,
             ZONE,
             LEDGER,
             0,
@@ -509,6 +521,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
     let narrowed = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
+            permguard_core::identifier::Tenant::Application,
             ZONE,
             LEDGER,
             0,
@@ -523,6 +536,7 @@ fn the_signers_read_answers_each_consumer_run_in_stream_order() {
     let after = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
+            permguard_core::identifier::Tenant::Application,
             ZONE,
             LEDGER,
             0,
@@ -567,7 +581,6 @@ fn a_lookup_past_the_examination_bound_finds_the_record_and_more_holds() {
         host: Some(&consumer),
         catalog: None,
         index: Some(&index),
-        reaches: &|_| true,
     };
     let last = format!("h-1-7-{count}");
     let found = get(&sources, &tenant(), &last, &keys)
@@ -633,6 +646,7 @@ fn the_signers_read_narrows_the_consumer_runs_by_class() {
     let none = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
+            permguard_core::identifier::Tenant::Application,
             ZONE,
             LEDGER,
             0,
@@ -647,6 +661,7 @@ fn the_signers_read_narrows_the_consumer_runs_by_class() {
     let one = facade
         .signers_of(
             &permguard_core::authz::Actor::Anonymous,
+            permguard_core::identifier::Tenant::Application,
             ZONE,
             LEDGER,
             0,
@@ -714,6 +729,7 @@ fn an_export_reads_the_consumer_runs_to_its_bound_and_no_further() {
 fn a_stream_read_of_another_class_never_names_a_host_run() {
     let fixture = Fixture::new("class");
     let scope = Scope::Stream {
+        tenant: permguard_core::identifier::Tenant::Application,
         zone: ZONE.to_owned(),
         ledger: LEDGER.to_owned(),
         class: "another-class".to_owned(),
@@ -758,7 +774,6 @@ fn an_export_reads_a_run_longer_than_two_examination_bounds_to_its_end() {
         host: Some(&consumer),
         catalog: None,
         index: Some(&index),
-        reaches: &|_| true,
     };
     let last = format!("h-1-7-{count}");
     let filters = Filters {
@@ -794,6 +809,7 @@ fn a_tenant_read_by_ids_nothing_held_is_unknown() {
     let facade = facade(&fixture);
     let anybody = permguard_core::authz::Actor::Anonymous;
     let never = Scope::Tenant {
+        tenant: permguard_core::identifier::Tenant::Application,
         zone: "00000000-0000-4000-8000-0000000000aa".to_owned(),
         ledger: "00000000-0000-4000-8000-0000000000bb".to_owned(),
     };
@@ -818,9 +834,15 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
     facade.authorization = Arc::new(permguard_host::composition::Authorization::closed());
     let anybody = permguard_core::authz::Actor::Anonymous;
     let asked = crate::events::facade::StreamsAsked::default();
-    let refusal = |zone: &str, ledger: &str| match facade
-        .signers_of(&anybody, zone, ledger, 0, 0, &asked)
-    {
+    let refusal = |zone: &str, ledger: &str| match facade.signers_of(
+        &anybody,
+        permguard_core::identifier::Tenant::Application,
+        zone,
+        ledger,
+        0,
+        0,
+        &asked,
+    ) {
         Err(crate::evidence::Gated::Denied(denial)) => format!("{denial:?}"),
         Err(crate::evidence::Gated::Refused(error)) => panic!("{zone}/{ledger}: refused {error:?}"),
         Ok(_) => panic!("{zone}/{ledger}: answered"),
@@ -833,6 +855,7 @@ fn the_signers_by_name_tell_nobody_which_ledgers_exist() {
         facade
             .signers_of(
                 &anybody,
+                permguard_core::identifier::Tenant::Application,
                 "00000000-0000-4000-8000-0000000000aa",
                 "00000000-0000-4000-8000-0000000000bb",
                 0,
@@ -1081,7 +1104,6 @@ fn sec_042_a_typed_read_without_an_index_is_bounded_and_reads_only_its_tenants_r
         host: Some(&consumer),
         catalog: None,
         index: None,
-        reaches: &|_| true,
     };
     let filters = Filters {
         event_types: vec!["other.v1".to_owned()],

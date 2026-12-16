@@ -235,9 +235,14 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         Ok(found.into_iter().map(|(.., run)| run).collect())
     }
 
-    fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+    fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
         let Some((key, _)) = self
-            .runs()
+            .runs_of_tenant(tenant)
             .map_err(wrap)?
             .into_iter()
             .find(|(key, held)| key.producer_host_id == *producer && held == run)

@@ -204,12 +204,17 @@ pub async fn evaluate(
             if wire.request_id.is_none() {
                 wire.request_id = request_id;
             }
+            // The tenant the request names, `application` when it names none: read, not looked
+            // up, so a malformed one is the caller's to fix before anything is authorized.
+            let tenant =
+                crate::authz::gate::tenant_of(wire.tenant.as_deref()).map_err(Refused::Failed)?;
             // Authorization before evaluation, and before the mirror is looked up (WP-2.4, P8).
             let authorized = crate::authz::gate::evaluation(
                 services.authorization,
                 actor,
                 services.decider.root(),
                 services.decider.fence_timeout(),
+                tenant,
                 wire.zone.as_deref(),
                 wire.ledger.as_deref(),
             )
@@ -250,6 +255,7 @@ pub async fn evaluate(
                 if let Some(ids) = &authorized {
                     crate::authz::gate::unexpired(
                         submitter.root(),
+                        None,
                         ids,
                         submitter.decider().expire_after(),
                     )

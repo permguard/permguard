@@ -532,6 +532,14 @@ impl Runs for PostgresRuns {
         )
     }
 
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError> {
+        self.list(
+            "SELECT DISTINCT component FROM permguard_stream_runs
+             WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 ORDER BY component",
+            &[&self.space(), &tenant, &self.consumer],
+        )
+    }
+
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
         let Some(tenant) = filed_under(component) else {
             return Ok(Vec::new());

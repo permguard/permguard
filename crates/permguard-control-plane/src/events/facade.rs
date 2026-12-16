@@ -57,8 +57,9 @@ pub struct EventFacade {
 
 impl EventFacade {
     /// The scope `actor` may read under `evidence.read`, resolved to ids (WP-6.3c): refused before
-    /// any lookup when nothing is granted under the plane; an unknown scope `not_found` only under
-    /// a whole-plane grant; any other on its ledger, a tenant's or a stream's.
+    /// any lookup when nothing is granted under the plane, or nothing in the scope's tenant; an
+    /// unknown scope `not_found` only under a whole-plane grant; any other on its ledger, a
+    /// tenant's or a stream's.
     pub fn gate(
         &self,
         actor: &permguard_core::authz::Actor,
@@ -66,18 +67,21 @@ impl EventFacade {
     ) -> Result<Scope, crate::evidence::Gated<read::ReadError>> {
         use crate::evidence::{self, Gated};
 
-        evidence::admitted(&self.authorization, actor).map_err(Gated::Denied)?;
-        let reaches = self.reaches(actor);
-        let scope = match read::canonical(self.catalog.as_ref(), &reaches, scope) {
+        evidence::admitted_in(&self.authorization, actor, scope.tenant()).map_err(Gated::Denied)?;
+        let scope = match read::canonical(self.catalog.as_ref(), scope) {
             // Ids are taken as given; whether anything ever held them is asked here (BUG-0150).
-            Ok(Scope::Tenant { zone, ledger })
-                if !read::held_by_ids(
-                    self.catalog.as_ref(),
-                    &self.sources(&reaches),
-                    &zone,
-                    &ledger,
-                )
-                .map_err(Gated::Refused)? =>
+            Ok(Scope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            }) if !read::held_by_ids(
+                self.catalog.as_ref(),
+                &self.sources(),
+                tenant,
+                &zone,
+                &ledger,
+            )
+            .map_err(Gated::Refused)? =>
             {
                 evidence::unknown(&self.authorization, actor).map_err(Gated::Denied)?;
                 return Err(Gated::Refused(read::ReadError::Unknown(format!(
@@ -92,12 +96,12 @@ impl EventFacade {
             }
             Err(error) => return Err(Gated::Refused(error)),
         };
-        let (Scope::Tenant { zone, ledger } | Scope::Stream { zone, ledger, .. }) = &scope;
+        let (zone, ledger) = scope.ledger();
         evidence::on_ledger(
             &self.authorization,
-            self.catalog.as_deref(),
             self.fences.as_deref(),
             actor,
+            scope.tenant(),
             zone,
             ledger,
         )
@@ -113,30 +117,14 @@ impl EventFacade {
         );
     }
 
-    /// Where its reads find their events: the Host's consumer (WP-6.2b), the catalog that names
-    /// a zone's tenant, opened only in the tenants `reaches` admits, and the type index.
-    pub fn sources<'a>(
-        &'a self,
-        reaches: &'a dyn Fn(permguard_core::identifier::Tenant) -> bool,
-    ) -> read::Sources<'a> {
+    /// Where its reads find their events: the Host's consumer (WP-6.2b), the catalog that
+    /// resolves a scope's names in its tenant, and the type index.
+    pub fn sources(&self) -> read::Sources<'_> {
         read::Sources {
             host: self.host.as_ref(),
             catalog: self.catalog.as_ref(),
             index: self.index.as_deref(),
-            reaches,
         }
-    }
-
-    /// The tenants `actor` reaches under `evidence.read`: the only ones its reads open.
-    pub fn reaches<'a>(
-        &'a self,
-        actor: &'a permguard_core::authz::Actor,
-    ) -> impl Fn(permguard_core::identifier::Tenant) -> bool + 'a {
-        crate::catalog::gate::reached_by(
-            &self.authorization,
-            actor,
-            permguard_core::authz::operations::EVIDENCE_READ,
-        )
     }
 
     /// The event types this store accepts.
@@ -161,9 +149,11 @@ impl EventFacade {
     /// it is gated as the reads are, before the name is looked up: a caller who may not read the
     /// ledger gets the same refusal whether the name exists or not, so the route tells nobody
     /// which zones and ledgers there are (BUG-0149).
+    #[allow(clippy::too_many_arguments)]
     pub fn signers_of(
         &self,
         actor: &permguard_core::authz::Actor,
+        tenant: permguard_core::identifier::Tenant,
         zone: &str,
         ledger: &str,
         from_seq: u64,
@@ -173,6 +163,7 @@ impl EventFacade {
         use crate::evidence::Gated;
 
         let asked = Scope::Tenant {
+            tenant,
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
         };
@@ -182,9 +173,8 @@ impl EventFacade {
                 permguard_core::catalog::Selector::Id(_)
             )
         });
-        let reaches = self.reaches(actor);
         let resolved = if by_ids {
-            super::read::canonical(self.catalog.as_ref(), &reaches, asked)
+            super::read::canonical(self.catalog.as_ref(), asked)
         } else {
             match self.gate(actor, asked) {
                 Ok(scope) => Ok(scope),
@@ -206,7 +196,12 @@ impl EventFacade {
                 ),
             })
         })?;
-        let Scope::Tenant { zone, ledger } = scope else {
+        let Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } = scope
+        else {
             return Err(Gated::Refused(ApiError::new(
                 ErrorClass::Internal,
                 permguard_core::codes::stream::SCOPE_MISMATCH,
@@ -239,13 +234,7 @@ impl EventFacade {
                     error,
                 )
             };
-            let resource = crate::decisions::read::ledger_resource(
-                self.catalog.as_ref(),
-                &reaches,
-                &zone,
-                &ledger,
-            )
-            .map_err(|error| Gated::Refused(unavailable(error.to_string())))?;
+            let resource = crate::decisions::read::ledger_resource(tenant, &zone, &ledger);
             for run in host.signers(&resource).map_err(unavailable)? {
                 let view = StreamSignersView {
                     producer_class: permguard_events::PRODUCER_CLASS_DATA_PLANE.to_owned(),
@@ -315,24 +304,16 @@ impl EventFacade {
         })
     }
 
-    /// Reads one bounded, filtered block, as `actor`, whose gate passed: only the tenants it
-    /// reaches are opened.
+    /// Reads one bounded, filtered block of `scope`, whose gate passed: only its tenant's runs are
+    /// opened.
     pub fn read(
         &self,
-        actor: &permguard_core::authz::Actor,
         scope: &Scope,
         filters: &Filters,
         window: &Window,
         kind: &'static str,
     ) -> Result<read::Page, read::ReadError> {
-        let reaches = self.reaches(actor);
-        let answered = read::read_with(
-            &self.sources(&reaches),
-            scope,
-            filters,
-            &self.cursor_key,
-            window,
-        );
+        let answered = read::read_with(&self.sources(), scope, filters, &self.cursor_key, window);
         match &answered {
             Ok(page) => {
                 self.metrics.count(
