@@ -81,7 +81,6 @@ fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
         store: &side.host.store,
         mutations: side.mutations.as_ref(),
         identity: &side.host.identity,
-        rings: &side.host.rings,
         capabilities: Box::leak(Box::new(Capabilities::host())),
         connector,
         declared_assurance: permguard_core::assurance::AssuranceProfile::Production,

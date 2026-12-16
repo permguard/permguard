@@ -4318,12 +4318,9 @@ impl Composition {
             .as_ref()
             .filter(|_| shared_bounded)
             .map(|api| crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()));
-        let _passing = serving.as_ref().map(|api| {
-            crate::memberships::drive(
-                Arc::clone(api),
-                !shared_bounded,
-            )
-        });
+        let _passing = serving
+            .as_ref()
+            .map(|api| crate::memberships::drive(Arc::clone(api), !shared_bounded));
         let mut host = permguard_host::composition::Host::builder()
             .audit(recorder)
             .authorization(authorization)

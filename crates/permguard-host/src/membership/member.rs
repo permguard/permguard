@@ -21,8 +21,6 @@
 //!         ─▶ task messages on the same connection, each naming the lease's epoch (WP-4.3)
 //! ```
 
-use std::sync::Arc;
-
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
 
@@ -37,7 +35,6 @@ use super::{
 };
 use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
-use crate::keys::ring::Ring;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::session::Refusal;
@@ -375,7 +372,6 @@ pub struct Member<'a> {
     pub store: &'a Store,
     pub mutations: &'a dyn crate::operations::mutation::Engine,
     pub identity: &'a Identity,
-    pub rings: &'a [Arc<Ring>],
     pub capabilities: &'a Capabilities,
     pub connector: &'a dyn Connector,
     pub declared_assurance: AssuranceProfile,

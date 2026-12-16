@@ -355,23 +355,23 @@ fn a_document_is_changed_in_place<S: MemberStore + ?Sized>(store: &S) {
         .change(&doc, &mut |_| Ok(Some(b"epoch 2".to_vec())))
         .expect("changed");
     assert_eq!(held(store, &doc).as_deref(), Some(&b"epoch 2"[..]));
-    // A change may keep and read other documents: a session is kept with its task's progress.
+    // A change may keep and read other documents: a lease is kept with its task's progress.
     let progress = Doc::Progress {
         membership: &M,
         task: TASK,
     };
-    let session = Doc::Session {
+    let lease = Doc::Lease {
         membership: &M,
         task: TASK,
     };
     store
         .change(&progress, &mut |_| {
-            assert_eq!(store.doc(&session)?, None);
-            store.keep(&session, b"the session")?;
+            assert_eq!(store.doc(&lease)?, None);
+            store.keep(&lease, b"the lease")?;
             Ok(Some(b"one report".to_vec()))
         })
         .expect("changed");
-    assert_eq!(held(store, &session).as_deref(), Some(&b"the session"[..]));
+    assert_eq!(held(store, &lease).as_deref(), Some(&b"the lease"[..]));
     assert_eq!(held(store, &progress).as_deref(), Some(&b"one report"[..]));
 }
 

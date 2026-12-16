@@ -1621,7 +1621,9 @@ pub const MIGRATIONS: &[Migration] = &[
         // Host's trails as its last heartbeat stated them, so a trail that stopped shows. What the
         // Audit Plane acknowledged of a shared Host's trails, one row as a volume's
         // `host/shipped.cbor` (Audit Plane, Kept first), and the member checkpoints of the task
-        // `audit.checkpoints`, which `audit.ship` replaces, dropped.
+        // `audit.checkpoints`, which `audit.ship` replaces, dropped. A member view is no longer an
+        // invitation: grants replaced them (Memberships), so the kind is narrowed to what is
+        // written.
         statements: "
         CREATE TABLE permguard_audit_plane_sessions (
             plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
@@ -1644,6 +1646,11 @@ pub const MIGRATIONS: &[Migration] = &[
             shipped bytea NOT NULL
         );
         DROP TABLE permguard_member_checkpoints;
+        DELETE FROM permguard_member_views WHERE kind = 'invitation';
+        ALTER TABLE permguard_member_views
+            DROP CONSTRAINT permguard_member_views_kind_check,
+            ADD CONSTRAINT permguard_member_views_kind_check
+                CHECK (kind IN ('summary', 'manifest'));
     ",
     },
 ];

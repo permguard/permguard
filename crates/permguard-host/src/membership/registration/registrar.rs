@@ -193,12 +193,21 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Whether the registration of the space `plane_id` held here is revoked: its Host revoked,
-    /// or the attestation key it names. A space holding none answers `false`.
-    pub fn revoked(&self, plane_id: &[u8; 16]) -> Result<bool, String> {
-        let Some(held) = self.spaces.get(&uuid_text(plane_id)) else {
-            return Ok(false);
-        };
+    /// Whether the registration of the space `plane_id` of the Host `host_id` held here is
+    /// revoked: its Host revoked, or the attestation key it names. A space holding none answers
+    /// `false`. The Host is named because every Host registers its own space under the nil plane
+    /// id, held under [`space_key`].
+    pub fn revoked(&self, host_id: &[u8; 16], plane_id: &[u8; 16]) -> Result<bool, String> {
+        let key = space_key(&uuid_text(host_id), &uuid_text(plane_id));
+        match self.spaces.get(&key) {
+            Some(held) => self.held_revoked(held),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether `held`, a registration of this registry, is revoked: its Host, or its attestation
+    /// key.
+    fn held_revoked(&self, held: &HeldRegistration) -> Result<bool, String> {
         if self
             .hosts
             .get(&held.host_id)
@@ -444,16 +453,22 @@ fn unavailable(reason: impl Into<String>) -> Refusal {
 }
 
 /// The registration the space `plane_id` holds in `registry`, of a Host enrolled and not revoked,
-/// under an attestation key not revoked: what a key of the space is checked under.
+/// under an attestation key not revoked: what a key of the space is checked under. A Host's own
+/// space is held by its Host ([`space_key`]), never found by its nil plane id alone.
 fn registered_space<'r>(
     registry: &'r Registry,
     plane_id: &[u8; 16],
 ) -> Result<&'r HeldRegistration, Refusal> {
+    if plane_id == PlaneId::HOST.as_bytes() {
+        return Err(forbidden(
+            "a Host's own space is held under its Host, never checked by its plane id alone",
+        ));
+    }
     let held = registry
         .spaces
         .get(&uuid_text(plane_id))
         .ok_or_else(|| forbidden("the space holds no registration here"))?;
-    if registry.revoked(plane_id).map_err(unavailable)? {
+    if registry.held_revoked(held).map_err(unavailable)? {
         return Err(forbidden(
             "the space's registration is revoked here: its Host or its attestation key",
         ));

@@ -3519,7 +3519,6 @@ impl HostApi {
             store: &memberships.store,
             mutations: self.mutations()?,
             identity: self.host_identity()?,
-            rings: self.keys.rings(),
             capabilities: &memberships.capabilities,
             connector,
             declared_assurance: self.declared_assurance()?,
@@ -3551,6 +3550,17 @@ impl HostApi {
     }
 
     /// Whether this Host holds a membership as a member, whatever its status.
+    /// Each membership this Host holds as a member that is active now, with its revision: what
+    /// changes when a coordinator approves, resumes or revises one, so the member's passes that
+    /// follow an approval run at once rather than at their next interval.
+    pub fn active_as_member(&self) -> Vec<([u8; 16], u64)> {
+        self.sides()
+            .flat_map(|memberships| memberships.store.memberships())
+            .filter(|(_, held)| held.role == Role::Member && held.status == Status::Active)
+            .map(|(id, held)| (id, held.revision))
+            .collect()
+    }
+
     pub fn holds_a_membership_as_member(&self) -> bool {
         self.sides().any(|memberships| {
             memberships

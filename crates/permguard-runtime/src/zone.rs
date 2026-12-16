@@ -69,6 +69,8 @@ pub fn reload(
 
 /// How often the pass runs.
 pub const PASS: Duration = Duration::from_secs(60);
+/// How often the pass looks for a membership newly active or revised, between two whole passes.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// The running pass; dropping it stops it.
 pub struct Receiving(tokio::task::JoinHandle<()>);
@@ -79,8 +81,9 @@ impl Drop for Receiving {
     }
 }
 
-/// Runs the pass now and every [`PASS`] until the handle is dropped, reloading `keyrings` after
-/// each, as [`reload`] does.
+/// Runs the pass now, every [`PASS`], and within a [`LOOK`] of a membership as a member becoming
+/// active or revised, until the handle is dropped, reloading `keyrings` after each, as [`reload`]
+/// does: a Data Plane approved decides with its zone keys at once, not a minute later.
 pub fn drive(
     api: Arc<HostApi>,
     sides: Sides,
@@ -89,10 +92,18 @@ pub fn drive(
     own: Option<Coordinator>,
 ) -> Receiving {
     Receiving(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PASS);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut looks = tokio::time::interval(LOOK);
+        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last: Option<tokio::time::Instant> = None;
+        let mut active = Vec::new();
         loop {
-            interval.tick().await;
+            looks.tick().await;
+            let now_active = api.active_as_member();
+            if now_active == active && last.is_some_and(|last| last.elapsed() < PASS) {
+                continue;
+            }
+            active = now_active;
+            last = Some(tokio::time::Instant::now());
             let received = api.zone_due(&keys).await;
             if received > 0 {
                 tracing::info!(

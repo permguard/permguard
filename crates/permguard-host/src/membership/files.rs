@@ -395,8 +395,7 @@ impl FileMembers {
             }
         }
         for sub in self.dir.subdirs()? {
-            if ![MANIFESTS, LEASES, PROGRESS, REPLAY, VERIFICATIONS].contains(&sub.as_str())
-            {
+            if ![MANIFESTS, LEASES, PROGRESS, REPLAY, VERIFICATIONS].contains(&sub.as_str()) {
                 return Err(unexpected(&sub));
             }
         }

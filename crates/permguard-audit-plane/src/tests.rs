@@ -2501,10 +2501,10 @@ fn a_replicas_key_revoked_revokes_its_registration_and_quarantines_its_batches()
         "revoked once"
     );
     let registry = w.plane.registrar().registry().unwrap();
-    assert!(registry.revoked(&w.space).unwrap());
+    assert!(registry.revoked(&w.host_id, &w.space).unwrap());
     assert!(
         !registry
-            .revoked(permguard_host::spaces::PlaneId::HOST.as_bytes())
+            .revoked(&w.host_id, permguard_host::spaces::PlaneId::HOST.as_bytes())
             .unwrap()
     );
 
@@ -2546,7 +2546,7 @@ fn a_replicas_key_revoked_revokes_its_registration_and_quarantines_its_batches()
             .registrar()
             .registry()
             .unwrap()
-            .revoked(&w.space)
+            .revoked(&w.host_id, &w.space)
             .unwrap()
     );
 }

@@ -2146,7 +2146,6 @@ pub(crate) mod protocol {
             store: &side.host.store,
             mutations: side.mutations.as_ref(),
             identity: &side.host.identity,
-            rings: &side.host.rings,
             capabilities: Box::leak(Box::new(harness(Role::Member))),
             connector,
             declared_assurance: AssuranceProfile::Production,

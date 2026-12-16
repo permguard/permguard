@@ -337,7 +337,7 @@ impl Descriptor {
             let ring = match task {
                 TaskType::DecisionsShip | TaskType::EventsShip => DATA_ATTEST,
                 TaskType::PolicyMirror | TaskType::EventsImport => CONTROL_ATTEST,
-                TaskType::AuditCheckpoints | TaskType::ZoneSecrets => HOST_OPERATIONS,
+                TaskType::ZoneSecrets => HOST_OPERATIONS,
             };
             if ring != self.ring {
                 return refused(format!(

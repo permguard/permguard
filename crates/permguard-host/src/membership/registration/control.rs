@@ -282,7 +282,10 @@ impl ControlRegistrations {
                  space registers first"
             ))
         })?;
-        if registry.revoked(&body.plane_id).map_err(unreadable)? {
+        if registry
+            .revoked(&body.host_id, &body.plane_id)
+            .map_err(unreadable)?
+        {
             return Err(session::Refusal::forbidden(
                 "the space's registration is revoked here: its Host or its attestation key",
             ));

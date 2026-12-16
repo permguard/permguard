@@ -1862,7 +1862,11 @@ fn a_key_revoked_revokes_the_registration_that_proved_it() {
         .expect_err("revoked already");
     assert_eq!(refused.code, codes::common::CONFLICT);
     let registry = coordinator.registrar.registry().expect("read");
-    assert!(registry.revoked(space.plane_id.as_bytes()).expect("read"));
+    assert!(
+        registry
+            .revoked(&host.identity.host_id(), space.plane_id.as_bytes())
+            .expect("read")
+    );
     assert_eq!(
         coordinator
             .numbered()
@@ -1907,7 +1911,7 @@ fn a_key_revoked_revokes_the_registration_that_proved_it() {
             .registrar
             .registry()
             .expect("read")
-            .revoked(space.plane_id.as_bytes())
+            .revoked(&host.identity.host_id(), space.plane_id.as_bytes())
             .expect("read")
     );
     let _ = std::fs::remove_dir_all(root);

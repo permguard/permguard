@@ -494,6 +494,22 @@ pub fn member_keys(registrar: &Registrar, root: &std::path::Path) {
             .is_err(),
         "never for another purpose"
     );
+    // A Host's own space is held by its Host (`<host_id>/host`): never found by the nil plane id
+    // alone, whichever Host's it would be.
+    let refused = registrar
+        .check_key(
+            crate::spaces::PlaneId::HOST.as_bytes(),
+            purpose,
+            &first.public(),
+        )
+        .expect_err("the nil plane id alone");
+    assert_eq!(refused.code, permguard_core::codes::common::FORBIDDEN);
+    assert!(
+        registrar
+            .registered_keys(crate::spaces::PlaneId::HOST.as_bytes(), HOST_OPERATIONS)
+            .expect("listed")
+            .is_empty()
+    );
 
     // A rotation, the next registration in the chain: the new key verifies once it is
     // acknowledged, and the key it replaced, not revoked, still verifies what it sealed.
