@@ -64,7 +64,8 @@ permguard discover https://control.example:6443 -o json
 ## inspect
 
 Reports what each Permguard Plane is, and whether it is willing to be sent work.
-It asks the Control Plane and the Data Plane the CLI is configured with.
+It asks each Plane the CLI is configured with, by its identifier and the address it resolves to: the Platform Plane, the Control Plane and the Data Plane.
+For each it reports the identifier it proves: its certificate's URI SAN over TLS, and for a Control Plane its first-contact proof too; one that proves another identifier is refused, `identity_mismatch`.
 
 ```sh
 permguard inspect [OPTIONS]
@@ -78,7 +79,7 @@ permguard inspect [OPTIONS]
 permguard inspect
 ```
 
-`inspect` exits 0 when every Plane is ready, 2 when a Plane answered and is not ready, and 1 when none answered.
+`inspect` exits 0 when every Plane is ready, 2 when a Plane answered and is not ready, 64 when one refused this client or proved another identifier, and 69 when none answered.
 
 ## host
 
@@ -99,9 +100,22 @@ Most subcommands reach the Host listener; the ones marked volume work offline, o
 | `host plans`                           | Host listener | plan receipts and the countersignature dual control requires       |
 | `host backup`                          | Host listener | application-consistent backups                                     |
 | `host holds`                           | volume        | legal and incident holds that keep ledgers from garbage collection |
+| `host authority trust`                 | Host listener | the Authority Plane's Host identity this Host trusts               |
+| `host attestation show`                | Host listener | each space's attestation                                           |
+| `host spaces remove`                   | volume        | a space removed, every instance of the Host stopped                |
 
 Every `host` subcommand also takes `--server-config <FILE>`: the server's configuration file, read with the environment as the server reads them, which says where the volume's keys are kept and how they are opened.
 Without it they are the `development` custody's plaintext files.
+
+A call through the Operations API carries a token for what it is about, given anywhere after `host`:
+
+| Flag                   | Names                                                                    | Taken by                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `config`, `status`, `plans`, `backup`, `authority trust`, `attestation` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams`, `audit`, `imports`, `keys`                                            |
+
+The token is asked for that destination; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
+The offline subcommands take neither.
 
 ## Plan, then run
 
@@ -251,6 +265,60 @@ permguard host grants bootstrap --volume /var/lib/permguard --fingerprint sha256
 
 It is written once: a second bootstrap naming the same fingerprint is the first, one naming another is refused.
 
+## host authority trust
+
+Gives, or confirms, the Authority Plane's Host identity a Host trusts: one command.
+A Host trusts the first Host identity of the Authority Plane it sees and follows a succession that identity signs; any other is refused, and so are its tokens, until it is confirmed here.
+A new installation of the Authority Plane needs it; a `dr` keeps the Host identity and does not.
+
+```sh
+permguard host authority trust [OPTIONS] --host <IDENTIFIER> --identity <FINGERPRINT>
+```
+
+| Flag                       | Meaning                                                                                         |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`      | the Host whose trust changes: the Host the command reaches must be it                           |
+| `--identity <FINGERPRINT>` | the first fingerprint of the Authority Plane's Host identity, as `host identity show` prints it |
+| `--reason <REASON>`        | why, kept in the audit                                                                          |
+| `--wait <DURATION>`        | under dual control, how long to wait for the approval, 15 minutes unless given                  |
+
+```sh
+permguard host authority trust --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe…
+```
+
+Under `identity.admin` on the Host, recorded in its trail.
+Without dual control it acts at once.
+Under `operations.dual_control` (`regulated`) it records a plan, names it, and waits, at most `--wait` and never past the plan's expiry, until another operator holding `identity.admin` approves it with `host plans approve <plan>`; then the trust takes effect.
+Out of time it exits 69, `plan_approvals_missing`, nothing trusted, and the same command run again resumes the same plan.
+`host authority trust plan` and `run` are removed, and naming either is refused with the one command.
+
+## host spaces remove
+
+Removes a space of the Host by its plane id, with its files or rows: the only step that removes a space.
+
+```sh
+permguard host spaces remove [OPTIONS] --space <PLANE_ID> [--confirm <IDENTIFIER>]
+```
+
+| Flag                     | Meaning                                                                 |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `--space <PLANE_ID>`     | the space removed, by its plane id, as `host attestation show` lists it |
+| `--confirm <IDENTIFIER>` | the space's identifier, the confirmation a terminal would ask for       |
+| `--volume <DIR>`         | the stopped Host's volume, held under its lock                          |
+| `--server-config <FILE>` | on `postgresql-s3`: the backend, held under the Host's lease            |
+
+```sh
+permguard host spaces remove --volume /var/lib/permguard --space 0198f2aa-0000-7000-8000-000000000002
+permguard host spaces remove --server-config /etc/permguard/config.yml --space 0198f2aa-0000-7000-8000-000000000002 \
+  --confirm permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
+```
+
+Offline, every instance of the Host stopped: on `postgresql-s3` it is refused while an instance holds the Host's lease.
+The space is confirmed by its identifier, typed at the terminal or given with `--confirm`; without either it is refused.
+The removal is a security mutation recorded in the Host's trail, which `restore reconcile` replays.
+A space keeps its identifier for life: to change its kind or identifier, remove it, then name the new one in the configuration, and the next start adds it.
+A start whose configuration names other spaces than the registry holds is still refused, `spaces_mismatch`.
+
 ## host members
 
 Grants and the memberships' lifecycle on the Operations API: a Control Plane's operator grants an identifier prefix, each Data Plane under it joins by itself, and the coordinator approves.
@@ -282,64 +350,64 @@ permguard host members control replace [OPTIONS] --reason <REASON>
 permguard host members control release [OPTIONS] --reason <REASON>
 ```
 
-| Command                                | What it does                                                                                     |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `grants create`                        | makes a grant: the instances under a prefix may join, inside its selector, with its tasks        |
-| `grants list`, `grants get`            | lists the space's grants a page at a time; gets one                                              |
-| `grants suspend`, `resume`, `revoke`   | stops a grant and everything under it until resumed; ends it for good, its memberships revoked   |
-| `pending`                              | lists pending memberships                                                                        |
-| `approve`, `reject`                    | approves, and optionally narrows, or rejects a pending membership                                |
-| `record`                               | renames a member or changes its groups                                                           |
-| `list`, `get`                          | lists memberships, each with the grant it was made under; gets one                               |
-| `sync`                                 | on the member: fetches the coordinator's manifests, activating an approved membership            |
-| `suspend`, `resume`, `fence`           | suspends or resumes a membership; fences it and all its sessions                                 |
-| `revoke plan`, `revoke run`            | revokes a membership in two steps                                                                |
-| `sessions`                             | lists live task sessions, for one member or for all                                              |
-| `verify`                               | proves a member now, or schedules its next inbound proof                                         |
-| `control replace`                      | on the member: moves to the Control Plane its configuration names now, once its streams shipped  |
-| `control release`                      | on the member: ends every `control` membership it holds, its coordinator asked                   |
+| Command                              | What it does                                                                                    |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `grants create`                      | makes a grant: the instances under a prefix may join, inside its selector, with its tasks       |
+| `grants list`, `grants get`          | lists the space's grants a page at a time; gets one                                             |
+| `grants suspend`, `resume`, `revoke` | stops a grant and everything under it until resumed; ends it for good, its memberships revoked  |
+| `pending`                            | lists pending memberships                                                                       |
+| `approve`, `reject`                  | approves, and optionally narrows, or rejects a pending membership                               |
+| `record`                             | renames a member or changes its groups                                                          |
+| `list`, `get`                        | lists memberships, each with the grant it was made under; gets one                              |
+| `sync`                               | on the member: fetches the coordinator's manifests, activating an approved membership           |
+| `suspend`, `resume`, `fence`         | suspends or resumes a membership; fences it and all its sessions                                |
+| `revoke plan`, `revoke run`          | revokes a membership in two steps                                                               |
+| `sessions`                           | lists live task sessions, for one member or for all                                             |
+| `verify`                             | proves a member now, or schedules its next inbound proof                                        |
+| `control replace`                    | on the member: moves to the Control Plane its configuration names now, once its streams shipped |
+| `control release`                    | on the member: ends every `control` membership it holds, its coordinator asked                  |
 
-| Flag                               | Meaning                                                                                                          |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `--space <IDENTIFIER>`             | `grants`, `revoke`, `sessions`: the space that answers; `control replace`: the Data Plane, required with several |
-| `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                                      |
-| `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form                                                  |
-| `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                                         |
-| `--approval <APPROVAL>`            | `grants create`: `automatic`, within `--auto-approve-limit`, or `manual`                                         |
-| `--auto-approve-limit <N>`         | `grants create`: the joins approved at once, shared by every grant under it                                      |
-| `--max-instances <N>`              | `grants create`: a join beyond it is refused outright                                                            |
-| `--max-depth <N>`                  | `grants create`: the levels of grants its lineage may hold, 1 by default: no grant of a grant                    |
-| `--expires <EXPIRES>`              | `grants create`: its expiry, RFC 3339; required with `automatic`                                                 |
-| `--min-assurance <PROFILE>`        | `grants create`: the least assurance a member's Host declares, read again at every lease                         |
-| `--parent <ID>`                    | `grants create`: the grant it is made under, one of yours                                                        |
-| `--status <STATUS>`                | `grants list`: `active`, `suspended`, `revoked` or `expired`                                                     |
-| `--name <NAME>`, `--group <GROUP>` | `approve`, `record`: the member's name; a group, repeated for several                                            |
-| `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                                                       |
-| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it                                       |
-| `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                                                   |
-| `--expected-revision <N>`          | the membership's, or the grant's, revision the operator read                                                     |
-| `--reason <REASON>`                | the accountable reason for the transition                                                                        |
-| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given                                        |
-| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept                                           |
+| Flag                               | Meaning                                                                                       |
+| ---------------------------------- | --------------------------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>`             | every subcommand: the space whose side answers, its token asked for it; required by `grants`  |
+| `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                   |
+| `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form                               |
+| `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                      |
+| `--approval <APPROVAL>`            | `grants create`: `automatic`, within `--auto-approve-limit`, or `manual`                      |
+| `--auto-approve-limit <N>`         | `grants create`: the joins approved at once, shared by every grant under it                   |
+| `--max-instances <N>`              | `grants create`: a join beyond it is refused outright                                         |
+| `--max-depth <N>`                  | `grants create`: the levels of grants its lineage may hold, 1 by default: no grant of a grant |
+| `--expires <EXPIRES>`              | `grants create`: its expiry, RFC 3339; required with `automatic`                              |
+| `--min-assurance <PROFILE>`        | `grants create`: the least assurance a member's Host declares, read again at every lease      |
+| `--parent <ID>`                    | `grants create`: the grant it is made under, one of yours                                     |
+| `--status <STATUS>`                | `grants list`: `active`, `suspended`, `revoked` or `expired`                                  |
+| `--name <NAME>`, `--group <GROUP>` | `approve`, `record`: the member's name; a group, repeated for several                         |
+| `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                                    |
+| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it                    |
+| `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                                |
+| `--expected-revision <N>`          | the membership's, or the grant's, revision the operator read                                  |
+| `--reason <REASON>`                | the accountable reason for the transition                                                     |
+| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given                     |
+| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept                        |
 
 ```sh
 SPACE=permguard://acme.com/global/eu-west-1/control-plane/billing
 permguard host members grants --space $SPACE create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
   --selector "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
   --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
-permguard host members pending
-permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
+permguard host members pending --space $SPACE
+permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --space $SPACE --expected-revision 1
 permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
 permguard host members sessions --space permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard host members control replace --reason "move to us-east"
+permguard host members control replace --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --reason "move to us-east"
 ```
 
 A grant with no parent lies inside the selector of its maker's own `members.grant`; one made under a parent keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth, refused `grant_outside_lineage` otherwise.
 What a grant allows is the intersection of its whole lineage, read again at every join, lease and session: a grant suspended, revoked or expired stops every grant and membership under it at its next check.
 `host members invite` and `host members join` are removed, and naming either is refused with what replaces it, as `host identity pin` and `--pin-fingerprint` are.
 
-`--space` names the space whose side answers, its token asked for it: required on a Host that keeps the memberships of more than one space.
+`--space` names the space whose side answers, the coordinator's for its memberships and grants, the member's for `sync` and `control`; its token is asked for it.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run --space <old Control Plane>`, and confirms with `sessions --space <old Control Plane>` that none of its replicas holds a session there.
 
 A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
@@ -393,6 +461,8 @@ permguard host keys bundle export --resource plane/control/tenant/application/pr
 ```
 
 The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` read.
+
+A Host ring's token is asked for `--host`, a space's set's for that space, `--space <IDENTIFIER>`.
 
 `show` prints the published set as a peer reads it, its `keys` carrying no state, and beside it `states`, read under `keys.read`.
 `states` lists each key `prepublished`, `active`, `retired-public` or `revoked` with when it changed, and for a prepublished key `due_at`, when it falls due to take over; archived keys are counted.
@@ -527,13 +597,13 @@ permguard host holds release [OPTIONS] <ID>
 permguard host holds verify [OPTIONS]
 ```
 
-| Flag                     | Meaning                                                                              |
-| ------------------------ | ------------------------------------------------------------------------------------ |
+| Flag                     | Meaning                                                                                                                                                                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--resource <RESOURCE>`  | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>` for a whole zone, or `plane/audit/quarantine/<host_id>/sha256:<hex>` for a quarantined batch, as `permguard audit hosts` prints them |
-| `--owner <OWNER>`        | who answers for the hold                                                             |
-| `--reason <REASON>`      | why the hold is taken                                                                |
-| `--expires-at <INSTANT>` | when the hold stops keeping, RFC 3339                                                |
-| `--review-at <INSTANT>`  | when the hold is due for review, RFC 3339; it keeps past it                          |
+| `--owner <OWNER>`        | who answers for the hold                                                                                                                                                                                                                                               |
+| `--reason <REASON>`      | why the hold is taken                                                                                                                                                                                                                                                  |
+| `--expires-at <INSTANT>` | when the hold stops keeping, RFC 3339                                                                                                                                                                                                                                  |
+| `--review-at <INSTANT>`  | when the hold is due for review, RFC 3339; it keeps past it                                                                                                                                                                                                            |
 
 ```sh
 permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
@@ -640,13 +710,15 @@ permguard gc objects plan [OPTIONS] --out <FILE>
 permguard gc objects run [OPTIONS] --confirm-file <FILE>
 ```
 
-| Flag                | Meaning                                     |
-| ------------------- | ------------------------------------------- |
-| `--zone <ZONE>`     | `plan`: only this zone, by id               |
-| `--ledger <LEDGER>` | `plan`: only this ledger of the zone, by id |
+| Flag                   | Meaning                                                                    |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>` | the Control Plane's space collected, its token asked for it                |
+| `--tenant <TENANT>`    | `plan`: the tenant of `--zone`, `application` when left out, or a UUID     |
+| `--zone <ZONE>`        | `plan`: only this zone, by id                                              |
+| `--ledger <LEDGER>`    | `plan`: only this ledger of the zone, by id                                |
 
 ```sh
-permguard gc objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan
+permguard gc --space permguard://acme.com/global/eu-west-1/control-plane/billing objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan
 permguard gc objects run --confirm-file gc.plan
 ```
 
@@ -661,8 +733,8 @@ permguard gc tenant run --confirm-file <FILE>
 ```
 
 ```sh
-permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan
-permguard gc tenant run --confirm-file tenant.plan
+permguard gc tenant plan --space permguard://acme.com/global/eu-west-1/control-plane/billing --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan
+permguard gc tenant run --space permguard://acme.com/global/eu-west-1/control-plane/billing --confirm-file tenant.plan
 ```
 
 Both are refused `deletion_incomplete` unless the tenant is fenced `deleting`, its fence is in force, every participant replica is cleaned or excluded (`tenants fence status`), and the tenant holds no zone and no hold.

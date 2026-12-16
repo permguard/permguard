@@ -504,7 +504,7 @@ fn connect(
 
     let reader = events::client(
         &target.endpoint,
-        &target::tls(globals, &store, trace, Some(&target.identifier))?,
+        &target::plane_tls(globals, &store, trace, &target.identifier)?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
@@ -568,7 +568,7 @@ fn by_ids(globals: &Globals, query: &EventsQuery, scope: &ReadScope, trace: &Tra
         let (zone, ledger) = (target.zone?, target.ledger?);
         let catalog = permguard_client::catalog::client(
             &target.endpoint,
-            &target::tls(globals, &store, trace, Some(&target.identifier)).ok()?,
+            &target::plane_tls(globals, &store, trace, &target.identifier).ok()?,
             crate::narrator::for_run(globals.verbose),
             None,
         )

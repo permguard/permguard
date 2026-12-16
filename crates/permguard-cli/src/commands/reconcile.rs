@@ -227,6 +227,10 @@ pub fn reconcile_command(
                 })?,
             ),
             rings: rings.clone(),
+            remove_space: Arc::new({
+                let root = held.root().to_path_buf();
+                move |plane_id| permguard_host::spaces::remove_on_volume(&root, plane_id)
+            }),
         })),
     };
     let reports = settle_all(
@@ -346,6 +350,14 @@ fn reconciled_shared(
         None => Ok(Stores::Host(permguard_host::restore::host::State {
             held: Arc::clone(&host.shared.held),
             rings: rings.clone(),
+            remove_space: Arc::new({
+                let (fence, connected) = (fence.clone(), Arc::clone(&host.connected));
+                move |plane_id| {
+                    fence
+                        .retire_space(&connected, plane_id)
+                        .map_err(|error| format!("{error:#}"))
+                }
+            }),
         })),
     };
     settle_all(

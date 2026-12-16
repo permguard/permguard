@@ -69,6 +69,7 @@ pub(super) fn audit_planes(
             )),
         }
         let identifier = identifier.to_string();
+        tls.expect_identifier = Some(identifier.clone());
         match (&configured, &client) {
             (Some(crate::client_token::Configured::TokenFile(path)), _) => {
                 tls.token = Some(crate::target::read_token(path)?);

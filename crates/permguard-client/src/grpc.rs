@@ -255,6 +255,9 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
             let bytes = http_body_util::BodyExt::collect(body).await?.to_bytes();
             let url = crate::dpop::grpc_url(&calls.authority, parts.uri.path());
             let mut sent = 0;
+            // A call whose token the server refused, revoked by a rights change or expired, was
+            // served nothing: the token is dropped and the call sent once more with a new one.
+            let mut token_renewed = false;
             loop {
                 sent += 1;
                 let headers = authorizer
@@ -269,8 +272,11 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
                     )))?;
                 *request.headers_mut() = parts.headers.clone();
                 let mut proving = false;
+                let mut carried_token = false;
                 for (name, value) in headers {
                     proving |= name.eq_ignore_ascii_case("dpop");
+                    carried_token |= name.eq_ignore_ascii_case("authorization")
+                        && (value.starts_with("Bearer ") || value.starts_with("DPoP "));
                     let name = http::HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes())?;
                     request
                         .headers_mut()
@@ -313,6 +319,13 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
                     == Some("16")
                 {
                     authorizer.refused();
+                    if carried_token && !token_renewed && !crate::dpop::asks_nonce(code) {
+                        token_renewed = true;
+                        if given.is_some() {
+                            nonce = given;
+                        }
+                        continue;
+                    }
                 }
                 return Ok(response);
             }
@@ -568,7 +581,16 @@ impl GrpcChannel {
             } else {
                 None
             };
-            Some(dial.channel(&runtime, identity)?)
+            // A server proved by its identifier or its attestation is verified by this client's
+            // own TLS, as over HTTP: tonic's checks the DNS name alone.
+            if secure && (tls.expect_identifier.is_some() || tls.server_trust.is_some()) {
+                let name = crate::tls::server_name(tls.name_for(parsed.host()))
+                    .map_err(|error| error.to_string())?;
+                let config = tls.client_config().map_err(|error| error.to_string())?;
+                Some(dial.attested_channel(&runtime, config, name)?)
+            } else {
+                Some(dial.channel(&runtime, identity)?)
+            }
         } else {
             None
         };
@@ -629,16 +651,20 @@ impl GrpcChannel {
                 });
         if !current {
             let unavailable = |detail: String| tonic::Status::unavailable(detail);
+            let own_tls = attested.is_some()
+                || self.tls.expect_identifier.is_some()
+                || self.tls.server_trust.is_some();
             let channel = match &attested {
                 // Over TLS this client makes itself, so the attestation's key signs the handshake
-                // wherever it is held.
-                Some(shown) if self.dial.secure => {
+                // wherever it is held, and a server proved by its identifier is checked as over
+                // HTTP.
+                shown if self.dial.secure && own_tls => {
                     let base = self
                         .tls
                         .client_config()
                         .map_err(|error| unavailable(error.to_string()))?;
                     let (config, _) =
-                        crate::credentials::showing(&base, Some(shown)).map_err(unavailable)?;
+                        crate::credentials::showing(&base, shown.as_ref()).map_err(unavailable)?;
                     let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
                         .map_err(|error| unavailable(error.to_string()))?;
                     self.dial.attested_channel(&self.runtime, config, name)

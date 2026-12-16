@@ -378,7 +378,7 @@ fn remote_plane(
 
     let client = permguard_client::pdp::client(
         &target.endpoint,
-        &crate::target::tls(globals, &settings, trace, Some(&target.identifier))?,
+        &crate::target::plane_tls(globals, &settings, trace, &target.identifier)?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
@@ -822,7 +822,7 @@ pub fn workspace_command(
             "remote: {identifier} at {} [{}]",
             resolved.address, resolved.by
         ));
-        let tls = crate::target::tls(globals, &settings, trace, Some(&identifier))?;
+        let tls = crate::target::plane_tls(globals, &settings, trace, &identifier)?;
         // Proved first, on a connection that carries no credential; only then is the token
         // asked for the identifier and sent.
         let proved = crate::proof::prove(

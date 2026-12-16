@@ -75,6 +75,7 @@ fn authority_over(
     let (record, anchored) = crate::client_token::authority_plane(globals, store, trace)?;
     let tls = permguard_client::tls::TlsOptions {
         server_trust: anchored.server_trust,
+        expect_identifier: anchored.expect_identifier,
         ..tls
     };
     permguard_client::authority::client(
@@ -133,18 +134,23 @@ fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
 fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let resource = destination(resource)?;
-    let (token, kept_in, explaining) =
+    let (token, kept_in, explaining, client) =
         match crate::client_token::configured(globals, &store, trace)? {
             Some(crate::client_token::Configured::TokenFile(path)) => {
                 let token = crate::target::read_token(&path)?;
                 let explaining = authority_as(globals, &store, Some(token.clone()), trace)?;
-                (token, None, explaining)
+                (token, None, explaining, None)
             }
             Some(_) => {
                 let client =
                     crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
                 let (issued, kept_in) = client.token(resource.as_deref(), client.listener())?;
-                (issued.token, kept_in, authority(globals, trace)?)
+                (
+                    issued.token,
+                    kept_in,
+                    authority(globals, trace)?,
+                    Some(client),
+                )
             }
             None => return Err(no_client()),
         };
@@ -166,12 +172,22 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
             let read = Failure::from_client(&failure);
             Failure {
                 message: format!(
-                    "the roles of {subject} toward {audience} could not be read from its own                      entry: {}",
+                    "the roles of {subject} toward {audience} could not be read from its own \
+                     entry: {}",
                     read.message
                 ),
                 ..read
             }
         })?;
+    // The token in use once the entry is read: a kept token refused there was dropped and
+    // another asked (D-WP41-3), and that one is what this command names.
+    let (claims, kept_in) = match &client {
+        Some(client) => {
+            let (issued, kept_in) = client.token(resource.as_deref(), client.listener())?;
+            (claims_of(&issued.token)?, kept_in)
+        }
+        None => (claims, kept_in),
+    };
     let details = &claims[permguard_core::authz::AUTHORIZATION_DETAILS];
     let mut operations: Vec<String> = details
         .as_array()
@@ -1058,8 +1074,8 @@ fn rights(globals: &Globals, action: RightsAction, trace: &Trace) -> Result<Exit
             let terms = GrantTerms {
                 expected_revision,
                 barrier,
-                expire_after,
-                max_session,
+                expire_after: expire_after.map(|duration| duration.as_secs()),
+                max_session: max_session.map(|duration| duration.as_secs()),
                 plan: plan.plan,
             };
             let set = authority

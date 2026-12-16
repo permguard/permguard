@@ -132,7 +132,7 @@ fn configure(dir: &Path) -> Ports {
             ),
             // The Authority Plane serves its attestation, which the CLI proves under the anchor.
             authority = public(ports.authority, "authority-plane", "none"),
-            control = public(ports.control, "server", "attestation"),
+            control = public(ports.control, "control-plane", "attestation"),
         ),
     )
     .expect("the config writes");

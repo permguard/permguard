@@ -59,6 +59,9 @@ pub enum Error {
     Handshake { address: String, detail: String },
     /// The endpoint demands a client certificate, and none was presented.
     ClientCertificateRequired { address: String },
+    /// The server's certificate does not name the identifier expected (`TlsOptions::expect_identifier`):
+    /// another Plane answered, refused in the handshake before anything was sent.
+    IdentityMismatch { address: String, detail: String },
     /// The endpoint has no host, or no name that resolves.
     Resolve { address: String, source: io::Error },
     /// Nothing is listening: the port refused the connection.
@@ -94,6 +97,7 @@ impl Error {
         match self {
             Self::Tls { source } => source.reason(),
             Self::Handshake { .. } => permguard_core::codes::client::TLS_HANDSHAKE_FAILED,
+            Self::IdentityMismatch { .. } => permguard_core::codes::client::IDENTITY_MISMATCH,
             Self::ClientCertificateRequired { .. } => {
                 permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED
             }
@@ -120,6 +124,7 @@ impl Error {
             self,
             Self::Tls { .. }
                 | Self::Handshake { .. }
+                | Self::IdentityMismatch { .. }
                 | Self::ClientCertificateRequired { .. }
                 | Self::PlaintextToTls { .. }
                 | Self::TlsToPlaintext { .. }
@@ -161,6 +166,9 @@ impl fmt::Display for Error {
             Self::Tls { source } => write!(f, "{source}"),
             Self::Handshake { address, detail } => {
                 write!(f, "the TLS handshake with `{address}` failed: {detail}")
+            }
+            Self::IdentityMismatch { address, detail } => {
+                write!(f, "`{address}` is refused, nothing was sent: {detail}")
             }
             Self::ClientCertificateRequired { address } => write!(
                 f,
@@ -406,11 +414,10 @@ impl Client {
         parse_raw(endpoint, &response)
     }
 
-    /// One request on one connection, and its answer's bytes: the client's credential, when it has
-    /// one, gives what the connection shows and what each request carries (`credentials.rs`). A
-    /// request with a DPoP proof and no nonce yet keeps the connection open for its answer: refused
-    /// `use_dpop_nonce`, it is signed again with the nonce the answer gives and sent once more on
-    /// the same connection, to the same replica; a second refusal is the answer, never a loop.
+    /// One request and its answer's bytes. With the client's own credential, a request whose token
+    /// the server refused, `401`, revoked by a rights change or expired, was served nothing: the
+    /// token is dropped and the request sent once more with a new one, on a new connection; a
+    /// second refusal is the answer, never a loop.
     fn round_trip(
         &self,
         endpoint: &Endpoint,
@@ -419,6 +426,28 @@ impl Client {
         lines: &str,
         body: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
+        let (response, token_refused) =
+            self.round_trip_once(endpoint, method, path, lines, body)?;
+        if token_refused {
+            return Ok(self.round_trip_once(endpoint, method, path, lines, body)?.0);
+        }
+        Ok(response)
+    }
+
+    /// One request on one connection, and its answer's bytes: the client's credential, when it has
+    /// one, gives what the connection shows and what each request carries (`credentials.rs`). A
+    /// request with a DPoP proof and no nonce yet keeps the connection open for its answer: refused
+    /// `use_dpop_nonce`, it is signed again with the nonce the answer gives and sent once more on
+    /// the same connection, to the same replica; a second refusal is the answer, never a loop.
+    /// Beside the answer, whether it refused a token the credential obtained, which is dropped.
+    fn round_trip_once(
+        &self,
+        endpoint: &Endpoint,
+        method: &str,
+        path: &str,
+        lines: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, bool), Error> {
         // One client may serve several endpoints (`inspect`): the token goes to none in the clear.
         self.tls
             .token_allowed(endpoint.is_tls())
@@ -449,6 +478,7 @@ impl Client {
         loop {
             let mut credential = self.authorization.clone();
             let mut proving = false;
+            let mut carried_token = false;
             if let Some(authorizer) = authorizer {
                 for (name, value) in authorizer
                     .headers(listener, attested.as_ref(), method, &url, nonce.as_deref())
@@ -464,6 +494,8 @@ impl Client {
                         });
                     }
                     proving |= name.eq_ignore_ascii_case("dpop");
+                    carried_token |= name.eq_ignore_ascii_case("authorization")
+                        && (value.starts_with("Bearer ") || value.starts_with("DPoP "));
                     credential.push_str(&format!("{name}: {value}\r\n"));
                 }
             }
@@ -496,12 +528,15 @@ impl Client {
                 nonce = Some(given);
                 continue;
             }
+            let refused = status_of(&response) == Some(401);
             if let Some(authorizer) = authorizer
-                && status_of(&response) == Some(401)
+                && refused
             {
                 authorizer.refused();
             }
-            return Ok(response);
+            // A second nonce refusal is the answer, never a reason for a new token.
+            let renew = refused && carried_token && nonce_asked(&response).is_none();
+            return Ok((response, renew));
         }
     }
 
@@ -658,9 +693,15 @@ fn handshake_error(
                 endpoint: endpoint.to_string(),
             }
         }
-        Some(refused) => Error::Handshake {
-            address: address.to_owned(),
-            detail: refused.to_string(),
+        Some(refused) => match crate::tls::not_expected(refused) {
+            Some(detail) => Error::IdentityMismatch {
+                address: address.to_owned(),
+                detail,
+            },
+            None => Error::Handshake {
+                address: address.to_owned(),
+                detail: refused.to_string(),
+            },
         },
         None => Error::Transport { source: error },
     }

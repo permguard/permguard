@@ -120,6 +120,19 @@ impl SharedSpaces {
     }
 }
 
+impl SharedSpaces {
+    /// Deletes every row keyed by the space `plane_id`, its registry row with them, in one
+    /// transaction under the Host's lease this store holds (`req1-iam-community.md` Configuration
+    /// and runtime state: `permguard host spaces remove`): what removing a space deletes of the
+    /// database. The bucket's objects of the space, which no row names any longer, are the
+    /// caller's to remove.
+    pub fn retire(&self, plane_id: PlaneId) -> Result<(), String> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = held.as_ref().ok_or(NOT_HELD)?;
+        retire_space(&self.database, held, plane_id).map(drop)
+    }
+}
+
 impl SpaceStore for SharedSpaces {
     fn load(&self) -> Result<Option<Spaces>, String> {
         let spaces = Self::read(&self.database)?;
@@ -495,56 +508,85 @@ pub fn layout_findings(database: &Database) -> Result<Vec<String>, String> {
 /// row names any longer, are the caller's to remove.
 pub fn retire_spaces(database: &Database, held: &Lease) -> Result<(), String> {
     under(database, held, |unit| {
-        let mut tables: Vec<String> = keyed_by_space(unit)?
-            .into_iter()
-            .map(|(table, _)| table)
-            .collect();
-        // Which keyed table references which: a referencing table's rows go before the ones they
-        // reference.
-        let references: Vec<(String, String)> = unit
-            .query(
-                "SELECT child.relname::text, parent.relname::text FROM pg_constraint k
-                 JOIN pg_class child ON child.oid = k.conrelid
-                 JOIN pg_class parent ON parent.oid = k.confrelid
-                 JOIN pg_namespace n ON n.oid = child.relnamespace
-                 WHERE k.contype = 'f' AND n.nspname = current_schema()
-                   AND child.oid <> parent.oid",
-                &[],
-            )?
-            .iter()
-            .map(|row| (row.get(0), row.get(1)))
-            .collect();
-        let host = PlaneId::HOST.as_bytes().as_slice();
-        while !tables.is_empty() {
-            let referenced = |table: &String| {
-                references
-                    .iter()
-                    .any(|(child, parent)| parent == table && tables.contains(child))
-            };
-            let (now, later): (Vec<String>, Vec<String>) =
-                tables.iter().cloned().partition(|table| !referenced(table));
-            if now.is_empty() {
-                // References in a cycle: each table's rows go in the order of their names, the
-                // database refusing any that another still references.
-                for table in &later {
-                    unit.execute(
-                        &format!("DELETE FROM {} WHERE plane_id <> $1", quoted(table)),
-                        &[&host],
-                    )?;
-                }
-                break;
-            }
-            for table in &now {
-                unit.execute(
-                    &format!("DELETE FROM {} WHERE plane_id <> $1", quoted(table)),
-                    &[&host],
-                )?;
-            }
-            tables = later;
-        }
+        delete_keyed(unit, "plane_id <> $1", PlaneId::HOST)?;
         unit.execute("DELETE FROM permguard_task_sessions", &[])?;
         Ok(())
     })
+}
+
+/// Deletes every row keyed by the space `plane_id`, its registry row with them, in one transaction
+/// under `held`: what removing a space deletes of the database, and what `restore reconcile` does
+/// again when it replays a removal. Answers whether the registry held the space.
+pub fn retire_space(database: &Database, held: &Lease, plane_id: PlaneId) -> Result<bool, String> {
+    let found = std::cell::Cell::new(false);
+    under(database, held, |unit| {
+        found.set(
+            unit.query_opt(
+                "SELECT 1 FROM permguard_spaces WHERE plane_id = $1",
+                &[&plane_id.as_bytes().as_slice()],
+            )?
+            .is_some(),
+        );
+        delete_keyed(unit, "plane_id = $1", plane_id)
+    })?;
+    Ok(found.get())
+}
+
+/// Deletes the rows of every table keyed by a space whose `plane_id` meets `filter`, `$1` being
+/// `plane_id`: the rows that reference others first.
+fn delete_keyed(
+    unit: &crate::Unit,
+    filter: &str,
+    plane_id: PlaneId,
+) -> Result<(), crate::SqlError> {
+    let mut tables: Vec<String> = keyed_by_space(unit)?
+        .into_iter()
+        .map(|(table, _)| table)
+        .collect();
+    // Which keyed table references which: a referencing table's rows go before the ones they
+    // reference.
+    let references: Vec<(String, String)> = unit
+        .query(
+            "SELECT child.relname::text, parent.relname::text FROM pg_constraint k
+             JOIN pg_class child ON child.oid = k.conrelid
+             JOIN pg_class parent ON parent.oid = k.confrelid
+             JOIN pg_namespace n ON n.oid = child.relnamespace
+             WHERE k.contype = 'f' AND n.nspname = current_schema()
+               AND child.oid <> parent.oid",
+            &[],
+        )?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let plane_id = plane_id.as_bytes().as_slice();
+    while !tables.is_empty() {
+        let referenced = |table: &String| {
+            references
+                .iter()
+                .any(|(child, parent)| parent == table && tables.contains(child))
+        };
+        let (now, later): (Vec<String>, Vec<String>) =
+            tables.iter().cloned().partition(|table| !referenced(table));
+        if now.is_empty() {
+            // References in a cycle: each table's rows go in the order of their names, the
+            // database refusing any that another still references.
+            for table in &later {
+                unit.execute(
+                    &format!("DELETE FROM {} WHERE {filter}", quoted(table)),
+                    &[&plane_id],
+                )?;
+            }
+            break;
+        }
+        for table in &now {
+            unit.execute(
+                &format!("DELETE FROM {} WHERE {filter}", quoted(table)),
+                &[&plane_id],
+            )?;
+        }
+        tables = later;
+    }
+    Ok(())
 }
 
 /// Writes what a volume's Host keeps under `host/` into the shared state of `database`, which

@@ -1244,21 +1244,32 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         let nothing: Value = serde_json::from_slice(&nothing.stdout).expect("JSON");
         assert!(nothing["revoked"].is_null(), "{nothing}");
 
-        // A kept token revoked elsewhere is refused, and the refusal drops it.
+        // A kept token revoked elsewhere is refused, the refusal drops it, and the call is sent
+        // once more with a new token (D-WP41-3): what answers is that token's rights, which give
+        // this account no `accounts.read`.
         let again = whoami(&secret);
         let again_jti = again["jti"].as_str().expect("a jti").to_owned();
         as_admin(&["authority", "tokens", "revoke", &again_jti]);
         let refused = alone(&secret, &["authority", "service-accounts", "list"]);
         assert!(!refused.status.success(), "{scheme}: {refused:?}");
         let refused: Value = serde_json::from_slice(&refused.stderr).expect("JSON");
-        assert_eq!(refused["code"], "unauthenticated", "{refused}");
-        assert!(!kept_in.exists(), "{scheme}: a refused token is not kept");
-        assert_ne!(whoami(&secret)["jti"], again_jti.as_str());
+        assert_eq!(refused["code"], "forbidden", "{refused}");
+        assert!(kept_in.exists(), "{scheme}: the new token is kept");
+        let renewed = whoami(&secret);
+        let renewed_jti = renewed["jti"].as_str().expect("a jti").to_owned();
+        assert_ne!(renewed_jti, again_jti);
+
+        // The token the CLI keeps revoked by a change elsewhere: the next command meets `the
+        // access token is not valid`, drops it, asks a new one once, and succeeds (D-WP41-3).
+        as_admin(&["authority", "tokens", "revoke", &renewed_jti]);
+        let succeeded = whoami(&secret);
+        assert_ne!(succeeded["jti"], renewed_jti.as_str(), "{succeeded}");
 
         // Listed by its account, never shown; revoked by its `jti`, and the Host refuses it.
-        // Six: the one written to the file, the one the refused call obtained and its own bearer
+        // Seven: the one written to the file, the one the refused call obtained and its own bearer
         // revoked, the one `whoami --resource` asked toward the Data Plane, the one forgotten,
-        // the one revoked elsewhere and the one obtained after.
+        // the one revoked elsewhere, the one the refused call obtained again, revoked in turn, and
+        // the one `whoami` obtained once it was refused.
         let listed = as_admin(&[
             "authority",
             "tokens",
@@ -1269,7 +1280,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             &account,
         ]);
         let tokens = listed.as_array().expect("a list of tokens");
-        assert_eq!(tokens.len(), 6, "{listed}");
+        assert_eq!(tokens.len(), 7, "{listed}");
         let jti = jti_of(token.trim());
         assert!(
             tokens.iter().any(|listed| listed["jti"] == jti.as_str()),

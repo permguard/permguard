@@ -171,7 +171,7 @@ pub fn inventory_command(
         "the Inventory Plane {} at {}",
         inventory.identifier, inventory.url
     ));
-    let tls = crate::target::tls(globals, &store, trace, Some(&inventory.identifier))?;
+    let tls = crate::target::plane_tls(globals, &store, trace, &inventory.identifier)?;
     let client = permguard_client::inventory::client(
         &inventory.url,
         &tls,

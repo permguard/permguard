@@ -426,6 +426,48 @@ fn rotated(config: &permguard_core::Config, _store: &str) -> Result<bool, Failur
     Err(unsupported(config))
 }
 
+/// `permguard host spaces remove` on the `postgresql-s3` backend `server_config` names
+/// (`req1-iam-community.md` Configuration and runtime state): the Host opened offline, the space
+/// confirmed by its identifier, then removed under the Host's lease, refused while an instance of
+/// the Host holds it.
+#[cfg(feature = "shared-backend")]
+pub(crate) fn remove_space(
+    server_config: Option<&Path>,
+    plane_id: permguard_host::spaces::PlaneId,
+    confirm: Option<&str>,
+    trace: &crate::trace::Trace,
+) -> Result<permguard_host::spaces::Space, Failure> {
+    let host = SharedBackend::connect(server_config, trace)?.open()?;
+    let registry = host.spaces()?;
+    let space = registry
+        .get(plane_id)
+        .ok_or_else(|| Failure::usage(format!("the Host's registry holds no space {plane_id}")))?;
+    super::host::confirmed_space(space, confirm)?;
+    let removed = permguard_s3::restore::remove_space(
+        &host.connected,
+        host.mutations.as_ref(),
+        plane_id,
+        super::host::INITIATOR,
+        &format!("cli-spaces-remove-{}", std::process::id()),
+    )
+    .map_err(|error| match error {
+        permguard_host::operations::mutation::MutationError::Refused(why) => Failure::usage(why),
+        other => Failure::unavailable(other.to_string()),
+    });
+    host.put_back_start()?;
+    removed
+}
+
+#[cfg(not(feature = "shared-backend"))]
+pub(crate) fn remove_space(
+    server_config: Option<&Path>,
+    _plane_id: permguard_host::spaces::PlaneId,
+    _confirm: Option<&str>,
+    _trace: &crate::trace::Trace,
+) -> Result<permguard_host::spaces::Space, Failure> {
+    Err(unsupported(&config_of(server_config)?))
+}
+
 /// The backend of a Host on `postgresql-s3`, connected from the server's configuration, the schema
 /// brought to this build's, nothing of the Host opened yet: what an offline command holds the
 /// Host's lease over before it opens the Host ([`SharedBackend::open`]), as a restore proves its

@@ -13,6 +13,7 @@
 //! | the layout scan of `spaces/` and `tenants/`  | the registry and the tenant keys: [`layout_findings`] |
 //! | a `clone` removes every directory of `spaces/` | [`Fence::retire_copied_spaces`]                 |
 //! | a backup's barrier goes with the process     | the snapshot's barrier lowered: [`lower_barrier`] |
+//! | `host spaces remove` deletes `spaces/<plane_id>/` | its rows and objects: [`remove_space`]     |
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use crate::backend::Connected;
 /// generation the one the plan binds. While the restore runs, every unit of work it opens checks
 /// that the holding is still its own ([`Fence::guard`]), so a restore that lost its fence writes
 /// nothing.
+#[derive(Clone)]
 pub struct Fence {
     database: pg::Database,
     lease: pg::lease::Lease,
@@ -77,6 +79,17 @@ impl Fence {
             .context("releasing the Host's lease")
     }
 
+    /// The space `plane_id` removed again, its rows and its objects, under this holding: what
+    /// `restore reconcile` does when it replays a `host spaces remove`. Answers whether the
+    /// registry held it.
+    pub fn retire_space(&self, connected: &Connected, plane_id: PlaneId) -> Result<bool> {
+        let held = pg::host_state::retire_space(&self.database, &self.lease, plane_id)
+            .map_err(anyhow::Error::msg)
+            .context("retiring the space's rows")?;
+        retire_space_objects(connected, plane_id)?;
+        Ok(held)
+    }
+
     /// What a `clone` restore does to the snapshot's spaces (`req1-iam-community.md` Restore and
     /// clone: `clone` starts no copied space): every row keyed by a space but the Host's own, the
     /// registry's with them, and every task session of the copied Host, in one transaction under
@@ -109,6 +122,50 @@ impl Fence {
         }
         Ok(removed)
     }
+}
+
+/// Removes the space `plane_id` of the Host this backend keeps (`req1-iam-community.md`
+/// Configuration and runtime state: `permguard host spaces remove`), offline, under the Host's
+/// lease taken as `holder` and held to the end: refused while an instance holds it. One operation
+/// of `engine`, a security mutation of the Host's own space, deletes every row keyed by the space,
+/// its registry row with them, then its objects in the bucket.
+pub fn remove_space(
+    connected: &Connected,
+    engine: &dyn permguard_host::operations::mutation::Engine,
+    plane_id: PlaneId,
+    initiator: &str,
+    holder: &str,
+) -> std::result::Result<
+    permguard_host::spaces::Space,
+    permguard_host::operations::mutation::MutationError<String>,
+> {
+    let store = pg::host_state::SharedSpaces::new(connected.database.clone(), holder);
+    permguard_host::spaces::remove(engine, &store, plane_id, initiator, &|space| {
+        store.retire(space.plane_id())?;
+        retire_space_objects(connected, space.plane_id())
+            .map(drop)
+            .map_err(|error| format!("{error:#}"))
+    })
+}
+
+/// Removes every object of the space `plane_id` from the bucket, `<plane_id>/…` below the
+/// deployment's prefix, which no row names once its rows are gone (`req1-iam-community.md`
+/// Configuration and runtime state: `permguard host spaces remove`). Answers how many.
+pub fn retire_space_objects(connected: &Connected, plane_id: PlaneId) -> Result<usize> {
+    let prefix = format!("{plane_id}/");
+    let objects = connected
+        .bucket
+        .list(&prefix)
+        .context("listing the space's objects")?;
+    let mut removed = 0;
+    for object in objects {
+        connected
+            .bucket
+            .delete(&object.key)
+            .with_context(|| format!("removing {}", object.key))?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 /// The record of the Host's last start, `None` when it never started: the boot id the snapshot

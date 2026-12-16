@@ -81,7 +81,7 @@ pub fn check(globals: &Globals, args: &CheckArgs) -> Result<ExitCode, Failure> {
 
     let client = pdp::client(
         &target.endpoint,
-        &crate::target::tls(globals, &store, &trace, Some(&target.identifier))?,
+        &crate::target::plane_tls(globals, &store, &trace, &target.identifier)?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;

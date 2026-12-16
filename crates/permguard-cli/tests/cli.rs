@@ -832,7 +832,7 @@ fn skip_verify_over_grpcs_is_refused_with_the_alternative() {
         &dir,
         &[
             "--tls-skip-verify",
-            "--endpoint",
+            "--control-endpoint",
             "grpcs://127.0.0.1:1",
             "zones",
             "list",
@@ -850,7 +850,10 @@ fn skip_verify_over_grpcs_is_refused_with_the_alternative() {
 #[test]
 fn a_malformed_endpoint_names_whats_wrong() {
     let dir = scratch("bad-endpoint");
-    let output = run(&dir, &["--endpoint", "127.0.0.1:6443", "zones", "list"]);
+    let output = run(
+        &dir,
+        &["--control-endpoint", "127.0.0.1:6443", "zones", "list"],
+    );
 
     assert_eq!(output.status.code(), Some(64));
     assert!(stderr(&output).contains("http://"), "{}", stderr(&output));

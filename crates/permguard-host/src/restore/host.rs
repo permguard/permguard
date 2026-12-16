@@ -9,6 +9,7 @@
 //! | ------------------------------------------ | ---------------------------------- | ------------------------------------------- |
 //! | `host authority trust` (`identity.admin`)  | `host.authority.recorded`          | the fingerprint trusted, with its issuer    |
 //! | a key revoked (`keys.admin`)               | `host.keys.revocation.recorded`    | the key revoked in its ring, as recorded    |
+//! | `host spaces remove`, offline              | `host.spaces.removal.recorded`     | the space removed again, registry and data  |
 //! | a ring rotated, the identity rotated or reset | their numbered outcome records  | never: no trail holds a private half; named unreplayable, the operator rotates again |
 //!
 //! The Host's own space starts ready after a `dr`: only an Authority or a Control Plane waits on
@@ -30,6 +31,8 @@ use crate::spaces::PlaneId;
 pub const TRUSTED: &str = "host.authority.recorded";
 /// A key of a ring revoked under `keys.admin`, whole.
 pub const REVOKED: &str = "host.keys.revocation.recorded";
+/// A space removed from the Host's registry, with its files or rows, whole.
+pub const SPACE_REMOVED: &str = "host.spaces.removal.recorded";
 /// The numbered mutations of the Host's space no trail can replay: each makes a private half the
 /// Host alone ever held.
 pub const UNREPLAYABLE: [&str; 3] = [
@@ -52,6 +55,12 @@ pub enum Mutation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compromised_at: Option<u64>,
     },
+    /// The space `plane_id`, running `identifier`, removed from the Host's registry with its
+    /// files or rows (`permguard host spaces remove`).
+    SpaceRemoved {
+        plane_id: String,
+        identifier: String,
+    },
 }
 
 impl Mutation {
@@ -59,6 +68,7 @@ impl Mutation {
         match self {
             Self::Trusted { .. } => TRUSTED,
             Self::Revoked { .. } => REVOKED,
+            Self::SpaceRemoved { .. } => SPACE_REMOVED,
         }
     }
 
@@ -91,6 +101,13 @@ impl Mutation {
                 if let Some(at) = compromised_at {
                     facts.push(("compromised_at", Fact::Uint(*at)));
                 }
+            }
+            Self::SpaceRemoved {
+                plane_id,
+                identifier,
+            } => {
+                facts.push(("removed", Fact::Text(plane_id)));
+                facts.push(("identifier", Fact::Text(identifier)));
             }
         }
         (
@@ -169,6 +186,27 @@ fn decode_revoked(record: &[u8]) -> Result<Mutation, String> {
     })
 }
 
+fn decode_space_removed(record: &[u8]) -> Result<Mutation, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Facts {
+        removed: String,
+        identifier: String,
+    }
+    let read: Facts = serde_json::from_slice(record)
+        .map_err(|error| format!("a space removal's facts: {error}"))?;
+    let plane_id = crate::secrets::parse_uuid(&read.removed)
+        .map(PlaneId::from_bytes)
+        .filter(|plane_id| *plane_id != PlaneId::HOST)
+        .ok_or_else(|| format!("`{}` is not a space's plane id", read.removed))?;
+    permguard_core::identifier::Identifier::parse(&read.identifier)
+        .map_err(|error| format!("a space removal names `{}`: {error}", read.identifier))?;
+    Ok(Mutation::SpaceRemoved {
+        plane_id: plane_id.to_string(),
+        identifier: read.identifier,
+    })
+}
+
 /// Registers the Host's replayable security mutation types in `registry`.
 pub fn register(
     registry: &mut permguard_core::security::MutationRegistry<Mutation>,
@@ -183,13 +221,20 @@ pub fn register(
         name: REVOKED,
         version: 1,
         decode: decode_revoked,
+    })?;
+    registry.register(MutationType {
+        name: SPACE_REMOVED,
+        version: 1,
+        decode: decode_space_removed,
     })
 }
 
-/// The restored Host a replay writes: what it holds of the Authority Plane, and its rings.
+/// The restored Host a replay writes: what it holds of the Authority Plane, its rings, and what
+/// removes one of its spaces, registry, files and rows, answering whether it held it.
 pub struct State {
     pub held: Arc<dyn HeldStore>,
     pub rings: Vec<Arc<Ring>>,
+    pub remove_space: Arc<dyn Fn(PlaneId) -> Result<bool, String> + Send + Sync>,
 }
 
 /// Writes `mutation` back into `state`, inside the operation `applying` names. Each write states
@@ -202,6 +247,22 @@ pub fn apply(
     mutation: &Mutation,
 ) -> Result<Option<String>, String> {
     match mutation {
+        Mutation::SpaceRemoved {
+            plane_id,
+            identifier,
+        } => {
+            let removed = crate::secrets::parse_uuid(plane_id)
+                .map(PlaneId::from_bytes)
+                .ok_or_else(|| format!("`{plane_id}` is not a space's plane id"))?;
+            if (state.remove_space)(removed)? {
+                Ok(None)
+            } else {
+                Ok(Some(format!(
+                    "the space {plane_id} ({identifier}): the restored Host holds it no longer, \
+                     nothing to remove"
+                )))
+            }
+        }
         Mutation::Trusted { identity, issuer } => {
             state
                 .held

@@ -150,8 +150,8 @@ fn configure(dir: &Path, ports: Ports, control: bool, data: Option<&str>, storag
              \x20   public:\n      {}\n\
              \x20 - attestation: {{ cert: tls/payments.pem, key: tls/payments.key }}\n\
              \x20   public:\n      {}\n",
-            public(ports.billing, "server", "attestation"),
-            public(ports.payments, "server", "attestation"),
+            public(ports.billing, "billing", "attestation"),
+            public(ports.payments, "payments", "attestation"),
         )
     } else {
         String::new()
@@ -211,7 +211,8 @@ fn start(dir: &Path) -> Running {
 }
 
 /// Issues the attestation of the Control Plane `identifier` under the volume's local authority,
-/// `tls/ca.pem`, to `tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API.
+/// `tls/ca.pem`, to `tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API, which
+/// its public listener serves too.
 fn attest(dir: &Path, stem: &str, identifier: &str) {
     let tls = dir.join("tls");
     let authority_key = rcgen::KeyPair::from_pem(
@@ -306,12 +307,26 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
 /// rights may meet the token it revoked, dropped, and the next asks a new one.
 fn toward(dir: &Path, ports: Ports, identifier: &str, port: u16, args: &[&str]) -> Answered {
     let endpoint = format!("https://localhost:{port}");
+    // Each Control Plane's listener serves its attestation, which names it by its own DNS name
+    // beside the identifier the CLI proves (D-883).
+    let named = if identifier == LOCAL_CONTROL {
+        None
+    } else if port == ports.billing {
+        Some("billing.localhost")
+    } else if port == ports.payments {
+        Some("payments.localhost")
+    } else {
+        None
+    };
     let mut line = vec![
         "--control-plane",
         identifier,
         "--control-endpoint",
         &endpoint,
     ];
+    if let Some(named) = named {
+        line.extend(["--tls-server-name", named]);
+    }
     line.extend(args);
     let first = cli(dir, ports, &line);
     if first.status != 0 && first.code == "unauthenticated" {
@@ -532,11 +547,12 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
     assert!(payments_zones.contains(&salaries), "{payments_zones}");
     assert!(!payments_zones.contains(&invoices), "{payments_zones}");
 
-    // A token for one Control Plane reaches nothing at the other, whose identifier is not its
-    // audience: refused before any route reads it.
+    // A command for one Control Plane sent to the other's listener reaches nothing: the CLI
+    // proves the Plane by the URI SAN of its certificate and refuses in the handshake, before
+    // its token, whose audience the other would refuse too, is sent (D-883).
     let crossed = toward(dir, ports, BILLING, ports.payments, &["zones", "list"]);
     assert_ne!(crossed.status, 0, "{}", crossed.report);
-    assert_eq!(crossed.code, "unauthenticated", "{}", crossed.said);
+    assert_eq!(crossed.code, "identity_mismatch", "{}", crossed.said);
     running.stop();
     Served { invoices, salaries }
 }
@@ -1184,7 +1200,7 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
             ),
             authority =
                 public(ports.authority, "authority-plane", "none").replace("\n      ", "\n    "),
-            control = public(ports.billing, "server", "attestation").replace("\n      ", "\n    "),
+            control = public(ports.billing, "control-plane", "attestation").replace("\n      ", "\n    "),
             billing = data_plane("billing-dp-01", ports.billing_dp),
             payments = data_plane("payments-dp-01", ports.payments_dp),
         ),

@@ -762,15 +762,11 @@ fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_befor
             "{scheme}: {}",
             stderr(&refused)
         );
+        // Its certificate names another identifier: refused in the handshake (D-883), so not
+        // even the first contact is sent.
         let log = lab.log.lock().unwrap().clone();
         let contacts = first_contacts(&log);
-        assert_eq!(contacts.len(), 1, "{scheme}: {log:?}");
-        assert!(
-            contacts
-                .iter()
-                .all(|received| received.authorization.is_none() && received.dpop.is_none()),
-            "{scheme}: the first contact carries no credential: {contacts:?}"
-        );
+        assert!(contacts.is_empty(), "{scheme}: {log:?}");
         assert!(
             log.iter().all(|received| received.by != "control-plane"
                 || received.authorization.is_none() && received.dpop.is_none()),
@@ -852,15 +848,24 @@ fn inspect_reports_the_identifier_each_control_plane_proves() {
     };
 
     let (url, _) = control_plane(&lab.ca, &lab.ca, &lab.dir, BILLING);
+    let control = |report: &Value| -> Value {
+        report["planes"]
+            .as_array()
+            .and_then(|planes| planes.iter().find(|plane| plane["plane"] == "control"))
+            .cloned()
+            .unwrap_or_else(|| panic!("the Control Plane is probed: {report}"))
+    };
     let (_, report) = inspected(&url);
-    let plane = &report["planes"][0];
+    // The Platform Plane the lab names is probed first, by its identifier.
+    assert_eq!(report["planes"][0]["plane"], "platform", "{report}");
+    let plane = &control(&report);
     assert_eq!(plane["identifier"], BILLING, "{report}");
     assert_eq!(plane["proves"], BILLING, "{report}");
     assert!(plane["unproved"].is_null(), "{report}");
 
     let (url, _) = control_plane(&lab.ca, &lab.ca, &lab.dir, PAYMENTS);
     let (output, report) = inspected(&url);
-    let plane = &report["planes"][0];
+    let plane = &control(&report);
     assert_eq!(plane["identifier"], BILLING, "{report}");
     assert!(plane["proves"].is_null(), "{report}");
     assert!(

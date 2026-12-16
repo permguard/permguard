@@ -44,7 +44,7 @@ pub fn catalog_command(
     let store = open_store(globals, trace)?;
     let reached = crate::target::plane(crate::target::Plane::Control, globals, &store, trace)?;
     let url = reached.endpoint;
-    let tls = crate::target::tls(globals, &store, trace, Some(&reached.identifier))?;
+    let tls = crate::target::plane_tls(globals, &store, trace, &reached.identifier)?;
 
     // One catalog, whichever transport the scheme named: the client crate owns
     // that choice, so this file is about commands and nothing else.

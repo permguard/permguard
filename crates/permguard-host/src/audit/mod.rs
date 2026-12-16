@@ -501,6 +501,24 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: true,
     },
+    // A space removed offline (`req1-iam-community.md` Configuration and runtime state: `permguard
+    // host spaces remove`), and the removal whole, with the Host's own space's `security_seq`,
+    // which `restore reconcile` replays (Restore and clone).
+    mutation(crate::spaces::AUDIT_REMOVED, HOST),
+    ActionSchema {
+        action: crate::restore::host::SPACE_REMOVED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("removed", FactType::Text(36)),
+            ("identifier", FactType::Text(2048)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
     // Key registration at a coordinating space (`req1-iam-community.md` Key registration): each
     // enrollment, registration, Host revoked, key revoked and report acknowledged, recorded at each
     // phase, and the change whole with the coordinator space's `security_seq`, in that space's own

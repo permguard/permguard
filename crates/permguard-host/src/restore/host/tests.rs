@@ -121,6 +121,7 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
     let state = State {
         held: Arc::new(FileHeld::open(&volume).expect("the held store")),
         rings: vec![Arc::clone(&ring)],
+        remove_space: Arc::new(|_| Ok(false)),
     };
     let engine = Mutations::open_offline(&volume, "test").expect("a journal");
     for round in 0..2 {
@@ -191,4 +192,105 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
             .is_err()
     );
     assert!(registry.decode(TRUSTED, 2, &replayed(&decoded[1])).is_err());
+}
+
+/// D-884, SEC-027 (Restore and clone: a space removed by `host spaces remove` is a registered
+/// security mutation): its record decodes back to the removal, and a replay removes the space
+/// again from a restored volume, its registry entry and its directory, then notes it once the
+/// Host holds it no longer; a record naming no space, or the Host's own, is a gap.
+#[test]
+fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
+    use crate::spaces::{PlaneId, SpaceStore as _, VolumeSpaces};
+
+    let root = std::env::temp_dir().join(format!(
+        "permguard-host-replay-space-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (kept, _) = crate::spaces::testing::registered(
+        &root,
+        "permguard://localhost/global/local/control-plane/test",
+    )
+    .expect("registered");
+    let (removed, data) = crate::spaces::testing::registered(
+        &root,
+        "permguard://localhost/global/local/data-plane/test",
+    )
+    .expect("registered");
+    std::fs::write(data.join("held"), b"bytes").expect("written");
+
+    let mut registry = MutationRegistry::default();
+    register(&mut registry).expect("registered");
+    let mutation = Mutation::SpaceRemoved {
+        plane_id: removed.plane_id().to_string(),
+        identifier: removed.identifier().to_string(),
+    };
+    let decoded = registry
+        .decode(super::SPACE_REMOVED, 1, &replayed(&mutation))
+        .expect("a registered type decodes it");
+    assert_eq!(decoded, mutation);
+    for gap in [
+        format!(
+            r#"{{"removed":"{}","identifier":"{}"}}"#,
+            PlaneId::HOST,
+            removed.identifier()
+        ),
+        format!(
+            r#"{{"removed":"not-a-uuid","identifier":"{}"}}"#,
+            removed.identifier()
+        ),
+    ] {
+        assert!(
+            registry
+                .decode(super::SPACE_REMOVED, 1, gap.as_bytes())
+                .is_err(),
+            "{gap}"
+        );
+    }
+
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let state = State {
+        held: Arc::new(FileHeld::open(&volume).expect("the held store")),
+        rings: Vec::new(),
+        remove_space: Arc::new({
+            let root = root.clone();
+            move |plane_id| crate::spaces::remove_on_volume(&root, plane_id)
+        }),
+    };
+    let engine = Mutations::open_offline(&volume, "test").expect("a journal");
+    for round in 0..2 {
+        let notes = engine
+            .run(
+                Begin {
+                    domain: crate::restore::DOMAIN,
+                    operation: crate::restore::RECONCILE,
+                    action: crate::restore::AUDIT_RECONCILED,
+                    initiator: Initiator::System("test".to_owned()),
+                    request: None,
+                    target: Some(format!("replay-space:{round}")),
+                },
+                |applying| {
+                    Ok(Applied {
+                        revision: 0,
+                        target: None,
+                        value: apply(&state, applying, &decoded)
+                            .map_err(crate::operations::mutation::Failure::Refused)?,
+                    })
+                },
+            )
+            .expect("replayed");
+        let note = match notes {
+            crate::operations::mutation::Outcome::Applied(note) => note,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(note.is_some(), round == 1, "round {round}: {note:?}");
+        let spaces = VolumeSpaces::new(&volume)
+            .load()
+            .expect("read")
+            .expect("a registry");
+        assert!(spaces.get(removed.plane_id()).is_none(), "round {round}");
+        assert!(spaces.get(kept.plane_id()).is_some(), "round {round}");
+        assert!(!data.exists(), "round {round}: its directory is gone");
+    }
 }

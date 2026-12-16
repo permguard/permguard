@@ -14,8 +14,9 @@
 //! With the anchor, the Platform Plane is read only from a server proved to be its identifier
 //! under it, and the Authority Plane it names is reached only proving the identifier the document
 //! names under it, before any credential is sent (SEC-021): an address says where, never who.
-//! Without it, both are trusted by their DNS names, as today, and every workspace remote is
-//! refused, since no proof can be checked.
+//! Without it, both are trusted by their DNS names, and the certificate's URI SAN must still be the
+//! identifier named, as for every Plane (D-883); every workspace remote is refused, since no proof
+//! can be checked.
 
 use std::sync::Arc;
 
@@ -78,7 +79,7 @@ pub fn anchor(globals: &Globals, store: &Store) -> Result<Option<Anchor>, Failur
 
 /// The Platform Plane the configuration names: its identifier, when given, and where it is
 /// reached; `None` when it names none.
-fn named(
+pub(crate) fn named(
     globals: &Globals,
     store: &Store,
 ) -> Result<Option<(Option<Identifier>, String)>, Failure> {
@@ -177,6 +178,7 @@ pub fn read(
             "the Platform Plane at {address}, trusted by its DNS name"
         )),
     }
+    tls.expect_identifier = identifier.as_ref().map(ToString::to_string);
     let failed = |error: &permguard_client::http::Error| Failure::from_client(&error.failure());
     let endpoint = permguard_client::Endpoint::parse(&address)
         .map_err(|error| Failure::usage(format!("the Platform Plane `{address}`: {error}")))?;
@@ -221,5 +223,6 @@ pub fn authority_tls(
             record.authority().identifier.clone(),
         ))));
     }
+    tls.expect_identifier = Some(record.authority().identifier.to_string());
     Ok(tls)
 }

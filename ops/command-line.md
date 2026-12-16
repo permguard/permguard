@@ -103,9 +103,9 @@ Under `operations.dual_control` a `stopped` barrier takes a second principal: `e
 | `host identity rotate`          | `identity.admin` | present |     |
 | `host identity reset plan`      | `identity.admin` | present |     |
 | `host identity reset run`       | `identity.admin` | present |     |
-| `host authority trust plan`     | `identity.admin` | present |     |
-| `host authority trust run`      | `identity.admin` | present |     |
+| `host authority trust`          | `identity.admin` | present |     |
 | `host attestation show`         | `identity.read`  | present |     |
+| `host spaces remove`            | offline          | present |     |
 
 ## Membership
 

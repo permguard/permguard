@@ -73,6 +73,20 @@ impl Target {
     }
 }
 
+/// The tenant `--tenant` names wherever a zone is named: `application` when left out
+/// (`req1-iam-community.md` CL CLI), `administration`, `application` or a UUID in lower case.
+pub fn tenant(named: Option<&str>) -> Result<permguard_core::identifier::Tenant, Failure> {
+    match named {
+        None => Ok(permguard_core::identifier::Tenant::Application),
+        Some(named) => permguard_core::identifier::Tenant::parse(named).ok_or_else(|| {
+            Failure::usage(format!(
+                "--tenant `{named}` is not a tenant: `administration`, `application` or a UUID in \
+                 lower case"
+            ))
+        }),
+    }
+}
+
 /// A Plane a command talks to (`req1-iam-community.md` CLI, Workspace remotes, Resolution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plane {
@@ -298,6 +312,22 @@ pub fn tls(
     Ok(options)
 }
 
+/// What a connection to the Plane `identifier` shows and sends, as [`tls`] says, and what its
+/// server proves before anything is sent: its certificate's one URI SAN is `identifier`, checked
+/// after its DNS name, whatever `--tls-skip-verify` says (`req1-iam-community.md` Who the server is,
+/// CL CLI; SEC-021).
+pub fn plane_tls(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+    identifier: &permguard_core::identifier::Identifier,
+) -> Result<TlsOptions, Failure> {
+    let mut options = tls(globals, store, trace, Some(identifier))?;
+    trace.say(format!("its server must prove {identifier}"));
+    options.expect_identifier = Some(identifier.to_string());
+    Ok(options)
+}
+
 /// What a connection to the Host listener shows and sends (TC-1). Toward `resource`, the Host
 /// or a space a call is about, the configured credential's token, as [`tls`] gives it, once an
 /// Authority Plane is configured to ask it of. Otherwise the Host listener's own material as
@@ -424,6 +454,7 @@ pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsO
         token: None,
         authorizer: None,
         server_trust: None,
+        expect_identifier: None,
     })
 }
 

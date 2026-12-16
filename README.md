@@ -840,9 +840,11 @@ permguard completion zsh                   # shell completions
 Operate a Host:
 
 ```sh
-permguard host members --help    # membership enrollment, approval and lifecycle, on the Host listener
+permguard host members --help    # grants and memberships of the space --space names, on the Host listener
 permguard host streams --help    # the streams the Host produces and consumes
-permguard authority --help       # the Authority Plane's service accounts, keys and tokens; `host grants bootstrap` is the offline recovery
+permguard authority --help       # the Authority Plane's rights, roles, authorities, service accounts, keys and tokens; `host grants bootstrap` is the offline recovery
+permguard host authority trust --help  # the Authority Plane's Host identity this Host trusts: one command, waiting for an approval under dual control
+permguard host spaces remove --help    # a space removed offline, every instance stopped, confirmed by its identifier
 permguard host identity --help   # the Host identity; provisioning and emergency reset are offline
 permguard host holds --help      # legal and incident holds that keep ledgers from garbage collection
 permguard host keys --help       # the key rings: keys, rotation, revocation and the verification bundle

@@ -192,6 +192,29 @@ pub fn inspect(
     }
 }
 
+/// A report of no plane yet, which [`InspectReport::add`] fills one plane at a time.
+pub fn inspect_none() -> InspectReport {
+    InspectReport {
+        checked_at: time::to_rfc3339(now()),
+        total: 0,
+        reachable: 0,
+        refused: 0,
+        ready: 0,
+        planes: Vec::new(),
+    }
+}
+
+impl InspectReport {
+    /// Adds `plane` to the report, and to its counts.
+    pub fn add(&mut self, plane: PlaneInspection) {
+        self.total += 1;
+        self.reachable += usize::from(plane.status.is_reachable());
+        self.ready += usize::from(plane.status == Status::Ready);
+        self.refused += usize::from(plane.status == Status::Refused);
+        self.planes.push(plane);
+    }
+}
+
 /// Asks one endpoint what it is and how it is, and turns whatever happens into a line of the report.
 fn probe(
     prober: &Prober<'_>,

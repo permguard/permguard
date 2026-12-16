@@ -32,23 +32,33 @@ pub fn inspect_command(
             .then(|| crate::target::plane(plane, globals, &store, trace))
             .transpose()
     };
-    let mut planes = Vec::new();
+    let mut planes: Vec<(
+        &'static str,
+        Option<permguard_core::identifier::Identifier>,
+        String,
+    )> = Vec::new();
+    // The Platform Plane first, when the configuration names it: by its identifier when given,
+    // at its address (`req1-iam-community.md` CL CLI, `inspect`; D-378).
+    if let Some((identifier, address)) = crate::platform::named(globals, &store)? {
+        planes.push(("platform", identifier, address));
+    }
     if let Some(reached) = configured(crate::target::Plane::Control, "control-plane.identifier")? {
-        planes.push(("control", reached));
+        planes.push(("control", Some(reached.identifier), reached.endpoint));
     }
     if let Some(reached) = configured(crate::target::Plane::Data, "data-plane.identifier")? {
-        planes.push(("data", reached));
+        planes.push(("data", Some(reached.identifier), reached.endpoint));
     }
     if planes.is_empty() {
         return Err(Failure::usage(
             "no Plane is configured: inspect probes each Plane named by its identifier, \
-             control-plane.identifier (--control-plane) and data-plane.identifier (--data-plane)",
+             control-plane.identifier (--control-plane) and data-plane.identifier (--data-plane), \
+             and the Platform Plane auth.client.platform_endpoint names",
         ));
     }
     let endpoints = planes
         .iter()
-        .map(|(plane, reached)| {
-            permguard_client::Endpoint::parse(&reached.endpoint)
+        .map(|(plane, _, address)| {
+            permguard_client::Endpoint::parse(address)
                 .map(|endpoint| (*plane, endpoint))
                 .map_err(|error| Failure::usage(error.to_string()))
         })
@@ -103,38 +113,54 @@ pub fn inspect_command(
     }
 
     let within = Duration::from_secs(timeout.max(1));
-    let client = Client::new(within, tls.clone(), needs_tls).map_err(Failure::usage)?;
-    let prober = inspect::Prober {
-        client: &client,
-        tls: &tls,
-        timeout: within,
-    };
-    let mut report = inspect::inspect(&prober, &endpoints, trace);
-    // The identifier each proves: a Control Plane by its first-contact proof, checked as a
-    // workspace remote's; a Data Plane serves none.
-    for (inspected, (_, reached)) in report.planes.iter_mut().zip(&planes) {
-        inspected.identifier = Some(reached.identifier.to_string());
-        if inspected.plane != "control" {
-            inspected.unproved = Some("a Data Plane serves no first-contact proof".to_owned());
-            continue;
-        }
-        let proved = crate::proof::prove(
-            &reached.endpoint,
-            &tls,
-            &reached.identifier,
-            globals,
-            &store,
-            trace,
-        );
-        match proved {
-            Ok(proved) => inspected.proves = Some(proved.identifier.to_string()),
-            Err(failure) => {
-                if failure.code == permguard_core::codes::client::IDENTITY_MISMATCH {
-                    report.refused += 1;
+    // Each Plane through a client of its own, which proves its identifier by its certificate's
+    // URI SAN in the handshake (D-883): one that names another is refused, `identity_mismatch`.
+    let mut report = inspect::inspect_none();
+    for ((_, identifier, address), asked) in planes.iter().zip(&endpoints) {
+        let mut proving = tls.clone();
+        proving.expect_identifier = identifier.as_ref().map(ToString::to_string);
+        let client = Client::new(within, proving.clone(), needs_tls).map_err(Failure::usage)?;
+        let prober = inspect::Prober {
+            client: &client,
+            tls: &proving,
+            timeout: within,
+        };
+        let mut probed = inspect::inspect(&prober, std::slice::from_ref(asked), trace);
+        let mut inspected = probed.planes.remove(0);
+        inspected.identifier = identifier.as_ref().map(ToString::to_string);
+        let answered =
+            inspected.status.is_reachable() && inspected.status != inspect::Status::Refused;
+        match identifier {
+            // A Control Plane serves its first-contact proof too, checked as a workspace
+            // remote's: what it proves is that proof's.
+            Some(identifier) if inspected.plane == "control" => {
+                match crate::proof::prove(address, &tls, identifier, globals, &store, trace) {
+                    Ok(proved) => inspected.proves = Some(proved.identifier.to_string()),
+                    Err(failure) => {
+                        if failure.code == permguard_core::codes::client::IDENTITY_MISMATCH {
+                            report.refused += 1;
+                        }
+                        inspected.unproved = Some(failure.message);
+                    }
                 }
-                inspected.unproved = Some(failure.message);
+            }
+            Some(identifier) if answered && asked.1.is_tls() => {
+                inspected.proves = Some(identifier.to_string());
+            }
+            Some(_) if answered => {
+                inspected.unproved =
+                    Some("reached in the clear: no certificate proves its identifier".to_owned());
+            }
+            Some(_) => {}
+            None => {
+                inspected.unproved = Some(
+                    "no identifier is configured for it (auth.client.platform): its certificate \
+                     is checked by its DNS name alone"
+                        .to_owned(),
+                );
             }
         }
+        report.add(inspected);
     }
 
     render(&report, globals.output, trace)?;

@@ -808,6 +808,109 @@ fn a_damaged_shared_layout_is_not_restored_on_postgresql_and_s3() {
     );
 }
 
+/// D-884 on `postgresql-s3` (Configuration and runtime state: `permguard host spaces remove`):
+/// refused while an instance holds the Host's lease, and without the space's identifier as its
+/// confirmation; then every row keyed by the space, its registry row among them, and its objects
+/// in the bucket go, the other spaces and the Host's own stay, and the removal is numbered in the
+/// Host's own `security_seq`; a second removal finds no space.
+#[test]
+fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3() {
+    let test = "d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[CONTROL, DATA]);
+    let (control, data) = (plane(&spaces, CONTROL), plane(&spaces, DATA));
+    snapshot.number(data, 1);
+    let removed_object = format!("{data}/tenants/application/zones/z/mirror");
+    let kept_object = format!("{control}/tenants/application/zones/z/objects/ab");
+    for key in [&removed_object, &kept_object] {
+        snapshot.bucket.put_new(key, b"bytes").expect("written");
+    }
+    let data_text = data.to_string();
+    let remove = |confirm: Option<&str>| {
+        let mut args = vec!["host", "spaces", "remove", "--space", data_text.as_str()];
+        if let Some(confirm) = confirm {
+            args.extend(["--confirm", confirm]);
+        }
+        snapshot.run(&args)
+    };
+
+    let running = permguard_postgres::lease::acquire(
+        &snapshot.schema.database,
+        permguard_postgres::host_state::HOST_LEASE,
+        "instance-a",
+        Duration::from_secs(600),
+    )
+    .expect("answered")
+    .expect("an instance holds the lease");
+    let refused = remove(Some(DATA));
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("lease"), "{}", stderr(&refused));
+    permguard_postgres::lease::release(&snapshot.schema.database, &running).expect("stopped");
+
+    for confirm in [None, Some(CONTROL)] {
+        let refused = remove(confirm);
+        assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+        assert!(stderr(&refused).contains(DATA), "{}", stderr(&refused));
+    }
+    assert!(
+        snapshot.registry().get(data).is_some(),
+        "nothing was removed"
+    );
+    let before = permguard_postgres::host_state::security_seqs(&snapshot.schema.database)
+        .expect("read")
+        .get(&PlaneId::HOST)
+        .copied();
+
+    let removed = json(&remove(Some(DATA)));
+    assert_eq!(removed["plane_id"], data_text.as_str(), "{removed}");
+    assert_eq!(removed["identifier"], DATA, "{removed}");
+    let registry = snapshot.registry();
+    assert!(registry.get(data).is_none(), "out of the registry");
+    assert!(registry.get(control).is_some(), "the other space stays");
+    let keyed = |plane: PlaneId| -> i64 {
+        snapshot
+            .schema
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_one(
+                        "SELECT count(*) FROM permguard_security_seq WHERE plane_id = $1",
+                        &[&plane.as_bytes().as_slice()],
+                    )?
+                    .get(0))
+            })
+            .expect("counted")
+    };
+    assert_eq!(keyed(data), 0, "its rows are gone");
+    let keys: Vec<String> = snapshot
+        .bucket
+        .list("")
+        .expect("listed")
+        .into_iter()
+        .map(|object| object.key)
+        .collect();
+    assert!(!keys.contains(&removed_object), "{keys:?}");
+    assert!(keys.contains(&kept_object), "{keys:?}");
+    let after = permguard_postgres::host_state::security_seqs(&snapshot.schema.database)
+        .expect("read")
+        .get(&PlaneId::HOST)
+        .copied();
+    assert!(
+        after > before,
+        "numbered in the Host's own space: {before:?} {after:?}"
+    );
+
+    let again = remove(Some(DATA));
+    assert_eq!(again.status.code(), Some(64), "{}", stderr(&again));
+    assert!(
+        stderr(&again).contains("holds no space"),
+        "{}",
+        stderr(&again)
+    );
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

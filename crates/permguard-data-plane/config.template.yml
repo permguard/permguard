@@ -197,7 +197,9 @@ dataPlane:
       addr: 0.0.0.0:7443
       # From the `production` profile a public listener beyond loopback serves TLS, or the
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
-      # HTTP and gRPC share this address, so they state the same block.
+      # HTTP and gRPC share this address, so they state the same block. The certificate is the
+      # Plane's attestation, whose URI SAN the CLI and the SDKs prove before they send anything;
+      # the development one, `tls/data-plane.pem`, under `autogenerate`.
       tls:
         cert: /etc/permguard/attestation/data-plane.pem
         key: /etc/permguard/attestation/data-plane.key

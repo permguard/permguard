@@ -90,6 +90,10 @@ pub struct TlsOptions {
     /// (`req1-iam-community.md` Who the server is). Neither `ca_file` nor `skip_verify` then
     /// changes what is checked.
     pub server_trust: Option<ServerTrusted>,
+    /// The identifier the server's certificate must name as its one URI SAN, checked after its
+    /// DNS name, `ca_file` and `skip_verify` as they say: a Plane the client names by identifier
+    /// (`req1-iam-community.md` Who the server is, CL CLI). `--tls-skip-verify` never skips it.
+    pub expect_identifier: Option<String>,
 }
 
 /// A server proved by its attestation, as [`TlsOptions::server_trust`] holds it.
@@ -161,12 +165,31 @@ impl TlsOptions {
             builder.dangerous().with_custom_certificate_verifier(
                 permguard_tls::AttestedServer::new(Arc::clone(&trusted.0)),
             )
-        } else if self.skip_verify {
+        } else {
+            let verifier: Arc<dyn ServerCertVerifier> = if self.skip_verify {
+                Arc::new(AcceptAnyServer {
+                    provider: Arc::clone(&provider),
+                })
+            } else {
+                rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    Arc::new(self.roots()?),
+                    Arc::clone(&provider),
+                )
+                .build()
+                .map_err(|error| Error::Config {
+                    detail: error.to_string(),
+                })?
+            };
+            let verifier = match &self.expect_identifier {
+                Some(expected) => Arc::new(ExpectingIdentifier {
+                    inner: verifier,
+                    expected: expected.clone(),
+                }),
+                None => verifier,
+            };
             builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(AcceptAnyServer { provider }))
-        } else {
-            builder.with_root_certificates(self.roots()?)
+                .with_custom_certificate_verifier(verifier)
         };
 
         let key = self.key()?;
@@ -392,6 +415,97 @@ impl ServerCertVerifier for AcceptAnyServer {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+/// The server's certificate checked as `inner` checks it, then its one URI SAN against the
+/// identifier expected: a server that names another, or none, is refused in the handshake, before
+/// anything is sent (`req1-iam-community.md` Who the server is, SEC-021).
+#[derive(Debug)]
+struct ExpectingIdentifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    expected: String,
+}
+
+impl ServerCertVerifier for ExpectingIdentifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        let why = match permguard_host::x509::uri_of(end_entity.as_ref()) {
+            Ok(named) if named == self.expected => return Ok(verified),
+            Ok(named) => format!(
+                "the server is not {}: its certificate names {named}",
+                self.expected
+            ),
+            Err(why) => format!("the server is not proved to be {}: {why}", self.expected),
+        };
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Other(rustls::OtherError(Arc::new(NotExpected(why)))),
+        ))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// Why a server was not the identifier expected, carried by the handshake's error, which rustls
+/// writes with `Debug`: both read as the reason.
+struct NotExpected(String);
+
+impl fmt::Debug for NotExpected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for NotExpected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotExpected {}
+
+/// Why the handshake `refused` was refused, when it is a server that is not the identifier
+/// expected ([`TlsOptions::expect_identifier`]).
+pub(crate) fn not_expected(refused: &rustls::Error) -> Option<String> {
+    match refused {
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => other
+            .0
+            .downcast_ref::<NotExpected>()
+            .map(|why| why.0.clone()),
+        _ => None,
     }
 }
 

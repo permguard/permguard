@@ -276,6 +276,59 @@ fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
     {
         return Some(format!("`--coordinator-address` is removed: {proved}"));
     }
+    removed_command(&words)
+}
+
+/// A command or a flag of today the target replaced (`req1-iam-community.md` CL CLI: "Every form
+/// of today the table changes is refused with the target form in the message"), and the message
+/// that names what replaces it.
+fn removed_command(words: &[&str]) -> Option<String> {
+    let follows = |command: &[&str]| {
+        words
+            .windows(command.len())
+            .position(|window| window == command)
+            .map(|at| &words[at + command.len()..])
+    };
+    let flag = |name: &str| {
+        words
+            .iter()
+            .any(|arg| *arg == name || arg.starts_with(&format!("{name}=")))
+    };
+    if let Some(rest) = follows(&["host", "authority", "trust"])
+        && let Some(step) = rest.first().filter(|step| matches!(**step, "plan" | "run"))
+    {
+        return Some(format!(
+            "`host authority trust {step}` is removed: the trust is one command, `permguard host \
+             authority trust --host <identifier> --identity <fingerprint>`, which under dual \
+             control waits for another operator's `permguard host plans approve <plan>`"
+        ));
+    }
+    if follows(&["authority", "scopes"]).is_some() {
+        return Some(
+            "`authority scopes` is removed: one table gives rights, `permguard authority rights \
+             get …/authority-plane/tenants/<tenant>/service-account/<account>` and `permguard \
+             authority rights set …/service-account/<account> --resource <destination> --scope \
+             <roles>@<selector>`"
+                .to_owned(),
+        );
+    }
+    if follows(&["authority", "service-accounts", "create"]).is_some() && flag("--scope") {
+        return Some(
+            "`authority service-accounts create --scope` is removed: an account is created with \
+             `--tenant <tenant>` alone, and its rights given by `permguard authority rights set \
+             …/authority-plane/tenants/<tenant>/service-account/<name> --resource <destination> \
+             --scope <roles>@<selector>`"
+                .to_owned(),
+        );
+    }
+    if flag("--endpoint") {
+        return Some(
+            "`--endpoint` is removed: the Control Plane is named by its identifier, \
+             `--control-plane <identifier>`, and `--control-endpoint <url>` overrides where it \
+             is reached"
+                .to_owned(),
+        );
+    }
     None
 }
 
@@ -488,8 +541,16 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Config { action } => config_command(&globals, action, &trace),
         Command::Host {
             server_config,
+            host,
+            space,
             action,
-        } => commands::host::host_command(&globals, server_config.as_deref(), action, &trace),
+        } => commands::host::host_command(
+            &globals,
+            server_config.as_deref(),
+            (host.as_deref(), space.as_deref()),
+            action,
+            &trace,
+        ),
         Command::Authority { action } => {
             commands::authority::authority_command(&globals, action, &trace)
         }
@@ -498,18 +559,25 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
             server_config,
             action,
         } => commands::restore::restore_command(&globals, server_config.as_deref(), action, &trace),
-        Command::Gc { action } => commands::host_ops::gc_command(&globals, action, &trace),
+        Command::Gc { space, action } => {
+            commands::host_ops::gc_command(&globals, space.as_deref(), action, &trace)
+        }
         Command::Reclaim {
             action: crate::args::ReclaimAction::Run(args),
         } => commands::reclaim::run(&globals, &trace, args),
         Command::Evidence {
             action: crate::args::EvidenceAction::RotateCursorRoot { store },
             server_config,
+            space,
         } => {
+            commands::host::About::parse(None, space.as_deref())?.only(
+                "evidence rotate-cursor-root",
+                commands::host::Takes::Neither,
+            )?;
             commands::shared::rotate_cursor_root(&globals, server_config.as_deref(), &store, &trace)
         }
-        Command::Evidence { action, .. } => {
-            commands::host_ops::evidence_command(&globals, action, &trace)
+        Command::Evidence { action, space, .. } => {
+            commands::host_ops::evidence_command(&globals, space.as_deref(), action, &trace)
         }
         Command::Backup {
             server_config,
@@ -686,6 +754,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
                 }
                 | HostAction::Grants { .. }
                 | HostAction::Holds { .. }
+                | HostAction::Spaces { .. }
                 | HostAction::Audit {
                     action: crate::args::AuditAction::Copy { .. },
                 } => Class::Volume,

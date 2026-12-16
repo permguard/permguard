@@ -1002,7 +1002,7 @@ fn connect(
         ));
         let reader = decisions::client(
             &target.endpoint,
-            &target::tls(globals, &store, trace, Some(&target.identifier))?,
+            &target::plane_tls(globals, &store, trace, &target.identifier)?,
             crate::narrator::for_run(globals.verbose),
         )
         .map_err(Failure::usage)?;
@@ -1036,7 +1036,7 @@ fn connect(
     trace.say(format!("reading {zone}/{ledger} from {}", target.endpoint));
     let reader = decisions::client(
         &target.endpoint,
-        &target::tls(globals, &store, trace, Some(&target.identifier))?,
+        &target::plane_tls(globals, &store, trace, &target.identifier)?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;

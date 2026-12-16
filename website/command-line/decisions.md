@@ -163,14 +163,14 @@ permguard events verify --file events.json --keys plane-keys.json -o json
 ## evidence anchors
 
 Prints the retained prefix anchors of a ledger's decision and event streams, and the ranges they cover, as the Host keeps them.
-It reaches the Host listener at `--host-endpoint`, and takes the zone and the ledger by id.
+It reaches the Host listener at `--host-endpoint`, its token asked for the space `--space` names, and takes the zone and the ledger by id, the zone's tenant `--tenant`, `application` when left out.
 
 ```sh
 permguard evidence anchors [OPTIONS] <ZONE> <LEDGER>
 ```
 
 ```sh
-permguard evidence anchors 0198f3bb-0000-7000-8000-000000000002 0198f3bb-0000-7000-8000-000000000003
+permguard evidence --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 anchors 0198f3bb-0000-7000-8000-000000000002 0198f3bb-0000-7000-8000-000000000003 --tenant application
 ```
 
 A stream type the Host does not serve, and a ledger its streams do not list, are said so in the report.

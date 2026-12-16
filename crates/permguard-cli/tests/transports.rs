@@ -74,6 +74,10 @@ struct Pki {
     authority: PathBuf,
     certificate: PathBuf,
     key: PathBuf,
+    /// The Data Plane's certificate, its key beside it as `data-server.key`: the fake plane serves
+    /// it on a listener of its own, the Data Plane the CLI proves.
+    #[allow(dead_code)]
+    data_certificate: PathBuf,
     /// An operator's client certificate the same authority signed, and its key's PEM.
     client_certificate: PathBuf,
     client_key_pem: String,
@@ -87,9 +91,20 @@ fn pki(dir: &Path) -> Pki {
     let authority_key = rcgen::KeyPair::generate().expect("a key");
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
-    let server = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters");
-    let server_key = rcgen::KeyPair::generate().expect("a key");
-    let signed = server.signed_by(&server_key, &issuer).expect("signed");
+    // Each Plane's server certificate is its attestation: its one URI SAN is the identifier the
+    // CLI expects, beside the DNS name it dials (`req1-iam-community.md` Who the server is).
+    let plane = |identifier: &str| {
+        let mut params =
+            rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters");
+        params
+            .subject_alt_names
+            .push(rcgen::SanType::URI(identifier.try_into().expect("a URI")));
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let signed = params.signed_by(&key, &issuer).expect("signed");
+        (signed, key)
+    };
+    let (signed, server_key) = plane("permguard://localhost/global/local/control-plane/local");
+    let (data_signed, data_key) = plane("permguard://localhost/global/local/data-plane/local");
     let write = |name: &str, text: &str| {
         let path = dir.join(name);
         std::fs::write(&path, text).expect("written");
@@ -119,6 +134,10 @@ fn pki(dir: &Path) -> Pki {
         authority: write("ca.pem", &authority.pem()),
         certificate: write("server.pem", &signed.pem()),
         key: write("server.key", &server_key.serialize_pem()),
+        data_certificate: {
+            write("data-server.key", &data_key.serialize_pem());
+            write("data-server.pem", &data_signed.pem())
+        },
         client_certificate: write("client.pem", &client_signed.pem()),
         client_key_pem: client_key.serialize_pem(),
         expired_client: write("expired.pem", &expired.pem()),
@@ -138,7 +157,27 @@ fn serve(router: Router, pki: &Pki, seen: Seen) -> SocketAddr {
     )
 }
 
-/// Serves `router` under `settings`, `authenticator` deciding who each bearer is.
+/// The Data Plane's port of each fake plane served over TLS, by its Control Plane's port.
+static DATA_PORTS: Mutex<Vec<(u16, u16)>> = Mutex::new(Vec::new());
+
+/// `endpoint` of a fake plane, as the Data Plane is reached: its listener that serves the Data
+/// Plane's certificate when it has one, the same address otherwise.
+fn data_endpoint(endpoint: &str) -> String {
+    let Some((base, port)) = endpoint.rsplit_once(':') else {
+        return endpoint.to_owned();
+    };
+    let port: u16 = port.parse().unwrap_or_default();
+    let data = DATA_PORTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(control, _)| *control == port)
+        .map_or(port, |(_, data)| *data);
+    format!("{base}:{data}")
+}
+
+/// Serves `router` under `settings`, `authenticator` deciding who each bearer is: over TLS, a
+/// second listener serves the same router with the Data Plane's certificate (`data_endpoint`).
 fn serve_with(
     router: Router,
     settings: impl Into<Option<TlsSettings>>,
@@ -146,6 +185,36 @@ fn serve_with(
     authenticator: Arc<dyn permguard_core::authz::Authenticator>,
 ) -> SocketAddr {
     let settings = settings.into();
+    let data = settings.as_ref().map(|settings| {
+        TlsSettings::new(
+            settings.certificate().with_file_name("data-server.pem"),
+            settings.key().with_file_name("data-server.key"),
+        )
+        .with_client_auth(settings.client_auth())
+    });
+    let control = listen(
+        router.clone(),
+        settings,
+        Arc::clone(&seen),
+        Arc::clone(&authenticator),
+    );
+    if let Some(data) = data.filter(|data| data.certificate().exists()) {
+        let data = listen(router, Some(data), seen, authenticator);
+        DATA_PORTS
+            .lock()
+            .unwrap()
+            .push((control.port(), data.port()));
+    }
+    control
+}
+
+/// Serves `router` under `settings` on a loopback port.
+fn listen(
+    router: Router,
+    settings: Option<TlsSettings>,
+    seen: Seen,
+    authenticator: Arc<dyn permguard_core::authz::Authenticator>,
+) -> SocketAddr {
     let (bound, address) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1150,11 +1219,17 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                 "--token-file".into(),
                 token.display().to_string(),
             ];
+            let to_data = args.last().is_some_and(|flag| flag == "--data-endpoint");
+            let reached = if to_data {
+                data_endpoint(&endpoint)
+            } else {
+                endpoint.clone()
+            };
             full.extend(args.iter().cloned());
-            full.push(endpoint.clone());
+            full.push(reached.clone());
             if name == "inspect" {
                 full.push("--data-endpoint".into());
-                full.push(endpoint.clone());
+                full.push(data_endpoint(&endpoint));
             }
             if name == "remote add" {
                 // A remote is remembered once: the second scheme replaces the first.
@@ -1183,7 +1258,9 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                     .all(|value| value.as_deref() == Some(&format!("Bearer {TOKEN}"))),
                 "{name} over {scheme} sent {received:?}"
             );
-            answers.push((output.status.code(), normalized(&stdout, &endpoint), stderr));
+            // `inspect` names the Data Plane's listener beside the Control Plane's.
+            let stdout = stdout.replace(&data_endpoint(&endpoint), "DATA_ENDPOINT");
+            answers.push((output.status.code(), normalized(&stdout, &reached), stderr));
         }
         let (https, grpcs) = (&answers[0], &answers[1]);
         assert_eq!(
@@ -1341,7 +1418,7 @@ fn an_empty_profile_reaches_the_plane_and_its_refusal_names_the_profiles() {
                 "--ledger".to_owned(),
                 "main-ledger".to_owned(),
                 "--data-endpoint".to_owned(),
-                endpoint.clone(),
+                data_endpoint(&endpoint),
             ];
             if let Some(profile) = profile {
                 args.extend(["--profile".to_owned(), profile.to_owned()]);
@@ -2032,9 +2109,14 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 "--token-file",
                 token.to_str().unwrap(),
             ];
+            let reached = if flag == "--data-endpoint" {
+                data_endpoint(&endpoint)
+            } else {
+                endpoint.clone()
+            };
             args.extend(command.iter().copied());
             args.push(flag);
-            args.push(&endpoint);
+            args.push(&reached);
             let output = cli(&dir, &args);
             let failure: Value = serde_json::from_slice(&output.stderr)
                 .unwrap_or_else(|_| panic!("{command:?} {scheme}: {output:?}"));
@@ -2069,7 +2151,7 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 "--control-endpoint",
                 &endpoint,
                 "--data-endpoint",
-                &endpoint,
+                &data_endpoint(&endpoint),
             ],
         );
         assert_eq!(output.status.code(), Some(64), "{scheme}: {output:?}");
@@ -2629,7 +2711,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 "--ledger".into(),
                 "main-ledger".into(),
                 "--data-endpoint".into(),
-                endpoint.clone(),
+                data_endpoint(&endpoint),
             ],
             // A remote's first contact is its proof, asked of whatever answers before anything
             // else: the same refusals.
@@ -2892,4 +2974,72 @@ fn an_answer_that_is_not_a_decision_is_refused() {
             }
         }
     }
+}
+
+/// SEC-021, D-883 (`req1-iam-community.md` Who the server is, CL CLI): a Plane whose certificate's
+/// URI SAN is another identifier is refused in the handshake, before anything is sent, over both
+/// transports, `identity_mismatch`; `--tls-skip-verify` skips the DNS name, never the proof.
+#[test]
+fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anything_is_sent() {
+    let dir = scratch("wrong-san");
+    let pki = pki(&dir);
+    let seen = Seen::default();
+    let address = serve(rest().merge(grpc()), &pki, Arc::clone(&seen));
+    let token = token_file(&dir);
+    for scheme in ["https", "grpcs"] {
+        // The Data Plane's listener, asked as the Control Plane: its certificate names
+        // `…/data-plane/local`.
+        let wrong = data_endpoint(&format!("{scheme}://localhost:{}", address.port()));
+        // `--tls-skip-verify` is refused over grpcs on its own (BUG-0331): https alone.
+        let mut trusts = vec![vec!["--tls-ca-file", pki.authority.to_str().unwrap()]];
+        if scheme == "https" {
+            trusts.push(vec!["--tls-skip-verify"]);
+        }
+        for trust in trusts {
+            // A token is never sent with the DNS check off: that run carries none.
+            let mut args = vec!["-o", "json"];
+            if trust[0] != "--tls-skip-verify" {
+                args.extend(["--token-file", token.to_str().unwrap()]);
+            }
+            args.extend(trust.iter().copied());
+            args.extend(["zones", "list", "--control-endpoint", &wrong]);
+            let output = cli(&dir, &args);
+            assert_eq!(
+                output.status.code(),
+                Some(64),
+                "{scheme} {trust:?}: {output:?}"
+            );
+            // The refusal is the last line: `--tls-skip-verify` warns before it.
+            let said = String::from_utf8_lossy(&output.stderr).into_owned();
+            let failure: Value = serde_json::from_str(said.lines().last().unwrap_or_default())
+                .unwrap_or_else(|_| panic!("{scheme}: {output:?}"));
+            assert_eq!(failure["code"], "identity_mismatch", "{scheme}: {failure}");
+            let message = failure["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains("permguard://localhost/global/local/control-plane/local")
+                    && message.contains("permguard://localhost/global/local/data-plane/local"),
+                "{scheme}: {message}"
+            );
+        }
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no request reached the plane: {:?}",
+        seen.lock().unwrap()
+    );
+    // The same Plane at its own listener answers.
+    let right = cli(
+        &dir,
+        &[
+            "--tls-ca-file",
+            pki.authority.to_str().unwrap(),
+            "--token-file",
+            token.to_str().unwrap(),
+            "zones",
+            "list",
+            "--control-endpoint",
+            &format!("https://localhost:{}", address.port()),
+        ],
+    );
+    assert_eq!(right.status.code(), Some(0), "{right:?}");
 }
