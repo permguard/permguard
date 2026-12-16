@@ -16,7 +16,7 @@
 //! | claim              | {1 control, 2 class, 3 by, 4? record} (WP-4.2)                                                |
 //! | assurance_binding  | {1 member, 2 task_ids, 3 policy_revision, 4 claims, 5 result_digest, 6 appraised_by, 7 issued_at, 8 expires_at, 9 verdict} (WP-4.2) |
 //! | assurance_result   | {1 member, 2 task_ids, 3 policy_revision, 4 claims}, digested (WP-4.2)                       |
-//! | operator_approval  | {1 membership_id, 2 control, 3 principal, 4 task_ids, 5 reason, 6 expires_at, 7 approved_at}, digested and audited (WP-4.2) |
+//! | operator_approval  | {1 membership_id, 2 control, 3 principal, 4 task_ids, 5 reason, 6 expires_at, 7 approved_at, 8 issuer when a token names the operator}, digested and audited (WP-4.2) |
 //! | assurance_evidence | [verifier, evidence], digested and never kept (WP-4.2)                                        |
 //! | lease_request      | {1 membership_id, 2 task_id, 3 epoch, 4 resource, 5 member_boot_id, 6? evidence} (WP-4.3)     |
 //! | lease payload      | {1 membership_id, 2 task_id, 3 epoch, 4 coordinator, 5 member, 6 coordinator_boot_id, 7 member_boot_id, 8 selector, 9 resource, 10 limits, 11 issued_at, 12 expires_at, 13 channel_binding, 14? binding_digest, 15 coordinator_plane_id, 16 member_plane_id} (WP-4.3) |
@@ -1340,11 +1340,14 @@ pub struct OperatorApproval {
     pub reason: String,
     pub expires_at: u64,
     pub approved_at: u64,
+    /// The Authority Plane that vouched for the operator: a principal is the pair (`iss`,
+    /// `sub`); `None` for one no token names, the recovery principal.
+    pub issuer: Option<String>,
 }
 
 impl OperatorApproval {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
             (Value::Int(2), Value::Text(self.control.name().to_owned())),
             (Value::Int(3), Value::Text(self.principal.clone())),
@@ -1352,7 +1355,11 @@ impl OperatorApproval {
             (Value::Int(5), Value::Text(self.reason.clone())),
             (Value::Int(6), uint(self.expires_at)?),
             (Value::Int(7), uint(self.approved_at)?),
-        ])
+        ];
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(8), Value::Text(issuer.clone())));
+        }
+        encode(pairs)
     }
 
     /// The digest the claim cites the approval by.

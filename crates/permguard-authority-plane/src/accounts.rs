@@ -252,6 +252,17 @@ pub struct Exported {
     pub operations: Vec<(OperationId, u64, String)>,
 }
 
+/// Whether `tenant`'s accounts may be removed: never a fixed tenant's, `administration`'s holding
+/// `admin` above all.
+pub fn removable(tenant: Tenant) -> Result<(), AccountsError> {
+    if matches!(tenant, Tenant::Administration | Tenant::Application) {
+        return Err(AccountsError::Invalid(format!(
+            "`{tenant}` is a fixed tenant: its accounts are never removed whole"
+        )));
+    }
+    Ok(())
+}
+
 /// The accounts of one Authority Plane: the only way its code reads and changes them.
 ///
 /// A call holds one complete rule: what it checks and what it writes are never two calls a
@@ -316,6 +327,12 @@ pub trait AccountStore: Send + Sync + std::fmt::Debug {
         by: &str,
         now: u64,
     ) -> Result<Account, AccountsError>;
+
+    /// Removes every account of `tenant`, their keys with them, and on a volume the tenant's
+    /// `accounts/` directory whole: the last step of deleting a tenant, once its accounts' deletions
+    /// are recorded (`req1-iam-community.md` Tenants on the volume; D-885). Answers how many
+    /// accounts it held. The revision is not raised: nothing of the tenant is left to number.
+    fn remove_tenant(&self, tenant: Tenant) -> Result<usize, AccountsError>;
 
     /// Deletes the account `name` of `tenant`, its keys with it, once `allow` has seen it as it
     /// stands and let it go; `admin` is never deleted. `allow` runs inside the store, as the change of

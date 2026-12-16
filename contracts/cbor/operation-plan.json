@@ -82,6 +82,13 @@
           "type": "uint",
           "occurs": "required",
           "note": "seconds since the epoch"
+        },
+        {
+          "label": 12,
+          "name": "issuer",
+          "type": "text",
+          "occurs": "optional",
+          "note": "the planner's Authority Plane: a principal is the pair (`iss`, `sub`); absent for a planner no token names"
         }
       ]
     },
@@ -115,6 +122,13 @@
           "type": "bytes",
           "occurs": "required",
           "note": "16 bytes, the Host that attests it"
+        },
+        {
+          "label": 5,
+          "name": "issuer",
+          "type": "text",
+          "occurs": "optional",
+          "note": "the approver's Authority Plane; absent for a principal no token names"
         }
       ]
     },

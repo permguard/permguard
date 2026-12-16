@@ -789,13 +789,34 @@ pub fn gc_command(
     use crate::args::{GcAction, GcObjectsAction, GcTenantAction};
     use permguard_host::api::gc::{GcPlanned, PlanGc, RunGc};
 
-    let host = online_host(globals, trace)?;
     let action = match action {
         GcAction::Objects { action } => action,
         GcAction::Tenant { action } => {
             let job = permguard_host::gc::TENANT;
+            // The space a deletion is toward: its token asked for it, its Plane the scope's.
+            let toward = |space: Option<&str>| match space {
+                Some(space) => {
+                    let named = permguard_core::identifier::Identifier::parse(space)
+                        .map_err(|error| Failure::usage(format!("--space: {error}")))?;
+                    let plane = match named.kind() {
+                        permguard_core::identifier::Kind::ControlPlane => CONTROL_PLANE,
+                        permguard_core::identifier::Kind::AuthorityPlane => "authority",
+                        other => {
+                            return Err(Failure::usage(format!(
+                                "--space names a Control Plane or the Authority Plane, not a                                  `{other}`"
+                            )));
+                        }
+                    };
+                    Ok((
+                        super::host::online_host_toward(globals, trace, &named)?,
+                        plane,
+                    ))
+                }
+                None => Ok((online_host(globals, trace)?, CONTROL_PLANE)),
+            };
             match action {
-                GcTenantAction::Plan { tenant, out } => {
+                GcTenantAction::Plan { tenant, out, space } => {
+                    let (host, plane) = toward(space.as_deref())?;
                     let tenant =
                         permguard_core::identifier::Tenant::parse(&tenant).ok_or_else(|| {
                             Failure::usage(format!(
@@ -810,11 +831,8 @@ pub fn gc_command(
                             &PlanGc {
                                 idempotency: idempotency(),
                                 resource: Some(
-                                    permguard_core::authz::Resource::plane_tenant(
-                                        CONTROL_PLANE,
-                                        tenant,
-                                    )
-                                    .to_string(),
+                                    permguard_core::authz::Resource::plane_tenant(plane, tenant)
+                                        .to_string(),
                                 ),
                             },
                         )
@@ -822,7 +840,11 @@ pub fn gc_command(
                     fill(reserved, &planned)?;
                     render_json(&planned, globals, trace)?;
                 }
-                GcTenantAction::Run { confirm_file } => {
+                GcTenantAction::Run {
+                    confirm_file,
+                    space,
+                } => {
+                    let (host, _) = toward(space.as_deref())?;
                     let plan: GcPlanned =
                         read_json(&rooted_file(globals, &confirm_file), "gc plan")?;
                     if plan.job != job {
@@ -846,6 +868,7 @@ pub fn gc_command(
             return Ok(ExitCode::SUCCESS);
         }
     };
+    let host = online_host(globals, trace)?;
     match action {
         GcObjectsAction::Plan { zone, ledger, out } => {
             // An id is one component of the scope: anything else would move it (after the

@@ -531,7 +531,7 @@ mod task_contract_tests {
                 .expect("declared")
         );
         let (plane, _) = jobs
-            .get(permguard_host::gc::OBJECTS, None)
+            .get(permguard_host::gc::OBJECTS, None, None)
             .expect("provided");
         assert_eq!(plane, crate::PLANE);
     }

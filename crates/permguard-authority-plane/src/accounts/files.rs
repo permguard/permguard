@@ -335,6 +335,17 @@ impl AccountStore for FileAccounts {
         Ok(self.read().revision)
     }
 
+    fn remove_tenant(&self, tenant: Tenant) -> Result<usize, AccountsError> {
+        super::removable(tenant)?;
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let before = state.accounts.len();
+        state.accounts.retain(|(held, _), _| *held != tenant);
+        let removed = before - state.accounts.len();
+        journals.remove(tenant)?;
+        Ok(removed)
+    }
+
     fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError> {
         Ok(self
             .read()

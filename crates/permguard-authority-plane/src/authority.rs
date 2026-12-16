@@ -18,6 +18,7 @@
 //! | revocations      | a Host revoked, keys denied; every revocation a security mutation (`revocations`) |
 
 mod attestations;
+mod deletion;
 mod fetched;
 mod plans;
 mod platform;
@@ -31,6 +32,7 @@ pub use attestations::{
     AuthorityChange, AuthorityGot, AuthorityList, BundleBody, ManagementAnswer, PrefixChange,
     RetireAuthority, SetAuthority, StateChange,
 };
+pub use deletion::TenantRemoved;
 pub use fetched::{Kept, merged};
 pub use plans::{
     ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,

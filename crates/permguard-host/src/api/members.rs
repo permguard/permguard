@@ -1459,6 +1459,54 @@ impl HostApi {
             .find(|side| side.store.membership(id).is_some())
     }
 
+    /// The side a call naming the membership `id` is about: the space its token is for, else the
+    /// side that holds it, so a Host token names one membership on a Host of several sides.
+    fn side_of_member(&self, actor: &Actor, id: &[u8; 16]) -> Result<&MembershipService, Refusal> {
+        let names_a_space = matches!(actor, Actor::Authenticated(context)
+        if context.audience().is_some_and(|audience| {
+            permguard_core::identifier::Identifier::parse(audience)
+                .is_ok_and(|audience| audience.kind() != permguard_core::identifier::Kind::Host)
+        }));
+        let side = match self.holding(id) {
+            Some(side) if !names_a_space => side,
+            _ => self.memberships_of(actor)?,
+        };
+        side.store.catch_up();
+        Ok(side)
+    }
+
+    /// Admits `operation` on the membership `id` (`req1-iam-community.md` Grants and delegation:
+    /// the operation each `host members` command asks, on the space's selector): one this Host
+    /// coordinates under `operation` on its selector, as a token for its space carries it; one it
+    /// follows as a member under `operation` on the Host, whose own it is. The caller holds the
+    /// operation somewhere before anything of the membership is read.
+    pub(super) fn admit_member(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        id: &str,
+    ) -> Result<(super::Admitted<'_>, &MembershipService), Refusal> {
+        let on_host = self.authorization.authorize(
+            actor,
+            operation,
+            &permguard_core::authz::Resource::host(),
+        );
+        if on_host.is_err() {
+            self.holds_anywhere(actor, operation)?;
+        }
+        let membership_id = id_of(id)?;
+        let side = self.side_of_member(actor, &membership_id)?;
+        let held = side
+            .store
+            .membership(&membership_id)
+            .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
+        let admitted = match held.role {
+            Role::Coordinator => self.admit_selector(actor, operation, &held.request.selector)?,
+            Role::Member => self.admit(actor, operation)?,
+        };
+        Ok((admitted, side))
+    }
+
     /// The assurance profile this Host declares to a coordinator: the one its volume runs under.
     pub(super) fn declared_assurance(&self) -> Result<AssuranceProfile, Refusal> {
         self.assurance.profile.parse().map_err(|_| {
@@ -1556,6 +1604,7 @@ impl HostApi {
                         AUDIT_ASSURANCE_APPROVED,
                         Subject::Principal(&approval.principal),
                     )
+                    .issued_by(approval.issuer.as_deref())
                     .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
                     .with_outcome(AuditOutcome::Ok)
                     .on(&target)
@@ -1634,7 +1683,21 @@ impl HostApi {
 
     /// `GET /host/v1/members?status=`.
     pub fn members(&self, actor: &Actor, status: Option<&str>) -> Result<Members, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
+        // `membership.read` on the space's selector: each membership it coordinates listed only
+        // where its reader reads its whole selector; those it follows as a member, the Host's own,
+        // under `membership.read` on the Host.
+        let on_host = self
+            .authorization
+            .authorize(
+                actor,
+                operations::MEMBERSHIP_READ,
+                &permguard_core::authz::Resource::host(),
+            )
+            .is_ok();
+        if !on_host {
+            self.holds_anywhere(actor, operations::MEMBERSHIP_READ)?;
+        }
+        let _permit = self.bounds.admit(&actor.principal()?)?;
         let status = status
             .map(|text| {
                 text.parse::<Status>()
@@ -1649,6 +1712,17 @@ impl HostApi {
                 .memberships()
                 .iter()
                 .filter(|(_, held)| status.is_none_or(|status| held.status == status))
+                .filter(|(_, held)| match held.role {
+                    Role::Coordinator => self
+                        .authorization
+                        .authorize_selector(
+                            actor,
+                            operations::MEMBERSHIP_READ,
+                            &held.request.selector,
+                        )
+                        .is_ok(),
+                    Role::Member => on_host,
+                })
                 .map(|(_, held)| MemberView::of(held, &viewing))
                 .collect(),
         })
@@ -1656,8 +1730,7 @@ impl HostApi {
 
     /// `GET /host/v1/members/{id}`.
     pub fn member(&self, actor: &Actor, id: &str) -> Result<MemberView, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_READ, id)?;
         let held = memberships
             .store
             .membership(&id_of(id)?)
@@ -1833,8 +1906,7 @@ impl HostApi {
     /// `GET /host/v1/members/{id}/sessions`: the open task sessions of a membership this Host
     /// coordinates, with the boot ids a clone alarm names (WP-4.3).
     pub fn member_sessions(&self, actor: &Actor, id: &str) -> Result<MemberSessions, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_READ, id)?;
         let membership_id = id_of(id)?;
         memberships
             .store
@@ -1877,8 +1949,7 @@ impl HostApi {
         id: &str,
         approve: ApproveMember,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_APPROVE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         let mut narrow = approve
@@ -1936,6 +2007,7 @@ impl HostApi {
             approvals: &approvals,
             evidence: &evidence,
             principal: &admitted.principal.to_string(),
+            issuer: admitted.principal.issuer(),
         };
         let now = self.time.now_secs();
         let check = || {
@@ -2047,8 +2119,13 @@ impl HostApi {
         operation: &'static str,
         action: &'static str,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        // A rejection is an approval's answer; a suspension, a resumption and a fence revoke.
+        let asked = if operation == REJECT {
+            operations::MEMBERS_APPROVE
+        } else {
+            operations::MEMBERS_REVOKE
+        };
+        let (admitted, memberships) = self.admit_member(actor, asked, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if change
@@ -2120,8 +2197,7 @@ impl HostApi {
         id: &str,
         change: ChangeMemberRecord,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_ADMIN, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if change.name.is_none() && change.groups.is_none() {
@@ -2167,15 +2243,15 @@ impl HostApi {
             },
             |applying| {
                 let successors = check().map_err(failure)?;
+                let issued = memberships
+                    .store
+                    .transitions(applying, &coordinator, &successors, now)
+                    .map_err(failure)?;
                 let mut answer = None;
-                for manifest in &successors {
-                    let (envelope, _) = memberships
-                        .store
-                        .transition(applying, &coordinator, manifest, now)
-                        .map_err(failure)?;
+                for (manifest, (envelope, _)) in successors.iter().zip(&issued) {
                     if manifest.membership_id == membership_id {
                         answer =
-                            Some(self.changed(applying, &membership_id, manifest, &envelope)?);
+                            Some(self.changed(applying, &membership_id, manifest, envelope)?);
                     }
                 }
                 // The membership named may already carry the record, a change interrupted half-way
@@ -2247,9 +2323,8 @@ impl HostApi {
         change: ChangeMember,
     ) -> Result<MemberChanged, Refusal> {
         // Admitted before anything of the membership is read.
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let held = self
-            .memberships_now_of(actor)?
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
+        let held = memberships
             .store
             .membership(&id_of(id)?)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
@@ -2271,9 +2346,8 @@ impl HostApi {
         change: ChangeMember,
     ) -> Result<MemberChanged, Refusal> {
         // Admitted before anything of the membership is read.
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let held = self
-            .memberships_now_of(actor)?
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
+        let held = memberships
             .store
             .membership(&id_of(id)?)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
@@ -2295,8 +2369,7 @@ impl HostApi {
         id: &str,
         appraise: AppraiseMember,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_APPROVE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if let Some(revoke) = &appraise.revoke {
@@ -2309,6 +2382,7 @@ impl HostApi {
             approvals: &approvals,
             evidence: &evidence,
             principal: &admitted.principal.to_string(),
+            issuer: admitted.principal.issuer(),
         };
         let now = self.time.now_secs();
         let check = || {
@@ -2365,8 +2439,7 @@ impl HostApi {
         id: &str,
         plan: PlanMemberRevoke,
     ) -> Result<Planned, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if plan.reason.is_empty()
@@ -2488,8 +2561,7 @@ impl HostApi {
         id: &str,
         run: RunMemberRevoke,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         let now = self.time.now_secs();
@@ -3643,8 +3715,8 @@ impl HostApi {
         id: &str,
         sync: SyncMembership,
     ) -> Result<MemberView, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let (memberships, connector) = self.member_side_of(actor)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_ADMIN, id)?;
+        let connector = Self::connector_of(memberships)?;
         Mutation {
             idempotency: sync.idempotency.clone(),
             expected_revision: None,
@@ -3667,14 +3739,13 @@ impl HostApi {
         id: &str,
         verify: VerifyMember,
     ) -> Result<MemberVerification, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_READ, id)?;
         let mutation = Mutation {
             idempotency: verify.idempotency.clone(),
             expected_revision: None,
         };
         mutation.validated()?;
         let membership_id = id_of(id)?;
-        let memberships = self.memberships_now_of(actor)?;
         let held = memberships
             .store
             .membership(&membership_id)

@@ -19,6 +19,18 @@ is cut.
 
 ### Changed
 
+- **The membership commands ask their operation on the membership's selector, with a token for the space.**
+  `host members list`, `get`, `sessions` and `verify` ask `membership.read`, `approve` and `reject` `members.approve`, `suspend`, `resume`, `fence` and `revoke plan|run` `members.revoke`, and `record` and `sync` `membership.admin`, each on the selector of a membership the space coordinates.
+  `membership.admin` on the Host alone no longer reaches a coordinated membership; a membership the Host follows as a member stays the Host's own.
+  Every member command takes `--space <identifier>`, the Control Plane's space the token is asked for, so a Host of several Control Planes answers each.
+
+- **Every change of the memberships a Control Plane coordinates is a security mutation.**
+  A grant made, suspended, resumed or revoked, an enrollment, an approval, a rejection, a suspension, a resumption, a fence, a revocation, a rename and a Host recorded revoked each take the next number of the Control Plane space's `security_seq`, and one `host.membership.recorded` record carries every journal entry the change wrote, whole.
+  `restore reconcile` writes them back into the restored space's memberships, on a volume and on PostgreSQL, so a `dr` never brings back a grant or a membership suspended or revoked after the snapshot.
+
+- **A plan, an approval and a retry are kept under the caller's issuer.**
+  A plan receipt (label 12), a plan approval (label 5) and an operator approval of a membership (label 8) name the Authority Plane that vouched for the principal, and a plan is run, and a request retried, only by the same pair (`iss`, `sub`).
+
 - **A member's keys are the keys its registration registered: ring pins and re-pins are gone.**
   A Control Plane verifies a member's shipped batches and the origins it signs into an `events.import` checkpoint with the keys the member space's key registrations registered there: a rotation is the space's next registration in the chain, sent within a second of the ring activating its key, and a batch its new key signs verifies once that registration is acknowledged, while one the replaced key sealed still verifies.
   A batch under a key no registration of the space holds, a revoked attestation key's or a revoked Host's, is answered `unverifiable`, and the member ships it again after a backoff rather than pausing until the membership moves.

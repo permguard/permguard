@@ -170,8 +170,14 @@ fn lookup(unit: &Unit, begin: &Begin) -> Result<Option<Ended>, Stopped> {
             "SELECT operation_id, operation, request_digest, revision, result, target
              FROM permguard_mutations
              WHERE initiator_kind = 'principal' AND initiator = $1 AND request_id = $2
+               AND initiator_issuer IS NOT DISTINCT FROM $4
                AND state = 'applied' AND at > now() - make_interval(secs => $3)",
-            &[&principal, &request_id, &WINDOW.as_secs_f64()],
+            &[
+                &principal,
+                &request_id,
+                &WINDOW.as_secs_f64(),
+                &begin.initiator.issuer(),
+            ],
         )
         .map_err(unavailable)?;
     let Some(row) = held else {
@@ -308,8 +314,14 @@ impl PostgresMutations {
             unit.execute(
                 "UPDATE permguard_mutations SET request_id = NULL, request_digest = NULL
                  WHERE initiator_kind = 'principal' AND initiator = $1 AND request_id = $2
+                   AND initiator_issuer IS NOT DISTINCT FROM $4
                    AND state = 'applied' AND at <= now() - make_interval(secs => $3)",
-                &[&initiator, &request_id, &WINDOW.as_secs_f64()],
+                &[
+                    &initiator,
+                    &request_id,
+                    &WINDOW.as_secs_f64(),
+                    &begin.initiator.issuer(),
+                ],
             )?;
         }
         unit.execute(

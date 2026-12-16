@@ -38,6 +38,8 @@ use permguard_core::identifier::{Kind, Tenant};
 use permguard_core::security::{Gap, MutationRegistry, SecuritySeq};
 use permguard_host::audit::checkpoint::Keys;
 use permguard_host::membership::registration::registrar::{Change, RegistrationStore};
+use permguard_host::membership::security::Recorded;
+use permguard_host::membership::store::MemberStore;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure as Refused};
 use permguard_host::restore::reconcile::{self, Exported, Known, Numbered, Outcome, Segment};
@@ -1081,10 +1083,12 @@ fn settle(
 /// The stopped Plane's stores of one space, which its mutations are written back into.
 enum Stores {
     Authority(permguard_authority_plane::replay::State),
-    /// A Control Plane's catalog and fences, and its registrations' registry.
+    /// A Control Plane's catalog and fences, its registrations' registry and the journal of the
+    /// memberships it coordinates.
     Control {
         state: permguard_control_plane::security::State,
         registrations: Arc<dyn RegistrationStore>,
+        members: Arc<dyn MemberStore>,
     },
     /// The Host's own: what it holds of the Authority Plane, and its rings.
     Host(permguard_host::restore::host::State),
@@ -1093,8 +1097,9 @@ enum Stores {
 /// The mutations of one space, decoded by the types its Plane registers.
 enum Decoded {
     Authority(Vec<permguard_authority_plane::security::Mutation>),
-    /// A Control Plane's space holds two kinds of record: its catalog's and fences', and its
-    /// registrations' (`host.registration.recorded`), each decoded by its action.
+    /// A Control Plane's space holds three kinds of record: its catalog's and fences', its
+    /// registrations' (`host.registration.recorded`) and its memberships'
+    /// (`host.membership.recorded`), each decoded by its action.
     Control(Vec<Control>),
     Host(Vec<Hosted>),
 }
@@ -1111,6 +1116,7 @@ enum Hosted {
 enum Control {
     Catalog(permguard_control_plane::security::Mutation),
     Registration(Change),
+    Membership(Recorded),
 }
 
 /// Decodes `proved` for `space`, every record by the type its action names: the first record of
@@ -1158,13 +1164,21 @@ fn decode(space: Option<&Space>, proved: &[Numbered]) -> Result<Decoded, Gap> {
             let mut registrations = MutationRegistry::default();
             permguard_host::membership::registration::registrar::register(&mut registrations)
                 .map_err(registration_failed)?;
+            let mut memberships = MutationRegistry::default();
+            permguard_host::membership::security::register(&mut memberships)
+                .map_err(registration_failed)?;
             records
                 .map(|record| {
                     let bytes = reconcile::replay_bytes(record);
                     match catalog.decode(&record.action, 1, &bytes) {
-                        Err(Gap::Unregistered { .. }) => registrations
-                            .decode(&record.action, 1, &bytes)
-                            .map(Control::Registration),
+                        Err(Gap::Unregistered { .. }) => {
+                            match registrations.decode(&record.action, 1, &bytes) {
+                                Err(Gap::Unregistered { .. }) => memberships
+                                    .decode(&record.action, 1, &bytes)
+                                    .map(Control::Membership),
+                                decoded => decoded.map(Control::Registration),
+                            }
+                        }
                         decoded => decoded.map(Control::Catalog),
                     }
                 })
@@ -1243,18 +1257,27 @@ impl Decoded {
                 Stores::Control {
                     state,
                     registrations,
+                    members,
                 },
             ) => {
                 let operation = applying.operation_id().to_string();
                 let mut changes = Vec::new();
+                let mut memberships = Vec::new();
                 for mutation in mutations {
                     match mutation {
                         Control::Catalog(mutation) => {
                             permguard_control_plane::security::apply(state, mutation, &operation)?;
                         }
                         Control::Registration(change) => changes.push(change),
+                        Control::Membership(recorded) => memberships.push(recorded.clone()),
                     }
                 }
+                // The memberships it coordinates written back into their journal, each entry
+                // once, in the order the space numbered them.
+                permguard_host::membership::security::replay_recorded(
+                    members.as_ref(),
+                    &memberships,
+                )?;
                 // Registrations are written back in one write of the space's registry, its
                 // revision raised once.
                 if changes.is_empty() {
@@ -1303,6 +1326,12 @@ fn volume_stores(
                         space.plane_id(),
                     ),
                 ),
+                members: Arc::new(
+                    permguard_host::membership::files::FileMembers::open(held, space.plane_id())
+                        .map_err(|error| {
+                            Failure::unavailable(format!("the memberships: {error}"))
+                        })?,
+                ),
             })
         }
     }
@@ -1345,6 +1374,7 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
                     )),
                 },
                 registrations: (registrations.space)(plane).map_err(Failure::unavailable)?,
+                members: (host.shared.members)(plane),
             })
         }
     }

@@ -396,6 +396,7 @@ pub(crate) fn offered_nothing() -> Offered<'static> {
         approvals: &[],
         evidence: &[],
         principal: "spiffe://acme/operators/root",
+        issuer: None,
     }
 }
 
@@ -1225,6 +1226,7 @@ fn a_task_requiring_a_control_is_approved_only_on_the_evidence_the_policy_wants(
             approvals: &[],
             evidence,
             principal: "operator",
+            issuer: None,
         })
     };
     assert!(matches!(
@@ -2265,6 +2267,7 @@ pub(crate) mod protocol {
                     approvals,
                     evidence: &evidence,
                     principal: "operator",
+                    issuer: None,
                 },
                 None,
                 permguard_core::time::unix_now(),
@@ -4395,4 +4398,207 @@ fn sec_003_a_revoked_host_enrolls_nowhere() {
         permguard_core::time::unix_now(),
     );
     assert!(matches!(check(), Err(MembershipError::Enrollment(_))));
+}
+
+/// Runs `work` as one operation `operation` of the membership domain on `engine`.
+fn operate_on(
+    engine: &dyn crate::operations::mutation::Engine,
+    operation: &'static str,
+    action: &'static str,
+    work: &dyn Fn(&Applying<'_>) -> Result<(), MembershipError>,
+) {
+    crate::operations::mutation::run_checked_on::<(), String>(
+        engine,
+        crate::operations::mutation::Begin {
+            domain: DOMAIN,
+            operation,
+            action,
+            initiator: crate::operations::journal::Initiator::System("test".to_owned()),
+            request: None,
+            target: None,
+        },
+        || Ok(()),
+        |applying| {
+            work(applying).map_err(|error| {
+                crate::operations::mutation::Failure::Refused(error.to_string())
+            })?;
+            Ok(crate::operations::mutation::Applied {
+                revision: 0,
+                target: None,
+                value: (),
+            })
+        },
+    )
+    .expect("the operation ran");
+}
+
+/// SEC-027, SEC-010 and SEC-042 (Restore and clone: Community registers every mutation under
+/// `members.grant`, `members.approve`, `members.revoke`): every operation of a coordinating side
+/// takes one number of its space's `security_seq` and records its entries whole, so a side
+/// restored from a snapshot taken before a suspension, a member's rename and a grant's revocation
+/// gets them back from the records, on a volume as on PostgreSQL; replayed twice, nothing more is
+/// written.
+#[test]
+fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_a_volume()
+ {
+    let (c, m) = (Host::new("replay-c"), Host::new("replay-m"));
+    let engine = security::testing::Recording::new(Arc::new(
+        crate::operations::mutation::Mutations::open_offline(&c._volume, "membership-replay")
+            .expect("the mutation engine opens"),
+    ));
+    let numbered: Arc<dyn crate::operations::mutation::Engine> = engine.clone();
+    c.store.number_security(
+        Arc::clone(&numbered),
+        crate::membership::sides::testing::SPACE,
+    );
+    let now = permguard_core::time::unix_now();
+    let grant = c
+        .store
+        .check_grant(
+            &c.control_space(),
+            new_grant(vec![decisions("plane/data/*")]),
+            &maker(),
+            now,
+        )
+        .expect("the grant checks");
+    operate_on(numbered.as_ref(), GRANT, AUDIT_GRANTED, &|applying| {
+        c.store.record_grant(applying, &grant, now)
+    });
+    let (verified, registered, space, presentation) = (
+        m.verified(),
+        m.member(),
+        c.control_space(),
+        m.presentation(),
+    );
+    let (pending, _) = c
+        .store
+        .check_join(
+            &c.coordinator(),
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&m),
+            now,
+        )
+        .expect("the join checks")
+        .new
+        .remove(0);
+    let id = pending.membership_id;
+    operate_on(numbered.as_ref(), ENROLL, AUDIT_ENROLLED, &|applying| {
+        c.store
+            .enroll(applying, std::slice::from_ref(&pending), now)
+    });
+    let (manifest, _) = c
+        .store
+        .check_approve(
+            &c.coordinator(),
+            &capabilities(),
+            &id,
+            None,
+            None,
+            &offered_nothing(),
+            Some(1),
+            now,
+        )
+        .expect("approvable");
+    operate_on(numbered.as_ref(), APPROVE, AUDIT_APPROVED, &|applying| {
+        c.store
+            .approve(applying, &c.coordinator(), &manifest, now)
+            .map(|_| ())
+    });
+
+    // The snapshot: the side's journal as it stood, in another space of the volume, and the
+    // records numbered up to it.
+    let snapshot_space = crate::spaces::PlaneId::from_bytes([0x5A; 16]);
+    let snapshot = files::FileMembers::open(&c._volume, snapshot_space).expect("opens");
+    let live = files::FileMembers::open(&c._volume, crate::membership::sides::testing::SPACE)
+        .expect("opens");
+    for (index, entry) in live.entries().expect("reads").iter().enumerate() {
+        snapshot
+            .append(
+                index as u64 + 1,
+                &permguard_objects::cbor::encode(entry).expect("encodes"),
+            )
+            .expect("kept in the snapshot");
+    }
+    let watermark = engine.records().len();
+    assert_eq!(watermark, 3, "the grant, the enrollment and the approval");
+
+    // After the snapshot: suspended, renamed (a successor of every live membership of the member,
+    // in one operation), and the grant revoked.
+    let suspended = c
+        .store
+        .check_successor(&c.coordinator(), &id, Status::Suspended, None, now + 1)
+        .expect("a successor");
+    operate_on(numbered.as_ref(), SUSPEND, AUDIT_SUSPENDED, &|applying| {
+        c.store
+            .transition(applying, &c.coordinator(), &suspended, now + 1)
+            .map(|_| ())
+    });
+    let renamed = c
+        .store
+        .check_member_record(&id, Some("dp-eu-1".to_owned()), None, now + 2)
+        .expect("a rename");
+    operate_on(
+        numbered.as_ref(),
+        MEMBER_RECORD,
+        AUDIT_MEMBER_RECORD,
+        &|applying| {
+            c.store
+                .transitions(applying, &c.coordinator(), &renamed, now + 2)
+                .map(|_| ())
+        },
+    );
+    operate_on(
+        numbered.as_ref(),
+        GRANT_REVOKE,
+        AUDIT_GRANT_REVOKED,
+        &|applying| {
+            c.store.change_grant(
+                applying,
+                &grant.grant_id,
+                grants::GrantChange::Revoke,
+                now + 3,
+            )
+        },
+    );
+    let records = engine.records();
+    assert_eq!(
+        records
+            .iter()
+            .map(|(number, _)| number.number())
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6],
+        "one number per operation, none missing"
+    );
+
+    // Without the records the restored side serves the membership active and its grant.
+    let restored = || {
+        Store::open_in(
+            Arc::new(files::FileMembers::open(&c._volume, snapshot_space).expect("opens")),
+            None,
+        )
+        .expect("the snapshot opens")
+    };
+    assert_eq!(
+        restored().membership(&id).expect("held").status,
+        Status::Active
+    );
+    let past: Vec<_> = records[watermark..]
+        .iter()
+        .map(|(_, bytes)| security::decode_recorded(bytes).expect("a record decodes"))
+        .collect();
+    assert_eq!(
+        security::replay_recorded(&snapshot, &past).expect("replayed"),
+        3
+    );
+    let after = restored();
+    assert_eq!(after.membership(&id), c.store.membership(&id));
+    assert_eq!(
+        after.grant(&grant.grant_id).expect("held").status,
+        grants::GrantStatus::Revoked
+    );
+    // Run again, from the same watermark: nothing more is written.
+    assert_eq!(
+        security::replay_recorded(&snapshot, &past).expect("replayed"),
+        0
+    );
 }

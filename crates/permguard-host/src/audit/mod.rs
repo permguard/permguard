@@ -739,6 +739,22 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation_with_reason("host.imports.gap_accepted", HOST),
     mutation("host.membership.verified", HOST),
     mutation("host.membership.orphaned", HOST),
+    // Every operation of a coordinating side, its journal entries whole, with the space's
+    // `security_seq`, so `restore reconcile` replays it (`req1-iam-community.md` Restore and
+    // clone).
+    ActionSchema {
+        action: crate::membership::security::AUDIT_RECORDED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
     // Task sessions (WP-4.3): every lease issued, every epoch refused, every clone alarm, each
     // a security record of the coordinator; a hold for review a mutation.
     ActionSchema {

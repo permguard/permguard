@@ -21,6 +21,7 @@
 //! | `a_deletion_asks_first`      | a deletion its guard refuses deletes nothing                  |
 //! | `a_deletion_takes_the_keys`  | a deleted account's keys name nothing                         |
 //! | `an_operation_changes_once`  | a change made in an operation is found by it, and is its only one |
+//! | `a_deleted_tenant_is_removed`| a tenant's accounts and keys go whole, another's stay; never a fixed tenant's |
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -78,6 +79,45 @@ pub fn run<S: AccountStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate
     the_administrator_stays(&*make());
     a_deletion_asks_first(&*make());
     a_deletion_takes_the_keys(&*make());
+    a_deleted_tenant_is_removed(&*make());
+}
+
+/// Tenants on the volume, deleting a tenant (D-885): every account of a deleted tenant goes, its
+/// keys with it, and no other tenant's; a fixed tenant's accounts are never removed whole.
+fn a_deleted_tenant_is_removed<S: AccountStore + ?Sized>(store: &S) {
+    let gone = Tenant::parse("0198f2aa-0000-7000-8000-0000000000d1").expect("a tenant");
+    let mut theirs = Account::new(gone, "payroll", "", 10);
+    theirs.keys.push(key("pgak_AAAAAAAAAAAAAAAAAAAA"));
+    store.create(None, theirs, "test", 10).expect("written");
+    store
+        .create(None, Account::new(gone, "ledger", "", 10), "test", 10)
+        .expect("written");
+    let kept = store
+        .create(
+            None,
+            Account::new(Tenant::Application, "billing", "", 10),
+            "test",
+            10,
+        )
+        .expect("written");
+    for fixed in [Tenant::Administration, Tenant::Application] {
+        assert!(matches!(
+            store.remove_tenant(fixed),
+            Err(AccountsError::Invalid(_))
+        ));
+    }
+    assert_eq!(store.remove_tenant(gone).expect("removed"), 2);
+    assert!(store.list(gone).expect("the list reads").is_empty());
+    assert!(!store.tenants().expect("the tenants read").contains(&gone));
+    assert!(
+        store
+            .by_access_key("pgak_AAAAAAAAAAAAAAAAAAAA")
+            .expect("the key reads")
+            .is_none(),
+        "a removed account's key names nothing"
+    );
+    assert_eq!(held(store, "billing").as_ref(), Some(&kept));
+    assert_eq!(store.remove_tenant(gone).expect("nothing more"), 0);
 }
 
 fn an_empty_store<S: AccountStore + ?Sized>(store: &S) {

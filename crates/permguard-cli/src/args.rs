@@ -1299,7 +1299,7 @@ Examples:\n  permguard tenants fence status application\n  permguard tenants fen
     #[command(
         after_help = "Under `deleting` only, and no membership is revoked. `stopped`: the replica is stopped, as you state it, recorded with your name. `expired`: its last mirror round is older than the `expire_after` it reported plus `time.max_clock_skew`.\n\nUnder `operations.dual_control` (`regulated`) `stopped` takes a second principal: without `--plan` the exclusion is planned and refused `plan_approvals_missing` naming the plan; another principal holding `tenants.fence` approves it with `tenants fence approve`; then run the same exclusion again with `--plan`.
 
-Examples:\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --barrier expired\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a264374af87cdfa8629ef8d58f9abf --barrier stopped\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a264374af87cdfa8629ef8d58f9abf --barrier stopped --plan 0198f2b0-0000-7000-8000-000000000043"
+Examples:\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --barrier expired\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a26437-4af8-7cdf-a862-9ef8d58f9abf --barrier stopped\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a26437-4af8-7cdf-a862-9ef8d58f9abf --barrier stopped --plan 0198f2b0-0000-7000-8000-000000000043"
     )]
     Exclude {
         /// The tenant: a UUID or `application`.
@@ -2833,7 +2833,12 @@ pub enum MembersAction {
     #[command(
         after_help = "Examples:\n  permguard host members pending\n  permguard host members pending -o json"
     )]
-    Pending,
+    Pending {
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
+    },
     /// Approve and optionally narrow a pending membership.
     #[command(
         after_help = "Examples:\n  permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1\n  permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --narrow narrow.json -o json"
@@ -2841,6 +2846,10 @@ pub enum MembersAction {
     Approve {
         /// The membership UUID.
         id: String,
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
         /// The membership revision read by the operator.
         #[arg(long)]
         expected_revision: u64,
@@ -2867,6 +2876,10 @@ pub enum MembersAction {
     Record {
         /// The UUID of one of the member's memberships.
         id: String,
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
         /// The membership revision read by the operator.
         #[arg(long)]
         expected_revision: u64,
@@ -2886,7 +2899,12 @@ pub enum MembersAction {
     #[command(
         after_help = "Examples:\n  permguard host members list\n  permguard host members list -o json"
     )]
-    List,
+    List {
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
+    },
     /// Get one membership.
     #[command(
         after_help = "Examples:\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002 -o json"
@@ -2894,6 +2912,10 @@ pub enum MembersAction {
     Get {
         /// The membership UUID.
         id: String,
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
     },
     /// On the member: fetch the coordinator's manifests, activating an approved membership.
     ///
@@ -2905,6 +2927,10 @@ pub enum MembersAction {
     Sync {
         /// The membership UUID.
         id: String,
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
     },
     /// Suspend a membership.
     #[command(
@@ -2950,6 +2976,10 @@ pub enum MembersAction {
     Verify {
         /// The membership UUID.
         id: String,
+        /// The Control Plane's space the membership is of, by its identifier: the token's
+        /// resource; without it, the Host's token.
+        #[arg(long)]
+        space: Option<String>,
     },
 }
 
@@ -2958,6 +2988,10 @@ pub enum MembersAction {
 pub struct MemberChangeArgs {
     /// The membership UUID.
     pub id: String,
+    /// The Control Plane's space the membership is of, by its identifier: the token's
+    /// resource; without it, the Host's token.
+    #[arg(long)]
+    pub space: Option<String>,
     /// The membership revision read by the operator.
     #[arg(long)]
     pub expected_revision: u64,
@@ -3431,7 +3465,8 @@ pub enum GcAction {
 }
 
 /// `permguard gc tenant …`, under `gc.manage` on `plane/control/tenant/<tenant>/*`: the last step
-/// of deleting a tenant on a Control Plane.
+/// of deleting a tenant on a Control Plane; toward the Authority Plane's space, under `gc.manage`
+/// on `plane/authority/tenant/<tenant>`, its tokens revoked and its service accounts deleted.
 #[derive(Debug, Subcommand)]
 pub enum GcTenantAction {
     /// Plan the deletion, changing nothing, and write the plan to a new owner-only file.
@@ -3447,6 +3482,11 @@ Examples:\n  permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000
         /// A new owner-only file that receives the plan.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
+        /// The space whose tenant is deleted, a Control Plane's or the Authority Plane's
+        /// identifier: the token's resource. A Control Plane's when absent, the Host's recovery
+        /// principal asking.
+        #[arg(long)]
+        space: Option<String>,
     },
     /// Delete the tenant: its tombstone first, then its data, and print what was removed.
     #[command(
@@ -3458,6 +3498,9 @@ Examples:\n  permguard gc tenant run --confirm-file tenant.plan\n  permguard gc 
         /// The plan file `plan` wrote.
         #[arg(long, value_name = "FILE")]
         confirm_file: PathBuf,
+        /// The space the plan was made toward, as `plan` named it.
+        #[arg(long)]
+        space: Option<String>,
     },
 }
 

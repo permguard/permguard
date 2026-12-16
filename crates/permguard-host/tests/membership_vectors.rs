@@ -322,6 +322,7 @@ fn the_assurance_records_are_the_bytes_the_independent_generator_computed() {
         reason: "dual control witnessed under change ticket 42".to_owned(),
         expires_at: AT + 7 * 86_400,
         approved_at: AT + 10,
+        issuer: None,
     };
     assert_eq!(
         approval.encode().expect("encodes"),

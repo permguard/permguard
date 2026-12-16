@@ -151,7 +151,7 @@ impl std::fmt::Debug for Jobs {
 
 impl Jobs {
     /// `plane`, in the space `space` when it runs in one, provides `job` with `handler`; a job is
-    /// provided once in each space.
+    /// provided once in each space, and by a Plane of no space once for its kind.
     pub fn provide(
         &self,
         job: &'static str,
@@ -165,7 +165,8 @@ impl Jobs {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let providers = jobs.entry(job).or_default();
         if let Some(first) = providers.iter().find(|provider| {
-            provider.space.is_none() || space.is_none() || provider.space.as_ref() == space
+            provider.plane == plane
+                && (provider.space.is_none() || space.is_none() || provider.space.as_ref() == space)
         }) {
             return Err(format!(
                 "the gc job `{job}` is provided by `{}` already",
@@ -181,23 +182,34 @@ impl Jobs {
     }
 
     /// The Plane that provides `job`, and its handler: the one of the space `space` when the call
-    /// names one, the only one otherwise.
+    /// names one; else the one of the Plane `plane` names, the scope's, when the call names one and
+    /// that Plane provides it; the only one otherwise. A Control Plane and the Authority Plane each provide `tenant`, each for
+    /// its own Plane's tenants.
     pub fn get(
         &self,
         job: &str,
         space: Option<&Identifier>,
+        plane: Option<&str>,
     ) -> Result<(String, Arc<dyn GcJob>), Unprovided> {
         let jobs = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let providers = jobs.get(job).map_or(&[][..], Vec::as_slice);
-        let chosen: Vec<&Provider> = match space {
-            Some(space) => providers
+        let chosen: Vec<&Provider> = match (space, plane) {
+            (Some(space), _) => providers
                 .iter()
                 .filter(|provider| provider.space.as_ref() == Some(space))
                 .collect(),
-            None => providers.iter().collect(),
+            (None, Some(plane)) if providers.iter().any(|provider| provider.plane == plane) => {
+                providers
+                    .iter()
+                    .filter(|provider| provider.plane == plane)
+                    .collect()
+            }
+            // No Plane of the scope provides it: the one that does is named, and refuses a scope
+            // outside its own Plane.
+            (None, _) => providers.iter().collect(),
         };
         match chosen.as_slice() {
             [] => Err(Unprovided::Missing),
@@ -247,7 +259,7 @@ mod tests {
         jobs.provide(TENANT, "control", Some(&billing), Arc::new(Nothing))
             .expect("billing's");
         assert_eq!(
-            jobs.get(TENANT, None).map(|(plane, _)| plane),
+            jobs.get(TENANT, None, None).map(|(plane, _)| plane),
             Ok("control".to_owned()),
             "one space provides it"
         );
@@ -257,15 +269,54 @@ mod tests {
             .expect_err("once in each space");
         jobs.provide(TENANT, "control", None, Arc::new(Nothing))
             .expect_err("never beside spaces, in none");
-        assert!(jobs.get(TENANT, Some(&billing)).is_ok(), "the space named");
+        assert!(
+            jobs.get(TENANT, Some(&billing), None).is_ok(),
+            "the space named"
+        );
         assert!(matches!(
-            jobs.get(TENANT, None),
+            jobs.get(TENANT, None, None),
             Err(Unprovided::Ambiguous(spaces)) if spaces == vec![billing.clone(), payments.clone()]
         ));
         assert!(matches!(
-            jobs.get(TENANT, Some(&identifier("other"))),
+            jobs.get(TENANT, Some(&identifier("other")), None),
             Err(Unprovided::Missing)
         ));
-        assert!(matches!(jobs.get(OBJECTS, None), Err(Unprovided::Missing)));
+        assert!(matches!(
+            jobs.get(OBJECTS, None, None),
+            Err(Unprovided::Missing)
+        ));
+    }
+
+    /// Tenants on the volume, deleting a tenant (D-885): a Control Plane and the Authority Plane
+    /// each provide `tenant`; a call that names no space reaches the one of the Plane its scope
+    /// names, and a guess between them never.
+    #[test]
+    fn sec_039_a_call_naming_no_space_reaches_the_job_of_its_scopes_plane() {
+        let jobs = Jobs::default();
+        let authority = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
+            .expect("an identifier");
+        jobs.provide(
+            TENANT,
+            "control",
+            Some(&identifier("billing")),
+            Arc::new(Nothing),
+        )
+        .expect("the Control Plane's");
+        jobs.provide(TENANT, "authority", Some(&authority), Arc::new(Nothing))
+            .expect("the Authority Plane's");
+        assert!(matches!(
+            jobs.get(TENANT, None, None),
+            Err(Unprovided::Ambiguous(_))
+        ));
+        for plane in ["control", "authority"] {
+            assert_eq!(
+                jobs.get(TENANT, None, Some(plane)).map(|(held, _)| held),
+                Ok(plane.to_owned())
+            );
+        }
+        assert!(matches!(
+            jobs.get(TENANT, None, Some("data")),
+            Err(Unprovided::Ambiguous(_))
+        ));
     }
 }

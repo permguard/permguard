@@ -372,7 +372,7 @@ macro_rules! answers_none {
     };
 }
 
-answers_none!((), super::rights::Bootstrapped, super::fetched::Kept);
+answers_none!((), u64, super::rights::Bootstrapped, super::fetched::Kept);
 
 impl<V> Answered for (ManagementAnswer, V) {
     fn answer(&mut self) -> Option<&mut ManagementAnswer> {

@@ -1689,3 +1689,47 @@ fn sec_027_a_number_taken_by_an_operation_left_open_is_the_space_s_only_once_it_
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// SEC-047 and SEC-041 (Every caller has an identifier: a principal is the pair (`iss`, `sub`);
+/// Management APIs, Retry: a key is kept under the caller): the same subject vouched for by
+/// another Authority Plane is another caller, and learns nothing of the first one's request.
+#[test]
+fn sec_047_every_caller_has_an_identifier_a_retry_is_kept_under_its_issuer() {
+    let root = scratch("retry-issuer");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_wall, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let ledger = Ledger::default();
+    let engine = open(&volume, &trail, &time);
+    let of = |issuer: &str| Begin {
+        initiator: Initiator::Principal {
+            name: "alice".to_owned(),
+            issuer: Some(issuer.to_owned()),
+        },
+        ..begin(Some("r1"), "d1")
+    };
+    engine
+        .run(of("https://ap.acme.test"), |applying| {
+            Ok::<_, Failure<String>>(ledger.apply(applying, "z1"))
+        })
+        .expect("applied");
+    let again = engine
+        .run(
+            of("https://ap.acme.test"),
+            |_| -> Result<Applied<String>, Failure<String>> {
+                panic!("a retry never applies again")
+            },
+        )
+        .expect("replayed");
+    assert_eq!(again, Outcome::Replayed("z1@1".to_owned()));
+    let elsewhere = engine
+        .run(of("https://another-ap.test"), |applying| {
+            Ok::<_, Failure<String>>(ledger.apply(applying, "z2"))
+        })
+        .expect("applied as its own request");
+    assert!(
+        matches!(elsewhere, Outcome::Applied(_)),
+        "another issuer's subject is another caller: {elsewhere:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

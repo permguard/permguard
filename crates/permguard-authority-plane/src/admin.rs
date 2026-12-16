@@ -334,6 +334,9 @@ mod tests {
         fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
             self.store.tenants()
         }
+        fn remove_tenant(&self, tenant: Tenant) -> Result<usize, AccountsError> {
+            self.store.remove_tenant(tenant)
+        }
         fn list(&self, tenant: Tenant) -> Result<Vec<Account>, AccountsError> {
             self.store.list(tenant)
         }

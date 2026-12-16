@@ -2287,7 +2287,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.read",
-          "target": "host"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -2450,7 +2450,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.read",
-          "target": "host"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -2570,8 +2570,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "membership.read",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -2709,8 +2709,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.approve",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -2848,8 +2848,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.approve",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -2987,8 +2987,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.revoke",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3126,8 +3126,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.revoke",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3265,8 +3265,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.revoke",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3405,7 +3405,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.admin",
-          "target": "host"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3543,8 +3543,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.approve",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3640,7 +3640,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.read",
-          "target": "host"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3778,8 +3778,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.revoke",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -3917,8 +3917,8 @@
           "plane": "host",
           "category": "membership",
           "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
+          "operation": "members.revoke",
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -4057,7 +4057,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.admin",
-          "target": "host"
+          "target": "host | plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },
@@ -5822,7 +5822,7 @@
           "category": "garbage collection",
           "credential": "access token",
           "operation": "gc.manage",
-          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
+          "target": "plane/<authority|data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },
@@ -5965,7 +5965,7 @@
           "category": "garbage collection",
           "credential": "access token",
           "operation": "gc.manage",
-          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
+          "target": "plane/<authority|data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]]"
         }
       }
     },

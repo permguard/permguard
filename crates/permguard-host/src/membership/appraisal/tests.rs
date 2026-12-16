@@ -139,6 +139,7 @@ fn request<'a>(
         approvals,
         evidence,
         principal: OPERATOR,
+        issuer: None,
         nonce: &NONCE,
         now: NOW,
     }

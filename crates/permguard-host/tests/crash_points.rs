@@ -1469,6 +1469,7 @@ mod stores {
             approvals_required: 1,
             approvals: Vec::new(),
             created_at: now(),
+            issuer: None,
         }
     }
 
@@ -1514,6 +1515,7 @@ mod stores {
                             envelope: "ZW52ZWxvcGU".to_owned(),
                             operation_id: applying.operation_id().to_string(),
                             token: None,
+                            issuer: None,
                         })
                     })
                     .map_err(|_| Failure::Refused("the approval was refused".to_owned()))?;

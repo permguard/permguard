@@ -210,8 +210,9 @@ pub struct Request<'a> {
     pub tasks: &'a [Task],
     pub approvals: &'a [Approval],
     pub evidence: &'a [Evidence],
-    /// The authenticated principal asking.
+    /// The authenticated principal asking, and the Authority Plane that vouched for it.
     pub principal: &'a str,
+    pub issuer: Option<&'a str>,
     pub nonce: &'a [u8; 32],
     pub now: u64,
 }
@@ -347,6 +348,7 @@ impl Appraisal {
                 membership_id: *request.membership_id,
                 control: approval.control,
                 principal: request.principal.to_owned(),
+                issuer: request.issuer.map(str::to_owned),
                 task_ids: task_ids.clone(),
                 reason: approval.reason.clone(),
                 expires_at: approval.expires_at,

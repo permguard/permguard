@@ -79,6 +79,7 @@ fn the_receipt_and_the_approval_are_the_bytes_the_independent_generator_computed
         approvals_required: approvals,
         host_id: id(&v["host_id"]),
         created_at: AT,
+        issuer: None,
     };
     assert_eq!(
         receipt.encode().expect("encodes"),
@@ -89,6 +90,7 @@ fn the_receipt_and_the_approval_are_the_bytes_the_independent_generator_computed
         principal: "spiffe://acme/operators/bob".to_owned(),
         approved_at: AT + 600,
         host_id: id(&v["host_id"]),
+        issuer: None,
     };
     assert_eq!(
         approval.encode().expect("encodes"),

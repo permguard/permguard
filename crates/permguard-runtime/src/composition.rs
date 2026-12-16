@@ -2926,6 +2926,10 @@ impl Composition {
             // `revocation.max_staleness` with none since the last, nothing is admitted (the one
             // rule of `membership::registration::revocations`).
             if side.coordinates() {
+                // Every change of the memberships it coordinates is a security mutation of the
+                // Control Plane's space, replayed by `restore reconcile` (Restore and clone).
+                side.store
+                    .number_security(Arc::clone(&mutations), side.space.plane_id());
                 side.store.require_revocations(Arc::new(
                     permguard_host::membership::registration::revocations::Freshness::new(
                         config.revocation_max_staleness(),

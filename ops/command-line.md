@@ -118,17 +118,17 @@ Under `operations.dual_control` a `stopped` barrier takes a second principal: `e
 | `host members grants resume`   | `members.revoke`   | present |     |
 | `host members grants revoke`   | `members.revoke`   | present |     |
 | `host members pending`         | `membership.read`  | present |     |
-| `host members approve`         | `membership.admin` | present |     |
-| `host members reject`          | `membership.admin` | present |     |
+| `host members approve`         | `members.approve`  | present |     |
+| `host members reject`          | `members.approve`  | present |     |
 | `host members list`            | `membership.read`  | present |     |
 | `host members get`             | `membership.read`  | present |     |
 | `host members sync`            | `membership.admin` | present |     |
-| `host members suspend`         | `membership.admin` | present |     |
-| `host members resume`          | `membership.admin` | present |     |
-| `host members fence`           | `membership.admin` | present |     |
+| `host members suspend`         | `members.revoke`   | present |     |
+| `host members resume`          | `members.revoke`   | present |     |
+| `host members fence`           | `members.revoke`   | present |     |
 | `host members record`          | `membership.admin` | present |     |
-| `host members revoke plan`     | `membership.admin` | present |     |
-| `host members revoke run`      | `membership.admin` | present |     |
+| `host members revoke plan`     | `members.revoke`   | present |     |
+| `host members revoke run`      | `members.revoke`   | present |     |
 | `host members control replace` | `membership.admin` | present |     |
 | `host members control release` | `membership.admin` | present |     |
 | `host members sessions`        | `membership.read`  | present |     |

@@ -261,7 +261,10 @@ impl Authority {
         if !self.dual_control {
             return Ok(None);
         }
-        let principal = actor.principal()?.to_string();
+        let (principal, issuer) = {
+            let principal = actor.principal()?;
+            (principal.to_string(), principal.issuer().map(str::to_owned))
+        };
         let digest = permguard_host::operations::plan::plan_digest(
             controlled.action,
             controlled.target,
@@ -270,7 +273,8 @@ impl Authority {
         )
         .to_string();
         let Some(plan_id) = controlled.plan.map(str::trim).filter(|id| !id.is_empty()) else {
-            let planned = self.make_plan(&principal, &controlled, digest, now)?;
+            let planned =
+                self.make_plan(&principal, issuer.as_deref(), &controlled, digest, now)?;
             return Err(Refusal::Api(ApiError::new(
                 ErrorClass::Conflict,
                 codes::host::PLAN_APPROVALS_MISSING,
@@ -286,7 +290,7 @@ impl Authority {
             )));
         };
         let held = self.held_plan(plan_id)?;
-        if held.plan.principal != principal {
+        if held.plan.principal != principal || held.plan.issuer != issuer {
             return Err(Refusal::Api(ApiError::new(
                 ErrorClass::NotFound,
                 codes::host::PLAN_UNKNOWN,
@@ -316,6 +320,7 @@ impl Authority {
     fn make_plan(
         &self,
         principal: &str,
+        issuer: Option<&str>,
         controlled: &Controlled<'_>,
         digest: String,
         now: u64,
@@ -336,6 +341,7 @@ impl Authority {
                 approvals_required: 1,
                 approvals: Vec::new(),
                 created_at: now,
+                issuer: issuer.map(str::to_owned),
             },
             resource: controlled.resource.to_string(),
             request: controlled.request.clone(),
@@ -411,8 +417,10 @@ impl Authority {
     /// `GET /authority/v1/plans/{id}`: a plan, to its planner and to whoever may approve it.
     pub fn get_plan(&self, actor: &Actor, plan_id: &str) -> Result<PlanView, Refusal> {
         let held = self.held_plan(plan_id)?;
-        let principal = actor.principal()?.to_string();
-        if held.plan.principal != principal {
+        let principal = actor.principal()?;
+        if held.plan.principal != principal.to_string()
+            || held.plan.issuer.as_deref() != principal.issuer()
+        {
             let resource = Resource::parse(&held.resource).map_err(unavailable)?;
             self.admit_on(actor, &held.plan.operation, &resource)?;
         }
@@ -432,11 +440,18 @@ impl Authority {
             .map_err(|_| not_found("no plan of that id is held"))?;
         let resource = Resource::parse(&held.resource).map_err(unavailable)?;
         let principal = self.admit_on(actor, &held.plan.operation, &resource)?;
+        let issuer = actor.principal()?.issuer().map(str::to_owned);
         let now = self.now();
         let standing = self.standing();
         let judge = |held: &HeldPlan| {
-            judge_approval(&held.plan, held.consumed, &principal, now, &standing)
-                .map_err(refusal_of)
+            judge_approval(
+                &held.plan,
+                held.consumed,
+                (&principal, issuer.as_deref()),
+                now,
+                &standing,
+            )
+            .map_err(refusal_of)
         };
         judge(&held)?;
         let token = token_entry(actor);
@@ -470,6 +485,7 @@ impl Authority {
                     envelope: String::new(),
                     operation_id: applying.operation_id().to_string(),
                     token: token.clone(),
+                    issuer: issuer.clone(),
                 });
                 let revision = self
                     .plans

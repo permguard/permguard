@@ -417,8 +417,10 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
                     envelope: String::new(),
                     operation_id: "0198f2b0-0000-7000-8000-000000000044".to_owned(),
                     token: None,
+                    issuer: None,
                 }],
                 created_at: 1,
+                issuer: None,
             },
             request: serde_json::json!({
                 "tenant": "application",

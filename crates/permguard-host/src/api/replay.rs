@@ -141,6 +141,10 @@ pub struct Plan {
     pub approvals: Vec<PlanApproval>,
     #[serde(default)]
     pub created_at: u64,
+    /// The Authority Plane that vouched for the planner: a principal is the pair (`iss`, `sub`),
+    /// so a plan is run only by the planner under its own issuer; `None` for one no token names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
 }
 
 /// One principal's approval of a plan, as the Host attested it.
@@ -157,6 +161,9 @@ pub struct PlanApproval {
     /// approval made by certificate, or before approvals recorded it (BUG-0099).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<TokenEntry>,
+    /// The Authority Plane that vouched for the approver; `None` for one no token names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
 }
 
 /// An access token's entry in its issuer's status list.
@@ -359,7 +366,11 @@ impl Replay {
     /// The plan `plan_id` of `principal`, when it is held, not yet consumed and not expired at
     /// `now`: `plan_unknown` otherwise, `plan_expired` when it was run or has aged out.
     pub fn plan_of(&self, principal: &Principal, plan_id: &str, now: u64) -> Result<Plan, Refusal> {
-        let Some((plan, consumed)) = self.store.plan(&principal.to_string(), plan_id)? else {
+        let Some((plan, consumed)) = self
+            .store
+            .plan(&principal.to_string(), plan_id)?
+            .filter(|(plan, _)| plan.issuer.as_deref() == principal.issuer())
+        else {
             return Err(ReplayError::PlanUnknown.into());
         };
         if consumed {

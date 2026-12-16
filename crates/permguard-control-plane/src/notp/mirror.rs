@@ -266,7 +266,9 @@ impl Mirror {
             expire_after: round.expire_after,
             acknowledged,
         };
-        let host_id = permguard_core::encoding::hex(&context.member);
+        // The member's Host by its `host_id`, a UUID in its one text form, as an operator names it
+        // to `tenants fence exclude --host` and every other record names a Host.
+        let host_id = permguard_host::identity::record::uuid_text(&context.member);
         let fences = self
             .facade
             .fences

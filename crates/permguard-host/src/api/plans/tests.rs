@@ -644,6 +644,7 @@ fn an_approval_stands_for_its_ttl_and_while_its_token_is_valid() {
             uri: "https://authority.test/l".to_owned(),
             index: 7,
         }),
+        issuer: None,
     };
     let tokens = Tokens::default();
     let standing = Standing {

@@ -165,6 +165,7 @@ fn a_plan_is_consumed_once_and_expires() {
         digest: "abc".to_owned(),
         expires: 2_000,
         principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
+        issuer: Some("https://authority.test".to_owned()),
         ..Plan::default()
     };
     replay
@@ -221,6 +222,7 @@ fn an_approval_survives_a_restart_and_recovery_finds_it_by_its_operation() {
         principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
         kind: "identity.reset".to_owned(),
         approvals_required: 1,
+        issuer: Some("https://authority.test".to_owned()),
         ..Plan::default()
     };
     replay
@@ -233,6 +235,7 @@ fn an_approval_survives_a_restart_and_recovery_finds_it_by_its_operation() {
         envelope: "e".to_owned(),
         operation_id: approving.operation_id().to_string(),
         token: None,
+        issuer: Some("https://authority.test".to_owned()),
     };
     replay
         .approve(&approving, "p1", &|_, _| Ok(approval.clone()))
@@ -323,6 +326,7 @@ fn a_consumed_plan_stays_consumed_across_a_compaction() {
         digest: "d".to_owned(),
         expires: permguard_core::time::unix_now() + 3_600,
         principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
+        issuer: Some("https://authority.test".to_owned()),
         ..Plan::default()
     };
     {
@@ -491,5 +495,43 @@ fn the_file_backend_keeps_the_contract() {
                 )
                 .expect("the operation runs");
         },
+    );
+}
+
+/// SEC-047 and Every caller has an identifier (a principal is the pair (`iss`, `sub`); D-629): a
+/// plan is kept with its planner's issuer, so the same subject vouched for by another Authority
+/// Plane is another principal, which holds none of its plans.
+#[test]
+fn sec_047_every_caller_has_an_identifier_a_plan_is_its_planners_under_its_issuer() {
+    let root = scratch("replay-issuer");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (replay, _) = opened(&volume, 1_000);
+    let alice = principal("alice");
+    let plan = Plan {
+        plan_id: "p1".to_owned(),
+        operation: "grants.revoke".to_owned(),
+        target: "g1".to_owned(),
+        revision: 3,
+        digest: "abc".to_owned(),
+        expires: 2_000,
+        principal: alice.to_string(),
+        issuer: alice.issuer().map(str::to_owned),
+        ..Plan::default()
+    };
+    replay
+        .plan(&Applying::for_tests(1), plan.clone())
+        .expect("planned");
+    assert_eq!(replay.plan_of(&alice, "p1", 1_500).expect("held"), plan);
+    let elsewhere = Principal::of_subject("https://another-authority.test", &alice.to_string())
+        .expect("a principal");
+    assert_eq!(elsewhere.to_string(), alice.to_string(), "the same subject");
+    assert_eq!(
+        replay
+            .plan_of(&elsewhere, "p1", 1_500)
+            .expect_err("another issuer's principal")
+            .error()
+            .expect("refusal")
+            .code(),
+        codes::host::PLAN_UNKNOWN
     );
 }

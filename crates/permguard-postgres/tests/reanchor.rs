@@ -206,21 +206,9 @@ fn side(database: &Database) -> Arc<Store> {
     .expect("the side opens")
 }
 
-#[test]
-fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgresql() {
-    let Some(server) =
-        server("a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgresql")
-    else {
-        return;
-    };
-    let scratch = scratch(&server);
-    let database = Database::clone(&scratch.database);
-    let engine = permguard_postgres::testing::engine(database.clone());
-    let (c, m) = (Host::new("coordinator"), Host::new("member"));
-    let now = permguard_core::time::unix_now();
-
-    // A coordinated membership, active at epoch 1, as the snapshot holds it.
-    let store = side(&database);
+/// A membership `c` coordinates on `store` for `m`'s Data Plane, under a manual grant of its
+/// own, approved: active at epoch 1.
+fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) -> [u8; 16] {
     let coordinating = permguard_host::spaces::Space::new(
         permguard_host::membership::sides::testing::SPACE,
         identifier(CONTROL_PLANE),
@@ -255,7 +243,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         )
         .expect("the grant checks");
     operate(
-        &engine,
+        engine,
         (membership::GRANT, membership::AUDIT_GRANTED),
         |applying| store.record_grant(applying, &grant, now),
     );
@@ -302,7 +290,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         .new
         .remove(0);
     operate(
-        &engine,
+        engine,
         (membership::ENROLL, membership::AUDIT_ENROLLED),
         |applying| store.enroll(applying, std::slice::from_ref(&pending), now),
     );
@@ -313,6 +301,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         approvals: &[],
         evidence: &[],
         principal: "operator",
+        issuer: None,
     };
     let (manifest, _) = store
         .check_approve(
@@ -327,7 +316,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         )
         .expect("approvable");
     operate(
-        &engine,
+        engine,
         (membership::APPROVE, membership::AUDIT_APPROVED),
         |applying| {
             store
@@ -335,6 +324,25 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
                 .map(|_| ())
         },
     );
+    id
+}
+
+#[test]
+fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgresql() {
+    let Some(server) =
+        server("a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgresql")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = Database::clone(&scratch.database);
+    let engine = permguard_postgres::testing::engine(database.clone());
+    let (c, m) = (Host::new("coordinator"), Host::new("member"));
+    let now = permguard_core::time::unix_now();
+
+    // A coordinated membership, active at epoch 1, as the snapshot holds it.
+    let store = side(&database);
+    let id = approved(&engine, &store, &c, &m, now);
     assert_eq!(store.membership(&id).expect("held").epoch(), 1);
 
     // Unrestored, a revision is the exact successor.
@@ -398,4 +406,133 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
             None
         );
     }
+}
+
+/// SEC-027, SEC-010 and SEC-042 (Restore and clone: Community registers every mutation under
+/// `members.grant`, `members.approve`, `members.revoke`): every change of a coordinating side is
+/// numbered by its space's `security_seq` and recorded whole, so a side restored from a snapshot
+/// taken before a suspension and a grant's revocation gets both back from the records, on
+/// PostgreSQL as on a volume; replayed twice, nothing more is written.
+#[test]
+fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql()
+ {
+    let Some(server) = server(
+        "sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql",
+    ) else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = Database::clone(&scratch.database);
+    let engine = membership::security::testing::Recording::new(Arc::new(
+        permguard_postgres::testing::engine(database.clone()),
+    ));
+    let numbered: Arc<dyn Engine> = engine.clone();
+    let (c, m) = (Host::new("replay-coordinator"), Host::new("replay-member"));
+    let now = permguard_core::time::unix_now();
+    let store = side(&database);
+    store.number_security(
+        Arc::clone(&numbered),
+        permguard_host::membership::sides::testing::SPACE,
+    );
+    let id = approved(numbered.as_ref(), &store, &c, &m, now);
+    let grant = store.membership(&id).expect("held").request.grant_id;
+
+    // The snapshot: the side's journal as it stood, in another space of the database, and the
+    // records numbered up to it.
+    const SNAPSHOT: permguard_host::spaces::PlaneId =
+        permguard_host::spaces::PlaneId::from_bytes([0x5A; 16]);
+    let snapshot = PostgresMembers::new(database.clone(), SNAPSHOT);
+    use permguard_host::membership::store::MemberStore as _;
+    let kept = PostgresMembers::new(
+        database.clone(),
+        permguard_host::membership::sides::testing::SPACE,
+    )
+    .entries()
+    .expect("the journal reads");
+    for (index, entry) in kept.iter().enumerate() {
+        snapshot
+            .append(
+                index as u64 + 1,
+                &permguard_objects::cbor::encode(entry).expect("encodes"),
+            )
+            .expect("kept in the snapshot");
+    }
+    let watermark = engine.records().len();
+    assert_eq!(
+        watermark, 3,
+        "the grant, the enrollment and the approval, each numbered"
+    );
+
+    // After the snapshot: the membership suspended, then its grant revoked.
+    let suspended = store
+        .check_successor(&c.coordinator(), &id, Status::Suspended, None, now + 1)
+        .expect("a successor");
+    operate(
+        numbered.as_ref(),
+        (membership::SUSPEND, membership::AUDIT_SUSPENDED),
+        |applying| {
+            store
+                .transition(applying, &c.coordinator(), &suspended, now + 1)
+                .map(|_| ())
+        },
+    );
+    operate(
+        numbered.as_ref(),
+        (membership::GRANT_REVOKE, membership::AUDIT_GRANT_REVOKED),
+        |applying| {
+            store.change_grant(
+                applying,
+                &grant,
+                membership::grants::GrantChange::Revoke,
+                now + 2,
+            )
+        },
+    );
+    let records = engine.records();
+    let numbers: Vec<u64> = records.iter().map(|(number, _)| number.number()).collect();
+    assert_eq!(
+        numbers,
+        [1, 2, 3, 4, 5],
+        "one number per operation, none missing"
+    );
+
+    // Restored from the snapshot, the side serves the membership active and its grant: what a
+    // `dr` would bring back without the records.
+    let restored = || {
+        Store::open_in(
+            Arc::new(PostgresMembers::new(database.clone(), SNAPSHOT)),
+            None,
+        )
+        .expect("the snapshot opens")
+    };
+    assert_eq!(
+        restored().membership(&id).expect("held").status,
+        Status::Active
+    );
+    let past: Vec<_> = records[watermark..]
+        .iter()
+        .map(|(_, bytes)| membership::security::decode_recorded(bytes).expect("a record decodes"))
+        .collect();
+    assert_eq!(
+        membership::security::replay_recorded(&snapshot, &past).expect("replayed"),
+        2
+    );
+    let after = restored();
+    assert_eq!(
+        after.membership(&id).expect("held").status,
+        Status::Suspended
+    );
+    assert_eq!(
+        after.grant(&grant).expect("held").status,
+        membership::grants::GrantStatus::Revoked
+    );
+    assert_eq!(
+        after.membership(&id).expect("held").revision,
+        store.membership(&id).expect("held").revision
+    );
+    // Run again: every entry is held already, nothing is written.
+    assert_eq!(
+        membership::security::replay_recorded(&snapshot, &past).expect("replayed"),
+        0
+    );
 }

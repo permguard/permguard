@@ -380,6 +380,19 @@ impl AccountStore for PostgresAccounts {
         self.within(|unit| read(unit, self.plane(), &super::key_of(tenant, name)))
     }
 
+    fn remove_tenant(&self, tenant: Tenant) -> Result<usize, AccountsError> {
+        super::removable(tenant)?;
+        let tenant = tenant.to_string();
+        // The access keys go with their accounts, by their foreign key.
+        self.changing(|unit| {
+            let removed = unit.execute(
+                "DELETE FROM permguard_authority_accounts WHERE plane_id = $1 AND tenant = $2",
+                &[&self.plane(), &tenant],
+            )?;
+            Ok(usize::try_from(removed).unwrap_or(usize::MAX))
+        })
+    }
+
     fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
         self.within(|unit| {
             let mut tenants = Vec::new();

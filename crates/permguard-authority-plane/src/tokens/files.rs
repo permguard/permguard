@@ -532,6 +532,30 @@ impl TokenStore for FileTokens {
         Ok(retired)
     }
 
+    fn remove_tenant(&self, tenant: Tenant, now: u64) -> Result<usize, TokenError> {
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let theirs: Vec<&IssuedToken> = state
+            .tokens
+            .values()
+            .filter(|token| super::tenant_of(&token.subject) == tenant)
+            .collect();
+        if theirs.iter().any(|token| super::usable(token, now)) {
+            return Err(TokenError::Invalid(format!(
+                "a token of the tenant `{tenant}` is still live: revoke it first"
+            )));
+        }
+        if theirs.iter().any(|token| token.expires_at > now) {
+            return Ok(0);
+        }
+        let theirs: Vec<[u8; 16]> = theirs.iter().map(|token| token.jti).collect();
+        for jti in &theirs {
+            state.tokens.remove(jti);
+        }
+        journals.tokens.remove(tenant)?;
+        Ok(theirs.len())
+    }
+
     fn token(&self, jti: &[u8; 16]) -> Result<Option<IssuedToken>, TokenError> {
         Ok(self.read().tokens.get(jti).cloned())
     }

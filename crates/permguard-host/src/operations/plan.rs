@@ -21,11 +21,13 @@
 //! | 9     | `approvals_required` | how many principals other than the planner must approve        |
 //! | 10    | `host_id`            | 16 bytes, the Host                                            |
 //! | 11    | `created_at`         | seconds                                                       |
+//! | 12    | `issuer`             | the planner's Authority Plane, when a token names it           |
 //!
 //! With `operations.dual_control` in force (required by `regulated`), an identity reset, a key
 //! revocation and a confirmation of the Authority Plane's Host identity require one approval: a principal other than the planner, holding the operation's
 //! grant. Each approval is attested by the Host as a COSE_Sign1 `permguard.operation.approval.v1`
-//! under `host.operations` over {1 `plan_digest`, 2 `principal`, 3 `approved_at`, 4 `host_id`};
+//! under `host.operations` over {1 `plan_digest`, 2 `principal`, 3 `approved_at`, 4 `host_id`, 5
+//! `issuer` when a token names it}: a principal is the pair (`iss`, `sub`);
 //! operators authenticate by mTLS and hold no signing key.
 
 use permguard_core::encoding::hex;
@@ -159,7 +161,8 @@ pub fn plan_digest(
     Digest::parse(&format!("sha256:{}", hex(&raw))).expect("a SHA-256 renders as a digest")
 }
 
-/// One plan receipt's payload (labels 1 to 11, owner decision of 2026-10-11).
+/// One plan receipt's payload (labels 1 to 11, owner decision of 2026-10-11; label 12, the
+/// planner's issuer, `req1-iam-community.md` Every caller has an identifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanReceipt {
     pub plan_id: [u8; 16],
@@ -173,12 +176,15 @@ pub struct PlanReceipt {
     pub approvals_required: u64,
     pub host_id: [u8; 16],
     pub created_at: u64,
+    /// The Authority Plane that vouched for the planner: a principal is the pair (`iss`, `sub`);
+    /// `None` for a planner no token names, the recovery principal or an offline command.
+    pub issuer: Option<String>,
 }
 
 impl PlanReceipt {
     /// The canonical bytes.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        cbor::encode(&Value::Map(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Bytes(self.plan_id.to_vec())),
             (Value::Int(2), Value::Text(self.operation.clone())),
             (Value::Int(3), Value::Text(self.target.clone())),
@@ -190,8 +196,11 @@ impl PlanReceipt {
             (Value::Int(9), uint(self.approvals_required)?),
             (Value::Int(10), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(11), uint(self.created_at)?),
-        ]))
-        .map_err(|error| RecordError::Cbor(error.to_string()))
+        ];
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(12), Value::Text(issuer.clone())));
+        }
+        cbor::encode(&Value::Map(pairs)).map_err(|error| RecordError::Cbor(error.to_string()))
     }
 
     /// Reads the canonical bytes, refusing an unknown label, a missing one, a value of another
@@ -202,7 +211,7 @@ impl PlanReceipt {
         }
         let value =
             cbor::decode_canonical(bytes).map_err(|error| RecordError::Cbor(error.to_string()))?;
-        let mut map = Labelled::new(value, 11)?;
+        let mut map = Labelled::new(value, 12)?;
         let receipt = Self {
             plan_id: id16(map.bytes(1)?)?,
             operation: map.text(2)?,
@@ -215,6 +224,7 @@ impl PlanReceipt {
             approvals_required: map.uint(9)?,
             host_id: id16(map.bytes(10)?)?,
             created_at: map.uint(11)?,
+            issuer: map.optional_text(12)?,
         };
         map.finish()?;
         if !OPERATIONS.contains(&receipt.operation.as_str()) {
@@ -226,25 +236,31 @@ impl PlanReceipt {
     }
 }
 
-/// One approval's payload (labels 1 to 4, owner decision of 2026-10-11).
+/// One approval's payload (labels 1 to 4, owner decision of 2026-10-11; label 5, the approver's
+/// issuer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     pub plan_digest: Digest,
     pub principal: String,
     pub approved_at: u64,
     pub host_id: [u8; 16],
+    /// The Authority Plane that vouched for the approver; `None` for a principal no token names.
+    pub issuer: Option<String>,
 }
 
 impl Approval {
     /// The canonical bytes.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        cbor::encode(&Value::Map(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Text(self.plan_digest.to_string())),
             (Value::Int(2), Value::Text(self.principal.clone())),
             (Value::Int(3), uint(self.approved_at)?),
             (Value::Int(4), Value::Bytes(self.host_id.to_vec())),
-        ]))
-        .map_err(|error| RecordError::Cbor(error.to_string()))
+        ];
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(5), Value::Text(issuer.clone())));
+        }
+        cbor::encode(&Value::Map(pairs)).map_err(|error| RecordError::Cbor(error.to_string()))
     }
 
     /// Reads the canonical bytes.
@@ -254,12 +270,13 @@ impl Approval {
         }
         let value =
             cbor::decode_canonical(bytes).map_err(|error| RecordError::Cbor(error.to_string()))?;
-        let mut map = Labelled::new(value, 4)?;
+        let mut map = Labelled::new(value, 5)?;
         let approval = Self {
             plan_digest: map.digest(1)?,
             principal: map.text(2)?,
             approved_at: map.uint(3)?,
             host_id: id16(map.bytes(4)?)?,
+            issuer: map.optional_text(5)?,
         };
         map.finish()?;
         Ok(approval)

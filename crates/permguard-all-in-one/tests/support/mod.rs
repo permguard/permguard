@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the runtime's tests share: the Platform Plane every Host reads its Planes from
-//! (`req1-iam-community.md` Platform Plane, Configure).
+//! (`req1-iam-community.md` Platform Plane, Configure), and the Hosts of a partition run as
+//! processes of their own ([`hosts`]).
+
+pub mod hosts;
 
 /// The identifier of the Platform Plane the tests run.
 pub const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";

@@ -157,8 +157,14 @@ impl HostApi {
 
     /// `job` as the Host knows it and a Plane provides it: the Plane of the space the actor's
     /// token is for, when it is a space's (`req1-iam-community.md` APIs: a call to the Operations
-    /// API carries a token for what it is about), or the one Plane that provides it.
-    fn provided_job(&self, actor: &Actor, job: &str) -> Result<Provided, Refusal> {
+    /// API carries a token for what it is about); else the Plane of `scope`, when the call names
+    /// one; or the one Plane that provides it.
+    fn provided_job(
+        &self,
+        actor: &Actor,
+        job: &str,
+        scope: Option<&Resource>,
+    ) -> Result<Provided, Refusal> {
         let operation = gc::plan_operation(job).ok_or_else(|| {
             Refusal::new(
                 ErrorClass::NotFound,
@@ -176,8 +182,10 @@ impl HostApi {
         let space = audience
             .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
             .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
-        let (plane, handler) = self.gc.get(job, space.as_ref()).map_err(|unprovided| {
-            match unprovided {
+        let (plane, handler) = self
+            .gc
+            .get(job, space.as_ref(), scope.and_then(Resource::plane_id))
+            .map_err(|unprovided| match unprovided {
                 gc::Unprovided::Missing => Refusal::new(
                     ErrorClass::Unavailable,
                     codes::common::UNAVAILABLE,
@@ -192,8 +200,7 @@ impl HostApi {
                         .collect::<Vec<_>>()
                         .join(", ")
                 )),
-            }
-        })?;
+            })?;
         Ok(Provided {
             operation,
             plane,
@@ -203,8 +210,12 @@ impl HostApi {
 
     /// `POST /host/v1/gc/{job}/plan` (WP-7.11b).
     pub fn plan_gc(&self, actor: &Actor, job: &str, plan: PlanGc) -> Result<GcPlanned, Refusal> {
-        let provided = self.provided_job(actor, job);
         let parsed = plan.resource.as_deref().map(Resource::parse);
+        let provided = self.provided_job(
+            actor,
+            job,
+            parsed.as_ref().and_then(|parsed| parsed.as_ref().ok()),
+        );
         // Admitted on the scope before anything is told: the Plane's when it is not named, the
         // Host's when neither the scope nor the job reads.
         let scope = match (&parsed, &provided) {
@@ -310,7 +321,7 @@ impl HostApi {
             .and_then(|receipt| Resource::parse(&receipt.target).ok());
         let scope = named.clone().unwrap_or_else(Resource::host);
         let admitted = self.admit_on(actor, operations::GC_MANAGE, &scope)?;
-        let provided = self.provided_job(actor, job)?;
+        let provided = self.provided_job(actor, job, named.as_ref())?;
         let mutation = Mutation {
             idempotency: run.idempotency.clone(),
             expected_revision: None,

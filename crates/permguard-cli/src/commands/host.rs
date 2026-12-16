@@ -1191,10 +1191,14 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 render_json(&answer, globals, trace)?;
             }
         },
-        MembersAction::Pending => {
-            let answer = online_host(globals, trace)?
-                .members(Some("pending"))
-                .map_err(|failure| Failure::from_client(&failure))?;
+        MembersAction::Pending { space } => {
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .members(Some("pending"))
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Approve {
@@ -1205,6 +1209,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             assurance_result,
             name,
             groups,
+            space,
         } => {
             let narrow = narrow
                 .as_deref()
@@ -1218,20 +1223,24 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .as_deref()
                 .map(|path| read_json(&rooted_file(globals, path), "assurance result"))
                 .transpose()?;
-            let answer = online_host(globals, trace)?
-                .approve_member(
-                    &id,
-                    &ApproveMember {
-                        idempotency: idempotency(),
-                        expected_revision,
-                        narrow,
-                        lease_policy,
-                        assurance,
-                        name,
-                        groups: (!groups.is_empty()).then_some(groups),
-                    },
-                )
-                .map_err(|failure| Failure::from_client(&failure))?;
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .approve_member(
+                &id,
+                &ApproveMember {
+                    idempotency: idempotency(),
+                    expected_revision,
+                    narrow,
+                    lease_policy,
+                    assurance,
+                    name,
+                    groups: (!groups.is_empty()).then_some(groups),
+                },
+            )
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Record {
@@ -1239,45 +1248,62 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             expected_revision,
             name,
             groups,
+            space,
         } => {
-            let answer = online_host(globals, trace)?
-                .change_member_record(
-                    &id,
-                    &ChangeMemberRecord {
-                        idempotency: idempotency(),
-                        expected_revision,
-                        name,
-                        groups: (!groups.is_empty()).then_some(groups),
-                    },
-                )
-                .map_err(|failure| Failure::from_client(&failure))?;
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .change_member_record(
+                &id,
+                &ChangeMemberRecord {
+                    idempotency: idempotency(),
+                    expected_revision,
+                    name,
+                    groups: (!groups.is_empty()).then_some(groups),
+                },
+            )
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Reject(args) => change_member(globals, trace, Change::Reject, args)?,
         MembersAction::Suspend(args) => change_member(globals, trace, Change::Suspend, args)?,
         MembersAction::Resume(args) => change_member(globals, trace, Change::Resume, args)?,
         MembersAction::Fence(args) => change_member(globals, trace, Change::Fence, args)?,
-        MembersAction::List => {
-            let answer = online_host(globals, trace)?
-                .members(None)
-                .map_err(|failure| Failure::from_client(&failure))?;
+        MembersAction::List { space } => {
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .members(None)
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
-        MembersAction::Get { id } => {
-            let answer = online_host(globals, trace)?
-                .member(&id)
-                .map_err(|failure| Failure::from_client(&failure))?;
+        MembersAction::Get { id, space } => {
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .member(&id)
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
-        MembersAction::Sync { id } => {
-            let answer = online_host(globals, trace)?
-                .sync_membership(
-                    &id,
-                    &permguard_host::api::members::SyncMembership {
-                        idempotency: idempotency(),
-                    },
-                )
-                .map_err(|failure| Failure::from_client(&failure))?;
+        MembersAction::Sync { id, space } => {
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .sync_membership(
+                &id,
+                &permguard_host::api::members::SyncMembership {
+                    idempotency: idempotency(),
+                },
+            )
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Revoke { action } => match action {
@@ -1347,15 +1373,19 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 render_json(&all, globals, trace)?;
             }
         }
-        MembersAction::Verify { id } => {
-            let answer = online_host(globals, trace)?
-                .verify_member(
-                    &id,
-                    &VerifyMember {
-                        idempotency: idempotency(),
-                    },
-                )
-                .map_err(|failure| Failure::from_client(&failure))?;
+        MembersAction::Verify { id, space } => {
+            let answer = online_host_about(
+                globals,
+                trace,
+                space.as_deref().map(space_identifier).transpose()?.as_ref(),
+            )?
+            .verify_member(
+                &id,
+                &VerifyMember {
+                    idempotency: idempotency(),
+                },
+            )
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
     }
@@ -1368,7 +1398,8 @@ fn change_member(
     change: permguard_client::host::Change,
     args: MemberChangeArgs,
 ) -> Result<(), Failure> {
-    let answer = online_host(globals, trace)?
+    let space = args.space.as_deref().map(space_identifier).transpose()?;
+    let answer = online_host_about(globals, trace, space.as_ref())?
         .change_member(
             change,
             &args.id,

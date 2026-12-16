@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 
 use permguard_core::authz::{AuthorizationDetail, Selector};
+use permguard_core::identifier::Tenant;
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::{uuid_text, uuid_v7};
 use permguard_host::operations::journal::OperationId;
@@ -467,6 +468,39 @@ impl TokenStore for PostgresTokens {
 
     fn token(&self, jti: &[u8; 16]) -> Result<Option<IssuedToken>, TokenError> {
         self.within(|unit| Ok(tokens(unit, "t.jti = $2", &[&self.plane(), &jti.as_slice()])?.pop()))
+    }
+
+    fn remove_tenant(&self, tenant: Tenant, now: u64) -> Result<usize, TokenError> {
+        let tenant_text = tenant.to_string();
+        // Their elements go with them, by their foreign key; a list entry is read from its row,
+        // so a row goes only once its token has expired.
+        self.within(|unit| {
+            let row = unit.query_one(
+                "SELECT count(*) FILTER (WHERE status <> $3 AND expires_at > $4),
+                        count(*) FILTER (WHERE expires_at > $4)
+                 FROM permguard_authority_tokens WHERE plane_id = $1 AND tenant = $2",
+                &[
+                    &self.plane(),
+                    &tenant_text,
+                    &i16::from(status::INVALID),
+                    &kept(now)?,
+                ],
+            )?;
+            let (live, unexpired): (i64, i64) = (row.get(0), row.get(1));
+            if live > 0 {
+                return Err(Failure::Refused(TokenError::Invalid(format!(
+                    "a token of the tenant `{tenant}` is still live: revoke it first"
+                ))));
+            }
+            if unexpired > 0 {
+                return Ok(0);
+            }
+            let removed = unit.execute(
+                "DELETE FROM permguard_authority_tokens WHERE plane_id = $1 AND tenant = $2",
+                &[&self.plane(), &tenant_text],
+            )?;
+            Ok(usize::try_from(removed).unwrap_or(usize::MAX))
+        })
     }
 
     fn live_tokens(&self, now: u64) -> Result<Vec<IssuedToken>, TokenError> {

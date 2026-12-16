@@ -1159,7 +1159,9 @@ impl Host {
                 declaration
                     .gc_jobs
                     .iter()
-                    .map(|job| ("gc job", (*job).to_owned())),
+                    // Each kind of Plane provides a job for its own Plane's scopes, a Control
+                    // Plane's `tenant` and the Authority Plane's, the call's scope choosing.
+                    .map(|job| ("gc job", format!("{plane}/{job}"))),
             );
             claimed.extend(
                 declaration
@@ -6237,7 +6239,8 @@ mod tests {
         }
     }
 
-    /// WP-7.11b: a gc job is one the Host serves, declared and provided by one Plane.
+    /// WP-7.11b: a gc job is one the Host serves, declared and provided by the Plane that sweeps
+    /// it, once; two kinds of Plane each provide it for their own Plane's scopes (D-885).
     #[test]
     fn a_gc_job_is_provided_once_by_the_plane_that_declared_it() {
         let jobs = Arc::new(crate::gc::Jobs::default());
@@ -6252,15 +6255,11 @@ mod tests {
         let control = host
             .register(Declaration::new("control").provides_gc_job(crate::gc::OBJECTS))
             .expect("registered");
-        let refused = host
+        let data = host
             .register(Declaration::new("data").provides_gc_job(crate::gc::OBJECTS))
-            .expect_err("one Plane provides a job");
+            .expect("another kind provides it for its own Plane");
         assert!(
-            matches!(&refused, CompositionError::Collision { what: "gc job", .. }),
-            "{refused:?}"
-        );
-        assert!(
-            jobs.get(crate::gc::OBJECTS, None).is_err(),
+            jobs.get(crate::gc::OBJECTS, None, None).is_err(),
             "not provided yet"
         );
         assert!(
@@ -6268,7 +6267,7 @@ mod tests {
                 .provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
                 .expect("provided")
         );
-        let (plane, _) = jobs.get(crate::gc::OBJECTS, None).expect("provided");
+        let (plane, _) = jobs.get(crate::gc::OBJECTS, None, None).expect("provided");
         assert_eq!(plane, "control");
         assert!(
             control
@@ -6276,6 +6275,18 @@ mod tests {
                 .is_err(),
             "provided once"
         );
+        assert!(
+            data.provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
+                .expect("provided")
+        );
+        assert!(
+            jobs.get(crate::gc::OBJECTS, None, None).is_err(),
+            "two Planes provide it: a call names its scope's"
+        );
+        let (plane, _) = jobs
+            .get(crate::gc::OBJECTS, None, Some("data"))
+            .expect("the scope's Plane");
+        assert_eq!(plane, "data");
         // A Plane that did not declare it provides nothing.
         let quiet = host
             .register(Declaration::new("quiet"))

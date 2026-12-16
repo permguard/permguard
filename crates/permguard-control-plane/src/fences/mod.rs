@@ -196,11 +196,13 @@ impl FenceRecord {
     }
 
     /// What a participant's cleanup is: `cleaned`, `excluded` or `pending`, under `deleting` only.
+    /// An excluded replica that comes back, cleans up and acknowledges is listed cleaned from
+    /// then, its exclusion kept as the record of its barrier (Tenants on the volume, step 4).
     pub fn cleanup(&self, participant: &Participant) -> Option<&'static str> {
-        (self.state == FenceState::Deleting).then_some(if participant.exclusion.is_some() {
-            "excluded"
-        } else if participant.cleaned {
+        (self.state == FenceState::Deleting).then_some(if participant.cleaned {
             "cleaned"
+        } else if participant.exclusion.is_some() {
+            "excluded"
         } else {
             "pending"
         })
@@ -758,7 +760,10 @@ impl Fences {
             .filter(|identifier| identifier.kind() == permguard_core::identifier::Kind::DataPlane)
             .ok_or_else(|| invalid(format!("`{data_plane}` is not a Data Plane's identifier")))?;
         let now = permguard_core::time::unix_now();
-        let stated_by = actor.principal()?.to_string();
+        let (stated_by, issuer) = {
+            let principal = actor.principal()?;
+            (principal.to_string(), principal.issuer().map(str::to_owned))
+        };
         // What the exclusion asks, as a plan binds it: every member but the plan.
         let asked = serde_json::json!({
             "tenant": tenant.to_string(),
@@ -833,7 +838,9 @@ impl Fences {
                             .plans
                             .iter()
                             .position(|held| {
-                                held.plan.plan_id == *plan_id && held.plan.principal == stated_by
+                                held.plan.plan_id == *plan_id
+                                    && held.plan.principal == stated_by
+                                    && held.plan.issuer == issuer
                             })
                             .ok_or_else(|| {
                                 Refused::plan(
@@ -951,6 +958,7 @@ impl Fences {
                 approvals_required: 1,
                 approvals: Vec::new(),
                 created_at: now,
+                issuer: actor.principal()?.issuer().map(str::to_owned),
             },
             request: asked.clone(),
         };
@@ -982,7 +990,10 @@ impl Fences {
     ) -> Result<Changed, Refusal> {
         self.authorization
             .authorize(actor, operations::TENANTS_FENCE, &tenant_resource(tenant))?;
-        let principal = actor.principal()?.to_string();
+        let (principal, issuer) = {
+            let principal = actor.principal()?;
+            (principal.to_string(), principal.issuer().map(str::to_owned))
+        };
         let token = token_entry(actor);
         let standing = Standing {
             ttl: DEFAULT_APPROVAL_TTL,
@@ -1004,14 +1015,21 @@ impl Fences {
                     .ok_or_else(|| {
                         Refused::plan(codes::host::PLAN_UNKNOWN, "no plan of that id is held")
                     })?;
-                judge_approval(&held.plan, false, &principal, now, &standing)
-                    .map_err(Refused::of_plan_rules)?;
+                judge_approval(
+                    &held.plan,
+                    false,
+                    (&principal, issuer.as_deref()),
+                    now,
+                    &standing,
+                )
+                .map_err(Refused::of_plan_rules)?;
                 held.plan.approvals.push(PlanApproval {
                     principal: principal.clone(),
                     approved_at: now,
                     envelope: String::new(),
                     operation_id: operation_id.to_owned(),
                     token: token.clone(),
+                    issuer: issuer.clone(),
                 });
                 Ok(true)
             },

@@ -779,7 +779,7 @@ enum End {
 struct State {
     operations: BTreeMap<OperationId, Operation>,
     /// The latest operation of each `(principal, request id)`.
-    requests: BTreeMap<(String, String), OperationId>,
+    requests: BTreeMap<Requested, OperationId>,
     /// Entries appended since the journal was last folded.
     appended: usize,
     /// The order the next intent gets.
@@ -794,17 +794,8 @@ impl State {
     fn apply(&mut self, entry: Entry) {
         match entry {
             Entry::Intent(intent) => {
-                if let (
-                    Initiator::Principal {
-                        name: principal, ..
-                    },
-                    Some(request),
-                ) = (&intent.initiator, &intent.request)
-                {
-                    self.requests.insert(
-                        (principal.clone(), request.request_id.clone()),
-                        intent.operation_id,
-                    );
+                if let Some(key) = requested(&intent.initiator, intent.request.as_ref()) {
+                    self.requests.insert(key, intent.operation_id);
                 }
                 let order = self.next;
                 self.operations
@@ -1026,7 +1017,7 @@ pub struct Mutations {
     /// Held while pending outcome records are projected, so two callers never write one twice.
     settling: Mutex<()>,
     /// The `(principal, request id)` pairs with an operation in flight.
-    in_flight: Mutex<BTreeSet<(String, String)>>,
+    in_flight: Mutex<BTreeSet<Requested>>,
     /// The operations between their intent and their answer in this process: recovery leaves
     /// them alone.
     running: Mutex<BTreeSet<OperationId>>,
@@ -1227,10 +1218,24 @@ impl std::fmt::Debug for Mutations {
     }
 }
 
-/// One operation in flight; dropping it lets the next arrival with the same pair in.
+/// What a retry is recognized by: the principal, the pair (`iss`, `sub`), and its request id
+/// (`req1-iam-community.md` Management APIs, Retry: a key is kept under the caller).
+type Requested = (String, Option<String>, String);
+
+/// The key of a principal's request; a system's is none, being no request a caller retries.
+fn requested(initiator: &Initiator, request: Option<&RequestKey>) -> Option<Requested> {
+    match (initiator, request) {
+        (Initiator::Principal { name, issuer }, Some(request)) => {
+            Some((name.clone(), issuer.clone(), request.request_id.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// One operation in flight; dropping it lets the next arrival with the same request in.
 struct InFlight<'a> {
     engine: &'a Mutations,
-    key: Option<(String, String)>,
+    key: Option<Requested>,
 }
 
 impl Drop for InFlight<'_> {
@@ -1646,15 +1651,7 @@ impl Mutations {
         check: &mut dyn FnMut() -> bool,
         apply: &mut dyn FnMut(&Applying<'_>) -> Result<AppliedBytes, Declined>,
     ) -> Result<Ended, Stopped> {
-        let key = match (&begin.initiator, &begin.request) {
-            (
-                Initiator::Principal {
-                    name: principal, ..
-                },
-                Some(request),
-            ) => Some((principal.clone(), request.request_id.clone())),
-            _ => None,
-        };
+        let key = requested(&begin.initiator, begin.request.as_ref());
         let _in_flight = self.take(key.clone())?;
         if let Some(key) = &key
             && let Some(answer) = self.lookup(key, &begin)?
@@ -1776,15 +1773,7 @@ impl Mutations {
 
     /// The lookup of [`Mutations::replayed`], as [`Engine::replayed_bytes`] asks it.
     fn replayed_protocol(&self, begin: &Begin) -> Result<Option<Ended>, Stopped> {
-        let key = match (&begin.initiator, &begin.request) {
-            (
-                Initiator::Principal {
-                    name: principal, ..
-                },
-                Some(request),
-            ) => Some((principal.clone(), request.request_id.clone())),
-            _ => None,
-        };
+        let key = requested(&begin.initiator, begin.request.as_ref());
         let _in_flight = self.take(key.clone())?;
         let Some(key) = &key else {
             return Ok(None);
@@ -1798,7 +1787,7 @@ impl Mutations {
     }
 
     /// Takes `(principal, request id)` for one operation, or refuses a second arrival.
-    fn take(&self, key: Option<(String, String)>) -> Result<InFlight<'_>, Stopped> {
+    fn take(&self, key: Option<Requested>) -> Result<InFlight<'_>, Stopped> {
         if let Some(key) = &key {
             let mut in_flight = self
                 .in_flight
@@ -1814,7 +1803,7 @@ impl Mutations {
     }
 
     /// The answer a retry of `key` learns, when the window holds one.
-    fn lookup(&self, key: &(String, String), begin: &Begin) -> Result<Option<Ended>, Stopped> {
+    fn lookup(&self, key: &Requested, begin: &Begin) -> Result<Option<Ended>, Stopped> {
         let now = self.time.now_secs();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(operation) = state

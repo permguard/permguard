@@ -178,7 +178,7 @@ fn approval_of(text: &str) -> Result<Approval, Refusal> {
 impl HostApi {
     /// Refuses, before anything of the request is read, a caller that holds `operation` nowhere on
     /// a Plane's tree a grant may lie in: nobody is answered `401`, a stranger `403`.
-    fn holds_anywhere(&self, actor: &Actor, operation: &str) -> Result<(), Refusal> {
+    pub(super) fn holds_anywhere(&self, actor: &Actor, operation: &str) -> Result<(), Refusal> {
         let denied = match self.authorization.may_act_under(
             actor,
             operation,

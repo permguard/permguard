@@ -575,7 +575,7 @@ impl HostApi {
 
     /// [`Self::admit`] on everything `selector` covers, whole: what a membership grant asks of its
     /// maker (`req1-iam-community.md` Grants and delegation).
-    fn admit_selector(
+    pub(super) fn admit_selector(
         &self,
         actor: &Actor,
         operation: &str,
@@ -928,7 +928,7 @@ fn refusal_of_mutation(operation: &str, error: MutationError<Refusal>) -> Refusa
 }
 
 /// An admitted caller: the principal it acts as, holding its concurrency permit.
-struct Admitted<'a> {
+pub(super) struct Admitted<'a> {
     principal: Principal,
     /// Held for the life of the request; dropping it releases the slot.
     _permit: bounds::Permit<'a>,
@@ -1236,6 +1236,7 @@ pub(crate) mod testing {
             approvals_required: 0,
             host_id: [0; 16],
             created_at: 0,
+            issuer: None,
         };
         let envelope = permguard_objects::cose::Sign1::sign_with(
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,

@@ -81,6 +81,11 @@ pub fn tenant_of(subject: &str) -> Tenant {
         .unwrap_or(Tenant::Administration)
 }
 
+/// Whether `token` still works at `now`: neither revoked for good nor expired.
+pub fn usable(token: &IssuedToken, now: u64) -> bool {
+    token.status != status::INVALID && token.expires_at > now
+}
+
 /// The id `text` names, as a UUID's text.
 pub fn parse_id(text: &str) -> Option<[u8; 16]> {
     let hex: String = text.chars().filter(|c| *c != '-').collect();
@@ -273,6 +278,15 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// no longer verify, the restore having retired the `tokens` key set that signed them.
     /// Answers how many it retired: none when run again.
     fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError>;
+
+    /// Forgets every token of `tenant`, the tenant its `sub` names, once each has expired at
+    /// `now`, and on a volume the tenant's `tokens/` directory whole: the last step of deleting a
+    /// tenant (`req1-iam-community.md` Tenants on the volume; D-885). Until then it forgets
+    /// nothing, since a revoked token's row is what its status list entry is read from on
+    /// PostgreSQL, and the same on a volume. Refused while a token of the tenant is neither
+    /// revoked `INVALID` nor expired: a credential is revoked before it is forgotten. Answers how
+    /// many it forgot.
+    fn remove_tenant(&self, tenant: Tenant, now: u64) -> Result<usize, TokenError>;
 
     /// The token `jti` names, while the store holds it.
     fn token(&self, jti: &[u8; 16]) -> Result<Option<IssuedToken>, TokenError>;

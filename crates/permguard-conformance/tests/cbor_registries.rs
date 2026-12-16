@@ -1809,6 +1809,24 @@ fn membership_samples() -> Vec<Sample> {
                 reason: "ticket 42".to_owned(),
                 expires_at: 1_800_086_400,
                 approved_at: 1_800_000_000,
+                issuer: Some("https://ap.acme.com:8443".to_owned()),
+            }
+            .encode()
+            .expect("encodes"),
+            &["operator_approval.issuer"],
+            None,
+        ),
+        sample(
+            "operator_approval",
+            OperatorApproval {
+                membership_id: SCOPE_ID,
+                control: Control::OperationsDualControl,
+                principal: "spiffe://acme/operators/root".to_owned(),
+                task_ids: task_ids.clone(),
+                reason: "ticket 42".to_owned(),
+                expires_at: 1_800_086_400,
+                approved_at: 1_800_000_000,
+                issuer: None,
             }
             .encode()
             .expect("encodes"),
@@ -3901,6 +3919,28 @@ fn operation_plan_samples() -> Vec<Sample> {
                 approvals_required: 1,
                 host_id: HOST_ID,
                 created_at: 1_800_000_000,
+                issuer: Some("https://ap.acme.com:8443".to_owned()),
+            }
+            .encode()
+            .expect("encodes"),
+            &["plan_receipt.issuer"],
+            Some(Box::new(|bytes: &[u8]| verdict(PlanReceipt::decode(bytes)))),
+        ),
+        sample(
+            "plan_receipt",
+            PlanReceipt {
+                plan_id: SCOPE_ID,
+                operation: KEYS_REVOKE.to_owned(),
+                target: "host.operations:kid".to_owned(),
+                revision: 3,
+                principal: "spiffe://acme/operators/root".to_owned(),
+                plan_digest: digest.clone(),
+                expires: 1_800_086_400,
+                nonce: ZONE_ID,
+                approvals_required: 1,
+                host_id: HOST_ID,
+                created_at: 1_800_000_000,
+                issuer: None,
             }
             .encode()
             .expect("encodes"),
@@ -3910,10 +3950,25 @@ fn operation_plan_samples() -> Vec<Sample> {
         sample(
             "plan_approval",
             Approval {
+                plan_digest: digest.clone(),
+                principal: "spiffe://acme/operators/second".to_owned(),
+                approved_at: 1_800_000_100,
+                host_id: HOST_ID,
+                issuer: Some("https://ap.acme.com:8443".to_owned()),
+            }
+            .encode()
+            .expect("encodes"),
+            &["plan_approval.issuer"],
+            Some(Box::new(|bytes: &[u8]| verdict(Approval::decode(bytes)))),
+        ),
+        sample(
+            "plan_approval",
+            Approval {
                 plan_digest: digest,
                 principal: "spiffe://acme/operators/second".to_owned(),
                 approved_at: 1_800_000_100,
                 host_id: HOST_ID,
+                issuer: None,
             }
             .encode()
             .expect("encodes"),

@@ -640,6 +640,21 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
     authority.feed_trust();
     // Its token listener asks a client certificate of the authorities it holds from the start.
     authority.follow_authorities();
+    // A deleted tenant's credentials, revoked and removed under `gc.manage` on
+    // `plane/authority/tenant/<tenant>` (Tenants on the volume, deleting a tenant; D-885).
+    if let Err(error) = registration.provide_gc_job(
+        permguard_host::gc::TENANT,
+        Arc::new(crate::deletion::TenantJob {
+            authority: Arc::clone(&authority),
+        }),
+    ) {
+        tracing::error!(
+            event.name = "gc.job_unprovided",
+            component = crate::COMPONENT,
+            error = %error,
+            "the deletion of a tenant's credentials is not served by this plane"
+        );
+    }
     // Each platform record its Host holds, recorded as the succession it declares (Changing the
     // Audit Plane, step 4): at once from the record held, then at every document read.
     if let Some(platform) = context.extension::<permguard_host::platform::HeldPlatform>() {
@@ -795,6 +810,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .mutates(crate::authority::PLANS_DOMAIN)
         .mutates(crate::revocations::DOMAIN)
         .mutates(crate::successions::DOMAIN)
+        .provides_gc_job(permguard_host::gc::TENANT)
         .feeds_token_trust()
 }
 

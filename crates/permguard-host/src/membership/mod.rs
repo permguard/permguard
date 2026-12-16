@@ -36,6 +36,7 @@ pub mod record;
 pub mod registration;
 pub mod replay;
 pub mod reset;
+pub mod security;
 pub mod service;
 pub mod shipping;
 pub mod sides;
@@ -630,10 +631,23 @@ pub struct Store {
     /// When the revocations this side's memberships are held to were last read, against
     /// `revocation.max_staleness`: `None` on a side no Plane reads them for.
     revocations: RwLock<Option<Arc<registration::revocations::Freshness>>>,
+    /// The `security_seq` of the space whose side this is, on a side that coordinates: each
+    /// operation that writes the journal takes its next number, and one record carries every
+    /// entry it wrote ([`security`]); `None` numbers nothing.
+    numbering: RwLock<Option<Numbering>>,
+    /// The entries an attempt wrote and has not recorded yet, by attempt.
+    unrecorded: Mutex<BTreeMap<u64, Vec<security::RecordedEntry>>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
     before_the_rule: std::sync::atomic::AtomicBool,
+}
+
+/// What numbers a coordinating side's changes: the Host's mutation engine and the space.
+#[derive(Clone)]
+struct Numbering {
+    engine: Arc<dyn crate::operations::mutation::Engine>,
+    space: crate::spaces::PlaneId,
 }
 
 /// The leases a backup barrier deferred, by membership and task, each its envelope.
@@ -1125,6 +1139,8 @@ pub struct Offered<'a> {
     pub approvals: &'a [appraisal::Approval],
     pub evidence: &'a [appraisal::Evidence],
     pub principal: &'a str,
+    /// The Authority Plane that vouched for the principal; `None` for one no token names.
+    pub issuer: Option<&'a str>,
 }
 
 /// The state of the entries `store` keeps, their chain checked.
@@ -1178,6 +1194,8 @@ impl Store {
             fences: RwLock::new(None),
             revoked_hosts: RwLock::new(BTreeSet::new()),
             revocations: RwLock::new(None),
+            numbering: RwLock::new(None),
+            unrecorded: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -1271,15 +1289,17 @@ impl Store {
         if self.read().revoked_hosts.contains(host_id) {
             return Ok(false);
         }
-        self.commit(
-            &writing,
-            applying,
-            Kind::HostRevoked,
-            *host_id,
-            None,
-            now,
-            None,
-        )?;
+        self.recorded(applying, || {
+            self.commit(
+                &writing,
+                applying,
+                Kind::HostRevoked,
+                *host_id,
+                None,
+                now,
+                None,
+            )
+        })?;
         Ok(true)
     }
 
@@ -1299,6 +1319,106 @@ impl Store {
 
     /// Holds every new grant, enrollment and approval to `gate`, the tenant fences the Control
     /// Plane whose side this is keeps (Tenants).
+    /// Numbers this side's changes by the `security_seq` of `space`, the Control Plane's whose
+    /// side this is (`req1-iam-community.md` Restore and clone): from now on each operation that
+    /// writes the journal records every entry it wrote, whole, with the number it takes through
+    /// `engine`.
+    pub fn number_security(
+        &self,
+        engine: Arc<dyn crate::operations::mutation::Engine>,
+        space: crate::spaces::PlaneId,
+    ) {
+        *self
+            .numbering
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Numbering { engine, space });
+    }
+
+    /// Runs `write`, one change of this side in the operation `applying` names, and records every
+    /// entry it wrote ([`Self::record_security`]); a change that fails records nothing and
+    /// leaves nothing for the next.
+    fn recorded<T>(
+        &self,
+        applying: &Applying<'_>,
+        write: impl FnOnce() -> Result<T, MembershipError>,
+    ) -> Result<T, MembershipError> {
+        match write() {
+            Ok(value) => self.record_security(applying).map(|()| value),
+            Err(error) => {
+                self.unrecorded
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&applying.attempt());
+                Err(error)
+            }
+        }
+    }
+
+    /// Records every entry the attempt `applying` wrote and has not recorded, in one record of
+    /// the operation's number of the space's `security_seq` ([`security`]): what each change of
+    /// a coordinating side calls once its entries are written. A side numbered by no space, or an
+    /// attempt that wrote nothing, records nothing.
+    fn record_security(&self, applying: &Applying<'_>) -> Result<(), MembershipError> {
+        let entries = self
+            .unrecorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&applying.attempt())
+            .unwrap_or_default();
+        let numbering = self
+            .numbering
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let (Some(numbering), Some(first)) = (numbering, entries.first()) else {
+            return Ok(());
+        };
+        let unavailable = |why: String| MembershipError::Storage(why);
+        let first = first.decoded().map_err(unavailable)?;
+        let change = first.kind.as_str();
+        let after = serde_json::to_string(&security::Recorded {
+            entries: entries.clone(),
+        })
+        .map_err(|error| unavailable(format!("the entries did not encode: {error}")))?;
+        if after.len() > security::MAX_AFTER_BYTES {
+            return Err(MembershipError::Invalid(format!(
+                "the change is {} bytes, past the {} its security record carries",
+                after.len(),
+                security::MAX_AFTER_BYTES
+            )));
+        }
+        let Some(taken) = numbering
+            .engine
+            .security_seq(applying, &numbering.space)
+            .map_err(unavailable)?
+        else {
+            return Ok(());
+        };
+        use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
+        let target = uuid_text(&first.subject);
+        let facts = [
+            ("change", Fact::Text(change)),
+            ("after", Fact::Text(&after)),
+            ("security_epoch", Fact::Uint(taken.epoch())),
+            ("security_number", Fact::Uint(taken.number())),
+        ];
+        numbering
+            .engine
+            .project(
+                &AuditEvent::new(security::AUDIT_RECORDED, Subject::System("host"))
+                    .in_operation(applying.operation_id().as_bytes(), AuditPhase::Intent)
+                    .with_outcome(AuditOutcome::Ok)
+                    .on(&target)
+                    .in_space(*numbering.space.as_bytes())
+                    .with_facts(&facts),
+            )
+            .map_err(|error| {
+                unavailable(format!(
+                    "the security trail did not take the membership's record: {error}"
+                ))
+            })
+    }
+
     pub fn hold_fences(&self, gate: Arc<crate::composition::FenceGate>) {
         *self.fences.write().unwrap_or_else(PoisonError::into_inner) = Some(gate);
     }
@@ -1846,6 +1966,20 @@ impl Store {
         }
         // Shown once the operation is kept; a later entry of this attempt follows it.
         let attempt = applying.attempt();
+        if self
+            .numbering
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            let revision = security::revision_after(&next, &entry);
+            self.unrecorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(attempt)
+                .or_default()
+                .push(security::RecordedEntry::of(&bytes, revision));
+        }
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2565,6 +2699,7 @@ impl Store {
             approvals: offered.approvals,
             evidence: offered.evidence,
             principal: offered.principal,
+            issuer: offered.issuer,
             nonce: &appraisal::nonce(&coordinator.identity.host_id(), id, &state),
             now,
         })?;
@@ -2645,7 +2780,9 @@ impl Store {
             });
         }
         self.check_record_issuable(manifest)?;
-        self.issue(&writing, applying, coordinator, manifest, now)
+        self.recorded(applying, || {
+            self.issue(&writing, applying, coordinator, manifest, now)
+        })
     }
 
     /// The successor of `id`'s manifest with `status`: for reject (a genesis in status
@@ -2854,6 +2991,39 @@ impl Store {
         now: u64,
     ) -> Result<(Vec<u8>, Digest), MembershipError> {
         let writing = self.begin();
+        self.recorded(applying, || {
+            self.transition_with(&writing, applying, coordinator, manifest, now)
+        })
+    }
+
+    /// [`Self::transition`] of each of `manifests`, in one operation: one security record of
+    /// them all.
+    pub fn transitions(
+        &self,
+        applying: &Applying<'_>,
+        coordinator: &Coordinator<'_>,
+        manifests: &[Manifest],
+        now: u64,
+    ) -> Result<Vec<(Vec<u8>, Digest)>, MembershipError> {
+        let writing = self.begin();
+        self.recorded(applying, || {
+            manifests
+                .iter()
+                .map(|manifest| {
+                    self.transition_with(&writing, applying, coordinator, manifest, now)
+                })
+                .collect()
+        })
+    }
+
+    fn transition_with(
+        &self,
+        writing: &MutexGuard<'_, ()>,
+        applying: &Applying<'_>,
+        coordinator: &Coordinator<'_>,
+        manifest: &Manifest,
+        now: u64,
+    ) -> Result<(Vec<u8>, Digest), MembershipError> {
         let held = self.held(&manifest.membership_id)?;
         // A re-anchor leaps its epoch past the chain the snapshot lost (BUG-0199).
         let reanchor = manifest.restore.is_some()
@@ -2880,7 +3050,7 @@ impl Store {
             )));
         }
         self.check_record_issuable(manifest)?;
-        self.issue(&writing, applying, coordinator, manifest, now)
+        self.issue(writing, applying, coordinator, manifest, now)
     }
 
     /// Checks an appraisal of an active membership without writing: its successor, a new epoch,
@@ -2938,6 +3108,7 @@ impl Store {
             approvals: offered.approvals,
             evidence: offered.evidence,
             principal: offered.principal,
+            issuer: offered.issuer,
             nonce: &appraisal::nonce(&coordinator.identity.host_id(), id, digest),
             now,
         })?;
@@ -3306,7 +3477,9 @@ impl Store {
                     .to_owned(),
             ));
         }
-        self.commit(&writing, applying, Kind::Held, *id, Some(seen), now, None)?;
+        self.recorded(applying, || {
+            self.commit(&writing, applying, Kind::Held, *id, Some(seen), now, None)
+        })?;
         Ok(())
     }
 }

@@ -98,6 +98,45 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     the_open_list_never_retires(&*make());
     the_newest_token_reads_first(&*make());
     a_dr_retires_every_list(&*make());
+    a_deleted_tenant_is_forgotten(&*make());
+}
+
+/// Tenants on the volume, deleting a tenant (D-885): a tenant's tokens are refused forgetting
+/// while one is live, kept while a revoked one has not expired, since its list entry must keep
+/// saying so, and forgotten once every one has expired; the lists keep every entry's status, so
+/// no entry is drawn again, and another tenant's tokens stay.
+fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
+    let tenant = "0198f2aa-0000-7000-8000-0000000000d1";
+    let theirs = format!(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/service-account/payroll"
+    );
+    let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
+    let token = store.issue(draft(&theirs), NOW).expect("issued");
+    let kept = store.issue(draft("billing"), NOW).expect("issued");
+    assert!(
+        matches!(store.remove_tenant(gone, NOW), Err(TokenError::Invalid(_))),
+        "a live token of the tenant is revoked before it is forgotten"
+    );
+    store
+        .set_status(None, &of(&theirs), status::INVALID, "t", NOW)
+        .expect("revoked");
+    assert_eq!(
+        store.remove_tenant(gone, NOW).expect("kept"),
+        0,
+        "a revoked token not yet expired is kept"
+    );
+    assert_eq!(entry(store, &token), status::INVALID);
+    let past = token.expires_at;
+    assert_eq!(store.remove_tenant(gone, past).expect("forgotten"), 1);
+    assert!(store.token(&token.jti).expect("the token reads").is_none());
+    assert_eq!(held(store, &kept).status, status::VALID);
+    assert_eq!(store.remove_tenant(gone, past).expect("nothing more"), 0);
+    let next = store.issue(draft("billing"), NOW).expect("issued");
+    assert_ne!(
+        (next.list_id, next.index),
+        (token.list_id, token.index),
+        "no entry is drawn twice"
+    );
 }
 
 /// Restore and clone: a `dr` of the Authority Plane opens new status lists and no list entry is

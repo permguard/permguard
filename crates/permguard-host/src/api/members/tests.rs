@@ -1306,20 +1306,98 @@ async fn every_admin_route_is_denied_without_its_right() {
             .await
             .map(|_| ()),
         );
-        denied(
-            api.verify_member(
-                &who,
-                &id,
-                VerifyMember {
-                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
-                },
-            )
-            .await
-            .map(|_| ()),
-        );
     }
+    // `verify` asks `membership.read` (Grants and delegation): the stranger is denied it.
+    let verify = |key: &str| VerifyMember {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+    };
+    assert!(matches!(
+        api.verify_member(&actor("spiffe://acme/operators/stranger"), &id, verify("x"))
+            .await,
+        Err(Refusal::Denied(_))
+    ));
     // Nothing moved.
     assert_eq!(api.member(&admin(), &id).expect("read").status, "pending");
+}
+
+/// Grants and delegation (the operation each `host members` command asks, on the space's
+/// selector): a membership this Host coordinates is read under `membership.read`, approved under
+/// `members.approve` and suspended under `members.revoke`, each on its selector, the rights a token
+/// for the space carries; `membership.admin` on the Host alone reaches none of it.
+#[tokio::test]
+async fn a_coordinated_membership_is_managed_under_its_operation_on_its_selector() {
+    use permguard_core::authz::operations;
+    let root = scratch("members-target-operations");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let member = Host::new("api-target-operations-member");
+    let (id, _) = enrolled(&api, &member, "target-1").await;
+    const OPERATOR: &str = "spiffe://acme/operators/host-wide";
+    crate::api::testing::grant_to(
+        OPERATOR,
+        &[operations::MEMBERSHIP_ADMIN, operations::MEMBERSHIP_READ],
+        "host",
+    );
+    let operator = actor(OPERATOR);
+    assert!(
+        api.members(&operator, None)
+            .expect("listed")
+            .members
+            .is_empty(),
+        "a coordinated membership is listed only where its selector is read"
+    );
+    assert!(matches!(
+        api.member(&operator, &id),
+        Err(Refusal::Denied(_))
+    ));
+    let approve = |key: &str| ApproveMember {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+        expected_revision: 1,
+        narrow: None,
+        lease_policy: None,
+        assurance: None,
+        groups: None,
+        name: None,
+    };
+    assert!(matches!(
+        api.approve_member(&operator, &id, approve("target-2"))
+            .await,
+        Err(Refusal::Denied(_))
+    ));
+
+    const MANAGER: &str = "spiffe://acme/operators/membership-manager";
+    crate::api::testing::grant_to(
+        MANAGER,
+        &[
+            operations::MEMBERS_APPROVE,
+            operations::MEMBERS_REVOKE,
+            operations::MEMBERSHIP_READ,
+        ],
+        "plane/data/*",
+    );
+    let manager = actor(MANAGER);
+    assert_eq!(
+        api.members(&manager, None).expect("listed").members.len(),
+        1
+    );
+    let approved = api
+        .approve_member(&manager, &id, approve("target-3"))
+        .await
+        .expect("approved under members.approve on its selector");
+    assert_eq!(approved.status, "active");
+    // Approving is not revoking: a manager of approvals only suspends nothing.
+    const APPROVER: &str = "spiffe://acme/operators/approver";
+    crate::api::testing::grant_to(APPROVER, &[operations::MEMBERS_APPROVE], "plane/data/*");
+    let revision = api.member(&manager, &id).expect("read").revision;
+    assert!(matches!(
+        api.suspend_member(&actor(APPROVER), &id, change("target-4", revision))
+            .await,
+        Err(Refusal::Denied(_))
+    ));
+    let suspended = api
+        .suspend_member(&manager, &id, change("target-5", revision))
+        .await
+        .expect("suspended under members.revoke on its selector");
+    assert_eq!(suspended.status, "suspended");
 }
 
 /// A later page rebuilds the frontier's peers whatever the memberships did since: the one it

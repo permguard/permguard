@@ -423,15 +423,17 @@ impl Store {
         if let Some(parent) = grant.parent {
             standing(&self.read(), &parent, now)?;
         }
-        self.commit(
-            &writing,
-            applying,
-            Kind::Granted,
-            grant.grant_id,
-            None,
-            now,
-            Some(grant.encode()?),
-        )?;
+        self.recorded(applying, || {
+            self.commit(
+                &writing,
+                applying,
+                Kind::Granted,
+                grant.grant_id,
+                None,
+                now,
+                Some(grant.encode()?),
+            )
+        })?;
         Ok(())
     }
 
@@ -506,10 +508,12 @@ impl Store {
             }
             GrantChange::Suspend | GrantChange::Resume => vec![*id],
         };
-        for target in targets {
-            self.commit(&writing, applying, change.kind(), target, None, now, None)?;
-        }
-        Ok(())
+        self.recorded(applying, || {
+            for target in targets {
+                self.commit(&writing, applying, change.kind(), target, None, now, None)?;
+            }
+            Ok(())
+        })
     }
 
     /// The memberships under the grant `id` and every grant below it, not ended: what a revocation
@@ -655,34 +659,36 @@ impl Store {
     ) -> Result<(), MembershipError> {
         let writing = self.begin();
         self.unfenced()?;
-        for pending in made {
-            {
-                let state = self.read();
-                standing(&state, &pending.grant_id, now)?;
-                check_instances(&state, &pending.grant_id, &pending.member)?;
-                // Two joins of one space racing under one grant: the first is kept.
-                if state.memberships.values().any(|held| {
-                    held.role == Role::Coordinator
-                        && !held.status.is_terminal()
-                        && held.request.grant_id == pending.grant_id
-                        && held.request.member == pending.member
-                }) {
-                    return Err(MembershipError::Enrollment(
-                        "the space holds a membership under the grant already".to_owned(),
-                    ));
+        self.recorded(applying, || {
+            for pending in made {
+                {
+                    let state = self.read();
+                    standing(&state, &pending.grant_id, now)?;
+                    check_instances(&state, &pending.grant_id, &pending.member)?;
+                    // Two joins of one space racing under one grant: the first is kept.
+                    if state.memberships.values().any(|held| {
+                        held.role == Role::Coordinator
+                            && !held.status.is_terminal()
+                            && held.request.grant_id == pending.grant_id
+                            && held.request.member == pending.member
+                    }) {
+                        return Err(MembershipError::Enrollment(
+                            "the space holds a membership under the grant already".to_owned(),
+                        ));
+                    }
                 }
+                self.commit(
+                    &writing,
+                    applying,
+                    Kind::Enrolled,
+                    pending.membership_id,
+                    None,
+                    now,
+                    Some(pending.encode()?),
+                )?;
             }
-            self.commit(
-                &writing,
-                applying,
-                Kind::Enrolled,
-                pending.membership_id,
-                None,
-                now,
-                Some(pending.encode()?),
-            )?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The assurance floor of the grant `id`'s lineage, as an approval signs it into the manifest.

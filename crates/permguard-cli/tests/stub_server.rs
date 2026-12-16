@@ -2059,7 +2059,7 @@ fn fence_json(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
         format!(r#","cleanup":"{cleanup}""#)
     });
     format!(
-        r#"{{"tenant":"{tenant}","state":"{state}","generation":2,"in_force":false,"participants":[{{"data_plane":"permguard://localhost/global/local/data-plane/local","host_id":"01a264374af87cdfa8629ef8d58f9abf","plane_id":"0198f2aa-0000-7000-8000-000000000002","acknowledged_generation":1{cleanup}}}]}}"#
+        r#"{{"tenant":"{tenant}","state":"{state}","generation":2,"in_force":false,"participants":[{{"data_plane":"permguard://localhost/global/local/data-plane/local","host_id":"01a26437-4af8-7cdf-a862-9ef8d58f9abf","plane_id":"0198f2aa-0000-7000-8000-000000000002","acknowledged_generation":1{cleanup}}}]}}"#
     )
 }
 
@@ -2256,7 +2256,7 @@ fn tenants_fence_sets_reads_and_excludes() {
             "--data-plane",
             "permguard://localhost/global/local/data-plane/local",
             "--host",
-            "01a264374af87cdfa8629ef8d58f9abf",
+            "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "--barrier",
             "expired",
         ],
@@ -2293,7 +2293,7 @@ fn tenants_fence_sets_reads_and_excludes() {
         body,
         serde_json::json!({
             "data_plane": "permguard://localhost/global/local/data-plane/local",
-            "host_id": "01a264374af87cdfa8629ef8d58f9abf",
+            "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
             "barrier": "expired",
         })
     );

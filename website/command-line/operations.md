@@ -667,6 +667,14 @@ permguard gc tenant run --confirm-file tenant.plan
 
 Both are refused `deletion_incomplete` unless the tenant is fenced `deleting`, its fence is in force, every participant replica is cleaned or excluded (`tenants fence status`), and the tenant holds no zone and no hold.
 The fixed tenants `administration` and `application` are never deleted.
+
+Toward the Authority Plane's space, `--space <authority-plane>` on both, under `gc.manage` on `plane/authority/tenant/<tenant>`, the same commands revoke every token of the tenant and delete its service accounts.
+They are refused `deletion_incomplete` while a rights entry still names the tenant, so they run last, once its grants and memberships are revoked and the member scopes that name it removed.
+
+```sh
+permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --space permguard://acme.com/global/eu-west-1/authority-plane --out credentials.plan
+permguard gc tenant run --space permguard://acme.com/global/eu-west-1/authority-plane --confirm-file credentials.plan
+```
 `run` checks every condition again in the catalog's own transaction, leaves the tenant's tombstone, a security mutation that keeps the fence's last generation and every participant's record and refuses every zone created under the tenant from then (`tenant_deleted`), then removes what its deleted zones left and the runs it received.
 
 ## reclaim

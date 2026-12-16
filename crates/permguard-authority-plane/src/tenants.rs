@@ -95,6 +95,23 @@ impl TenantJournals {
         Ok(frames)
     }
 
+    /// Removes `tenant`'s journal of the store, its directory whole, and the tenant's directory
+    /// once it holds nothing else (`req1-iam-community.md` Tenants on the volume, deleting a
+    /// tenant): answers whether there was one. Its frames are gone: nothing replays them again.
+    pub fn remove(&mut self, tenant: Tenant) -> Result<bool, StorageError> {
+        let held = self.open.remove(&tenant).is_some();
+        let name = tenant.to_string();
+        if !self.tenants.subdirs()?.contains(&name) {
+            return Ok(held);
+        }
+        let tenant_dir = self.tenants.subdir(&name, false)?;
+        let present = tenant_dir.remove_tree(self.store)?;
+        if tenant_dir.subdirs()?.is_empty() && tenant_dir.names()?.is_empty() {
+            self.tenants.remove_subdir(&name)?;
+        }
+        Ok(held || present)
+    }
+
     /// Appends one frame to `tenant`'s journal, its directory and journal made on first use.
     pub fn append(
         &mut self,

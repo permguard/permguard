@@ -236,6 +236,7 @@ pub fn fits(destination: Kind, selector: &Selector, operation: &str) -> bool {
             | operations::MEMBERS_APPROVE
             | operations::MEMBERS_REVOKE
             | operations::MEMBERSHIP_READ
+            | operations::MEMBERSHIP_ADMIN
     );
     selector.plane() == plane
         || (destination == Kind::ControlPlane
@@ -469,6 +470,7 @@ mod tests {
                 operations::MEMBERS_APPROVE,
                 operations::MEMBERS_GRANT,
                 operations::MEMBERS_REVOKE,
+                operations::MEMBERSHIP_ADMIN,
                 operations::MEMBERSHIP_READ
             ]
             .into_iter()
@@ -514,6 +516,7 @@ mod tests {
             operations::MEMBERS_APPROVE,
             operations::MEMBERS_REVOKE,
             operations::MEMBERSHIP_READ,
+            operations::MEMBERSHIP_ADMIN,
         ] {
             assert!(fits(Kind::ControlPlane, &selector(&data_zone), operation));
             assert!(!fits(Kind::DataPlane, &selector(ZONE), operation));

@@ -167,11 +167,11 @@ impl Standing<'_> {
 
     /// How many distinct principals hold an approval of `plan` that stands at `now`.
     pub fn count(&self, plan: &Plan, now: u64) -> u64 {
-        let standing: std::collections::BTreeSet<&str> = plan
+        let standing: std::collections::BTreeSet<(&str, Option<&str>)> = plan
             .approvals
             .iter()
             .filter(|approval| self.stands(approval, now))
-            .map(|approval| approval.principal.as_str())
+            .map(|approval| (approval.principal.as_str(), approval.issuer.as_deref()))
             .collect();
         standing.len() as u64
     }
@@ -184,7 +184,7 @@ impl Standing<'_> {
 pub fn judge_approval(
     plan: &Plan,
     consumed: bool,
-    principal: &str,
+    (name, issuer): (&str, Option<&str>),
     now: u64,
     standing: &Standing<'_>,
 ) -> Result<(), Refusal> {
@@ -202,7 +202,7 @@ pub fn judge_approval(
             "this plan has expired",
         ));
     }
-    if plan.principal == principal {
+    if plan.principal == name && plan.issuer.as_deref() == issuer {
         return Err(Refusal::new(
             ErrorClass::Conflict,
             codes::host::PLAN_SELF_APPROVAL,
@@ -210,11 +210,9 @@ pub fn judge_approval(
         ));
     }
     // An approval that lapsed counts for nothing: its principal may approve again.
-    if plan
-        .approvals
-        .iter()
-        .any(|held| held.principal == principal && standing.stands(held, now))
-    {
+    if plan.approvals.iter().any(|held| {
+        held.principal == name && held.issuer.as_deref() == issuer && standing.stands(held, now)
+    }) {
         return Err(Refusal::new(
             ErrorClass::Conflict,
             codes::host::PLAN_APPROVAL_REFUSED,
@@ -389,6 +387,7 @@ pub fn sign_plan(
         target: issue.target.clone(),
         revision: issue.revision,
         principal: issue.principal.to_string(),
+        issuer: issue.principal.issuer().map(str::to_owned),
         plan_digest: plan_digest.clone(),
         expires,
         nonce: bytes16(&nonce)?,
@@ -412,6 +411,7 @@ pub fn sign_plan(
         digest: plan_digest.to_string(),
         expires,
         principal: issue.principal.to_string(),
+        issuer: issue.principal.issuer().map(str::to_owned),
         kind: issue.kind.to_owned(),
         receipt: encoded.clone(),
         approvals_required,
@@ -706,7 +706,7 @@ impl HostApi {
             judge_approval(
                 plan,
                 consumed,
-                &principal.to_string(),
+                (&principal.to_string(), principal.issuer()),
                 now,
                 &self.standing(),
             )
@@ -734,6 +734,7 @@ impl HostApi {
                         principal: admitted.principal.to_string(),
                         approved_at: now,
                         host_id: self.receipt_host_id()?,
+                        issuer: admitted.principal.issuer().map(str::to_owned),
                     };
                     let envelope = signer.sign_approval(&approval).map_err(|error| {
                         Refusal::new(
@@ -743,6 +744,7 @@ impl HostApi {
                         )
                     })?;
                     Ok(PlanApproval {
+                        issuer: approval.issuer,
                         principal: approval.principal,
                         approved_at: now,
                         envelope: URL_SAFE_NO_PAD.encode(envelope),

@@ -142,6 +142,10 @@ impl AccountStore for Pausing {
         self.inner.tenants()
     }
 
+    fn remove_tenant(&self, tenant: Tenant) -> Result<usize, accounts::AccountsError> {
+        self.inner.remove_tenant(tenant)
+    }
+
     fn list(&self, tenant: Tenant) -> Result<Vec<Account>, accounts::AccountsError> {
         self.inner.list(tenant)
     }
@@ -2178,4 +2182,173 @@ fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back() {
         published::order(Some(&changed.authorities), claims),
         Err(DocumentRefusal::Rollback { .. })
     ));
+}
+
+/// SEC-039, D-885: a deleted tenant's credentials never outlive it. While an entry of the rights
+/// table names the tenant its deletion is blocked; once none does, every account's deletion is
+/// recorded, a security mutation with its `security_seq`, every token of the tenant is revoked in
+/// its status list and then forgotten, and the tenant's accounts and tokens are removed whole,
+/// another tenant's kept. The fixed tenants are never deleted.
+#[test]
+fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
+    let bench = bench("sec-039-tenant");
+    let gone = Tenant::parse("0198f2aa-0000-7000-8000-0000000000d1").expect("a tenant");
+    let payroll = format!(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{gone}/service-account/payroll"
+    );
+    bench
+        .authority
+        .accounts()
+        .create(
+            None,
+            Account::new(gone, "payroll", "", now()),
+            "bench",
+            now(),
+        )
+        .expect("an account of the tenant");
+    let draft = |subject: &str| crate::tokens::TokenDraft {
+        subject: subject.to_owned(),
+        access_key: String::new(),
+        audience: CP.to_owned(),
+        details: vec![AuthorizationDetail {
+            actions: std::iter::once("catalog.read".to_owned()).collect(),
+            selector: Selector::parse(&format!(
+                "plane/control/tenant/{}/profile/native/*",
+                tokens::tenant_of(subject)
+            ))
+            .expect("a selector"),
+        }],
+        authority: None,
+        anchor: None,
+        certificate: None,
+        key: None,
+        serial: None,
+        spiffe_id: None,
+        expires_at: now() + 600,
+    };
+    use crate::tokens;
+    let registry = bench.authority.registry();
+    let theirs = registry
+        .issue(draft(&payroll), now())
+        .expect("a token of the tenant");
+    let kept = registry
+        .issue(draft(BILLING), now())
+        .expect("a token of `application`");
+    assert_eq!(bench.authority.tenant_holds(gone).expect("read"), (1, 1));
+    let theirs_dir = bench.root.join("plane/tenants").join(gone.to_string());
+    assert!(
+        theirs_dir.join("accounts").is_dir() && theirs_dir.join("tokens").is_dir(),
+        "the tenant's accounts and tokens, under its directory"
+    );
+
+    // A member scope of a Data Plane's entry still names the tenant: step 5 comes first.
+    let member = |tenant: &str| {
+        entry(
+            DP,
+            &[(
+                CP,
+                &[
+                    format!("data-plane-member@plane/control/tenant/{tenant}/profile/native/*")
+                        .as_str(),
+                ],
+            )],
+        )
+    };
+    bench.seed(member(&gone.to_string()));
+    let blocked = bench
+        .authority
+        .tenant_deletion_blocked(gone)
+        .expect("read")
+        .expect("blocked");
+    assert!(blocked.contains(DP), "{blocked}");
+    bench.seed(member("application"));
+    // The deletion's own right names the tenant and blocks nothing.
+    bench.seed(entry(
+        MARIO,
+        &[(
+            AP,
+            &[
+                "authority-admin@plane/authority",
+                format!("gc.manage@plane/authority/tenant/{gone}").as_str(),
+            ],
+        )],
+    ));
+    assert_eq!(
+        bench.authority.tenant_deletion_blocked(gone).expect("read"),
+        None
+    );
+
+    for fixed in [Tenant::Administration, Tenant::Application] {
+        bench
+            .authority
+            .delete_tenant(fixed, "bench")
+            .expect_err("a fixed tenant is never deleted");
+    }
+    let removed = bench
+        .authority
+        .delete_tenant(gone, "bench")
+        .expect("deleted");
+    assert_eq!(removed.accounts, 1);
+    assert_eq!(removed.tokens_revoked, 1);
+    assert_eq!(
+        removed.tokens_forgotten, 0,
+        "a revoked token is kept until it expires"
+    );
+    assert!(
+        bench
+            .authority
+            .accounts()
+            .list(gone)
+            .expect("read")
+            .is_empty()
+    );
+    assert_eq!(
+        registry
+            .token(&theirs.jti)
+            .expect("read")
+            .expect("held")
+            .status,
+        status::INVALID
+    );
+    let list = registry
+        .list(&theirs.list_id)
+        .expect("read")
+        .expect("the list stays the space's");
+    assert_eq!(
+        list.list
+            .get(usize::try_from(theirs.index).expect("an index"))
+            .expect("in range"),
+        status::INVALID,
+        "every Plane refuses the revoked token"
+    );
+    assert_eq!(
+        registry
+            .token(&kept.jti)
+            .expect("read")
+            .expect("held")
+            .status,
+        status::VALID
+    );
+    let recorded = bench.recorded(
+        &format!("plane/authority/tenant/{gone}"),
+        crate::authority::actions::ACCOUNT_RECORDED,
+    );
+    assert_eq!(recorded.len(), 1, "the account's deletion, recorded whole");
+    assert!(recorded[0].facts.contains_key("security_number"));
+    assert!(
+        !theirs_dir.join("accounts").exists(),
+        "the tenant's accounts are gone"
+    );
+    // Past the token's expiry, its tokens are forgotten and the tenant's directory removed.
+    assert_eq!(
+        registry
+            .remove_tenant(gone, theirs.expires_at)
+            .expect("forgotten"),
+        1
+    );
+    assert!(registry.token(&theirs.jti).expect("read").is_none());
+    assert!(!theirs_dir.exists(), "the tenant's directories are gone");
+    // Run again, nothing more is removed.
+    let again = bench.authority.delete_tenant(gone, "bench").expect("again");
+    assert_eq!(again, crate::authority::TenantRemoved::default());
 }
