@@ -289,22 +289,6 @@ impl Coordinating {
         // Where the member says it is reached now (iteration 05, C8): answered, so the member's.
         self.store
             .note_endpoints(&id, request.endpoints.as_ref(), self.time.now_secs());
-        // The member holds the manifest in force now: what the activation gate waits for
-        // (WP-4.5).
-        if let Some(epoch) = self
-            .store
-            .membership(&id)
-            .and_then(|held| held.manifest.map(|(manifest, ..)| manifest.epoch))
-            && let Err(error) = self.store.keep_delivered(
-                &id,
-                &super::record::Delivered {
-                    epoch,
-                    at: self.time.now_secs(),
-                },
-            )
-        {
-            return Err(refusal(codes::common::UNAVAILABLE, error.to_string()));
-        }
         answer
             .encode()
             .map_err(|error| refusal(codes::common::UNAVAILABLE, error.0))
@@ -391,4 +375,54 @@ impl Service for Coordinating {
 /// Whether `declared` meets `floor`.
 pub fn meets(declared: AssuranceProfile, floor: AssuranceProfile) -> bool {
     super::rank(declared) >= super::rank(floor)
+}
+
+impl Coordinating {
+    /// Runs one store change of `id` as an operation of the membership domain.
+    pub(super) fn change(
+        &self,
+        operation: &'static str,
+        action: &'static str,
+        initiator: Initiator,
+        id: &[u8; 16],
+        mut apply: impl FnMut(&crate::operations::mutation::Applying<'_>) -> Result<(), MembershipError>,
+    ) -> Result<(), MembershipError> {
+        let target = uuid_text(id);
+        let outcome = self
+            .mutations
+            .run(
+                Begin {
+                    domain: DOMAIN,
+                    operation,
+                    action,
+                    initiator,
+                    request: None,
+                    target: Some(target.clone()),
+                },
+                |applying| {
+                    apply(applying).map_err(|error| {
+                        if error.is_indeterminate() {
+                            Failure::Indeterminate(error)
+                        } else {
+                            Failure::Refused(error)
+                        }
+                    })?;
+                    Ok(Applied {
+                        revision: self.store.membership(id).map_or(0, |held| held.revision),
+                        target: Some(target.clone()),
+                        value: (),
+                    })
+                },
+            )
+            .map_err(|error| match error {
+                MutationError::Refused(error) => error,
+                other => MembershipError::Storage(other.to_string()),
+            })?;
+        match outcome {
+            Outcome::Applied(()) => Ok(()),
+            _ => Err(MembershipError::Storage(format!(
+                "`{operation}` answered without applying"
+            ))),
+        }
+    }
 }

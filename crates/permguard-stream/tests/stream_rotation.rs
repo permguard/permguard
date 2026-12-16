@@ -4,8 +4,8 @@
 //! F-01 (WP-5.2): the `data.attest` ring rotating every two minutes while a fenced and an
 //! unfenced stream append and seal, on a manual clock. Every batch verifies under the span that
 //! names its key, every chain runs from genesis without a gap or a fork, every record appended is
-//! sealed exactly once, and a fenced stream's new key seals only from the sequence its journaled
-//! cutover names.
+//! sealed exactly once, and a fenced stream's new key seals at once, its span from the sequence
+//! it first signs.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -15,9 +15,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_host::composition::StreamCutovers as _;
 use permguard_host::keys::ring::Policy;
-use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_stream::engine::{Fence, Sealing};
 
@@ -56,7 +54,6 @@ fn rotation_every_two_minutes_while_sealing_leaves_every_batch_verifiable() {
         )
         .expect("opened");
     let mut appended = [Vec::new(), Vec::new()];
-    let mut cutovers = Vec::new();
     // Forty minutes in steps of forty seconds: about twenty rotations.
     for step in 0..60 {
         for (at, resource) in [ledger(1), ledger(2)].iter().enumerate() {
@@ -65,25 +62,7 @@ fn rotation_every_two_minutes_while_sealing_leaves_every_batch_verifiable() {
                 producer.append(resource, &text).expect("appended");
                 appended[at].push(text.into_bytes());
             }
-            loop {
-                match producer.seal(resource, 3).expect("sealed") {
-                    Sealing::Sealed { .. } => {}
-                    Sealing::Nothing => break,
-                    Sealing::AwaitingCutover { stream, from_seq } => {
-                        // The coordinator journals what the member names, then the member is told.
-                        use permguard_core::keys::Sign as _;
-                        let kid = host.attest.active_key_id().expect("a key");
-                        let due = producer
-                            .due(&membership, DATA_ATTEST, kid.as_str())
-                            .expect("due");
-                        assert_eq!(due, vec![(stream, from_seq)]);
-                        producer
-                            .journaled(DATA_ATTEST, kid.as_str(), &due)
-                            .expect("confirmed");
-                        cutovers.push(due[0].1);
-                    }
-                }
-            }
+            while let Sealing::Sealed { .. } = producer.seal(resource, 3).expect("sealed") {}
         }
         wall.jump(40);
         mono.advance(Duration::from_secs(40));
@@ -110,21 +89,10 @@ fn rotation_every_two_minutes_while_sealing_leaves_every_batch_verifiable() {
                 );
             }
         }
-        if at == 0 {
-            // The fenced stream's spans after the first start where a cutover said.
-            let starts: Vec<u64> = spans.runs[0]
-                .1
-                .iter()
-                .skip(1)
-                .map(|span| span.from_seq)
-                .collect();
-            assert_eq!(starts, cutovers);
-        }
     }
     assert!(
         kids.len() >= 10,
         "{} keys signed: the ring rotated",
         kids.len()
     );
-    assert!(cutovers.len() >= 9, "{} cutovers", cutovers.len());
 }

@@ -100,6 +100,7 @@ fn the_proved_answer_is_the_bytes_the_independent_generator_computed() {
         proof: text(&vectors["proof"]),
         presentation,
         statement: statement.clone(),
+        attest: hex(&vectors["attest"]),
     };
     let bytes = hex(&vectors["proved"]);
     assert_eq!(proved.encode().expect("encodes"), bytes);

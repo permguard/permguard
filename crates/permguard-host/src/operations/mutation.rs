@@ -177,15 +177,22 @@ impl Projection for crate::audit::Engine {
 /// are ever in flight, so every receipt of this process finds its own.
 const RECENT_INTENTS: usize = 4096;
 
-/// Where the intent records of the latest operations were written, oldest first out.
+/// Where the intent records of the latest operations were written, oldest first out: what an
+/// engine answers [`Engine::intent_recorded`] from, on a volume and on `postgresql-s3` alike.
 #[derive(Debug, Default)]
-struct RecentIntents {
+pub struct RecentIntents {
     order: std::collections::VecDeque<OperationId>,
     by_operation: BTreeMap<OperationId, crate::audit::Recorded>,
 }
 
 impl RecentIntents {
-    fn remember(&mut self, operation_id: OperationId, recorded: crate::audit::Recorded) {
+    /// Where the intent record of `operation_id` was written, when it is among the latest.
+    pub fn get(&self, operation_id: &OperationId) -> Option<crate::audit::Recorded> {
+        self.by_operation.get(operation_id).cloned()
+    }
+
+    /// Keeps where the intent record of `operation_id` was written.
+    pub fn remember(&mut self, operation_id: OperationId, recorded: crate::audit::Recorded) {
         if self.by_operation.insert(operation_id, recorded).is_none() {
             self.order.push_back(operation_id);
         }
@@ -2007,9 +2014,7 @@ impl Mutations {
         self.intents
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .by_operation
             .get(operation_id)
-            .cloned()
     }
 
     /// Appends `entry`, flushed, and folds it into the state; folds the journal into the

@@ -3361,9 +3361,9 @@ impl Composition {
                 .collect(),
             None => Vec::new(),
         };
-        // The coordinator side of the re-pin pass, with the Host API's member side (WP-4.5).
+        // The coordinating sides, whose silent members the dormancy pass suspends (WP-4.6).
         let mut local_shipper: Option<Arc<permguard_host::membership::local::LocalShipping>> = None;
-        let mut repinning_coordinator: Vec<Arc<permguard_host::membership::service::Coordinating>> =
+        let mut coordinating_sides: Vec<Arc<permguard_host::membership::service::Coordinating>> =
             Vec::new();
         // The open task sessions of each Control Plane's space: what its registrar reads to tell
         // another boot beside a live session (Key registration, SEC-007).
@@ -3469,6 +3469,15 @@ impl Composition {
             let mut tasks_of = std::collections::BTreeMap::new();
             for side in sides.coordinating() {
                 let plane_id = side.space.plane_id();
+                // The keys this space's members registered here: what their batches and
+                // checkpoints verify under (Key registration).
+                let member_keys: Arc<dyn permguard_host::composition::MemberKeys> =
+                    registration_slots
+                        .get(&plane_id)
+                        .map(|(_, slot)| Arc::clone(slot) as _)
+                        .with_context(|| {
+                            format!("no registrations composed for {}", side.space.identifier())
+                        })?;
                 // The tenant fences of the Control Plane whose side this is.
                 let fences = fence_gates.get(&plane_id).cloned().with_context(|| {
                     format!("no tenant fences composed for {}", side.space.identifier())
@@ -3498,6 +3507,7 @@ impl Composition {
                         Arc::new(permguard_host::membership::egress::AuditCheckpoints {
                             store: Arc::clone(&side.store),
                             time: Arc::clone(&time),
+                            keys: Arc::clone(&member_keys),
                         }),
                     )
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -3511,8 +3521,7 @@ impl Composition {
                                 receipt: Some(Arc::clone(receipts)
                                     as Arc<dyn permguard_host::composition::RunReceipt>),
                                 consumer: Arc::clone(decisions),
-                                pins: Arc::clone(&side.store)
-                                    as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+                                keys: Arc::clone(&member_keys),
                             }),
                         )
                         .and_then(|handlers| {
@@ -3523,8 +3532,7 @@ impl Composition {
                                     receipt: Some(Arc::clone(receipts)
                                         as Arc<dyn permguard_host::composition::RunReceipt>),
                                     consumer: Arc::clone(events),
-                                    pins: Arc::clone(&side.store)
-                                        as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+                                    keys: Arc::clone(&member_keys),
                                 }),
                             )
                         })
@@ -3618,18 +3626,12 @@ impl Composition {
                     })?;
                 coordinating_spaces.push(permguard_host::session::CoordinatingSpace {
                     identifier: side.space.identifier().clone(),
+                    plane_id,
                     registrations,
                     service: Arc::clone(&coordinating) as Arc<dyn permguard_host::session::Service>,
                     attesting,
                 });
-                repinning_coordinator.push(coordinating);
-            }
-            // No ring of this Host activates a prepublished key before every membership pins its
-            // epoch (WP-4.5).
-            for ring in key_registry.rings() {
-                ring.set_gate(Arc::new(permguard_host::membership::repin::PinGate {
-                    sides: sides.clone(),
-                }));
+                coordinating_sides.push(coordinating);
             }
             let session_context = permguard_host::session::Context {
                 time: Arc::clone(&time),
@@ -3713,11 +3715,6 @@ impl Composition {
                             live: tasks_of
                                 .get(&plane_id)
                                 .map_or_else(Arc::default, |tasks| Arc::clone(&tasks.live)),
-                            // The streams of this space a re-pin cuts over (WP-5.2).
-                            streams: served.map(|engine| {
-                                Arc::clone(engine)
-                                    as Arc<dyn permguard_host::composition::StreamCutovers>
-                            }),
                             // The batches its ship tasks deliver (WP-5.4).
                             shipping: served.map(|engine| {
                                 Arc::clone(engine)
@@ -3822,29 +3819,25 @@ impl Composition {
                     run_receipts.get(control),
                 ) {
                     (Some(engine), Some((decisions, events)), Some(receipts)) => {
-                        let pins = Arc::new(permguard_stream::engine::ingest::LocalPins {
-                            ring: Arc::clone(data_attest),
-                        });
+                        let keys: Arc<dyn permguard_host::composition::MemberKeys> =
+                            Arc::new(permguard_host::membership::local::LocalKeys {
+                                ring: Arc::clone(data_attest),
+                            });
                         Some(Arc::new(
                             permguard_host::membership::local::LocalShipping::new(
                                 Arc::clone(engine)
                                     as Arc<dyn permguard_host::composition::StreamShipping>,
-                                Arc::clone(engine)
-                                    as Arc<dyn permguard_host::composition::StreamCutovers>,
                                 Arc::new(permguard_stream::engine::ingest::Ingest {
                                     receipt: Some(Arc::clone(receipts)
                                         as Arc<dyn permguard_host::composition::RunReceipt>),
                                     consumer: Arc::clone(decisions),
-                                    pins: Arc::clone(&pins)
-                                        as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+                                    keys: Arc::clone(&keys),
                                 }),
                                 Arc::new(permguard_stream::engine::ingest::Ingest {
                                     receipt: Some(Arc::clone(receipts)
                                         as Arc<dyn permguard_host::composition::RunReceipt>),
                                     consumer: Arc::clone(events),
-                                    pins: pins as Arc<
-                                        dyn permguard_stream::engine::ingest::StreamPins,
-                                    >,
+                                    keys,
                                 }),
                                 host_identity.host_id(),
                                 Arc::clone(data_attest),
@@ -3888,6 +3881,9 @@ impl Composition {
         // publishes no coordinator of its own, its Planes being facades its application calls
         // (D-584): it runs the pass only when its Data Plane follows a Control Plane, as a member
         // registers there before any session.
+        // How many spaces the registering pass registered at the Control Plane each follows: what
+        // a join at start waits for (SEC-002).
+        let (at_control_planes, registered_at_control) = tokio::sync::watch::channel(0_usize);
         let _registering = ((!config.is_embedded()
             && (self.runs_plane(config, "audit")
                 || self.runs_plane(config, "inventory")
@@ -3953,6 +3949,7 @@ impl Composition {
                 spaces,
                 every: config.audit_ship_interval(),
                 time: Arc::clone(&time),
+                at_control_planes,
             }))
         })
         .transpose()?;
@@ -4049,8 +4046,8 @@ impl Composition {
             )?
         };
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
-        let _dormancy = (!repinning_coordinator.is_empty())
-            .then(|| crate::dormancy::drive(repinning_coordinator.clone(), jobs.clone()));
+        let _dormancy = (!coordinating_sides.is_empty())
+            .then(|| crate::dormancy::drive(coordinating_sides, jobs.clone()));
         // The zone keys each side that follows a Control Plane is granted as a member, received
         // and confirmed into its own space's secrets, under each key's tenant (WP-4.7).
         let zone_keys: std::collections::BTreeMap<_, _> = sides
@@ -4104,6 +4101,7 @@ impl Composition {
                 Arc::clone(api),
                 join.clone(),
                 context.health().clone(),
+                _registering.as_ref().map(|_| registered_at_control),
             )?),
             (Some(_), None) if config.is_embedded() => bail!(
                 "host.join needs the Control Plane the Data Plane follows: set \
@@ -4138,30 +4136,28 @@ impl Composition {
         });
         drop(local_shipper);
         // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
-        // the re-pin pass leaves the import to it (BUG-0130).
+        // the membership pass leaves the import to it (BUG-0130).
         let shared_bounded =
             config.events_pull_mode() == permguard_core::config::Consistency::SharedBounded;
         let _importing = serving
             .as_ref()
             .filter(|_| shared_bounded)
             .map(|api| crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()));
-        let _repinning = serving.as_ref().map(|api| {
-            crate::repin::drive(
-                repinning_coordinator,
+        let _passing = serving.as_ref().map(|api| {
+            crate::memberships::drive(
                 Arc::clone(api),
-                crate::repin::Egress {
+                crate::memberships::Egress {
                     enforce: config
                         .assurance()
                         .requires(permguard_core::assurance::Control::AuditExternalCheckpoints),
                     max_lag: config.audit_checkpoints_max_lag(),
                 },
                 !shared_bounded,
-                jobs.clone(),
             )
         });
         // Where the profile requires the checkpoints to leave the volume and nothing here can
         // send them, the Host says so from the start (WP-5.9, after the review).
-        if _repinning.is_none()
+        if _passing.is_none()
             && config
                 .assurance()
                 .requires(permguard_core::assurance::Control::AuditExternalCheckpoints)

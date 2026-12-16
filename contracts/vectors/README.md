@@ -25,7 +25,7 @@
 `identity.py` computes them under the owner decisions of 2026-10-08, with the RFC 8032 section 7.1 test 1 and test 2 keys for the two epochs; `crates/permguard-host/tests/identity_vectors.rs` reproduces them.
 Each envelope's `kid` is its signing epoch in decimal ASCII.
 
-`session.json` freezes the membership session, version 2: the member's `open` frames, one per operation, the coordinator's `proved` answer with the presentation and ring statement it carries, and the `key_ring` digest the first-contact proof names for that statement.
+`session.json` freezes the membership session, version 2: the member's `open` frames, one per operation, the coordinator's `proved` answer with the presentation, the `host.operations` and `control.attest` ring statements it carries, and the `key_ring` digest the first-contact proof names for that statement.
 `session.py` computes them from `contracts/cbor/session.json` with the standard library alone; the proof is carried as text, since what signs it and what a member checks of it are the first-contact proof's.
 Its `refused` cases are `open` frames a coordinator must refuse before it admits anything; `crates/permguard-host/tests/session_vectors.rs` reproduces the bytes and refuses each case.
 
@@ -37,7 +37,7 @@ Since WP-4.7 it also freezes a `zone.secrets` confirmation: the `zone-confirm` k
 `keys.json` freezes a key ring's records (WP-3.1): a ring key's RFC 7638 thumbprint, its `<ring>:<thumbprint>` kid and published JWK, the key-set statement and digest, the `prepublished` and `activated` journal entries, `ring.cbor`, and the identity-signed ring binding.
 `keys.py` computes them under the owner decisions of 2026-10-08, the identity signing with the RFC 8032 section 7.1 test 1 key at epoch 1 and the ring holding the test 2 key; `crates/permguard-host/tests/keys_vectors.rs` reproduces them and verifies the binding.
 
-`membership.json` freezes the membership records (WP-4.1): an invitation, the token proof, a member's ring statement, the enrollment request and its digest, the enrollment `hello` and transcript carrying it, the pending membership, the genesis manifest and its successor under the coordinator's `host.operations` key, and three chained journal entries.
+`membership.json` freezes the membership records (WP-4.1): an invitation, the token proof, a ring statement, the enrollment request and its digest, the enrollment `hello` and transcript carrying it, the pending membership, the genesis manifest and its successor under the coordinator's `host.operations` key, and three chained journal entries.
 `membership.py` computes them under the owner decisions of 2026-10-09, the coordinator's identity and operations keys the RFC 8032 section 7.1 test 1 and test 2 keys, the member's identity the test 3 key and its ring the test 1024 key; `crates/permguard-host/tests/membership_vectors.rs` reproduces them.
 Since WP-4.4 it also freezes the task router's records: a task's contract version, the member's declared capabilities, a progress report with its message, answer and kept form, the last session, a watch's request, event and heartbeat, and a replay entry, all reproduced by `the_task_router_records_are_the_bytes_the_independent_generator_computed`.
 Since WP-4.7 it also freezes the `zone.secrets` records, a request and its task message, a delivery, a confirmation and a receipt, reproduced by `the_zone_secrets_records_are_the_bytes_the_independent_generator_computed`.
@@ -99,6 +99,6 @@ Under `rollover` it also freezes an ordinary rollover's successor naming how far
 Beside them: the genesis statement's digest, a run end, a group of records with the last record's digest, and two STATEs.
 `stream.py` computes them under the owner decisions of 2026-10-13, the operations key the RFC 8032 section 7.1 test 2 key; `crates/permguard-stream/tests/stream_vectors.rs` reproduces them and verifies both envelopes.
 Under `batches` it also freezes two chained sealed batches of the genesis run (WP-5.2), signed under a `data.attest` key, the RFC 8032 section 7.1 test 1 key.
-Beside them: their envelopes, the signer spans naming that key, and a pending cutover; the Rust test builds both batches from the stream key, the fence and the records and requires the generator's bytes.
+Beside them: their envelopes and the signer spans naming that key; the Rust test builds both batches from the stream key, the fence and the records and requires the generator's bytes.
 Under `ingest` it freezes the ingest's records (WP-5.3): the ship message carrying the first batch, the answers `ok` and `out_of_order`, a consumer's STATE and a fork mark.
-Under `fanout` it freezes a producer's subscriptions, active, paused and stopped, and a pruned mark (WP-5.4).
+Under `fanout` it freezes a producer's subscriptions, active and stopped, and a pruned mark (WP-5.4).

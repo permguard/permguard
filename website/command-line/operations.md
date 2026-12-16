@@ -392,7 +392,7 @@ The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` r
 
 `show` prints the published set as a peer reads it, its `keys` carrying no state, and beside it `states`, read under `keys.read`.
 `states` lists each key `prepublished`, `active`, `retired-public` or `revoked` with when it changed, and for a prepublished key `due_at`, when it falls due to take over; archived keys are counted.
-On `host.operations` and `control.attest`, a prepublished key past `due_at` waits until every active membership pins its epoch: `held_activation` names the epoch and the memberships it waits for, as `host status` does under `degraded`.
+A prepublished key takes over once `due_at` passes, and each space registers it again at the coordinators it registers at, as the next registration in its chain.
 A caller without `keys.read` gets the published set alone, `states` `null`, and a warning.
 
 ## host audit

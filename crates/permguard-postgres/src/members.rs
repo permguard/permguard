@@ -67,7 +67,6 @@ fn key<'a>(doc: &Doc<'a>) -> Key<'a> {
         Doc::Lease { membership, task } => plain("lease", membership, task),
         Doc::Progress { membership, task } => plain("progress", membership, task),
         Doc::Session { membership, task } => plain("session", membership, task),
-        Doc::Delivered { membership } => plain("delivered", membership, ""),
         Doc::ZoneReceipt {
             membership,
             task,

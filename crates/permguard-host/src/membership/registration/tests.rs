@@ -1289,7 +1289,8 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
 /// SEC-007 and SEC-002 (`req1-iam-community.md` Key registration, Restore and clone, Instances), on
 /// a volume: a Host started again on its own volume takes a new boot under the claim it held, and
 /// its spaces register again, the chain continued, once the session of the boot before has ended,
-/// then rotate as before; a copy of the volume running beside it is refused as a clone.
+/// then rotate as before; a copy of the volume running beside it is refused as a clone, and a key
+/// it brings verifies none of its batches.
 #[tokio::test]
 async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live_clone_is_refused()
 {
@@ -1465,6 +1466,40 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
         rotated,
         "the registration held stays the restarted Host's"
     );
+    // A clone that brings a key of its own is refused the same way, and a batch that key signs is
+    // never verified: no registration of the space holds it (WP-24d3).
+    let clone_key = testing::SetKey::of(0xc1, 9);
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
+    let (mut copy, signers) = body(
+        &host,
+        &renewed_space,
+        &[&clone_key],
+        Generation::Claim(claim),
+        Some(permguard_objects::digest::Digest::parse(&rotated).expect("a digest")),
+        challenge,
+    );
+    copy.boot_id = [0xc2; 16];
+    let refused = register(
+        &coordinator,
+        &renewed_space,
+        &signed(&host, &renewed_space, copy, &signers),
+        &link.live,
+        NOW,
+    )
+    .expect_err("a live clone with a key of its own");
+    assert_eq!(refused.code, codes::iam::REGISTRATION_CLONE, "{refused}");
+    let refused = coordinator
+        .registrar
+        .check_key(
+            space.plane_id.as_bytes(),
+            crate::composition::DATA_ATTEST.as_str(),
+            &clone_key.public(),
+        )
+        .expect_err("a live clone's key verifies nothing");
+    assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1978,5 +2013,18 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         Attesting::of(&attestation(plane_id), None).is_none(),
         "no reader of the Workload API, no signature"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// SEC-002, SEC-018, SEC-042 (its volume half; `permguard-postgres` `registrations` proves the
+/// same on PostgreSQL): a coordinator verifies a member's batches with the keys the member's
+/// registrations registered: a key its registration holds, a rotation's key once its
+/// registration is acknowledged and the key it replaced; never a key of a revoked registration or
+/// Host, nor a stranger's.
+#[test]
+fn sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered() {
+    let root = scratch("member-keys");
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    testing::member_keys(&coordinator.registrar, &root);
     let _ = std::fs::remove_dir_all(root);
 }

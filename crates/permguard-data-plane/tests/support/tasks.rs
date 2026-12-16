@@ -123,9 +123,9 @@ impl MirrorSession for Session {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn ring(&self) -> Option<permguard_host::composition::PinnedRing> {
+    fn ring(&self) -> Option<permguard_host::composition::VerifiedRing> {
         // The ledgers of these tests hold no history yet: nothing is verified under it.
-        (!self.unpinned).then(|| permguard_host::composition::PinnedRing {
+        (!self.unpinned).then(|| permguard_host::composition::VerifiedRing {
             epoch: 1,
             key_set_digest: [3; 32],
             binding: b"binding".to_vec(),

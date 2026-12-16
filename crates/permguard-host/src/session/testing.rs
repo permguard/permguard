@@ -30,8 +30,8 @@ use crate::spaces::{PlaneId, Space};
 pub const ISSUER: &str = "permguard://localhost/global/local/authority-plane";
 /// The Control Plane a test's coordinating side runs.
 pub const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
-/// Its space's plane id.
-pub const CONTROL_SPACE: PlaneId = PlaneId::from_bytes([0x25; 16]);
+/// Its space's plane id: the space of the test rings' `control.attest`.
+pub const CONTROL_SPACE: PlaneId = crate::keys::ring::testing::CONTROL_SPACE;
 /// The selector a member's `members.join` is held on, as `data-plane-member` gives it on a zone.
 pub const ZONE: &str =
     "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";

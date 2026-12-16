@@ -51,7 +51,7 @@ use permguard_host::membership::member::{
     Connector, Exchange, Exchanged, ProvedPeer, Target, TaskChannel, TaskOpen, TaskOpened,
 };
 use permguard_host::session::record::Operation;
-use permguard_host::session::{Frame, Refusal, check_proved, open_frame};
+use permguard_host::session::{Frame, ProvedRings, Refusal, check_proved, open_frame};
 
 use crate::credentials::Listener;
 use crate::host_v1 as v1;
@@ -521,7 +521,7 @@ impl PeerConnector {
         operation: Operation,
         membership_id: Option<String>,
         task: Option<String>,
-    ) -> Result<(Connection, Verified), Refusal> {
+    ) -> Result<(Connection, Verified, ProvedRings), Refusal> {
         let presenting = self.presenting(target).await?;
         let (mut connection, address) = self
             .connect(
@@ -583,7 +583,7 @@ impl PeerConnector {
             &trust,
             permguard_core::time::unix_now(),
         ) {
-            Ok(peer) => Ok((connection, peer)),
+            Ok((peer, rings)) => Ok((connection, peer, rings)),
             Err(refusal) => {
                 let _ = connection
                     .send(Frame::Refusal {
@@ -600,7 +600,7 @@ impl PeerConnector {
         target: Target,
         exchange: Exchange,
     ) -> Result<Exchanged, Refusal> {
-        let (mut connection, peer) = self
+        let (mut connection, peer, rings) = self
             .opened(
                 &target,
                 exchange.operation,
@@ -629,7 +629,11 @@ impl PeerConnector {
             .await
             .map_err(refusal_of)?;
         match tokio::time::timeout(HANDSHAKE, connection.receive()).await {
-            Ok(Ok(Some(Frame::Task(answer)))) => Ok(Exchanged { peer, answer }),
+            Ok(Ok(Some(Frame::Task(answer)))) => Ok(Exchanged {
+                peer,
+                rings,
+                answer,
+            }),
             Ok(Ok(Some(Frame::Refusal { code }))) => {
                 Err(answered(&code, "the coordinator refused the request"))
             }
@@ -640,7 +644,7 @@ impl PeerConnector {
     }
 
     async fn prove_once(&self, target: Target) -> Result<ProvedPeer, Refusal> {
-        let (_, peer) = self.opened(&target, Operation::Prove, None, None).await?;
+        let (_, peer, _) = self.opened(&target, Operation::Prove, None, None).await?;
         Ok(ProvedPeer {
             identifier: target.identifier,
             host_id: peer.host_id,
@@ -652,7 +656,7 @@ impl PeerConnector {
 
     async fn open_task_once(&self, target: Target, open: TaskOpen) -> Result<TaskOpened, Refusal> {
         // A task session names the one membership and the one task it serves.
-        let (mut connection, peer) = self
+        let (mut connection, peer, rings) = self
             .opened(
                 &target,
                 Operation::Task,
@@ -681,6 +685,7 @@ impl PeerConnector {
         match tokio::time::timeout(HANDSHAKE, connection.receive()).await {
             Ok(Ok(Some(Frame::Task(answer)))) => Ok(TaskOpened {
                 peer,
+                rings,
                 exporter,
                 answer,
                 channel: Box::new(PeerTask { connection }),

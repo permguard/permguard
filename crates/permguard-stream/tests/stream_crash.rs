@@ -28,10 +28,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_core::keys::Sign as _;
-use permguard_host::composition::StreamCutovers as _;
 use permguard_host::keys::ring::Policy;
-use permguard_host::keys::ring::testing::DATA_ATTEST;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_stream::engine::{Fence, Producer, Sealing};
 
@@ -82,23 +79,9 @@ fn open(root: &Path, at: i64) -> (Host, Arc<ManualClock>, Arc<ManualMonotonic>) 
     (Host::open(&root.join("volume"), time, policy()), wall, mono)
 }
 
-/// Seals `ledger(1)` once; a new key waiting for its cutover is cut over as the coordinator
-/// would, journaled and confirmed, and the seal tried again.
-fn seal_once(host: &Host, producer: &Producer<support::Text>) -> Sealing {
-    match producer.seal(&ledger(1), 5).expect("sealed") {
-        Sealing::AwaitingCutover { stream, from_seq } => {
-            let kid = host.attest.active_key_id().expect("a key");
-            let due = producer
-                .due(&MEMBERSHIP, DATA_ATTEST, kid.as_str())
-                .expect("due");
-            assert_eq!(due, vec![(stream, from_seq)]);
-            producer
-                .journaled(DATA_ATTEST, kid.as_str(), &due)
-                .expect("confirmed");
-            producer.seal(&ledger(1), 5).expect("sealed")
-        }
-        other => other,
-    }
+/// Seals `ledger(1)` once.
+fn seal_once(producer: &Producer<support::Text>) -> Sealing {
+    producer.seal(&ledger(1), 5).expect("sealed")
 }
 
 /// The crash points the seal, the views and the journal pass through.
@@ -203,13 +186,7 @@ fn a_hundred_crashes_under_load_leave_no_fork_gap_or_unverifiable_span() {
         clock += RECORD_SECONDS;
         let producer = host.sealer();
         // What the death left is sealed now, never refused.
-        loop {
-            match seal_once(&host, &producer) {
-                Sealing::Sealed { .. } => {}
-                Sealing::Nothing => break,
-                other => panic!("round {round}: the seal after a crash answered {other:?}"),
-            }
-        }
+        while let Sealing::Sealed { .. } = seal_once(&producer) {}
         let spans = producer.spans(&ledger(1)).expect("spans");
         // Every batch verifies under the span naming its key alone.
         let batches = every_batch(&host.producer_dir(&ledger(1)), &spans);
@@ -290,7 +267,7 @@ fn child_appends_and_seals_until_it_crashes() {
         acks.write_all(format!("{} {} {text}\n", hex(&receipt.run_id), receipt.seq).as_bytes())
             .expect("acknowledged");
         if receipt.seq.is_multiple_of(3) {
-            seal_once(&host, &producer);
+            seal_once(&producer);
         }
         // By the run's sequence, not this child's count: a run rolls over whichever child reaches it.
         if receipt.seq.is_multiple_of(40) {

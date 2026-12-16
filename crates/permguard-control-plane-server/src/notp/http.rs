@@ -554,6 +554,7 @@ mod tests {
             epoch: 1,
             resource: "plane/control".to_owned(),
             member: [0x43; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
                 max_body_bytes: BOUND as u64,
@@ -657,6 +658,7 @@ mod tests {
             epoch: 1,
             resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
             member: [0x43; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
                 max_body_bytes: max_body_bytes as u64,
@@ -803,6 +805,7 @@ mod tests {
             epoch: 1,
             resource,
             member: [0x43; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
                 max_body_bytes: 1 << 24,

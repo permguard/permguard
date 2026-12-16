@@ -79,7 +79,6 @@ fn every_kind(membership: &[u8; 16]) -> Vec<Doc<'_>> {
             membership,
             task: TASK,
         },
-        Doc::Delivered { membership },
         Doc::ZoneReceipt {
             membership,
             task: TASK,
@@ -357,7 +356,10 @@ fn a_document_is_kept_whole<S: MemberStore + ?Sized>(store: &S) {
 }
 
 fn a_document_is_changed_in_place<S: MemberStore + ?Sized>(store: &S) {
-    let doc = Doc::Delivered { membership: &M };
+    let doc = Doc::Session {
+        membership: &M,
+        task: TASK,
+    };
     // Given none, and what it answers is kept.
     store
         .change(&doc, &mut |held| {

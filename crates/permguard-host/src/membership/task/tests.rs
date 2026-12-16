@@ -686,7 +686,7 @@ async fn only_the_member_side_opens_a_task_session() {
 }
 
 #[tokio::test]
-async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() {
+async fn a_lease_signed_by_a_key_outside_the_proved_operations_set_is_refused() {
     let (c, m) = (Side::new("pinned-c", true), Side::new("pinned-m", false));
     let id = active(&c, &m, None).await;
     let connector = loopback(&m, &c);
@@ -694,10 +694,8 @@ async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() 
         .open_task(who(), &id, "decisions", RESOURCE, Vec::new())
         .await
         .expect("leased");
-    let held = m.host.store.membership(&id).expect("held");
-    let (manifest, ..) = held.manifest.expect("a manifest");
-    let statements = m.host.store.statements_held(&id, manifest.epoch);
-    // The same lease signed by the coordinator's `data.attest`: not the pinned operations set.
+    let statements = vec![task.rings().operations.clone()];
+    // The same lease signed by the coordinator's `data.attest`: not its operations set.
     let other = c
         .host
         .rings
@@ -706,7 +704,7 @@ async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() 
         .expect("the ring");
     let forged = sign_lease(other, &task.lease).expect("signed");
     assert!(matches!(
-        verify_lease(&forged, &c.host.verified(), &manifest, &statements),
+        verify_lease(&forged, &c.host.verified(), &statements),
         Err(MembershipError::Unverified(_))
     ));
     // The real one verifies.
@@ -717,7 +715,7 @@ async fn a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused() 
         .expect("read")
         .expect("kept");
     assert_eq!(
-        verify_lease(&real, &c.host.verified(), &manifest, &statements).expect("verifies"),
+        verify_lease(&real, &c.host.verified(), &statements).expect("verifies"),
         task.lease
     );
 }
@@ -1153,11 +1151,21 @@ async fn a_member_restarted_after_its_session_closed_leases_again_without_an_ala
     );
 }
 
+/// No re-pin: once the coordinator's `host.operations` rotated, a lease is signed by its new key,
+/// which the session's proof presents, and the member verifies it under that set.
 #[tokio::test]
-async fn no_lease_is_signed_once_the_operations_key_rotated_past_the_pinned_one() {
+async fn a_lease_after_the_operations_key_rotated_verifies_under_the_proved_set() {
+    use permguard_core::keys::Sign as _;
     let m = Side::new("rotated-m", false);
     let (wall, mono, c) = timed_coordinator("rotated-c");
     let id = active(&c, &m, None).await;
+    let operations = c
+        .host
+        .rings
+        .iter()
+        .find(|ring| ring.id() == HOST_OPERATIONS)
+        .expect("the operations ring");
+    let before = operations.active_key_id().expect("a key");
     // The coordinator's `host.operations` rotates: a successor prepublished, then active.
     for step in [3_100, 700] {
         wall.jump(step);
@@ -1166,10 +1174,25 @@ async fn no_lease_is_signed_once_the_operations_key_rotated_past_the_pinned_one(
             ring.maintain_now().expect("maintained");
         }
     }
-    let refused = direct(&c, &m.host, &id, &lease_request(&m, &id, 1)).expect_err("rotated");
-    assert_eq!(refused.code, codes::common::UNAVAILABLE);
-    assert!(refused.reason.contains("re-pin"), "{refused:?}");
-    assert!(c.tasks.live.of(&id).is_empty());
+    let after = operations.active_key_id().expect("a key");
+    assert_ne!(before, after, "rotated");
+    let answer = direct(&c, &m.host, &id, &lease_request(&m, &id, 1)).expect("leased");
+    let signed = LeaseAnswer::decode(&answer).expect("an answer").lease;
+    let kid = Sign1::decode(&signed)
+        .expect("a COSE_Sign1")
+        .header()
+        .expect("a header")
+        .kid;
+    assert_eq!(kid, after.as_str().as_bytes(), "signed by the new key");
+    // What the coordinator's proof presents now verifies it; the set before the rotation does not
+    // hold the key.
+    let lease = verify_lease(
+        &signed,
+        &c.host.verified(),
+        &[c.host.statement(HOST_OPERATIONS)],
+    )
+    .expect("verifies under the proved set");
+    assert_eq!(lease.membership_id, id);
 }
 
 #[tokio::test]
@@ -2285,58 +2308,6 @@ async fn the_ship_pass_sends_what_the_engine_has_due_and_hands_back_the_answers(
     );
     assert_eq!(acting.ship_due(who()).await, 0, "nothing due");
     let _ = id;
-}
-
-/// BUG-0409: a shipping round re-pins a ring the member moved since its membership pass before it
-/// ships, so the coordinator verifies the batch under the set it pins now.
-#[tokio::test]
-async fn a_shipping_round_repins_a_moved_ring_before_it_ships() {
-    let (c, m) = (
-        Side::new("ship-repin-c", true),
-        Side::new("ship-repin-m", false),
-    );
-    let id = active(&c, &m, None).await;
-    let ring = m
-        .host
-        .rings
-        .iter()
-        .find(|held| held.id() == crate::keys::ring::testing::DATA_ATTEST)
-        .expect("the ring");
-    ring.rotate(
-        &crate::operations::mutation::Applying::for_tests(77),
-        ring.epoch(),
-    )
-    .expect("rotated");
-    ring.maintain_now().expect("bound");
-    let moved = ring.epoch();
-    let pinned = |side: &Side| {
-        side.host
-            .store
-            .membership(&id)
-            .expect("held")
-            .manifest
-            .expect("a manifest")
-            .0
-            .ring_pins
-            .iter()
-            .filter(|pin| {
-                pin.owner == Role::Member
-                    && pin.ring == crate::keys::ring::testing::DATA_ATTEST
-                    && !pin.retiring
-            })
-            .map(|pin| pin.epoch)
-            .max()
-    };
-    assert!(pinned(&m) < Some(moved), "the pin lags the moved ring");
-    let connector = loopback(&m, &c);
-    let engine = Shipping::default();
-    let acting = Member {
-        shipping: Some(&engine),
-        ..member(&m, &connector)
-    };
-    assert_eq!(acting.ship_due(who()).await, 1);
-    assert_eq!(pinned(&m), Some(moved), "re-pinned by the round");
-    assert_eq!(pinned(&c), Some(moved), "the coordinator pins it");
 }
 
 /// BUG-0399: the member's ship pass asks the engine for batches within the task's signed

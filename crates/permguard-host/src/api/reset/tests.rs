@@ -66,7 +66,6 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
                     .expect("a selector"),
                 tasks: vec![decisions("plane/data/*")],
                 member_assurance: permguard_core::assurance::AssuranceProfile::Production,
-                ring_statements: Vec::new(),
                 requested_at: permguard_core::time::unix_now(),
                 coordinator_address: Some("https://coordinator.invalid:7443".to_owned()),
                 identity: None,

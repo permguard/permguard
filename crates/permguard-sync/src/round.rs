@@ -608,7 +608,7 @@ pub struct Served {
 pub struct Via {
     pub session: super::task::Shared,
     pub max_body_bytes: u64,
-    pub ring: permguard_host::composition::PinnedRing,
+    pub ring: permguard_host::composition::VerifiedRing,
     pub coordinator: [u8; 16],
     /// The task's revision: the epoch of the manifest it was read from (WP-7.2c).
     pub revision: u64,
@@ -695,15 +695,15 @@ async fn listed(
                 refused: super::task::refused_by_coordinator(&refusal),
                 detail: format!("opening task `{}`: {refusal}", task.task_id),
             })?;
-        // The set the membership pins as the session opened, its binding verified under the
-        // coordinator's identity: a task without one has nothing its statements could verify
-        // under, and none of its ledgers is mirrored (WP-7.2b).
+        // The set the session's proof presented, its binding verified under the coordinator's
+        // identity: a task without one has nothing its statements could verify under, and none
+        // of its ledgers is mirrored (WP-7.2b).
         let Some(ring) = session.ring() else {
             warn!(
-                event.name = "sync.task_unpinned",
+                event.name = "sync.task_unverified_ring",
                 component = COMPONENT,
                 task = task.task_id.as_str(),
-                "the membership pins no coordinator `control.attest` set this Host can verify: \
+                "the session presented no coordinator `control.attest` set this Host can verify: \
                  none of the task's ledgers is mirrored"
             );
             return Err(super::task::Unlisted::from(format!(
@@ -930,7 +930,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         permguard_mirror::held::record(&path, &identity)?;
         let store = FsStore::new(&path);
         // The pull and its verification on the task's session (WP-7.2a), its statements verified
-        // under the pinned `control.attest` set (WP-7.2b), switched through the mirror's journal
+        // under the coordinator's `control.attest` set (WP-7.2b), switched through the mirror's journal
         // (WP-7.2c).
         let Via {
             session,

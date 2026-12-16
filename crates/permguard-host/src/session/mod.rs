@@ -276,6 +276,8 @@ pub struct TaskRefusal {
 pub struct CoordinatingSpace {
     /// The Control Plane's identifier.
     pub identifier: Identifier,
+    /// Its space: whose `control.attest` set the proof presents.
+    pub plane_id: crate::spaces::PlaneId,
     /// Its registrations, filled by the Plane once it opened them.
     pub registrations: Arc<RegistrationSlot>,
     /// Its side of the memberships.
@@ -661,8 +663,8 @@ impl Responder {
     }
 
     /// The `proved` frame for the member's `challenge`: this Host's presentation, its
-    /// `host.operations` statement, and the space's first-contact proof binding both to its
-    /// identifier.
+    /// `host.operations` statement, the space's first-contact proof binding both to its
+    /// identifier, and the space's `control.attest` statement.
     fn prove(&self, challenge: &str) -> Result<Vec<u8>, Refusal> {
         let identity = self
             .keys
@@ -679,10 +681,16 @@ impl Responder {
             .attesting
             .prove(challenge, &presentation, &statement)
             .map_err(|error| Refusal::unavailable(format!("the first-contact proof: {error}")))?;
+        let attest = crate::api::identity::ring_statement_of(
+            &self.keys,
+            crate::keys::ring::in_space(self.space.plane_id, crate::keys::ring::CONTROL_ATTEST),
+        )
+        .map_err(Refusal::unavailable)?;
         Proved {
             proof,
             presentation,
             statement,
+            attest,
         }
         .encode()
         .map_err(|error| Refusal::unavailable(error.0))
@@ -743,8 +751,9 @@ pub fn open_frame(
 /// the end entity of the chain it carries; the chain proving `expected` under `trust` and being
 /// the certificate the TLS server showed; the claims naming the member's `challenge` and
 /// `expected`; the key ring the statement presented; the presentation verifying, its first
-/// fingerprint the one the proof names. Answers the coordinator Host identity the proof bound to
-/// `expected`.
+/// fingerprint the one the proof names; the `host.operations` and `control.attest` statements
+/// bound to that Host identity. Answers the coordinator Host identity the proof bound to
+/// `expected`, and those two key sets.
 pub fn check_proved(
     proved: &[u8],
     challenge: &str,
@@ -752,7 +761,7 @@ pub fn check_proved(
     server: &[u8],
     trust: &dyn ServerTrust,
     now: u64,
-) -> Result<Verified, Refusal> {
+) -> Result<(Verified, ProvedRings), Refusal> {
     let proved = Proved::decode(proved).map_err(|error| Refusal::session(error.0))?;
     let (claims, chain) = crate::first_contact::verify(&proved.proof).map_err(Refusal::session)?;
     if claims.challenge != challenge {
@@ -794,7 +803,30 @@ pub fn check_proved(
             "the proof binds another Host identity than the one presented",
         ));
     }
-    Ok(peer)
+    let statement = |bytes: &[u8], kind: &str| {
+        let statement = crate::membership::record::RingStatement::decode(bytes)
+            .map_err(|error| Refusal::session(error.0))?;
+        crate::membership::verified_ring(&statement, &peer, kind)
+            .map_err(|error| Refusal::session(format!("the coordinator's `{kind}`: {error}")))?;
+        Ok::<_, Refusal>(statement)
+    };
+    let rings = ProvedRings {
+        operations: statement(&proved.statement, crate::keys::ring::HOST_OPERATIONS)?,
+        attest: statement(&proved.attest, crate::keys::ring::CONTROL_ATTEST)?,
+    };
+    Ok((peer, rings))
+}
+
+/// The coordinator's key sets a session's proof presented, each bound to the Host identity the
+/// proof proved (`req1-iam-community.md` Who the server is): what a member verifies what the
+/// coordinator signs under, never a set the coordinator names otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvedRings {
+    /// `host.operations`: what signs manifests, leases and zone keys.
+    pub operations: crate::membership::record::RingStatement,
+    /// The Control Plane space's `control.attest`: what signs head statements and import
+    /// checkpoints.
+    pub attest: crate::membership::record::RingStatement,
 }
 
 #[cfg(test)]

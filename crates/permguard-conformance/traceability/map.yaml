@@ -314,12 +314,11 @@ sections:
     paths:
       - crates/permguard-host/src/keys/ring.rs
       - crates/permguard-host/src/membership/mod.rs
-      - crates/permguard-host/src/membership/repin.rs
+      - crates/permguard-host/src/session/mod.rs
     tests:
       - crates/permguard-host/src/keys/ring/tests.rs::every_epoch_is_bound_by_the_identity_and_the_binding_verifies_only_as_itself
       - crates/permguard-host/src/membership/tests.rs::same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused
-      - crates/permguard-host/src/membership/repin/tests.rs::a_repin_under_another_identity_or_ring_is_refused
-      - crates/permguard-host/src/membership/repin/tests.rs::a_repin_is_retried_exactly_and_refuses_rollback_and_equivocation
+      - crates/permguard-host/src/membership/tests.rs::a_coordinators_set_is_verified_under_its_proved_identity_and_kind
       - crates/permguard-server/tests/peer_session.rs::a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests
   "1-architecture/2-architecture-server-host-identity.md#rotation-reset-and-compromise":
     paths:
@@ -491,16 +490,14 @@ sections:
       - crates/permguard-host/src/api/members/tests.rs::an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited
   "1-architecture/3-architecture-server-host-membership.md#ring-rotation-and-re-pin":
     paths:
-      - crates/permguard-host/src/membership/repin.rs
+      - crates/permguard-host/src/membership/registration/registrar.rs
       - crates/permguard-host/src/keys/ring.rs
-      - crates/permguard-runtime/src/repin.rs
+      - crates/permguard-runtime/src/registering.rs
     tests:
-      - crates/permguard-host/src/membership/repin/tests.rs::a_repin_revises_the_manifest_and_the_session_goes_on
-      - crates/permguard-host/src/membership/repin/tests.rs::a_member_ring_does_not_activate_before_its_repin_is_persisted
-      - crates/permguard-host/src/membership/repin/tests.rs::a_repin_is_retried_exactly_and_refuses_rollback_and_equivocation
-      - crates/permguard-host/src/membership/repin/tests.rs::a_cutover_is_durable_before_it_is_acknowledged
-      - crates/permguard-host/src/membership/repin/tests.rs::the_old_set_verifies_only_below_each_streams_cutover_and_retires_once_acknowledged
-      - crates/permguard-host/src/membership/repin/tests.rs::a_coordinator_ring_activates_only_once_every_member_holds_its_new_pin
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered
+      - crates/permguard-postgres/tests/registrations.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql
+      - crates/permguard-stream/src/engine/tests.rs::a_new_key_seals_a_fenced_stream_at_once
+      - crates/permguard-host/src/membership/task/tests.rs::a_lease_after_the_operations_key_rotated_verifies_under_the_proved_set
   "1-architecture/3-architecture-server-host-membership.md#state-and-durable-transitions":
     paths:
       - crates/permguard-host/src/membership/record.rs
@@ -546,7 +543,7 @@ sections:
       - crates/permguard-stream/src/engine/mod.rs
     tests:
       - crates/permguard-host/src/membership/task/tests.rs::only_the_member_side_opens_a_task_session
-      - crates/permguard-host/src/membership/task/tests.rs::a_lease_signed_by_a_key_outside_the_pinned_operations_set_is_refused
+      - crates/permguard-host/src/membership/task/tests.rs::a_lease_signed_by_a_key_outside_the_proved_operations_set_is_refused
       - crates/permguard-host/src/membership/tests.rs::a_member_refuses_a_genesis_wider_than_its_request
       - crates/permguard-stream/src/engine/tests.rs::the_consumer_answers_its_runs_records_and_batches
       - crates/permguard-server/tests/peer_session.rs::a_members_normal_reset_is_acknowledged_by_its_coordinator
@@ -619,7 +616,7 @@ sections:
       - crates/permguard-runtime/src/shipping.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens
-      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_repin_under_both_pins
+      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_rotation_under_both_registered_keys
       - crates/permguard-host/src/api/members/tests.rs::the_import_origins_are_the_active_members_shipping_events_over_the_resource
       - crates/permguard-server/tests/peer_session.rs::a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it
       - crates/permguard-host/src/membership/task/tests.rs::a_stale_epoch_is_rejected_and_audited
@@ -1080,10 +1077,10 @@ sections:
       - crates/permguard-host/src/membership/task/tests.rs::a_suspension_ends_a_kept_session_and_the_member_syncs_at_once
       - crates/permguard-host/src/membership/task/tests.rs::a_reset_fence_ends_a_kept_session_at_its_next_message
       - crates/permguard-host/src/membership/shipping.rs::a_stream_in_use_is_left_to_the_round_holding_it
-      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_repin_under_both_pins
+      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_rotation_under_both_registered_keys
   "1-architecture/6-architecture-server-host-streams.md#reconciliation":
     paths:
-      - crates/permguard-runtime/src/repin.rs
+      - crates/permguard-runtime/src/memberships.rs
       - crates/permguard-runtime/src/shipping.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume
@@ -1479,7 +1476,7 @@ sections:
       - crates/permguard-host/src/jobs.rs
       - crates/permguard-postgres/src/jobs.rs
       - crates/permguard-postgres/src/database.rs
-      - crates/permguard-runtime/src/repin.rs
+      - crates/permguard-runtime/src/memberships.rs
       - crates/permguard-runtime/src/dormancy.rs
       - crates/permguard-runtime/src/checkpoints.rs
       - crates/permguard-runtime/src/stream_gc.rs
@@ -2006,7 +2003,7 @@ sections:
       - crates/permguard-control-plane/src/events/import/tests.rs::a_session_reads_one_data_ledger_and_a_malformed_message_is_refused
       - crates/permguard-control-plane/src/handles.rs::the_plane_declares_its_task_contracts
       - crates/permguard-server/tests/peer_session.rs::a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume
-      - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_does_not_pin
+      - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_is_not_signed_with
   "3-control-plane/1-control-plane.md#services":
     paths:
       - crates/permguard-control-plane/src/gc.rs
@@ -2307,7 +2304,7 @@ sections:
       - crates/permguard-events/src/record.rs::the_event_domain_is_separate_from_the_decision_domain
       - crates/permguard-events/src/envelope.rs::the_protected_header_declares_the_event_batch_type
       - crates/permguard-stream/src/engine/tests.rs::a_descriptor_is_validated_and_a_protected_change_is_a_new_version
-      - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_does_not_pin
+      - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_is_not_signed_with
       - crates/permguard-control-plane/src/handles.rs::the_plane_declares_its_task_contracts
       - crates/permguard-conformance/tests/stream_registrations.rs::the_decision_and_event_streams_are_registered_as_the_contract_states
       - crates/permguard-conformance/tests/stream_registrations.rs::a_signature_for_one_stream_cannot_be_taken_for_the_other
@@ -2406,7 +2403,7 @@ sections:
     tests:
       - crates/permguard-control-plane/src/decisions/read.rs::the_tenant_view_reads_the_host_runs_by_id
       - crates/permguard-control-plane/src/events/read/host_reads.rs::the_tenant_view_reads_every_consumer_run_of_its_ledger_in_order
-      - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_does_not_pin
+      - crates/permguard-stream/src/engine/tests.rs::the_ingest_refuses_what_its_task_is_not_signed_with
       - crates/permguard-stream/src/frontier.rs::a_merged_view_has_no_single_number_and_says_so
       - crates/permguard-stream/src/engine/tests.rs::a_pass_anchors_audits_then_deletes_what_was_acknowledged
       - crates/permguard-control-plane-server/src/service.rs::both_surfaces_share_one_event_index_and_therefore_one_gate
@@ -2937,7 +2934,7 @@ sections:
       - crates/permguard-data-plane/src/temporal/imported.rs
     tests:
       - crates/permguard-host/src/membership/member/import/tests.rs::a_pass_verifies_the_checkpoint_and_imports_each_batch_past_what_is_held
-      - crates/permguard-stream/src/engine/tests.rs::an_origins_batches_import_into_its_own_run_under_its_pins
+      - crates/permguard-stream/src/engine/tests.rs::an_origins_batches_import_into_its_own_run_under_its_registered_keys
       - crates/permguard-host/src/membership/member/import/tests.rs::a_checkpoint_for_another_session_or_an_unverifiable_origin_imports_nothing_of_it
       - crates/permguard-host/src/membership/member/import/tests.rs::retention_refusals_and_bad_batches_leave_durable_gaps_and_stop_the_run
       - crates/permguard-host/src/membership/import/tests.rs::a_state_refuses_a_gap_out_of_its_rules
@@ -2963,7 +2960,7 @@ sections:
       - crates/permguard-data-plane-server/tests/temporal_events.rs::an_eventual_decision_names_each_degraded_origin_for_its_own_cause
       - crates/permguard-data-plane/src/temporal/imported/tests.rs::the_shared_view_names_what_is_behind_the_verified_checkpoint
       - crates/permguard-data-plane/src/temporal/imported/tests.rs::a_checkpoint_that_does_not_read_or_names_another_ledger_vouches_for_nothing
-      - crates/permguard-host/src/membership/import/tests.rs::a_signed_checkpoint_verifies_under_the_pinned_control_attest_and_nothing_else
+      - crates/permguard-host/src/membership/import/tests.rs::a_signed_checkpoint_verifies_under_the_coordinators_control_attest_and_nothing_else
   "4-data-plane/5-data-plane-temporal.md#shipping-and-retention":
     paths:
       - crates/permguard-data-plane/src/temporal/service.rs
@@ -5117,7 +5114,6 @@ sections:
       - crates/permguard-host/src/membership/mod.rs
       - crates/permguard-host/src/membership/progress.rs
       - crates/permguard-host/src/membership/replay.rs
-      - crates/permguard-host/src/membership/repin.rs
       - crates/permguard-host/src/membership/zone.rs
       - crates/permguard-host/src/membership/egress.rs
     tests:
@@ -5147,12 +5143,11 @@ findings:
   "F-01":
     tests:
       - crates/permguard-stream/tests/stream_rotation.rs::rotation_every_two_minutes_while_sealing_leaves_every_batch_verifiable
-      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_repin_under_both_pins
+      - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_rotation_under_both_registered_keys
       - crates/permguard-stream/src/engine/tests.rs::a_batch_chains_to_the_one_before_and_a_run_starts_from_genesis
-      - crates/permguard-host/tests/membership_vectors.rs::the_ring_repin_records_are_the_bytes_the_independent_generator_computed
       - crates/permguard-conformance/tests/compose.rs::a_host_only_reads_the_lab_authority_and_the_coordinator_keeps_no_producer_key
     gaps:
-      - "proven in parts: crates/permguard-stream/tests/stream_rotation.rs seals across forty minutes of rotations without shipping, and engine/tests.rs ships across a re-pin; no single run rotates every two minutes for an hour while shipping"
+      - "proven in parts: crates/permguard-stream/tests/stream_rotation.rs seals across forty minutes of rotations without shipping, and engine/tests.rs ships across a rotation under both registered keys; no single run rotates every two minutes for an hour while shipping"
   "F-02":
     tests:
       - crates/permguard-conformance/tests/chart.rs::a_persistent_group_is_a_statefulset_with_one_claim_template_and_retained_claims

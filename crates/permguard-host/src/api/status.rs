@@ -156,8 +156,7 @@ impl HostApi {
         let report = lifecycle.report(HOST);
         // What the process serves without: the Host's own capabilities, then every Plane's and
         // service's, which their own `/health` reports and an operator reads here (BUG-0426),
-        // then every ring whose prepublished key is held back past its window (BUG-0439), then
-        // every required task of a member past its offline grace (BUG-0437).
+        // then every required task of a member past its offline grace (BUG-0437).
         let degraded = report
             .degraded
             .into_iter()
@@ -169,21 +168,6 @@ impl HostApi {
                     .flat_map(|component| component.degraded),
             )
             .map(Into::into)
-            .chain(self.keys.rings().iter().filter_map(|ring| {
-                let held = ring.held_activation()?;
-                Some(DegradedView {
-                    capability: format!("keys.{}.activation", ring.id()),
-                    reason: format!(
-                        "a prepublished key of epoch {} is due since {} and waits for the \
-                         membership(s) {} to pin it: the active key goes on signing",
-                        held.epoch,
-                        permguard_core::time::to_rfc3339(
-                            i64::try_from(held.due_at).unwrap_or(i64::MAX)
-                        ),
-                        held.waiting.join(", ")
-                    ),
-                })
-            }))
             // Then every required task of a membership this Host holds as a member that stands
             // past its lease and its offline grace (BUG-0437).
             .chain(self.offline_tasks().into_iter().map(|offline| {

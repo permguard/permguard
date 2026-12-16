@@ -398,7 +398,8 @@ fn now() -> u64 {
 /// another token is not the backup's; any instance finalizes it with its token, binding the
 /// snapshot id, and the mutations resume. A cut-off passes the barrier and spoils it: the finalize
 /// is refused and the backup aborted. The manifest names the deployment, the Host and the
-/// recovery key, over the roots `bucket` and `database`.
+/// recovery key, over the roots `bucket` and `database`. The finalize's receipt names the audit
+/// record of its intent, its sequence and digest, as on a volume.
 #[test]
 fn sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_postgresql_and_s3() {
     let test = "sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_postgresql_and_s3";
@@ -475,6 +476,14 @@ fn sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_post
         )
         .expect("finalized");
     assert_eq!(ended.backup, prepared.operation_id);
+    // Its receipt names the record of its intent, its sequence and digest, as on a volume.
+    let recorded = two
+        .intent_recorded(&ended.operation_id)
+        .expect("the finalize's intent record is named, as on a volume");
+    assert!(
+        recorded.trail.starts_with("security:") && recorded.seq > 0,
+        "{recorded:?}"
+    );
     assert!(!deployment.barrier_held());
     mutate(one.as_ref()).expect("mutations resume");
     let listed = first.list().expect("listed");

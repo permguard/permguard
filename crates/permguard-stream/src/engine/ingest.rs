@@ -18,8 +18,7 @@ use std::sync::Arc;
 
 use permguard_core::authz::Resource;
 use permguard_core::codes;
-use permguard_host::membership::Store;
-use permguard_host::membership::record::RingPin;
+use permguard_host::composition::MemberKeys;
 use permguard_host::membership::task::{Incidents, TaskContext, TaskHandler};
 use permguard_host::session::Refusal;
 use permguard_objects::cbor::Value;
@@ -169,8 +168,9 @@ pub struct Shipping<'a> {
     pub member: [u8; 16],
     /// The lease's resource, canonical.
     pub resource: &'a str,
-    /// The member's pins that verify `(stream, seq)`: current, or retiring below its cutover.
-    pub pins: &'a dyn Fn(&str, u64) -> Vec<RingPin>,
+    /// Whether a public key is one the member's space registered at the coordinator for what
+    /// the stream is signed with, under a registration that stands.
+    pub registered: &'a dyn Fn(&[u8]) -> bool,
 }
 
 /// A fork the ingest found: the stream and the first sequence that differed.
@@ -180,61 +180,14 @@ pub struct Forked {
     pub at_seq: u64,
 }
 
-/// Where the member's pins are read: the membership store, or a test's own.
-pub trait StreamPins: Send + Sync {
-    /// The member's pins of `ring` that verify sequence `seq` of `stream` under `membership_id`.
-    fn verifying_pins(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        stream: &str,
-        seq: u64,
-    ) -> Vec<RingPin>;
-}
-
-impl StreamPins for Store {
-    fn verifying_pins(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        stream: &str,
-        seq: u64,
-    ) -> Vec<RingPin> {
-        Store::verifying_pins(self, membership_id, ring, stream, seq)
-    }
-}
-
-/// The pins of the local ship tasks (`permguard_host::membership::local`): this Host's own
-/// `ring`, for the local membership only. Any other membership is answered no pin, so this source
-/// never verifies a peer's batch.
-pub struct LocalPins {
-    pub ring: Arc<permguard_host::keys::ring::Ring>,
-}
-
-impl StreamPins for LocalPins {
-    fn verifying_pins(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        _stream: &str,
-        _seq: u64,
-    ) -> Vec<RingPin> {
-        if *membership_id != permguard_host::membership::local::LOCAL_MEMBERSHIP {
-            return Vec::new();
-        }
-        permguard_host::membership::local::local_pins(&self.ring)
-            .into_iter()
-            .filter(|pin| permguard_host::keys::ring::of_kind(&pin.ring, ring))
-            .collect()
-    }
-}
-
 /// The coordinator's handler of a ship task, `decisions.ship` or `events.ship` version 1: the
-/// consumer of the task's descriptor, where the member's pins are read, and the receipt check of
-/// the Plane that keeps what it receives.
+/// consumer of the task's descriptor, where the member's registered keys are read, and the
+/// receipt check of the Plane that keeps what it receives.
 pub struct Ingest<C> {
     pub consumer: Arc<Consumer<C>>,
-    pub pins: Arc<dyn StreamPins>,
+    /// The keys the members' spaces registered here: the coordinating space's registrations,
+    /// or this Host's own set for its local tasks.
+    pub keys: Arc<dyn MemberKeys>,
     /// Whether the Plane receiving the run keeps it (Tenants on the volume, Filed on receipt): a
     /// batch it refuses is refused whole and kept nowhere. `None` keeps every run, as a consumer
     /// composed with no Plane to ask does.
@@ -248,17 +201,18 @@ impl<C: RecordCodec> Ingest<C> {
         body: &[u8],
         incidents: Option<&dyn Incidents>,
     ) -> Result<Vec<u8>, Refusal> {
-        let ring = self.consumer.ring();
-        let pins = |stream: &str, seq: u64| {
-            self.pins
-                .verifying_pins(&context.membership_id, ring, stream, seq)
+        let purpose = self.consumer.ring();
+        let registered = |public: &[u8]| {
+            self.keys
+                .check(&context.member_plane_id, purpose, public)
+                .is_ok()
         };
         let shipping = Shipping {
             membership_id: context.membership_id,
             epoch: context.epoch,
             member: context.member,
             resource: &context.resource,
-            pins: &pins,
+            registered: &registered,
         };
         let deferred = |error: StreamError| {
             // The member retries; the coordinator says why (after the review).

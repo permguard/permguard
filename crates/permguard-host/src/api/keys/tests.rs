@@ -300,14 +300,6 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
         .expect_err("a ring this process does not compose");
     assert_eq!(code(&elsewhere), codes::host::RING_UNKNOWN);
 
-    let moved = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counting = Arc::clone(&moved);
-    api.on_rings_moved(Arc::new(move || {
-        counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }))
-    .expect("the hook");
-    let woken = || moved.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(woken(), 0, "nothing moved yet");
     let revoked = api
         .run_key_revoke(
             &admin_toward(DATA_PLANE),
@@ -345,9 +337,8 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
         [view.keys[0].kid.as_str()]
     );
     // The receipt names the epoch the ring is left at, the one a following mutation names
-    // (BUG-0091), and the re-pin pass is woken (BUG-0223).
+    // (BUG-0091).
     assert_eq!(revoked.receipt.revision, 3);
-    assert_eq!(woken(), 1, "the re-pin pass is woken by the revocation");
     let rotated = api
         .rotate_ring(
             &admin_toward(DATA_PLANE),
@@ -647,26 +638,13 @@ fn the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource() {
     assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
 }
 
-/// A gate answering what it is told: shut, it names one membership.
-struct Gate(std::sync::atomic::AtomicBool);
-
-impl crate::keys::ring::ActivationGate for Gate {
-    fn waiting_for(&self, _ring: &str, _epoch: u64) -> Vec<String> {
-        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
-            Vec::new()
-        } else {
-            vec!["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned()]
-        }
-    }
-}
-
 /// BUG-0439: where each key of a ring stands is read under `keys.read`, beside the published set,
-/// which carries no state: a prepublished key past its window that the gate holds back is named
-/// with the memberships it waits for, until it takes over and retires its predecessor.
+/// which carries no state: a prepublished key is named with when it falls due, until it takes
+/// over and retires its predecessor.
 #[test]
-fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
+fn each_keys_state_is_read_beside_the_published_set() {
     let mut api = facade_with("keys-states", vec![CONTROL_ATTEST]);
-    // A ring whose next key falls due at once, behind a shut gate.
+    // A ring whose next key falls due at once.
     let host = crate::membership::tests::Host::new("keys-states-ring");
     let ring = Arc::new(
         crate::keys::ring::Ring::open(
@@ -682,8 +660,6 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
         )
         .expect("the ring opens"),
     );
-    let gate = Arc::new(Gate(std::sync::atomic::AtomicBool::new(false)));
-    ring.set_gate(Arc::clone(&gate) as Arc<dyn crate::keys::ring::ActivationGate>);
     ring.maintain_now().expect("the first key");
     api.keys = Arc::new(crate::keys::registry::Registry::new(
         api.keys.identity().cloned(),
@@ -716,14 +692,13 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
     assert_eq!(read.epoch, ring.epoch());
     assert_eq!(shown(&read), [(first.clone(), "active".to_owned())]);
     assert!(read.keys[0].activated_at.is_some() && read.keys[0].due_at.is_none());
-    assert_eq!((read.archived, read.held_activation), (0, None));
+    assert_eq!(read.archived, 0);
 
     ring.rotate(
         &crate::operations::mutation::Applying::for_tests(93),
         ring.epoch(),
     )
     .expect("rotated");
-    ring.maintain_now().expect("held by the gate");
     let read = states(&api);
     let next = read
         .keys
@@ -739,28 +714,7 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
         ]
     );
     assert_eq!(next.due_at, next.prepublished_at, "due at once");
-    let held = read.held_activation.expect("held back");
-    assert_eq!(held.epoch, ring.epoch());
-    assert_eq!(held.waiting, ["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"]);
-    assert_eq!(Some(held.due_at), next.due_at);
-    // And `host status` reports it under `degraded`, naming the ring, the epoch and the
-    // membership.
-    let degraded = |api: &HostApi| {
-        api.status(&admin())
-            .expect("the status")
-            .degraded
-            .into_iter()
-            .find(|entry| entry.capability == format!("keys.{CONTROL_ATTEST}.activation"))
-    };
-    let entry = degraded(&api).expect("the held activation is reported");
-    for part in [
-        format!("epoch {}", ring.epoch()),
-        "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
-    ] {
-        assert!(entry.reason.contains(&part), "{part} in {}", entry.reason);
-    }
-
-    // The published set a peer pins is the one it was: its JWKs, its digest, no state.
+    // The published set a peer verifies is the one it was: its JWKs, its digest, no state.
     let published = api.ring(CONTROL_ATTEST).expect("public");
     let statement = ring.statement().expect("the statement");
     assert_eq!(published.digest, hex(&statement.key_set_digest));
@@ -797,8 +751,7 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
     assert_eq!(identity.keys.len(), 1);
     assert_eq!(identity.keys[0].state, "active");
 
-    // The gate opens: the key takes over, its predecessor retires, nothing is held back.
-    gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Due: the key takes over at the next pass, its predecessor retires.
     ring.maintain_now().expect("activated");
     let read = states(&api);
     assert_eq!(
@@ -809,8 +762,6 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
         ]
     );
     assert!(read.keys[0].retired_at.is_some());
-    assert_eq!(read.held_activation, None);
-    assert!(degraded(&api).is_none(), "cleared once it took over");
 }
 
 /// SEC-018, Instances (`req1-iam-community.md`; D-292, D-319): each space's key set is acted on

@@ -1,5 +1,5 @@
 {
-  "artifact": "The Host stream engine's records (WP-5.1): a run statement, the payload of a COSE_Sign1 permguard.stream.run.v1 under the producer's host.operations key, its fence and the end of a run, the group of records a RECORDS frame holds, a producer stream's STATE, its signer spans and pending cutover (WP-5.2), the ingest's message, answer, consumer STATE and fork mark (WP-5.3), and a producer's subscription and pruned mark (WP-5.4), and STATE's unshipped mark (WP-5.8), STATE's base, a run's prefix anchor and a consumer's admission frame (WP-5.6b)",
+  "artifact": "The Host stream engine's records (WP-5.1): a run statement, the payload of a COSE_Sign1 permguard.stream.run.v1 under the producer's host.operations key, its fence and the end of a run, the group of records a RECORDS frame holds, a producer stream's STATE, its signer spans (WP-5.2), the ingest's message, answer, consumer STATE and fork mark (WP-5.3), and a producer's subscription and pruned mark (WP-5.4), and STATE's unshipped mark (WP-5.8), STATE's base, a run's prefix anchor and a consumer's admission frame (WP-5.6b)",
   "authority": "1-architecture/6-architecture-server-host-streams.md#run-lifecycle-and-fencing and #crash-safety, owner decisions of 2026-10-13 (labels, the key, the layout); crates/permguard-stream/src/engine/run.rs, state.rs, producer.rs, producer/seal.rs, consumer.rs, ingest.rs and producer/ship.rs; owner decisions of 2026-10-15 and 2026-10-17 (the anchor's labels, STATE's base, the admission frame): anchor.rs, state.rs and consumer.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
@@ -88,17 +88,6 @@
         { "label": 3, "name": "jwk", "type": "text", "occurs": "required", "note": "the public key's JWK as RFC 8785 canonical JSON naming `kid`: a batch verifies after its key left the ring" }
       ]
     },
-    "stream_cutover": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "stream", "type": "text", "occurs": "required", "note": "`<plane>/<type>/<sha256(resource) hex>/<run hex>`" },
-        { "label": 2, "name": "membership_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the membership fencing the run" },
-        { "label": 3, "name": "ring", "type": "text", "occurs": "required", "note": "the descriptor's ring" },
-        { "label": 4, "name": "kid", "type": "text", "occurs": "required", "note": "the new key, which seals nothing before the cutover is journaled" },
-        { "label": 5, "name": "from_seq", "type": "uint", "occurs": "required", "note": "the first sequence the new key seals" },
-        { "label": 6, "name": "confirmed", "type": "bool", "occurs": "required", "note": "whether the coordinator journaled it (WP-4.5); at most 4096 bytes in all (`MAX_CUTOVER_BYTES`)" }
-      ]
-    },
     "ship_message": {
       "keys": "int",
       "fields": [
@@ -136,8 +125,7 @@
         { "label": 2, "name": "task_id", "type": "text", "occurs": "required", "note": "the membership's ship task: lowercase letters, digits and inner hyphens" },
         { "label": 3, "name": "required", "type": "bool", "occurs": "required", "note": "from the manifest's task: only a required subscription blocks deletion" },
         { "label": 4, "name": "runs", "type": "array<map:subscription_run>", "occurs": "required", "note": "the acknowledgement per run, each run once" },
-        { "label": 5, "name": "state", "type": "uint", "occurs": "required", "note": "0 active, 1 paused on `unverifiable`, 2 stopped" },
-        { "label": 6, "name": "paused_epoch", "type": "uint", "occurs": "optional", "note": "with state 1 only: the membership epoch it paused at" },
+        { "label": 5, "name": "state", "type": "uint", "occurs": "required", "note": "0 active, 2 stopped; a batch answered `unverifiable` backs the subscription off, active" },
         { "label": 7, "name": "reason", "type": "text", "occurs": "optional", "note": "with state 2 only: `fork`, `gone`, `closed`, `ack_ahead`, `ack_behind`, `unshippable` or `producer_gap`; at most 64 KiB in all" }
       ]
     },
@@ -195,5 +183,5 @@
     }
   },
   "arrays": {},
-  "root": ["run_statement", "run_end", "records_group", "stream_state", "stream_signers", "stream_cutover", "ship_message", "ingest_answer", "consumer_state", "fork_mark", "subscription", "pruned_mark", "stream_anchor", "admitted"]
+  "root": ["run_statement", "run_end", "records_group", "stream_state", "stream_signers", "ship_message", "ingest_answer", "consumer_state", "fork_mark", "subscription", "pruned_mark", "stream_anchor", "admitted"]
 }

@@ -6,10 +6,10 @@
 //! ```text
 //! per active membership with an `events.import` task, per configured ledger its selector covers
 //!   ─▶ open a task session over the ledger (the member opens every session)
-//!   ─▶ `origins`: verify the checkpoint under the pinned `control.attest`, bound to this session,
-//!      and each origin's manifest under the pinned `host.operations`
+//!   ─▶ `origins`: verify the checkpoint under the `control.attest` the session's proof presented,
+//!      bound to this session, and each origin's manifest under its `host.operations`
 //!   ─▶ per origin other than this Host, per run the checkpoint names, each batch past what the
-//!      consumer holds, ingested into the origin's own run under its membership, epoch and pins
+//!      consumer holds, ingested into the origin's own run under its membership, epoch and registered keys
 //!   ─▶ a sequence the coordinator no longer holds, a batch that does not verify or forks: a
 //!      durable gap, and the run is not advanced past it
 //!   ─▶ keep the checkpoint, the instant it verified and the revision, what freshness counts
@@ -181,18 +181,11 @@ impl Member<'_> {
             )
             .await?;
         let origins = Origins::decode(&answer)?;
-        // The manifest the lease was issued under: opening may have synced a re-pin.
-        let manifest = self
-            .store
-            .membership(id)
-            .and_then(|held| held.manifest.map(|(manifest, ..)| manifest))
-            .ok_or_else(|| MembershipError::Unknown("the membership has no manifest".to_owned()))?;
-        let statements = self.store.statements_held(id, session.lease.epoch);
         let verified = verify_origins(
             &origins,
             session.peer(),
-            &manifest,
-            &statements,
+            session.rings(),
+            &self.identity.host_id(),
             &session.lease.channel_binding,
             ledger,
             now,
@@ -222,12 +215,12 @@ impl Member<'_> {
         let mut budget = MAX_BATCHES_PER_PASS;
         let mut count = 0;
         let imported = async {
-            for (origin, origin_manifest, pins) in &verified.origins {
+            for (origin, origin_manifest, keys) in &verified.origins {
                 let from = ImportOrigin {
                     membership_id: origin.membership_id,
                     epoch: origin_manifest.epoch,
                     host_id: origin.host_id,
-                    pins,
+                    keys,
                 };
                 let Some(named) = checkpoint
                     .origins
@@ -482,7 +475,7 @@ impl Member<'_> {
                         origin = %uuid_text(&origin.host_id),
                         resource = %ledger,
                         seq,
-                        "an origin's batch does not verify under its pinned ring: nothing past it is imported"
+                        "an origin's batch does not verify under its registered keys: nothing past it is imported"
                     );
                     Step::Gap(UNVERIFIABLE, seq)
                 }

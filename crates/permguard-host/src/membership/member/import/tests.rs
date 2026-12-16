@@ -54,8 +54,8 @@ struct Served {
     asked: Vec<u64>,
     /// How many `origins` requests were answered.
     checkpoints: usize,
-    /// The origin's `data.attest` pins the checkpoint names.
-    pins: Vec<crate::membership::record::RingPin>,
+    /// The origin's `data.attest` keys the checkpoint names.
+    keys: Vec<Vec<u8>>,
     /// Another coordinator or ledger the checkpoint names, when set.
     coordinator: Option<[u8; 16]>,
     resource: Option<String>,
@@ -99,7 +99,7 @@ impl TaskHandler for Provider {
                         .map(|origin| CheckpointOrigin {
                             host_id: origin.host_id,
                             runs: served.runs.clone(),
-                            pins: served.pins.clone(),
+                            keys: served.keys.clone(),
                         })
                         .collect(),
                     issued_at: permguard_core::time::unix_now(),
@@ -151,7 +151,7 @@ struct Engine {
     held: Mutex<u64>,
     /// The answer to a body, by sequence; admitted through it by default.
     answers: Mutex<Vec<(u64, Imported)>>,
-    /// What was ingested: the origin's membership, epoch, host and pins, and the body.
+    /// What was ingested: the origin's membership, epoch, host and keys, and the body.
     ingested: Mutex<Vec<Ingested>>,
     state: Mutex<Option<State>>,
     /// The checkpoint the kept state held as each body was ingested.
@@ -180,7 +180,7 @@ impl StreamImport for Engine {
             origin.membership_id,
             origin.epoch,
             origin.host_id,
-            origin.pins.len(),
+            origin.keys.len(),
             body.to_vec(),
         ));
         let seq: u64 = String::from_utf8_lossy(body)
@@ -263,7 +263,7 @@ async fn world_of(tag: &str) -> World {
     let o = Side::new(&format!("{tag}-o"), false);
     let import_id = active_with(&c, &m, task(TaskType::EventsImport, "import"), &[], &[]).await;
     let ship_id = active_with(&c, &o, task(TaskType::EventsShip, "events"), &[], &[]).await;
-    let (shipping, envelope, _) = c
+    let (_, envelope, _) = c
         .host
         .store
         .membership(&ship_id)
@@ -277,11 +277,14 @@ async fn world_of(tag: &str) -> World {
             membership_id: ship_id,
             manifest: envelope,
         }];
-        served.pins = shipping
-            .ring_pins
+        // The keys the origin's space registered at the coordinator: its `data.attest` set's.
+        served.keys = o
+            .host
+            .statement(crate::keys::ring::DATA_ATTEST)
+            .keys
             .iter()
-            .filter(|pin| pin.owner == Role::Member)
-            .cloned()
+            .filter_map(|text| crate::membership::public_of(text))
+            .map(|(_, _, public)| public)
             .collect();
         served.runs = vec![CheckpointRun {
             run: RUN,
@@ -387,11 +390,11 @@ async fn a_pass_verifies_the_checkpoint_and_imports_each_batch_past_what_is_held
     assert!(
         ingested
             .iter()
-            .all(|(membership_id, epoch, host, pins, _)| {
+            .all(|(membership_id, epoch, host, keys, _)| {
                 *membership_id == origin.membership_id
                     && *epoch == 1
                     && *host == world.o.host.identity.host_id()
-                    && *pins == 1
+                    && *keys == 1
             }),
         "under the origin's membership, epoch and data.attest pin"
     );
@@ -577,16 +580,15 @@ async fn a_checkpoint_for_another_session_or_an_unverifiable_origin_imports_noth
 }
 
 #[tokio::test]
-async fn the_checkpoints_pins_verify_the_batches_not_the_manifests_alone() {
-    // A set the origin rotated away from, signed into the checkpoint beside the current one.
+async fn the_checkpoints_keys_verify_the_batches_not_the_manifests_alone() {
+    // A key the origin rotated away from, signed into the checkpoint beside the current one.
     let world = world_of("import-retired").await;
-    let retired = crate::membership::record::RingPin {
-        epoch: 0,
-        key_set_digest: [0xAA; 32],
-        binding: vec![0xAA; 8],
-        ..world.served.lock().expect("lock").pins[0].clone()
-    };
-    world.served.lock().expect("lock").pins.insert(0, retired);
+    world
+        .served
+        .lock()
+        .expect("lock")
+        .keys
+        .insert(0, vec![0xAA; 32]);
     let engine = Arc::new(Engine::default());
     assert_eq!(world.pass(&engine).await, 3);
     assert!(
@@ -596,7 +598,7 @@ async fn the_checkpoints_pins_verify_the_batches_not_the_manifests_alone() {
             .expect("lock")
             .iter()
             .all(|held| held.3 == 2),
-        "every set the checkpoint names"
+        "every key the checkpoint names"
     );
 }
 

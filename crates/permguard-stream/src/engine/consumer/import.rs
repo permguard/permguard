@@ -38,14 +38,15 @@ impl<C: RecordCodec> StreamImport for Consumer<C> {
         body: &[u8],
     ) -> Result<Imported, String> {
         let canonical = resource.to_string();
-        let pins = origin.pins.to_vec();
-        let pinned = move |_: &str, _: u64| pins.clone();
+        // The origin's keys as the coordinator's checkpoint signs them: those its registrations
+        // registered there.
+        let registered = |public: &[u8]| origin.keys.iter().any(|key| key.as_slice() == public);
         let shipping = Shipping {
             membership_id: origin.membership_id,
             epoch: origin.epoch,
             member: origin.host_id,
             resource: &canonical,
-            pins: &pinned,
+            registered: &registered,
         };
         let (answer, forked) = self.ingest(&shipping, body).map_err(wrap)?;
         // The run the origin forked in, as its mark keeps it (after the review): a mark another

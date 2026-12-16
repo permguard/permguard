@@ -129,7 +129,7 @@ fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token
 
     let mut proving = responder(&c, token_of(&c, &m, now() + 600), key.clone());
     let (challenge, proved) = open(&mut proving, Operation::Prove, None, None).expect("proved");
-    let peer = check_proved(
+    let (peer, rings) = check_proved(
         &proved,
         &challenge,
         &c.coordinating().identifier,
@@ -142,6 +142,19 @@ fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token
     assert_eq!(
         peer.first_fingerprint(),
         c.host.identity.first_fingerprint()
+    );
+    // The coordinator's key sets, each bound to the Host identity the proof proved: its
+    // operations set, and its Control Plane space's `control.attest`.
+    assert_eq!(
+        rings.operations,
+        c.host.statement(crate::keys::ring::HOST_OPERATIONS)
+    );
+    assert_eq!(
+        rings.attest,
+        c.host.statement(crate::keys::ring::in_space(
+            c.coordinating().plane_id,
+            crate::keys::ring::CONTROL_ATTEST
+        ))
     );
     let session = proving.session().expect("served");
     assert_eq!(

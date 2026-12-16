@@ -102,9 +102,6 @@ pub struct MembershipService {
     pub appraisal: Appraisal,
     /// The open task sessions this Host coordinates (WP-4.3).
     pub live: Arc<crate::membership::task::LiveSessions>,
-    /// The streams this Host signs, as a re-pin cuts them over (WP-5.2); without an engine it
-    /// signs none.
-    pub streams: Option<Arc<dyn crate::composition::StreamCutovers>>,
     /// The streams this Host ships over its ship tasks (WP-5.4); without an engine it ships none.
     pub shipping: Option<Arc<dyn crate::composition::StreamShipping>>,
     /// The consumer and the ledgers the member side imports with, as its `events.import` tasks
@@ -2057,7 +2054,7 @@ impl HostApi {
     ) -> Result<crate::membership::import::OriginSet, String> {
         let mut origins = Vec::new();
         let mut named = Vec::new();
-        let mut pins = Vec::new();
+        let mut spaces = Vec::new();
         for (id, held) in memberships.store.memberships() {
             let Some((manifest, envelope, _)) = held.manifest.as_ref() else {
                 continue;
@@ -2073,19 +2070,7 @@ impl HostApi {
             }
             let host_id = held.request.member.host_id;
             named.push((host_id, id));
-            // Every manifest of the membership, oldest first: the sets its batches were sealed
-            // under, retired ones included (after the review).
-            let history: Vec<Manifest> = memberships
-                .store
-                .history(&id)
-                .iter()
-                .filter_map(|envelope| {
-                    Sign1::decode(envelope)
-                        .ok()
-                        .and_then(|sign1| Manifest::decode(sign1.payload_unverified()).ok())
-                })
-                .collect();
-            pins.push((host_id, crate::membership::import::origin_pins(&history)));
+            spaces.push((host_id, held.request.member.plane_id));
             origins.push(crate::membership::import::Origin {
                 host_id,
                 membership_id: id,
@@ -2104,7 +2089,7 @@ impl HostApi {
             revision: crate::membership::import::revision(&named)
                 .map_err(|error| error.to_string())?,
             origins,
-            pins,
+            spaces,
         })
     }
 
@@ -2319,19 +2304,16 @@ impl HostApi {
         };
         let now = self.time.now_secs();
         let check = || {
-            memberships
-                .store
-                .check_approve(
-                    &coordinator,
-                    &memberships.capabilities,
-                    &membership_id,
-                    narrow.as_ref(),
-                    lease_policy,
-                    &offered,
-                    Some(approve.expected_revision),
-                    now,
-                )
-                .map(|(manifest, _, approvals)| (manifest, approvals))
+            memberships.store.check_approve(
+                &coordinator,
+                &memberships.capabilities,
+                &membership_id,
+                narrow.as_ref(),
+                lease_policy,
+                &offered,
+                Some(approve.expected_revision),
+                now,
+            )
         };
         let mutation = Mutation {
             idempotency: approve.idempotency.clone(),
@@ -2523,7 +2505,6 @@ impl HostApi {
                 });
             }
             memberships.store.check_member_record(
-                &coordinator,
                 &membership_id,
                 change.name.clone(),
                 change.groups.clone(),
@@ -3137,28 +3118,6 @@ impl HostApi {
         })
     }
 
-    /// Re-pins every ring of this Host its memberships as a member pin at an older epoch, or
-    /// under a binding the ring has since issued again (WP-4.5, BUG-0442): the server's periodic
-    /// pass. Nothing without a peer client.
-    pub async fn repin_due(&self) -> usize {
-        // Each side that follows a Control Plane, through its own memberships.
-        let mut done = 0;
-        for memberships in self.sides() {
-            let Ok(connector) = Self::connector_of(memberships) else {
-                continue;
-            };
-            let Ok(member) = self.acting_member(memberships, connector) else {
-                continue;
-            };
-            done += member
-                .repin_due(crate::operations::journal::Initiator::System(
-                    "host".to_owned(),
-                ))
-                .await;
-        }
-        done
-    }
-
     /// The `control` memberships this Host ignores (iteration 05, decision C6), as UUID text:
     /// the mirrors their tasks listed end as those of an ended membership do.
     pub fn ignored_memberships(&self) -> Vec<String> {
@@ -3328,27 +3287,6 @@ impl HostApi {
                     crate::operations::journal::Initiator::System("host".to_owned()),
                     keys,
                 )
-                .await;
-        }
-        done
-    }
-
-    /// Ends the grace of this Host's rings that its memberships as a member keep retiring, once
-    /// each ring activated its new key (WP-4.5): the server's periodic pass.
-    pub async fn cutover_due(&self) -> usize {
-        // Each side that follows a Control Plane, through its own memberships.
-        let mut done = 0;
-        for memberships in self.sides() {
-            let Ok(connector) = Self::connector_of(memberships) else {
-                continue;
-            };
-            let Ok(member) = self.acting_member(memberships, connector) else {
-                continue;
-            };
-            done += member
-                .cutover_due(crate::operations::journal::Initiator::System(
-                    "host".to_owned(),
-                ))
                 .await;
         }
         done
@@ -3927,36 +3865,21 @@ impl HostApi {
     }
 
     /// Opens a `policy.mirror` task session for `task` (WP-7.2a): the lease verified under the
-    /// coordinator's pin, bound to the connection, and kept; the session carries the mirror
-    /// round's reads.
+    /// coordinator's `host.operations` the session's proof presented, bound to the connection,
+    /// and kept; the session carries the mirror round's reads.
     pub async fn open_mirror(
         &self,
         task: &crate::composition::MirrorTask,
     ) -> Result<Box<dyn crate::composition::MirrorSession>, crate::composition::MirrorRefusal> {
         let held = self.member_task(task).await?;
-        let memberships =
-            self.holding(&task.membership_id)
-                .ok_or_else(|| crate::composition::MirrorRefusal {
-                    code: codes::common::UNAVAILABLE.to_owned(),
-                    reason: "no membership store is open on this process".to_owned(),
-                })?;
-        // The `control.attest` set of the manifest in force once the session opened — a revision
-        // the coordinator issued at it already accepted — its binding verified under the
-        // coordinator's identity the session just proved (WP-7.2b).
-        let ring = memberships
-            .store
-            .membership(&task.membership_id)
-            .and_then(|membership| {
-                let (manifest, ..) = membership.manifest?;
-                let statements = memberships
-                    .store
-                    .statements_held(&task.membership_id, manifest.epoch);
-                crate::membership::verified_control_attest(
-                    &manifest.ring_pins,
-                    &statements,
-                    held.peer(),
-                )
-            });
+        // The `control.attest` set the session's proof presented, its binding verified under the
+        // coordinator's Host identity the session proved (WP-7.2b).
+        let ring = crate::membership::verified_ring(
+            &held.rings().attest,
+            held.peer(),
+            crate::keys::ring::CONTROL_ATTEST,
+        )
+        .ok();
         Ok(Box::new(MirrorHeld {
             task: held,
             ring,
@@ -4119,7 +4042,6 @@ impl HostApi {
             connector,
             declared_assurance: self.declared_assurance()?,
             time: &self.time,
-            streams: memberships.streams.as_deref(),
             shipping: memberships.shipping.as_deref(),
         })
     }
@@ -4491,13 +4413,13 @@ static MIRROR_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// An open `policy.mirror` session, as the member holds it (WP-7.2a).
 struct MirrorHeld {
     task: crate::membership::member::MemberTask,
-    ring: Option<crate::composition::PinnedRing>,
+    ring: Option<crate::composition::VerifiedRing>,
     /// The Host's guarded clock, what a progress report is dated by (WP-2.12).
     time: Arc<crate::time::TimeGuard>,
 }
 
 impl crate::composition::MirrorSession for MirrorHeld {
-    fn ring(&self) -> Option<crate::composition::PinnedRing> {
+    fn ring(&self) -> Option<crate::composition::VerifiedRing> {
         self.ring.clone()
     }
 

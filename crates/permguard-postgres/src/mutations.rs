@@ -40,15 +40,15 @@
 //! Inside one transaction the order of the writes changes nothing of what is kept: the records,
 //! the change and the operation's row are kept together or none of them.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use permguard_core::security::SecuritySeq;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 use permguard_host::operations::journal::{Initiator, OperationId};
 use permguard_host::operations::mutation::{
-    AppliedBytes, Applying, Begin, Declined, Domain, Ended, Ends, Engine, Projection, Recovered,
-    Stopped, Subsystem,
+    AppliedBytes, Applying, Begin, Declined, Domain, Ended, Ends, Engine, Projection,
+    RecentIntents, Recovered, Stopped, Subsystem,
 };
 use postgres::error::SqlState;
 
@@ -68,6 +68,8 @@ struct Running {
     operation_id: OperationId,
     /// Whether its intent is written already: by a record of its facts, which it precedes.
     intent: bool,
+    /// Where that intent record was written, when the projection says.
+    intent_recorded: Option<permguard_host::audit::Recorded>,
     /// The number of each space's `security_seq` it took, so it asks again and gets the same.
     numbered: Vec<([u8; 16], SecuritySeq)>,
 }
@@ -119,6 +121,9 @@ pub struct PostgresMutations {
     projection: Arc<dyn Projection>,
     /// Whether the backend does not answer: no operation is begun while it does not (BUG-0383).
     outage: permguard_host::backend::Outage,
+    /// Where the intent records of the operations this engine committed last were written: what
+    /// a receipt names, as on a volume (BUG-0095).
+    intents: Arc<Mutex<RecentIntents>>,
 }
 
 impl std::fmt::Debug for PostgresMutations {
@@ -206,6 +211,7 @@ impl PostgresMutations {
             database,
             projection,
             outage: permguard_host::backend::Outage::default(),
+            intents: Arc::default(),
         }
     }
 
@@ -227,9 +233,9 @@ impl PostgresMutations {
         operation_id: &OperationId,
         phase: AuditPhase,
         target: Option<&str>,
-    ) -> Result<(), Attempted> {
+    ) -> Result<Option<permguard_host::audit::Recorded>, Attempted> {
         self.projection
-            .project(&phase_event(
+            .project_recorded(&phase_event(
                 begin.domain,
                 begin.action,
                 &begin.initiator,
@@ -334,6 +340,7 @@ impl PostgresMutations {
                 target: begin.target.clone(),
                 operation_id,
                 intent: false,
+                intent_recorded: None,
                 numbered: Vec::new(),
             });
         });
@@ -341,9 +348,11 @@ impl PostgresMutations {
         // and `false`, by its drop, on any other way out of the attempt.
         let ends = Ends::default();
         let answered = apply(&Applying::within(operation_id, unit.as_ref(), &ends));
-        let intent_written = RUNNING
+        let (intent_written, mut intent_recorded) = RUNNING
             .with(|running| running.borrow_mut().take())
-            .is_some_and(|running| running.intent);
+            .map_or((false, None), |running| {
+                (running.intent, running.intent_recorded)
+            });
         // Whatever the write answered: when one of its statements could not be serialized, the
         // database kept nothing of the transaction and the whole operation is run again.
         if let Some(failure) = unit.failure()
@@ -399,7 +408,7 @@ impl PostgresMutations {
         // would hold every other operation of the trail out for the whole domain write. An
         // operation that recorded facts of its own wrote its intent before them.
         if !intent_written {
-            self.project(
+            intent_recorded = self.project(
                 &unit,
                 begin,
                 &operation_id,
@@ -417,6 +426,12 @@ impl PostgresMutations {
         match unit.commit() {
             Ok(()) => {
                 ends.end(true);
+                if let Some(recorded) = intent_recorded {
+                    self.intents
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remember(operation_id, recorded);
+                }
                 Ok(Ended::Applied)
             }
             // The database answered the commit with an error of its own: it kept nothing.
@@ -590,7 +605,7 @@ impl Engine for PostgresMutations {
                 })
         });
         if let Some((domain, action, initiator, target, operation_id)) = intent {
-            self.projection.project(&phase_event(
+            let recorded = self.projection.project_recorded(&phase_event(
                 domain,
                 action,
                 &initiator,
@@ -598,8 +613,23 @@ impl Engine for PostgresMutations {
                 AuditPhase::Intent,
                 target.as_deref(),
             ))?;
+            RUNNING.with(|running| {
+                if let Some(running) = running.borrow_mut().as_mut() {
+                    running.intent_recorded = recorded;
+                }
+            });
         }
         self.projection.project(event)
+    }
+
+    fn intent_recorded(
+        &self,
+        operation_id: &OperationId,
+    ) -> Option<permguard_host::audit::Recorded> {
+        self.intents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(operation_id)
     }
 
     fn subsystem(&self, name: &str) -> Subsystem {

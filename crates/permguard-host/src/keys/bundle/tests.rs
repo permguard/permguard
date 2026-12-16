@@ -449,13 +449,6 @@ fn every_item_reads_back_and_refuses_a_foreign_member() {
         Item::Peer {
             manifest: vec![6],
             presentation: vec![7],
-            statements: vec![crate::membership::record::RingStatement {
-                ring: DATA_ATTEST.to_owned(),
-                epoch: 1,
-                suite: Suite::Ed25519Sha256V1,
-                keys: vec!["{}".to_owned()],
-                binding: vec![8],
-            }],
             coordinator: vec![crate::membership::record::RingStatement {
                 ring: HOST_OPERATIONS.to_owned(),
                 epoch: 1,

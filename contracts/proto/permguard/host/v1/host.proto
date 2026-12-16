@@ -1085,8 +1085,9 @@ message GetKeyRingStatesResponse {
   repeated KeyState keys = 3;
   // How many keys left the published set past their retention: counted, not listed.
   uint64 archived = 4;
-  // The prepublished key past its window the activation gate holds back; absent when none.
-  HeldActivation held_activation = 5;
+  // 5 held the activation an activation gate held back: gone with the gate.
+  reserved 5;
+  reserved "held_activation";
 }
 // One key of a ring and where it stands (BUG-0439).
 message KeyState {
@@ -1100,15 +1101,6 @@ message KeyState {
   optional string activated_at = 5;
   optional string retired_at = 6;
   optional string revoked_at = 7;
-}
-// A prepublished key the activation gate holds back past its window (BUG-0439).
-message HeldActivation {
-  // The epoch whose pin the memberships do not hold yet.
-  uint64 epoch = 1;
-  // When the key fell due, RFC 3339.
-  string due_at = 2;
-  // The memberships it waits for, as UUID text.
-  repeated string waiting = 3;
 }
 
 // One public key as RFC 7517 defines it; the private half is never expressed.

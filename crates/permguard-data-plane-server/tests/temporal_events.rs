@@ -3860,7 +3860,7 @@ fn verified_import(
                 admitted_at: None,
                 anchor: None,
             }],
-            pins: Vec::new(),
+            keys: Vec::new(),
         }],
         issued_at: 1,
         channel_binding: [4; 32],
@@ -5448,7 +5448,7 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
                         anchor: None,
                     })
                     .collect(),
-                pins: Vec::new(),
+                keys: Vec::new(),
             })
             .collect(),
         issued_at: 1,

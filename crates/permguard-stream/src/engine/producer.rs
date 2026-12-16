@@ -39,9 +39,7 @@ mod runs;
 mod seal;
 mod ship;
 
-pub use seal::{
-    Cutover, MAX_CUTOVER_BYTES, MAX_SIGNERS_BYTES, Sealing, Span, Spans, canonical_jwk,
-};
+pub use seal::{MAX_SIGNERS_BYTES, Sealing, Span, Spans, canonical_jwk};
 pub use ship::{MAX_SUBSCRIPTION_BYTES, PressureBounds, Subscription, SubscriptionState};
 
 /// The frame kinds of a producer's journal.
@@ -300,46 +298,6 @@ impl<C: RecordCodec> Producer<C> {
         let physical = self.physical(resource)?;
         let writer = physical.writer();
         seal::spans_of(&writer.dir)
-    }
-
-    /// The cutovers this producer's streams wait for, as their CUTOVER views hold them.
-    pub fn pending_cutovers(&self) -> Result<Vec<Cutover>, StreamError> {
-        let mut found = Vec::new();
-        for physical in self.every()? {
-            if let Some(cutover) = seal::cutover_of(&physical.writer().dir)?
-                && !cutover.confirmed
-            {
-                found.push(cutover);
-            }
-        }
-        Ok(found)
-    }
-
-    /// `(stream, from_seq)` of every stream fenced by `membership_id` that needs a cutover before
-    /// the descriptor ring's key `kid` seals it, each recorded pending (WP-4.5, WP-5.2).
-    pub fn due_cutovers(
-        &self,
-        membership_id: &[u8; 16],
-        kid: &str,
-    ) -> Result<Vec<(String, u64)>, StreamError> {
-        let Some(signer) = &self.signer else {
-            return Err(StreamError::Sign(
-                "the producer was handed no ring to seal under".to_owned(),
-            ));
-        };
-        let mut due = Vec::new();
-        for physical in self.every()? {
-            if let Some(stream) = physical.due(&self.descriptor, signer, membership_id, kid)? {
-                due.push(stream);
-            }
-        }
-        Ok(due)
-    }
-
-    /// Records that the coordinator journaled the cutover of `stream` to `kid`: the key seals
-    /// from the sequence the cutover names. Refuses a cutover the stream does not wait for.
-    pub fn confirm_cutover(&self, stream: &str, kid: &str) -> Result<(), StreamError> {
-        confirm(&self.every()?, stream, kid)
     }
 
     /// Every stream of this producer on disk, opened: the key of one not open yet read from the
@@ -942,32 +900,6 @@ pub fn decode_group(bytes: &[u8]) -> Result<(u64, Vec<Vec<u8>>), StreamError> {
         ));
     }
     Ok((first, records))
-}
-
-/// Confirms the cutover of `stream` to `kid` among `streams`: refused unless it is the cutover
-/// that stream waits for.
-fn confirm(streams: &[Arc<Physical>], stream: &str, kid: &str) -> Result<(), StreamError> {
-    let component = stream
-        .split('/')
-        .nth(2)
-        .ok_or_else(|| StreamError::Invalid(format!("`{stream}` names no stream")))?;
-    let physical = streams
-        .iter()
-        .find(|physical| physical.key.resource_component() == component)
-        .ok_or_else(|| StreamError::Invalid(format!("`{stream}` is no stream of this Host")))?;
-    let writer = physical.writer();
-    match seal::cutover_of(&writer.dir)? {
-        Some(mut cutover) if cutover.stream == stream && cutover.kid == kid => {
-            if !cutover.confirmed {
-                cutover.confirmed = true;
-                seal::keep_cutover(&writer.dir, &cutover)?;
-            }
-            Ok(())
-        }
-        _ => Err(StreamError::Invalid(format!(
-            "`{stream}` waits for no cutover to `{kid}`"
-        ))),
-    }
 }
 
 /// The base the journal starts at (WP-5.6): `None` while it holds every frame from 0. A STATE
@@ -1983,41 +1915,6 @@ impl<C: RecordCodec> permguard_host::composition::StreamAppender for Producer<C>
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Arc::new(super::retention::PlaneFloor(floor)));
-        Ok(())
-    }
-}
-
-impl<C: RecordCodec> permguard_host::composition::StreamCutovers for Producer<C> {
-    fn due(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        kid: &str,
-    ) -> Result<Vec<(String, u64)>, String> {
-        if !permguard_host::keys::ring::of_kind(ring, self.descriptor.ring) {
-            return Ok(Vec::new());
-        }
-        self.due_cutovers(membership_id, kid)
-            .map_err(|error| error.to_string())
-    }
-
-    fn journaled(&self, ring: &str, kid: &str, streams: &[(String, u64)]) -> Result<(), String> {
-        if !permguard_host::keys::ring::of_kind(ring, self.descriptor.ring) {
-            return Ok(());
-        }
-        let ours = format!("{}/{}/", self.descriptor.plane, self.descriptor.stream_type);
-        let mine: Vec<&(String, u64)> = streams
-            .iter()
-            .filter(|(stream, _)| stream.starts_with(&ours))
-            .collect();
-        if mine.is_empty() {
-            return Ok(());
-        }
-        // The streams on disk, listed once for them all (after the review).
-        let every = self.every().map_err(|error| error.to_string())?;
-        for (stream, _) in mine {
-            confirm(&every, stream, kid).map_err(|error| error.to_string())?;
-        }
         Ok(())
     }
 }

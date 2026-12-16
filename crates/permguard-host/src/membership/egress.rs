@@ -7,8 +7,9 @@
 //! ```text
 //! member       task session over the trail's resource, within the task's selector
 //!   ─▶ { class, checkpoint, statement, anchor? }       each checkpoint in the trail's order
-//! coordinator  the envelope verified under the member's pinned `host.operations` statement,
-//!              continuing the trail it keeps; kept before it is answered
+//! coordinator  the envelope verified under the member's `host.operations` statement, its
+//!              binding under the Host identity the member enrolled with here, continuing the
+//!              trail it keeps; kept before it is answered
 //!   ─▶ { trail, checkpoint, received_at }              the envelope's digest, acknowledged
 //! member       keeps the acknowledgement: retention deletes a day only once the seal that
 //!              closes it is acknowledged
@@ -42,7 +43,7 @@ use super::member::Member;
 use super::record::{RingStatement, Role, Status, TaskType};
 use super::store::{Doc, Listing};
 use super::task::{TaskContext, TaskHandler};
-use super::{MembershipError, Store, public_of, statement_matches};
+use super::{MembershipError, Store, public_of, verify_statement};
 use crate::audit::checkpoint::{Anchor, Checkpoint, MAX_CHECKPOINT_BYTES};
 use crate::audit::{Class, EgressFloor, Engine};
 use crate::identity::record::{Labelled, RecordError, encode, uint, uuid_text};
@@ -248,38 +249,36 @@ fn unavailable(reason: impl Into<String>) -> Refusal {
 pub struct AuditCheckpoints {
     pub store: Arc<Store>,
     pub time: Arc<TimeGuard>,
+    /// The member Hosts' identities, as their enrollments here proved them.
+    pub keys: Arc<dyn crate::composition::MemberKeys>,
 }
 
 impl AuditCheckpoints {
-    /// The checkpoint `ship` carries, verified under the member's pinned `host.operations`
-    /// statement, of the trail `trail`, sealed by the member.
+    /// The checkpoint `ship` carries, verified under the member's `host.operations` statement
+    /// bound to the Host identity it enrolled with here, of the trail `trail`, sealed by the
+    /// member.
     fn verified(
         &self,
         context: &TaskContext,
         ship: &Ship,
         trail: &str,
     ) -> Result<Checkpoint, Refusal> {
-        let held = self
-            .store
-            .membership(&context.membership_id)
-            .ok_or_else(|| invalid("no such membership"))?;
-        let pins = held
-            .manifest
-            .as_ref()
-            .map(|(manifest, ..)| manifest.ring_pins.clone())
-            .unwrap_or_default();
         let statement = RingStatement::decode(&ship.statement)
             .map_err(|error| invalid(format!("the ring statement: {error}")))?;
-        let pinned = pins.iter().any(|pin| {
-            pin.owner == Role::Member
-                && pin.ring == HOST_OPERATIONS
-                && statement_matches(&statement, pin).is_ok()
-        });
-        if !pinned {
+        if statement.ring != HOST_OPERATIONS {
             return Err(invalid(
-                "the ring statement is not the member's pinned `host.operations` set",
+                "the ring statement is not the member's `host.operations`",
             ));
         }
+        let member = self
+            .keys
+            .identity(&context.member)
+            .map_err(|why| refusal(codes::common::FORBIDDEN, why))?;
+        verify_statement(&statement, &member, None).map_err(|error| {
+            invalid(format!(
+                "the `host.operations` statement is not bound to the member's Host: {error}"
+            ))
+        })?;
         if ship.checkpoint.len() > MAX_CHECKPOINT_BYTES {
             return Err(invalid("a checkpoint over its bound"));
         }

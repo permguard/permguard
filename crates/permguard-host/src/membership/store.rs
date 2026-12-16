@@ -43,8 +43,6 @@ pub enum Doc<'a> {
         membership: &'a [u8; 16],
         task: &'a str,
     },
-    /// The last manifest epoch a coordinator delivered to the member.
-    Delivered { membership: &'a [u8; 16] },
     /// The receipt of the zone keys of a task, for one resource.
     ZoneReceipt {
         membership: &'a [u8; 16],

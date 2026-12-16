@@ -209,18 +209,6 @@ impl SessionStore for PostgresSessions {
         });
     }
 
-    fn set_epoch(&self, membership_id: &[u8; 16], key: &str, epoch: u64) {
-        let space = self.space();
-        let _ = self.database.write(|unit| {
-            unit.execute(
-                "UPDATE permguard_task_sessions SET epoch = $3
-                 WHERE plane_id = $4 AND membership = $1 AND session = $2",
-                &[&membership_id.as_slice(), &key, &number(epoch), &space],
-            )
-            .map(|_| ())
-        });
-    }
-
     fn of(&self, membership_id: &[u8; 16], now: u64) -> Vec<Live> {
         self.database
             .write(|unit| held(unit, self.space(), membership_id, now, &self.presences()))
@@ -314,12 +302,6 @@ mod tests {
         assert_eq!(
             one.open(&membership, &live("decisions", 1), 100, 2),
             Err(Unopened::Busy)
-        );
-        other.set_epoch(&membership, &second, 2);
-        assert!(
-            one.of(&membership, 100)
-                .iter()
-                .any(|session| session.epoch == 2)
         );
         one.close(&membership, &first);
         other.close(&membership, &second);

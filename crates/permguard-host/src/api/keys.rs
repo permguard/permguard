@@ -116,10 +116,6 @@ pub struct RingKeyStates {
     pub keys: Vec<KeyStateView>,
     /// How many keys left the published set past their retention: counted, not listed.
     pub archived: u64,
-    /// The prepublished key past its window that waits for memberships to pin its epoch while
-    /// the active key goes on signing; `null` when none is held back.
-    #[serde(default)]
-    pub held_activation: Option<HeldActivationView>,
 }
 
 /// One key of a ring and where it stands (BUG-0439).
@@ -141,17 +137,6 @@ pub struct KeyStateView {
     pub retired_at: Option<String>,
     #[serde(default)]
     pub revoked_at: Option<String>,
-}
-
-/// A prepublished key the activation gate holds back past its window (BUG-0439).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeldActivationView {
-    /// The epoch whose pin the memberships do not hold yet.
-    pub epoch: u64,
-    /// When the key fell due, RFC 3339.
-    pub due_at: String,
-    /// The memberships it waits for, as UUID text.
-    pub waiting: Vec<String>,
 }
 
 /// One ring binding.
@@ -338,8 +323,7 @@ impl HostApi {
     }
 
     /// `GET /host/v1/keys/{ring}/states`, under `keys.read` (BUG-0439): each key of the ring and
-    /// where it stands, the archived ones counted, and the activation the gate holds back with
-    /// the memberships it waits for. `host.identity` answers its one active key: the keys it
+    /// where it stands, the archived ones counted. `host.identity` answers its one active key: the keys it
     /// held before are in the identity's succession records.
     pub fn ring_key_states(&self, actor: &Actor, name: &str) -> Result<RingKeyStates, Refusal> {
         let _admitted = self.admit_ring(actor, operations::KEYS_READ, name)?;
@@ -362,7 +346,6 @@ impl HostApi {
                     })
                     .collect(),
                 archived: 0,
-                held_activation: None,
             });
         }
         let ring = self.keys.ring(name).ok_or_else(|| {
@@ -398,11 +381,6 @@ impl HostApi {
                 })
                 .collect(),
             archived: archived as u64,
-            held_activation: ring.held_activation().map(|held| HeldActivationView {
-                epoch: held.epoch,
-                due_at: rfc3339(held.due_at),
-                waiting: held.waiting,
-            }),
         })
     }
 
@@ -757,7 +735,7 @@ impl HostApi {
             Ok((plan, revocation))
         };
         let kid = presented().ok().map(|(_, revocation)| revocation.kid);
-        let revoked = self.transact(
+        self.transact(
             DOMAIN,
             &admitted.principal,
             REVOKE_RUN,
@@ -821,13 +799,7 @@ impl HostApi {
                     kid,
                 })
             },
-        );
-        if revoked.is_ok()
-            && let Some(hook) = self.rings_moved.get()
-        {
-            hook();
-        }
-        revoked
+        )
     }
 
     /// The statement of `name`, or `ring_unknown`, or `ring_unreadable`: never an empty set

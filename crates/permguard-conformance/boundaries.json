@@ -946,17 +946,7 @@
       "item": "RingStatement::decode",
       "entry": "permguard_host::membership::record::RingStatement::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: the body of a member's `repin` task message (WP-4.5)",
-      "enforced_at_decoder": true,
-      "fuzz": "membership"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Cutover::decode",
-      "entry": "permguard_host::membership::record::Cutover::decode",
-      "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses, and at most `MAX_STREAMS` streams: the body of a member's `cutover` task message and the detail of its journal entry (WP-4.5)",
+      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a statement a session's proof, a shipped batch or a journal entry carries",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -1143,26 +1133,6 @@
     {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Acknowledgement::decode",
-      "entry": "permguard_host::membership::record::Acknowledgement::decode",
-      "max_input_bytes": 1024,
-      "limit": "1 KiB, checked by the decoder before it parses: the detail of an `acknowledged` journal entry (WP-4.5)",
-      "enforced_at_decoder": true,
-      "fuzz": "membership"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Delivered::decode",
-      "entry": "permguard_host::membership::record::Delivered::decode",
-      "max_input_bytes": 128,
-      "limit": "`membership::record::MAX_SMALL_RECORD_BYTES`, checked by the decoder before it parses: the delivery a coordinator keeps under `spaces/<plane_id>/members/progress/` (WP-4.5)",
-      "enforced_at_decoder": true,
-      "fuzz": "membership"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
       "item": "ContractRole::from_str",
       "entry": "permguard_host::membership::record::ContractRole::from_str",
       "max_input_bytes": 262144,
@@ -1287,16 +1257,6 @@
       "entry": "permguard_stream::engine::anchor::Anchor::decode",
       "max_input_bytes": 33554432,
       "limit": "`MAX_ANCHOR_BYTES`, checked by the decoder before it parses: a run's `ANCHOR` (WP-5.6b)",
-      "enforced_at_decoder": true,
-      "fuzz": "stream_engine"
-    },
-    {
-      "crate": "permguard-stream",
-      "source": "crates/permguard-stream/src/engine/producer/seal.rs",
-      "item": "Cutover::decode",
-      "entry": "permguard_stream::engine::Cutover::decode",
-      "max_input_bytes": 4096,
-      "limit": "`MAX_CUTOVER_BYTES`, checked by the decoder before it parses: a producer stream's CUTOVER (WP-5.2)",
       "enforced_at_decoder": true,
       "fuzz": "stream_engine"
     },

@@ -84,7 +84,7 @@ fn engine(error: MutationError<MembershipError>) -> MembershipError {
 }
 
 /// Checks, before anything is written, that every membership this Host coordinates can be ended
-/// here: its successor issues, the rings it pins answer. A reset that would stop halfway stops
+/// here: its successor issues, the ring that signs it answers. A reset that would stop halfway stops
 /// before it starts.
 pub fn preflight(
     store: &Store,
@@ -97,15 +97,8 @@ pub fn preflight(
             Step::RejectLocal => Status::Rejected,
             Step::RevokeLocal => Status::Revoked,
         };
-        let manifest = store.check_successor(coordinator, &id, to, None, now)?;
-        coordinator.ring(super::HOST_OPERATIONS)?;
-        for pin in manifest
-            .ring_pins
-            .iter()
-            .filter(|pin| pin.owner == Role::Coordinator)
-        {
-            coordinator.statement(&pin.ring)?;
-        }
+        store.check_successor(coordinator, &id, to, None, now)?;
+        super::statement_of(coordinator.ring(super::HOST_OPERATIONS)?)?;
     }
     Ok(())
 }

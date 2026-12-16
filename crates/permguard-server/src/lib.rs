@@ -21,7 +21,7 @@ pub use permguard_runtime::banner;
 /// The services a Host runs for itself are `permguard-runtime`'s (RD-15), named here where the
 /// composition starts them.
 pub use permguard_runtime::{
-    checkpoints, dormancy, objectives, repin, shipping, stream_gc, time, witness, zone,
+    checkpoints, dormancy, memberships, objectives, shipping, stream_gc, time, witness, zone,
 };
 #[cfg(feature = "cli")]
 pub mod command;

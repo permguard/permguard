@@ -10,7 +10,7 @@
 //!            negotiate_pull, key_ring, fetch      over a URL, its reads carried on the session
 //! ```
 //!
-//! The session is authenticated by the membership: the coordinator its pin verified, the lease
+//! The session is authenticated by the membership: the coordinator its proof proved, the lease
 //! bound to the connection. Nothing here names a URL, a TLS root or a statement key.
 
 use std::sync::Arc;
@@ -225,20 +225,20 @@ fn held_parts(held: &[LedgerIds], max_body_bytes: u64) -> Vec<Vec<LedgerIds>> {
 pub use super::state::RING_BINDING;
 
 /// Pulls one ledger over its task session (WP-7.2b), the shared pull bound to the membership: the ring never goes back nor forks at one epoch, checked before anything is
-/// fetched; the statement verifies under the pinned `control.attest` keys only, names the task's
-/// coordinator as its authority and the pin's epoch and key-set digest. The switch, the binding
+/// fetched; the statement verifies under the coordinator's `control.attest` keys only, names the
+/// task's coordinator as its authority and that set's epoch and key-set digest. The switch, the binding
 /// with it, is the caller's, through the mirror's journal (WP-7.2c).
 ///
 /// `reanchor` when the membership was re-anchored since the mirror was last verified: the
 /// coordinator was restored from a snapshot, and its head is taken in place of the checkpoint,
 /// which names a history the coordinator lost (BUG-0445). Also when the checkpoint does not parse
 /// and no journal holds a state: the mirror is pulled as one never verified, still bound to the
-/// coordinator and the pinned set (BUG-0431).
+/// coordinator and its set (BUG-0431).
 pub fn verified_pull(
     store: &dyn permguard_mirror::store::Store,
     tracked: &permguard_mirror::pull::TrackedRef,
     remote: &TaskRemote,
-    ring: &permguard_host::composition::PinnedRing,
+    ring: &permguard_host::composition::VerifiedRing,
     coordinator: [u8; 16],
     reanchor: bool,
 ) -> Result<permguard_mirror::pull::VerifiedHead, String> {
@@ -270,7 +270,7 @@ pub struct TaskRemote {
     ledger_id: String,
     /// The signed task's bound on a message: a read larger than it is never sent.
     max_body_bytes: u64,
-    /// The JWKS document of the membership's pinned `control.attest` set (WP-7.2b).
+    /// The JWKS document of the coordinator's `control.attest` set (WP-7.2b).
     keys: Vec<u8>,
 }
 
@@ -285,9 +285,9 @@ impl TaskRemote {
         zone_id: &str,
         ledger_id: &str,
         max_body_bytes: u64,
-        ring: &permguard_host::composition::PinnedRing,
+        ring: &permguard_host::composition::VerifiedRing,
     ) -> Self {
-        // The pinned keys as the JWKS document the statement verification reads; a key that is not
+        // The set's keys as the JWKS document the statement verification reads; a key that is not
         // JSON is left out, and what it signed does not verify.
         let keys: Vec<serde_json::Value> = ring
             .keys
@@ -355,8 +355,8 @@ impl Remote for TaskRemote {
         }
     }
 
-    /// The membership's pinned `control.attest` keys (WP-7.2b): never a ring the coordinator
-    /// hands over the session, which could name any key it likes.
+    /// The coordinator's `control.attest` keys the session verified (WP-7.2b): never a ring the
+    /// coordinator hands over the session, which could name any key it likes.
     fn keyring(&self) -> Result<Vec<u8>, String> {
         Ok(self.keys.clone())
     }
@@ -424,7 +424,7 @@ mod tests {
     use std::sync::Mutex;
 
     use base64::Engine as _;
-    use permguard_host::composition::{MirrorRefusal, PinnedRing};
+    use permguard_host::composition::{MirrorRefusal, VerifiedRing};
     use permguard_mirror::pull::TrackedRef;
     use permguard_mirror::store::Store as _;
     use permguard_objects::digest::Digest;
@@ -450,7 +450,7 @@ mod tests {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn ring(&self) -> Option<PinnedRing> {
+        fn ring(&self) -> Option<VerifiedRing> {
             None
         }
 
@@ -491,10 +491,10 @@ mod tests {
     }
 
     /// The membership's pin: `key` at epoch 2, the set it digests to.
-    fn pinned(key: &Ed25519KeyPair) -> PinnedRing {
+    fn pinned(key: &Ed25519KeyPair) -> VerifiedRing {
         let published = jwk(&kid_of(key), key);
         let set = format!(r#"{{"keys":[{published}]}}"#);
-        PinnedRing {
+        VerifiedRing {
             epoch: 2,
             key_set_digest: *permguard_mirror::verify::key_set_digest_of(set.as_bytes(), 2)
                 .expect("the pinned set digests")
@@ -639,7 +639,7 @@ mod tests {
 
     fn remote_with(
         max_body_bytes: u64,
-        ring: &PinnedRing,
+        ring: &VerifiedRing,
         answer: Answer,
     ) -> (TaskRemote, Arc<Mutex<Vec<MirrorRequest>>>) {
         let carried = Arc::new(Mutex::new(Vec::new()));
@@ -984,7 +984,7 @@ mod tests {
     /// The member side of one `policy.mirror` task whose session lists `ledger-id` and serves
     /// `answer`, under `ring`.
     struct OneTask {
-        ring: PinnedRing,
+        ring: VerifiedRing,
         answer: std::sync::Arc<Mutex<Answer>>,
         reported: Reported,
         /// The epoch of the membership's manifest in force: the task's revision.
@@ -992,7 +992,7 @@ mod tests {
     }
 
     struct Answering {
-        ring: PinnedRing,
+        ring: VerifiedRing,
         answer: std::sync::Arc<Mutex<Answer>>,
         reported: Reported,
     }
@@ -1010,7 +1010,7 @@ mod tests {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn ring(&self) -> Option<PinnedRing> {
+        fn ring(&self) -> Option<VerifiedRing> {
             Some(self.ring.clone())
         }
 
@@ -1334,7 +1334,7 @@ mod tests {
     /// A round's context over the one task `answer` serves, warmed by [`Reading`].
     fn reading_context(
         root: &std::path::Path,
-        ring: &PinnedRing,
+        ring: &VerifiedRing,
         answer: &std::sync::Arc<Mutex<Answer>>,
     ) -> std::sync::Arc<super::super::round::Context> {
         std::sync::Arc::new(super::super::round::Context {
@@ -1578,7 +1578,7 @@ mod tests {
     /// [`reading_context`], its pulls abandoned after `deadline`.
     fn reading_context_within(
         root: &std::path::Path,
-        ring: &PinnedRing,
+        ring: &VerifiedRing,
         answer: &std::sync::Arc<Mutex<Answer>>,
         deadline: std::time::Duration,
     ) -> std::sync::Arc<super::super::round::Context> {

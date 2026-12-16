@@ -331,7 +331,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
                     admitted_at: None,
                     anchor: None,
                 }],
-                pins: Vec::new(),
+                keys: Vec::new(),
             },
             // This Host's own stream, named among the origins: never behind.
             CheckpointOrigin {
@@ -343,7 +343,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
                     admitted_at: None,
                     anchor: None,
                 }],
-                pins: Vec::new(),
+                keys: Vec::new(),
             },
         ],
         issued_at: 1,
@@ -446,7 +446,7 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
                 admitted_at: None,
                 anchor: None,
             }],
-            pins: Vec::new(),
+            keys: Vec::new(),
         }],
         issued_at: 1,
         channel_binding: [4; 32],

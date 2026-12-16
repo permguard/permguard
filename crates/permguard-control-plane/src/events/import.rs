@@ -41,6 +41,9 @@ pub struct Import {
     pub signer: Signer<ImportCheckpointV1>,
     /// This coordinator's `host_id`.
     pub coordinator: [u8; 16],
+    /// The keys the members of this plane's space registered here: what each origin's batches
+    /// verify under, signed into the checkpoint (Key registration).
+    pub keys: Arc<dyn permguard_host::composition::MemberKeys>,
     /// The tenants' fences: no history of a tenant its fence does not serve (Tenants; an
     /// `events.import` session is a call on the ledger it names). `None` where the plane keeps no
     /// data, and so holds no ledger to import from either.
@@ -143,12 +146,13 @@ impl Import {
             origins.push(CheckpointOrigin {
                 host_id: origin.host_id,
                 runs,
-                pins: set
-                    .pins
-                    .iter()
-                    .find(|(host, _)| *host == origin.host_id)
-                    .map(|(_, pins)| pins.clone())
-                    .unwrap_or_default(),
+                keys: match set.spaces.iter().find(|(host, _)| *host == origin.host_id) {
+                    Some((_, space)) => self
+                        .keys
+                        .keys(space, permguard_host::keys::ring::DATA_ATTEST)
+                        .map_err(unavailable)?,
+                    None => Vec::new(),
+                },
             });
         }
         let issued_at = u64::try_from(self.signer.signing_time())

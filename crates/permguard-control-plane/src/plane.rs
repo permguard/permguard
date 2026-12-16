@@ -163,6 +163,17 @@ impl Composition {
                 );
                 return;
             };
+            // The keys the origins registered here: without registrations no origin's batch
+            // could be vouched for.
+            let Some(keys) = registration.member_keys() else {
+                tracing::warn!(
+                    event.name = "events.import_unserved",
+                    component = COMPONENT,
+                    "the events.import task is not served: this plane's space takes no key \
+                     registration"
+                );
+                return;
+            };
             let origins = std::sync::Arc::clone(&registration);
             let import = std::sync::Arc::new(crate::events::import::Import {
                 consumer,
@@ -173,6 +184,7 @@ impl Composition {
                 }),
                 signer,
                 coordinator,
+                keys,
                 fences: self
                     .fences(context)
                     .map(|fences| std::sync::Arc::clone(&fences.store)),

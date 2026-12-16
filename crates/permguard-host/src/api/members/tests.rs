@@ -7,7 +7,7 @@ use super::*;
 use crate::api::testing::{actor, admin, reopen, scratch};
 use crate::identity::verify_published;
 use crate::keys::ring::HOST_OPERATIONS;
-use crate::keys::ring::testing::DATA_ATTEST;
+
 use crate::membership::record::{EnrollRequest, Pending};
 use crate::membership::tests::{EXPORTER, Host, decisions};
 use crate::membership::{Enrolling, token_proof};
@@ -323,7 +323,6 @@ async fn enrolled_asking(
         selector: selector("plane/data/*").expect("a selector"),
         tasks: vec![task],
         member: member.host_ref(),
-        ring_statements: vec![member.statement(DATA_ATTEST)],
         groups: None,
         name: None,
         authority: None,
@@ -983,11 +982,11 @@ fn bundle_of(api: &HostApi, resource: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
     )
 }
 
-/// WP-4.1's done-when: one bundle verifies two pinned producers. A bundle for a resource an
-/// active membership's task covers carries its member, verified offline from this Host's pin
-/// alone, and the member's `data.attest` key verifies what the member signs.
+/// WP-4.1: a bundle for a resource an active membership's task covers carries its member's
+/// manifest and identity, verified offline from this Host's pin alone; the member's keys are its
+/// registration's (`req1-iam-community.md` Key registration).
 #[tokio::test]
-async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
+async fn one_bundle_verifies_the_coordinator_and_its_member() {
     use permguard_core::keys::Sign as _;
 
     use crate::keys::bundle::{self, BundleError, Item};
@@ -1039,28 +1038,6 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
     let peer = &verified.peers[0];
     assert_eq!(uuid_text(&peer.membership_id), id);
     assert_eq!(peer.identity.host_id, member.identity.host_id());
-    assert_eq!(peer.rings.len(), 1);
-    assert_eq!(peer.rings[0].ring, DATA_ATTEST);
-
-    // The second producer: what the member's ring signs verifies under the key the bundle
-    // carries for it.
-    let ring = member
-        .rings
-        .iter()
-        .find(|ring| ring.id() == DATA_ATTEST)
-        .expect("the member's ring");
-    let signature = ring.sign(b"a decision the member ships").expect("signed");
-    let jwk: permguard_core::keys::Jwk = peer.rings[0]
-        .keys
-        .iter()
-        .map(|key| serde_json::from_str::<permguard_core::keys::Jwk>(key).expect("a jwk"))
-        .find(|jwk| jwk.kid == signature.key_id().as_str())
-        .expect("the signing key is carried");
-    let public = URL_SAFE_NO_PAD.decode(&jwk.x).expect("base64url");
-    permguard_objects::crypto::suite::Suite::Ed25519Sha256V1
-        .verify(&public, b"a decision the member ships", signature.bytes())
-        .expect("the member's signature verifies under the bundle's key");
-
     // A bundle for a resource no task covers carries no peer.
     let (manifest, items) = bundle_of(&api, "plane/control");
     let verified = bundle::verify(&manifest, &items, &pin, "plane/control").expect("verifies");
@@ -1143,66 +1120,19 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
         refused(edit(&|item| match item {
             Item::Peer {
                 manifest,
-                statements,
                 coordinator,
                 ..
             } => Some(Item::Peer {
                 manifest,
                 presentation: impostor.clone(),
-                statements,
                 coordinator,
             }),
             other => Some(other),
         })),
         BundleError::Anchor(_)
     ));
-    // A ring the manifest does not pin carried beside the pinned one.
-    assert!(matches!(
-        refused(edit(&|item| match item {
-            Item::Peer {
-                manifest,
-                presentation,
-                mut statements,
-                coordinator,
-            } => {
-                let mut extra = statements[0].clone();
-                extra.ring = "control.attest".to_owned();
-                statements.push(extra);
-                Some(Item::Peer {
-                    manifest,
-                    presentation,
-                    statements,
-                    coordinator,
-                })
-            }
-            other => Some(other),
-        })),
-        BundleError::Malformed(_)
-    ));
-    // A pinned ring's statement whose binding is not the member's.
     let other = Host::new("api-bundle-other");
-    let other_binding = other.statement(DATA_ATTEST).binding;
-    let other_statement = other.statement(DATA_ATTEST);
-    assert!(matches!(
-        refused(edit(&|item| match item {
-            Item::Peer {
-                manifest,
-                presentation,
-                mut statements,
-                coordinator,
-            } => {
-                statements[0].binding = other_binding.clone();
-                Some(Item::Peer {
-                    manifest,
-                    presentation,
-                    statements,
-                    coordinator,
-                })
-            }
-            other => Some(other),
-        })),
-        BundleError::Signature(_)
-    ));
+    let other_statement = other.statement(HOST_OPERATIONS);
 
     // The coordinator's operations statement left out: the signer's set is not shown.
     assert!(matches!(
@@ -1210,12 +1140,10 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
             Item::Peer {
                 manifest,
                 presentation,
-                statements,
                 coordinator,
             } => Some(Item::Peer {
                 manifest,
                 presentation,
-                statements,
                 coordinator: coordinator
                     .into_iter()
                     .filter(|statement| statement.ring != HOST_OPERATIONS)
@@ -1226,24 +1154,22 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
         })),
         BundleError::Unbound(_)
     ));
-    // A set whose keys are another ring's under this binding: the signer is not in it.
+    // The signer's set under another Host's binding: not this Host's set.
     assert!(matches!(
         refused(edit(&|item| match item {
             Item::Peer {
                 manifest,
                 presentation,
-                statements,
                 mut coordinator,
             } => {
                 for statement in &mut coordinator {
                     if statement.ring == HOST_OPERATIONS {
-                        statement.keys = other_statement.keys.clone();
+                        statement.binding = other_statement.binding.clone();
                     }
                 }
                 Some(Item::Peer {
                     manifest,
                     presentation,
-                    statements,
                     coordinator,
                 })
             }
@@ -2030,7 +1956,6 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                 selector: selector("plane/data/*").expect("a selector"),
                 tasks: vec![mirror],
                 member: member.host_ref(),
-                ring_statements: Vec::new(),
                 groups: None,
                 name: None,
                 authority: None,
@@ -2257,7 +2182,6 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
                 selector: selector("plane/data/*").expect("a selector"),
                 tasks: vec![events],
                 member: member.host_ref(),
-                ring_statements: vec![member.statement(DATA_ATTEST)],
                 groups: None,
                 name: None,
                 authority: None,
@@ -2327,11 +2251,11 @@ async fn the_import_origins_are_the_active_members_shipping_events_over_the_reso
         "the manifest in force, as signed"
     );
     assert_ne!(active.revision, none.revision);
-    // Its `data.attest` pins over its manifests, what the checkpoint signs for it.
-    assert_eq!(active.pins.len(), 1);
-    assert_eq!(active.pins[0].0, member.identity.host_id());
-    assert_eq!(active.pins[0].1.len(), 1);
-    assert_eq!(active.pins[0].1[0].ring, DATA_ATTEST);
+    // Its space, whose registered `data.attest` keys the checkpoint signs for it.
+    assert_eq!(
+        active.spaces,
+        [(member.identity.host_id(), pending.member.plane_id)]
+    );
     // Outside the task's selector, no origin is required.
     let elsewhere = permguard_core::authz::Resource::parse(
         "plane/control/tenant/application/profile/native/zone/z1",
@@ -3335,7 +3259,6 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
         control: None,
         appraisal: crate::membership::appraisal::tests::appraisal(),
         live: Arc::default(),
-        streams: None,
         shipping: None,
         importing: None,
     }));

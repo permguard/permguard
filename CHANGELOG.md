@@ -19,6 +19,16 @@ is cut.
 
 ### Changed
 
+- **A member's keys are the keys its registration registered: ring pins and re-pins are gone.**
+  A Control Plane verifies a member's shipped batches, its audit checkpoints and the origins it signs into an `events.import` checkpoint with the keys the member space's key registrations registered there: a rotation is the space's next registration in the chain, sent within a second of the ring activating its key, and a batch its new key signs verifies once that registration is acknowledged, while one the replaced key sealed still verifies.
+  A batch under a key no registration of the space holds, a revoked attestation key's or a revoked Host's, is answered `unverifiable`, and the member ships it again after a backoff rather than pausing until the membership moves.
+  A member verifies what its Control Plane signs, manifests, leases, head statements and import checkpoints, under the `host.operations` and `control.attest` sets the session's first-contact proof presents, each bound to the Host identity the proof proves.
+  A join from an invitation file at start waits, at most a minute, for its space's registration at the Control Plane it follows, which opens no session before it (`host.join_unregistered` at WARN when it joins without one).
+  A manifest pins no ring, an enrollment presents no ring statement, and the `repin` and `cutover` task messages, the stream's pending cutover, a ring's held activation and `host status`'s `keys.<ring>.activation` are removed: a prepublished key takes over when it falls due.
+
+- **A backup's finalize receipt on PostgreSQL and S3 names its audit record.**
+  Its `audit.seq` and `audit.digest` are set, as on a volume, where they were `null`.
+
 - **Hosts call each other with a token: the pins between Hosts are gone.**
   A membership session on the PeerChannel carries the access token of the Data Plane it acts for, toward the Control Plane its `dataPlane.control` names, on a connection that shows the Data Plane's attestation; the Control Plane resolves the member from the token's `sub` and the key registration it holds for that space, and answers with its first-contact proof, which binds its identifier to its Host identity.
   The hello, challenge and proof handshake is removed, and so are `host identity pin add|list|remove`, `--pin-fingerprint`, `host.peers` (`PERMGUARD_HOST_PEERS`), `host.join.pin_fingerprint` (`PERMGUARD_HOST_JOIN_PIN_FINGERPRINT`) and `invite create --coordinator-address`: each is refused, naming what replaces it.

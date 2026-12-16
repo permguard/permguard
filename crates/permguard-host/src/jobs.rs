@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The jobs that run on one instance at a time (iteration 03, WP-28.2): ring maintenance, the
-//! re-pin of memberships, dormancy, the status lists' retirement, the audit sweep, the garbage
+//! The jobs that run on one instance at a time (iteration 03, WP-28.2): ring maintenance,
+//! dormancy, the status lists' retirement, the audit sweep, the garbage
 //! collections, the inventory and the deep verification.
 //!
 //! | Backend         | Who runs a job                                                                         |

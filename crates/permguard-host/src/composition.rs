@@ -1524,11 +1524,11 @@ pub struct LapsedTask {
     pub since: u64,
 }
 
-/// A `control.attest` set as a membership pins it (WP-7.2b): its epoch, the digest of its keys,
-/// the identity-signed binding the pin names, and the keys, each the RFC 7517 JSON the statement
-/// carries.
+/// A coordinator's key set as a member verified it (WP-7.2b): its binding under the coordinator's
+/// Host identity a session proved, its epoch, the digest of its keys, and the keys, each the
+/// RFC 7517 JSON its statement carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinnedRing {
+pub struct VerifiedRing {
     pub epoch: u64,
     pub key_set_digest: [u8; 32],
     /// The exact `COSE_Sign1` binding of the set under the coordinator's identity.
@@ -1553,12 +1553,10 @@ impl std::fmt::Display for MirrorRefusal {
 pub trait MirrorSession: Send {
     fn call(&mut self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, MirrorRefusal>>;
 
-    /// The coordinator's `control.attest` set the membership pins as the session opened, its
-    /// binding verified under the coordinator's identity the session proved (WP-7.2b): what the
-    /// ledgers' head statements verify under, never a ring the coordinator hands over. `None`
-    /// when the manifest in force pins none, its statement is not held, or the binding does not
-    /// verify.
-    fn ring(&self) -> Option<PinnedRing>;
+    /// The coordinator's `control.attest` set the session's proof presented, its binding
+    /// verified under the coordinator's Host identity the session proved (WP-7.2b): what the
+    /// ledgers' head statements verify under. `None` when the binding does not verify.
+    fn ring(&self) -> Option<VerifiedRing>;
 
     /// Reports `resources`, one per ledger the task mirrors, as this session's task progress
     /// (WP-7.2d, `policy.mirror` progress): one bounded snapshot, numbered in this incarnation,
@@ -2231,6 +2229,14 @@ impl Registration {
         &self,
     ) -> Option<Arc<dyn crate::membership::registration::registrar::Sessions>> {
         self.sessions.clone()
+    }
+
+    /// The keys the members of the Plane's space registered there, once its registrations are
+    /// handed to the Host: `None` for a space whose Host composes no Peer API slot for it.
+    pub fn member_keys(&self) -> Option<Arc<dyn MemberKeys>> {
+        self.registrations
+            .clone()
+            .map(|slot| slot as Arc<dyn MemberKeys>)
     }
 
     /// This Plane's registrations, once handed to the Host.
@@ -3369,24 +3375,6 @@ pub trait StreamFloor: Send + Sync {
     fn retention_safe(&self, resource: &str, run: &[u8; 16]) -> Option<u64>;
 }
 
-/// The streams this Host signs under a member ring, as a re-pin cuts them over to the ring's new
-/// key (WP-4.5, WP-5.2): the engine lives in `permguard-stream`, the membership side here.
-pub trait StreamCutovers: Send + Sync {
-    /// `(stream, from_seq)` of every stream fenced by `membership_id` whose batches `ring`
-    /// signs, from the first sequence its key `kid` seals: each recorded pending until journaled.
-    /// An error means the streams are unknown, never that there are none.
-    fn due(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        kid: &str,
-    ) -> Result<Vec<(String, u64)>, String>;
-
-    /// The coordinator journaled the cutover of `streams` to `ring`'s key `kid`: each seals under
-    /// it from its `from_seq`.
-    fn journaled(&self, ring: &str, kid: &str, streams: &[(String, u64)]) -> Result<(), String>;
-}
-
 /// One subscription a member ships under: its membership's task, as the manifest holds it
 /// (WP-5.4, owner decision).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3716,6 +3704,55 @@ impl RegistrationSlot {
     }
 }
 
+/// The keys a coordinating space verifies what a member signs with (`req1-iam-community.md` Key
+/// registration, step 3): those the member space's registrations registered here.
+pub trait MemberKeys: Send + Sync {
+    /// Whether `public`, a key of `purpose`, is one the space `plane_id` registered here and
+    /// that its registration still stands for: refused otherwise, with why.
+    fn check(&self, plane_id: &[u8; 16], purpose: &str, public: &[u8]) -> Result<(), String>;
+
+    /// The Host identity the Host `host_id` enrolled here with: what its own key sets verify
+    /// under. Refused for a Host not enrolled here, or revoked.
+    fn identity(&self, host_id: &[u8; 16]) -> Result<crate::identity::Verified, String>;
+
+    /// Every public key of `purpose` [`MemberKeys::check`] accepts of the space `plane_id`: what
+    /// a coordinator signs into an import checkpoint for the origin it names.
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String>;
+}
+
+impl MemberKeys for RegistrationSlot {
+    /// Refused while the space's Plane serves no registrations: no key is accepted unchecked.
+    fn check(&self, plane_id: &[u8; 16], purpose: &str, public: &[u8]) -> Result<(), String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member key is accepted")?;
+        registrations
+            .registrar()
+            .check_key(plane_id, purpose, public)
+            .map_err(|refusal| refusal.reason)
+    }
+
+    fn identity(&self, host_id: &[u8; 16]) -> Result<crate::identity::Verified, String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member Host is known")?;
+        registrations
+            .registrar()
+            .enrolled_identity(host_id)
+            .map_err(|refusal| refusal.reason)
+    }
+
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member key is known")?;
+        registrations
+            .registrar()
+            .registered_keys(plane_id, purpose)
+            .map_err(|refusal| refusal.reason)
+    }
+}
+
 /// The tenant fences a coordinating Plane keeps (`req1-iam-community.md`, Tenants): what the work
 /// of a membership inside a tenant, a task session of `zone.secrets` or `events.import`, and a new
 /// grant, request, approval or membership naming the tenant, are held to.
@@ -3897,13 +3934,14 @@ pub struct ConsumedPage {
 }
 
 /// The origin a batch is imported from (WP-6.2c2a): its membership with the coordinator, the
-/// manifest epoch it was verified at, its `host_id` and the `data.attest` pins that manifest holds.
+/// manifest epoch it was verified at, its `host_id` and the `data.attest` keys its registration
+/// registered at the coordinator, as the coordinator's checkpoint signs them.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportOrigin<'a> {
     pub membership_id: [u8; 16],
     pub epoch: u64,
     pub host_id: [u8; 16],
-    pub pins: &'a [crate::membership::record::RingPin],
+    pub keys: &'a [Vec<u8>],
 }
 
 /// What importing one batch came to, as the engine's ingest answered it.
@@ -3918,7 +3956,7 @@ pub enum Imported {
     /// The origin's stream differs from what is held, in `run` from `at`: it is closed here,
     /// every later batch of the origin answered so.
     Fork { run: [u8; 16], at: u64 },
-    /// It did not verify under the origin's pins.
+    /// It did not verify under the origin's registered keys.
     Unverifiable,
 }
 
@@ -4592,6 +4630,7 @@ mod tests {
             epoch: 1,
             resource: resource.to_owned(),
             member: [2; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: crate::membership::record::Limits {
                 max_body_bytes: 1024,

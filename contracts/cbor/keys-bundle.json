@@ -69,8 +69,7 @@
         { "label": 1, "name": "type", "type": "const:\"peer\"", "occurs": "required" },
         { "label": 2, "name": "manifest", "type": "bytes", "occurs": "required", "note": "the membership manifest of the frontier's epoch, COSE_Sign1 by a host.operations key of this Host (membership.json manifest)" },
         { "label": 3, "name": "presentation", "type": "bytes", "occurs": "required", "note": "the member's identity as its enrollment session proved it (session.json presentation); its first fingerprint the one the manifest pins" },
-        { "label": 4, "name": "statements", "type": "array<map:ring_statement>", "occurs": "required", "note": "the member's ring statements its manifest pins, one per pinned ring" },
-        { "label": 5, "name": "coordinator", "type": "array<map:ring_statement>", "occurs": "required", "note": "this Host's statements of the rings the manifest pins, as it signed it: its `host.operations` set, bound by its identity, digesting to the pin's set, holding the manifest's signer; 1 to 16" }
+        { "label": 5, "name": "coordinator", "type": "array<map:ring_statement>", "occurs": "required", "note": "this Host's `host.operations` statements as it signed the manifest, bound by its identity, one holding the manifest's signer; 1 to 16" }
       ]
     },
     "ring_statement": {

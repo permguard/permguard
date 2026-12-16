@@ -18,9 +18,8 @@ use permguard_host::api::backups::{
 use permguard_host::api::config::{Effective, PublicGrant, Setting};
 use permguard_host::api::gc::{GcPlanned, GcRan, PlanGc, RunGc};
 use permguard_host::api::keys::{
-    HeldActivationView, KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, KeyView,
-    PlanKeyRevoke, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing,
-    RunKeyRevoke,
+    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, KeyView, PlanKeyRevoke, RingKeyStates,
+    RingRotated, RingSummary, RingView, Rings, RotateRing, RunKeyRevoke,
 };
 use permguard_host::api::plans::{ApprovalView, ApprovePlan, PlanApproved, PlanList, PlanView};
 use permguard_host::gc::{Entry, Kept, Report};
@@ -326,11 +325,6 @@ fn key_states_in(answer: proto::GetKeyRingStatesResponse) -> RingKeyStates {
             })
             .collect(),
         archived: answer.archived,
-        held_activation: answer.held_activation.map(|held| HeldActivationView {
-            epoch: held.epoch,
-            due_at: held.due_at,
-            waiting: held.waiting,
-        }),
     }
 }
 

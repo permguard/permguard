@@ -35,6 +35,7 @@ use permguard_core::codes;
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::security::SecuritySeq;
 use permguard_objects::crypto::suite::Suite;
+use permguard_objects::digest::Digest;
 use serde::{Deserialize, Serialize};
 
 use super::keys::AttestationKey;
@@ -140,13 +141,19 @@ impl HeldRegistration {
     }
 }
 
-/// A key registered here: by which Host, for what.
+/// A key registered here: by which Host and space, for what, and under which attestation key the
+/// last registration naming it was made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyHolder {
     pub host_id: String,
     pub plane_id: String,
     pub purpose: String,
+    /// The suite's raw public key, base64url.
+    pub public: String,
+    /// The RFC 7638 thumbprint of the attestation key that registration proved: revoking it
+    /// revokes the key with it.
+    pub attestation: String,
 }
 
 /// What a coordinator keeps of its registrations: one document, its revision raised by every
@@ -342,6 +349,8 @@ impl Change {
                             host_id: held.host_id.clone(),
                             plane_id: plane_id.clone(),
                             purpose: key.purpose.clone(),
+                            public: URL_SAFE_NO_PAD.encode(&key.public),
+                            attestation: registration.body().attestation.clone(),
                         },
                     );
                 }
@@ -419,6 +428,24 @@ fn invalid(reason: impl Into<String>) -> Refusal {
 
 fn unavailable(reason: impl Into<String>) -> Refusal {
     refusal(codes::common::UNAVAILABLE, reason)
+}
+
+/// The registration the space `plane_id` holds in `registry`, of a Host enrolled and not revoked,
+/// under an attestation key not revoked: what a key of the space is checked under.
+fn registered_space<'r>(
+    registry: &'r Registry,
+    plane_id: &[u8; 16],
+) -> Result<&'r HeldRegistration, Refusal> {
+    let held = registry
+        .spaces
+        .get(&uuid_text(plane_id))
+        .ok_or_else(|| forbidden("the space holds no registration here"))?;
+    if registry.revoked(plane_id).map_err(unavailable)? {
+        return Err(forbidden(
+            "the space's registration is revoked here: its Host or its attestation key",
+        ));
+    }
+    Ok(held)
 }
 
 /// A space's identifier as the Host names it: `…/host/<host_id>`, of the host's own kind.
@@ -913,9 +940,14 @@ impl Registrar {
         .map(|_| ())
     }
 
-    /// Whether a call proving `public`, a key of `purpose`, comes from the space `plane_id` under
-    /// the registration it holds here, of a Host not revoked: a batch, a session or a seal signed
-    /// by any other key is refused (`req1-iam-community.md` Key registration, step 3; Revocation).
+    /// Whether `public`, a key of `purpose`, is one the space `plane_id` registered here: a key
+    /// its registration held now registers, or one a registration it replaced did, by a rotation
+    /// (`req1-iam-community.md` Key registration, "Key rotation: the next in the chain"), so a
+    /// batch sealed under the key before the rotation still verifies. Refused when the space holds
+    /// no registration, its Host is revoked, the attestation key of its registration or of the one
+    /// that registered the key is revoked, or no registration of the space registered that key for
+    /// that purpose: a batch, a checkpoint or a seal signed by any other key is refused (Key
+    /// registration, step 3; Revocation, Key of a replica revoked).
     pub fn check_key(
         &self,
         plane_id: &[u8; 16],
@@ -923,40 +955,79 @@ impl Registrar {
         public: &[u8],
     ) -> Result<(), Refusal> {
         let registry = self.registry()?;
-        let plane_id = uuid_text(plane_id);
-        let held = registry
-            .spaces
-            .get(&plane_id)
-            .ok_or_else(|| forbidden("the space holds no registration here"))?;
-        if registry
-            .hosts
-            .get(&held.host_id)
-            .is_none_or(|host| host.revoked_at.is_some())
-        {
-            return Err(forbidden("the space's Host is revoked"));
-        }
-        let registration = Registration::decode(&held.bytes().map_err(unavailable)?)
-            .map_err(|error| unavailable(error.0))?;
-        if registry
-            .revoked_keys
-            .contains_key(&registration.body().attestation)
-        {
+        let held = registered_space(&registry, plane_id)?;
+        let holder = registry
+            .keys
+            .get(&Digest::compute(public).to_string())
+            .filter(|holder| {
+                holder.plane_id == uuid_text(plane_id)
+                    && holder.host_id == held.host_id
+                    && holder.purpose == purpose
+            })
+            .ok_or_else(|| {
+                forbidden(
+                    "the key is not one a registration of the space registered here for that \
+                     purpose",
+                )
+            })?;
+        if registry.revoked_keys.contains_key(&holder.attestation) {
             return Err(forbidden(
-                "the attestation key the space's registration names is revoked",
+                "the key was registered under an attestation key since revoked",
             ));
         }
-        if registration
-            .body()
-            .keys
-            .iter()
-            .any(|key| key.purpose == purpose && key.public == public)
-        {
-            Ok(())
-        } else {
-            Err(forbidden(
-                "the key is not one the space's registration held here registers for that purpose",
-            ))
+        Ok(())
+    }
+
+    /// The Host identity the Host `host_id` enrolled here with, its latest enrollment's: what the
+    /// key sets it binds, its `host.operations` among them, verify under. Refused for a Host not
+    /// enrolled here, or revoked.
+    pub fn enrolled_identity(
+        &self,
+        host_id: &[u8; 16],
+    ) -> Result<crate::identity::Verified, Refusal> {
+        let registry = self.registry()?;
+        let host = registry
+            .hosts
+            .get(&uuid_text(host_id))
+            .ok_or_else(|| forbidden("the Host is not enrolled here"))?;
+        if host.revoked_at.is_some() {
+            return Err(forbidden("the Host is revoked"));
         }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(&host.enrollment)
+            .map_err(|_| unavailable("an enrollment held is not base64url"))?;
+        let enrollment = Enrollment::decode(&bytes).map_err(|error| unavailable(error.0))?;
+        Ok(enrollment.identity().clone())
+    }
+
+    /// The public keys of `purpose` the space `plane_id` registered here, as
+    /// [`Registrar::check_key`] accepts them: none for a space that holds no registration or
+    /// whose registration is revoked.
+    pub fn registered_keys(
+        &self,
+        plane_id: &[u8; 16],
+        purpose: &str,
+    ) -> Result<Vec<Vec<u8>>, Refusal> {
+        let registry = self.registry()?;
+        let Ok(held) = registered_space(&registry, plane_id) else {
+            return Ok(Vec::new());
+        };
+        let space = uuid_text(plane_id);
+        registry
+            .keys
+            .values()
+            .filter(|holder| {
+                holder.plane_id == space
+                    && holder.host_id == held.host_id
+                    && holder.purpose == purpose
+                    && !registry.revoked_keys.contains_key(&holder.attestation)
+            })
+            .map(|holder| {
+                URL_SAFE_NO_PAD
+                    .decode(&holder.public)
+                    .map_err(|_| unavailable("a key held does not read"))
+            })
+            .collect()
     }
 
     /// Runs `change` as one operation of the mutation transaction, a security mutation of the

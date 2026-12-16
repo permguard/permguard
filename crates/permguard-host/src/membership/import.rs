@@ -10,8 +10,9 @@
 //! coordinator  every required origin of the resource, with its membership manifest, and one
 //!              checkpoint over their runs, signed now by `control.attest`, bound to the session
 //!   ─▶ { checkpoint, origins: [{ host_id, membership_id, manifest }] }
-//! member       verifies the checkpoint under the pinned `control.attest`, each manifest under the
-//!              pinned `host.operations`, then asks for each batch past what it holds
+//! member       verifies the checkpoint under the `control.attest`, each manifest under the
+//!              `host.operations`, the session's proof presented, then asks for each batch past
+//!              what it holds, verified under the keys the checkpoint names for its origin
 //!   ─▶ { action: "batch", host_id, run, seq }
 //! coordinator  the batch covering `seq`, as the origin shipped it: the batch file and the ring
 //!              statement it was verified under, the `ship_message` the origin sent
@@ -21,7 +22,7 @@
 //! | ------------------ | ------------------------------------------------------------------------- |
 //! | import_request     | {1 action, 2? host_id, 3? run, 4? seq}                                    |
 //! | import_origins     | {1 checkpoint, 2 origins}: each {1 host_id, 2 membership_id, 3 manifest}  |
-//! | import_checkpoint  | {1 coordinator, 2 resource, 3 revision, 4 origins, 5 issued_at, 6 channel_binding, 7 ring_epoch, 8 key_set_digest}: each origin {1 host_id, 2 runs, 3 pins}, each run {1 run, 2 acked, 3 oldest_retained, 4? admitted_at} |
+//! | import_checkpoint  | {1 coordinator, 2 resource, 3 revision, 4 origins, 5 issued_at, 6 channel_binding, 7 ring_epoch, 8 key_set_digest}: each origin {1 host_id, 2 runs, 3 keys}, each run {1 run, 2 acked, 3 oldest_retained, 4? admitted_at} |
 //! | import_state       | {1 membership_id, 2 revision, 3 checkpoint, 4 verified_at, 5 gaps}: what the member's Host keeps per ledger (WP-6.2c2a) |
 //! | import_gap         | {1 origin, 2 run, 3 from, 4? through, 5 reason, 6 detected_at, 7 revision, |
 //! |                    |  8? accepted_at, 9? accepted_by}                                           |
@@ -38,8 +39,8 @@ use permguard_core::domains::protected;
 use permguard_objects::cbor::Value;
 use permguard_objects::cose::Sign1;
 
-use super::record::{Manifest, RingPin, RingStatement, Role, Status, TaskType};
-use super::{MembershipError, public_of, statement_matches};
+use super::record::{Manifest, Status, TaskType};
+use super::{MembershipError, public_of};
 use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::keys::ring::CONTROL_ATTEST;
 
@@ -59,8 +60,11 @@ pub const MAX_CHECKPOINT_RUNS: usize = 1024;
 const MAX_RESOURCE_BYTES: usize = 512;
 /// The most gaps a ledger's import state keeps: a ledger holding them is not imported further.
 pub const MAX_GAPS: usize = 1024;
-/// The most `data.attest` pins a checkpoint names for one origin, its membership's history.
-pub const MAX_PINS: usize = 64;
+/// The most `data.attest` keys a checkpoint names for one origin, every one its registrations
+/// registered at the coordinator.
+pub const MAX_KEYS: usize = 64;
+/// The most bytes one public key takes: an uncompressed P-256 point.
+const MAX_KEY_BYTES: usize = 65;
 /// The most bytes an import state takes.
 pub const MAX_STATE_BYTES: usize = super::record::MAX_BODY_BYTES + 128 * 1024;
 /// A gap the coordinator's retention opened: it no longer holds the next sequence.
@@ -147,9 +151,10 @@ pub struct OriginSet {
     pub revision: [u8; 32],
     /// By `host_id`, each once.
     pub origins: Vec<Origin>,
-    /// Each origin's `data.attest` pins over its membership's manifests, oldest first: what the
-    /// batches it shipped under a set since retired still verify under (after the review).
-    pub pins: Vec<([u8; 16], Vec<RingPin>)>,
+    /// Each origin's space, by `host_id`: whose `data.attest` keys, registered at the
+    /// coordinator, its batches verify under, one its rotation replaced included
+    /// (`req1-iam-community.md` Key registration).
+    pub spaces: Vec<([u8; 16], [u8; 16])>,
 }
 
 /// The coordinator's answer to [`Request::Origins`].
@@ -241,14 +246,15 @@ pub struct CheckpointRun {
     pub anchor: Option<String>,
 }
 
-/// One required origin's runs, and the `data.attest` pins its batches verify under.
+/// One required origin's runs, and the `data.attest` keys its batches verify under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointOrigin {
     pub host_id: [u8; 16],
     pub runs: Vec<CheckpointRun>,
-    /// Every pin of its own `data.attest` its membership's manifests held, at most [`MAX_PINS`]:
-    /// signed here, so a batch sealed under a set since retired is verified as it was admitted.
-    pub pins: Vec<RingPin>,
+    /// Every `data.attest` key its registrations registered at the coordinator, at most
+    /// [`MAX_KEYS`], the suite's raw public keys: signed here, so a batch sealed under a key a
+    /// rotation since replaced is verified as it was admitted.
+    pub keys: Vec<Vec<u8>>,
 }
 
 /// The coordinator's observation checkpoint of a resource's required origins (owner decision of
@@ -294,13 +300,7 @@ impl Checkpoint {
                 (Value::Int(2), Value::Array(runs)),
                 (
                     Value::Int(3),
-                    Value::Array(
-                        origin
-                            .pins
-                            .iter()
-                            .map(RingPin::value)
-                            .collect::<Result<_, _>>()?,
-                    ),
+                    Value::Array(origin.keys.iter().cloned().map(Value::Bytes).collect()),
                 ),
             ]));
         }
@@ -387,29 +387,17 @@ impl Checkpoint {
                     "a checkpoint origin names its runs in order, each once".to_owned(),
                 ));
             }
-            let named = origin.array(3)?;
-            if named.len() > MAX_PINS {
+            let keys = origin.byte_strings(3)?;
+            if keys.len() > MAX_KEYS || keys.iter().any(|key| key.len() > MAX_KEY_BYTES) {
                 return Err(RecordError(format!(
-                    "a checkpoint origin names at most {MAX_PINS} pins"
+                    "a checkpoint origin names at most {MAX_KEYS} keys, each a public key"
                 )));
-            }
-            let mut pins = Vec::with_capacity(named.len());
-            for value in named {
-                let pin = RingPin::read(value)?;
-                if pin.owner != Role::Member
-                    || !crate::keys::ring::of_kind(&pin.ring, crate::keys::ring::DATA_ATTEST)
-                {
-                    return Err(RecordError(
-                        "a checkpoint origin's pins are its own `data.attest`".to_owned(),
-                    ));
-                }
-                pins.push(pin);
             }
             origin.finish()?;
             origins.push(CheckpointOrigin {
                 host_id,
                 runs,
-                pins,
+                keys,
             });
         }
         if !origins
@@ -452,38 +440,30 @@ pub fn revision(origins: &[([u8; 16], [u8; 16])]) -> Result<[u8; 32], RecordErro
     Ok(Sha256::digest(bytes).into())
 }
 
-/// Verifies a checkpoint under the coordinator's `control.attest` that `pin` names, its keys the
-/// statement among `statements` that matches the pin: the pin, then the epoch and key set the
-/// checkpoint claims, then the signature under the key its `kid` names. The claims are the
-/// caller's to check against its session and resource.
+/// Verifies a checkpoint under `ring`, the coordinator's `control.attest` its session's proof
+/// presented, bound to the Host identity it proved: the epoch and key set the checkpoint claims,
+/// then the signature under the key its `kid` names. The claims are the caller's to check against
+/// its session and resource.
 pub fn verify_checkpoint(
     envelope: &[u8],
-    statements: &[RingStatement],
-    pin: &RingPin,
+    ring: &crate::composition::VerifiedRing,
 ) -> Result<Checkpoint, MembershipError> {
     let unverified = |detail: &str| MembershipError::Unverified(format!("a checkpoint: {detail}"));
-    if !crate::keys::ring::of_kind(&pin.ring, CONTROL_ATTEST) {
-        return Err(unverified("the pin is not of `control.attest`"));
-    }
-    let statement = statements
-        .iter()
-        .find(|statement| statement_matches(statement, pin).is_ok())
-        .ok_or_else(|| unverified("no statement of the pinned `control.attest` set"))?;
     let sign1 = Sign1::decode(envelope).map_err(|error| unverified(&error.to_string()))?;
     let claimed = Checkpoint::decode(sign1.payload_unverified())
         .map_err(|error| unverified(&error.to_string()))?;
-    if claimed.ring_epoch != pin.epoch || claimed.key_set_digest != pin.key_set_digest {
+    if claimed.ring_epoch != ring.epoch || claimed.key_set_digest != ring.key_set_digest {
         return Err(unverified("signed under another `control.attest` set"));
     }
     let header = sign1
         .header()
         .map_err(|error| unverified(&error.to_string()))?;
-    let (_, suite, public_key) = statement
+    let (_, suite, public_key) = ring
         .keys
         .iter()
         .filter_map(|text| public_of(text))
         .find(|(kid, ..)| kid.as_bytes() == header.kid.as_slice())
-        .ok_or_else(|| unverified("signed by no key of the pinned set"))?;
+        .ok_or_else(|| unverified("signed by no key of the coordinator's set"))?;
     let payload = sign1
         .verify(suite, &public_key, protected::EVENT_IMPORT_CHECKPOINT)
         .map_err(|error| unverified(&error.to_string()))?;
@@ -519,7 +499,7 @@ pub struct State {
     /// The membership the checkpoint came over.
     pub membership_id: [u8; 16],
     pub revision: [u8; 32],
-    /// The checkpoint as signed: a reader verifies it again with the pinned set.
+    /// The checkpoint as signed: a reader verifies it again with the coordinator's set.
     pub checkpoint: Vec<u8>,
     /// The member's clock when it verified the checkpoint: what freshness counts from.
     pub verified_at: u64,
@@ -687,43 +667,34 @@ impl State {
 }
 
 /// An `origins` answer the member verified: the checkpoint's claims and, for each origin other
-/// than the member, its manifest and the pins the checkpoint names for it.
+/// than the member, its manifest and the keys the checkpoint names for it.
 #[derive(Debug, Clone)]
 pub struct VerifiedOrigins {
     pub checkpoint: Checkpoint,
     /// The required origins whose manifests verified, the member's own excluded.
-    pub origins: Vec<(Origin, Manifest, Vec<RingPin>)>,
+    pub origins: Vec<(Origin, Manifest, Vec<Vec<u8>>)>,
     /// The origins whose manifests did not verify, by `host_id`: not imported this pass.
     pub unverified: Vec<[u8; 16]>,
 }
 
 /// Verifies an `origins` answer at the member (owner decision of 2026-10-18): the checkpoint
-/// under the coordinator's `control.attest` that `manifest`, the member's own, pins, with
-/// `statements` kept beside it; its coordinator, ledger and channel the session's; its origin set
-/// the answer's, by revision. Then each origin's manifest under the coordinator's
-/// `host.operations`, naming that origin, this coordinator, its membership, `active`, and an
-/// `events.ship` task covering the ledger. A manifest that does not verify leaves its origin out
-/// of the pass, never the whole answer.
+/// under `rings`, the coordinator's key sets the session's proof presented, `control.attest`; its
+/// coordinator, ledger and channel the session's; its origin set the answer's, by revision. Then
+/// each origin's manifest under the coordinator's `host.operations`, naming that origin, this
+/// coordinator, its membership, `active`, and an `events.ship` task covering the ledger. A
+/// manifest that does not verify leaves its origin out of the pass, never the whole answer.
 pub fn verify_origins(
     answer: &Origins,
     coordinator: &crate::identity::Verified,
-    manifest: &Manifest,
-    statements: &[RingStatement],
+    rings: &crate::session::ProvedRings,
+    member: &[u8; 16],
     channel_binding: &[u8; 32],
     resource: &permguard_core::authz::Resource,
     now: u64,
 ) -> Result<VerifiedOrigins, MembershipError> {
     let unverified = |detail: &str| MembershipError::Unverified(format!("an import: {detail}"));
-    let pin = manifest
-        .ring_pins
-        .iter()
-        .find(|pin| {
-            pin.owner == Role::Coordinator
-                && crate::keys::ring::of_kind(&pin.ring, CONTROL_ATTEST)
-                && !pin.retiring
-        })
-        .ok_or_else(|| unverified("the manifest pins no coordinator `control.attest`"))?;
-    let checkpoint = verify_checkpoint(&answer.checkpoint, statements, pin)?;
+    let ring = super::verified_ring(&rings.attest, coordinator, CONTROL_ATTEST)?;
+    let checkpoint = verify_checkpoint(&answer.checkpoint, &ring)?;
     if checkpoint.coordinator != coordinator.host_id {
         return Err(unverified("the checkpoint names another coordinator"));
     }
@@ -754,31 +725,35 @@ pub fn verify_origins(
     let mut origins = Vec::new();
     let mut left_out = Vec::new();
     for origin in &answer.origins {
-        if origin.host_id == manifest.member.host_id {
+        if origin.host_id == *member {
             continue;
         }
-        let verified = super::verify_manifest(&origin.manifest, coordinator, statements)
-            .ok()
-            .map(|(held, _)| held)
-            .filter(|held| {
-                held.member.host_id == origin.host_id
-                    && held.membership_id == origin.membership_id
-                    && held.coordinator.host_id == coordinator.host_id
-                    && held.status == Status::Active
-                    && held.not_after > now
-                    && held.selector.contains(resource)
-                    && held.tasks.iter().any(|task| {
-                        task.task_type == TaskType::EventsShip && task.selector.contains(resource)
-                    })
-            });
-        let pins = checkpoint
+        let verified = super::verify_manifest(
+            &origin.manifest,
+            coordinator,
+            std::slice::from_ref(&rings.operations),
+        )
+        .ok()
+        .map(|(held, _)| held)
+        .filter(|held| {
+            held.member.host_id == origin.host_id
+                && held.membership_id == origin.membership_id
+                && held.coordinator.host_id == coordinator.host_id
+                && held.status == Status::Active
+                && held.not_after > now
+                && held.selector.contains(resource)
+                && held.tasks.iter().any(|task| {
+                    task.task_type == TaskType::EventsShip && task.selector.contains(resource)
+                })
+        });
+        let keys = checkpoint
             .origins
             .iter()
             .find(|named| named.host_id == origin.host_id)
-            .map(|named| named.pins.clone())
+            .map(|named| named.keys.clone())
             .unwrap_or_default();
         match verified {
-            Some(held) => origins.push((origin.clone(), held, pins)),
+            Some(held) => origins.push((origin.clone(), held, keys)),
             None => left_out.push(origin.host_id),
         }
     }
@@ -787,33 +762,6 @@ pub fn verify_origins(
         origins,
         unverified: left_out,
     })
-}
-
-/// The `data.attest` pins of an origin over its membership's manifests, `history` oldest first:
-/// each set once, at most [`MAX_PINS`], the latest kept. What the coordinator signs into a
-/// checkpoint, so a batch an origin sealed under a set since retired still verifies at a member.
-pub fn origin_pins(history: &[Manifest]) -> Vec<RingPin> {
-    let mut pins: Vec<RingPin> = Vec::new();
-    for manifest in history {
-        for pin in manifest.ring_pins.iter().filter(|pin| {
-            pin.owner == Role::Member
-                && crate::keys::ring::of_kind(&pin.ring, crate::keys::ring::DATA_ATTEST)
-        }) {
-            if !pins.iter().any(|held| {
-                held.epoch == pin.epoch
-                    && held.key_set_digest == pin.key_set_digest
-                    && held.binding == pin.binding
-            }) {
-                pins.push(RingPin {
-                    retiring: false,
-                    ..pin.clone()
-                });
-            }
-        }
-    }
-    let excess = pins.len().saturating_sub(MAX_PINS);
-    pins.drain(..excess);
-    pins
 }
 
 fn bounded(bytes: Vec<u8>, what: &str) -> Result<Vec<u8>, RecordError> {

@@ -368,6 +368,12 @@ async fn side_with(
     if ring != permguard_host::keys::ring::HOST_OPERATIONS {
         rings.push(open_ring(permguard_host::keys::ring::HOST_OPERATIONS));
     }
+    // The Control Plane space's `control.attest`, which every session's proof presents.
+    if ring != permguard_host::keys::ring::testing::CONTROL_ATTEST {
+        rings.push(open_ring(
+            permguard_host::keys::ring::testing::CONTROL_ATTEST,
+        ));
+    }
     // The set the Data Plane registers at the Control Plane it follows.
     let data_ring = if ring == permguard_host::keys::ring::testing::DATA_ATTEST {
         Arc::clone(&signing)
@@ -432,11 +438,14 @@ async fn side_with(
         permguard_host::membership::sides::testing::SPACE,
     )
     .expect("the memberships");
+    // The keys the members registered here: filled once the coordinating space's registrations
+    // are open, below.
+    let registered = Arc::new(permguard_host::composition::RegistrationSlot::default());
     let ship: Arc<dyn permguard_host::membership::task::TaskHandler> = match &engine {
         Some((_, consumer)) => Arc::new(permguard_stream::engine::ingest::Ingest {
             receipt: None,
             consumer: Arc::clone(consumer),
-            pins: Arc::clone(&members) as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+            keys: Arc::clone(&registered) as Arc<dyn permguard_host::composition::MemberKeys>,
         }),
         None => Arc::new(Echo),
     };
@@ -468,6 +477,7 @@ async fn side_with(
                         Arc::new(permguard_host::membership::egress::AuditCheckpoints {
                             store: Arc::clone(&members),
                             time: Arc::clone(&host.time),
+                            keys: Arc::clone(&registered) as _,
                         })
                     },
                 )
@@ -509,7 +519,7 @@ async fn side_with(
     // The Host's spaces and their attestations under the test Authority Plane's CA: a Data
     // Plane's space of its own, so two members of a test are two spaces.
     let control = Space::new(
-        PlaneId::from_bytes([0x25; 16]),
+        permguard_host::keys::ring::testing::CONTROL_SPACE,
         members::control_plane(stem),
     )
     .expect("a space");
@@ -549,6 +559,9 @@ async fn side_with(
             time: Arc::clone(&host.time),
         },
     );
+    registered
+        .fill(Arc::clone(&registrations))
+        .expect("filled once");
     let connector = Some(
         Arc::new(trusted.connector(&host_attestation, &data_attestation))
             as Arc<dyn permguard_host::membership::member::Connector>,
@@ -596,9 +609,6 @@ async fn side_with(
             connector: connector.clone(),
             appraisal: permguard_host::membership::appraisal::Appraisal::default(),
             live: Arc::clone(&tasks.live),
-            streams: served
-                .clone()
-                .map(|served| served as Arc<dyn permguard_host::composition::StreamCutovers>),
             shipping: served
                 .clone()
                 .map(|served| served as Arc<dyn permguard_host::composition::StreamShipping>),
@@ -859,7 +869,7 @@ async fn a_proof_answers_only_the_challenge_of_the_session_it_was_given_on() {
     };
     let server = opened(&first);
     let now = permguard_core::time::unix_now();
-    let peer = permguard_host::session::check_proved(
+    let (peer, _) = permguard_host::session::check_proved(
         &proved,
         &challenge,
         &identifier,
@@ -1925,7 +1935,6 @@ impl Acting<'_> {
             connector: self.side.connector.as_deref().expect("a peer client"),
             declared_assurance: AssuranceProfile::Production,
             time: &self.side.host.time,
-            streams: None,
             shipping: None,
         };
         member
@@ -2512,7 +2521,6 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         connector: member.connector.as_deref().expect("a peer client"),
         declared_assurance: AssuranceProfile::Production,
         time: &member.host.time,
-        streams: None,
         shipping: None,
     };
     let membership_id = coordinator
@@ -2774,7 +2782,6 @@ async fn an_expired_member_cannot_open_a_task_session() {
         connector: member.connector.as_deref().expect("a peer client"),
         declared_assurance: AssuranceProfile::Production,
         time: &member.host.time,
-        streams: None,
         shipping: None,
     };
     let membership_id = coordinator
@@ -3003,17 +3010,17 @@ enum CoordinatorAfter {
 }
 
 /// BUG-0442: once a member's identity rotates, the key maintenance binds its rings' sets again
-/// under the new identity, and the coordinator's pin, which fixed the old binding, answered every
-/// batch `unverifiable`. The member's re-pin, which each shipping round runs first, carries the
-/// new binding to the coordinator in place, so the next record ships. The coordinator rotating its
-/// own identity is the same in the other direction: its re-pin pass revises the membership for
-/// its rings bound again, the member adopts it, and what it appends next is acknowledged.
+/// under the new identity. The coordinator verifies a batch with the keys the member's
+/// registrations registered, so the member's registering pass enrolls the rotated identity and
+/// the next record ships. The coordinator rotating its own identity needs no revision: the member
+/// verifies what it signs under the sets the next session's proof presents, bound by the rotated
+/// identity, and what it appends next is acknowledged.
 #[tokio::test]
 async fn a_member_keeps_shipping_after_its_rotation_and_then_its_coordinators() {
     ships_across_rotations(CoordinatorAfter::Rotates).await;
 }
 
-/// BUG-0442: the member's rotation re-pinned, the coordinator restarting on its volume changes
+/// BUG-0442: the member's rotation registered, the coordinator restarting on its volume changes
 /// nothing of it: what the member appends next is acknowledged.
 #[tokio::test]
 async fn a_member_keeps_shipping_after_its_rotation_and_its_coordinators_restart() {
@@ -3137,37 +3144,16 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
     maintain(&member);
     // The member's registering pass enrolls its rotated identity at the Control Plane it follows.
     registered(&member, &coordinator);
-    // The round re-pins the set bound again before it ships (BUG-0409): the batch is verified
-    // under the binding the coordinator now pins, never answered `unverifiable`.
+    // The set bound again is the same keys, registered: the batch verifies, never answered
+    // `unverifiable`.
     append(2);
     acked(2).await;
-    assert_eq!(
-        member.api.repin_due().await,
-        0,
-        "the round re-pinned the bound set"
-    );
     let _coordinator = match after {
         CoordinatorAfter::Rotates => {
             rotate(&coordinator, "coordinator").await;
             maintain(&coordinator);
-            // The coordinator's own re-pin pass revises the membership for its rings bound again.
-            let coordinating = permguard_host::membership::service::Coordinating {
-                space: coordinator.control.clone(),
-                store: Arc::clone(&coordinator.members),
-                mutations: Arc::clone(&coordinator.mutations) as _,
-                identity: Arc::clone(&coordinator.host.identity),
-                keys: Arc::clone(&coordinator.keys),
-                capabilities: Capabilities::default()
-                    .declare(TaskType::DecisionsShip, Role::Coordinator),
-                time: Arc::clone(&coordinator.host.time),
-                tasks: Arc::clone(&coordinator.tasks),
-            };
-            assert_eq!(
-                coordinating.revise_coordinated().expect("revised"),
-                1,
-                "the membership is revised for the coordinator's rings bound again"
-            );
-            // The member's pass adopts the revision before it ships again.
+            // No revision: the member verifies what the coordinator signs under the sets the
+            // next session's proof presents, bound by the rotated identity.
             member.api.sync_due().await;
             coordinator
         }
@@ -3187,7 +3173,6 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
     };
     append(3);
     acked(3).await;
-    assert_eq!(member.api.repin_due().await, 0, "nothing left to re-pin");
 }
 
 /// What `producer` holds acknowledged of `run` on `resource`.
@@ -4249,8 +4234,8 @@ async fn a_members_checkpoints_leave_its_volume_for_its_coordinator() {
     }
 }
 
-/// WP-5.9, after the review: the coordinator keeps only a checkpoint the member's pinned
-/// `host.operations` statement verifies, sealed by that member, of the trail the session and the
+/// WP-5.9, after the review: the coordinator keeps only a checkpoint the member's
+/// `host.operations` statement verifies, bound to the Host identity it enrolled with, sealed by that member, of the trail the session and the
 /// class name, with an anchor of that trail: everything else is refused and nothing kept.
 #[tokio::test]
 async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
@@ -4301,16 +4286,21 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
             .expect("encodes")
     };
     let operations = statement_of(permguard_host::keys::ring::HOST_OPERATIONS);
-    // The very keys, under a statement of another epoch: not the set the membership pins.
+    // The very keys, under a statement of another epoch: not the set the member's Host bound.
     let unpinned = {
         let mut statement = permguard_host::membership::record::RingStatement::decode(&operations)
             .expect("decodes");
         statement.epoch += 1;
         statement.encode().expect("encodes")
     };
+    let enrolled = Arc::new(permguard_host::composition::RegistrationSlot::default());
+    enrolled
+        .fill(Arc::clone(&coordinator.registrations))
+        .expect("filled once");
     let handler = AuditCheckpoints {
         store: Arc::clone(&coordinator.members),
         time: Arc::clone(&coordinator.host.time),
+        keys: enrolled,
     };
     let context = |member_host: [u8; 16]| TaskContext {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
@@ -4321,6 +4311,7 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
         epoch: coordinator.api.member(&admin(), &id).expect("read").epoch,
         resource: HOST.to_owned(),
         member: member_host,
+        member_plane_id: [0x5a; 16],
         request_id: "checkpoint".to_owned(),
         limits: Limits {
             max_body_bytes: 1 << 20,
@@ -4370,14 +4361,9 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
             ),
         ),
         (
-            "the operations keys under a statement that is not the pinned one",
+            "the operations keys under a statement its Host did not bind",
             mine,
             ship("security", envelope.clone(), unpinned.clone(), None),
-        ),
-        (
-            "a checkpoint another Host sealed",
-            [7; 16],
-            ship("security", envelope.clone(), operations.clone(), None),
         ),
         (
             "a class the checkpoint is not of",
@@ -4400,6 +4386,15 @@ async fn the_coordinator_refuses_a_checkpoint_it_cannot_verify() {
             .expect_err(case);
         assert_eq!(refused.code, codes::common::INVALID_ARGUMENT, "{case}");
     }
+    // A checkpoint shipped on another Host's session: that Host enrolled no identity here, so
+    // nothing it ships verifies, before the checkpoint is read.
+    let refused = handler
+        .handle(
+            &context([7; 16]),
+            &ship("security", envelope.clone(), operations.clone(), None),
+        )
+        .expect_err("a checkpoint another Host shipped");
+    assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused:?}");
     let trail = format!("security:{HOST}");
     assert!(
         coordinator
@@ -4572,8 +4567,8 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         &root.join("coordinator"),
         &trusted,
         "coordinator",
-        // The ring a `policy.mirror` manifest pins: what the member verifies head statements
-        // under.
+        // The ring a `policy.mirror` session's proof presents: what the member verifies head
+        // statements under.
         permguard_host::keys::ring::testing::CONTROL_ATTEST,
         Capabilities::default()
             .declare(TaskType::PolicyMirror, Role::Coordinator)
@@ -4685,11 +4680,11 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         .open_mirror(task)
         .await
         .expect("the session opens");
-    // The coordinator's `control.attest` set the manifest pins, its binding verified under the
-    // coordinator's identity the session proved (WP-7.2b): every key one of that ring's.
+    // The coordinator's `control.attest` set the session's proof presented, its binding verified
+    // under the coordinator's identity the session proved (WP-7.2b): every key one of that ring's.
     let ring = session
         .ring()
-        .expect("the membership pins the coordinator's ring");
+        .expect("the session presents the coordinator's ring");
     assert!(ring.epoch >= 1);
     assert!(!ring.binding.is_empty());
     assert!(!ring.keys.is_empty());

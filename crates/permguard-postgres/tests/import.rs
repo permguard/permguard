@@ -481,7 +481,6 @@ fn the_memberships_are_imported_as_they_were() {
             },
             b"session".to_vec(),
         ),
-        (Doc::Delivered { membership: &M }, b"delivered".to_vec()),
         (
             Doc::ZoneReceipt {
                 membership: &M,

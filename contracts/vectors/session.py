@@ -44,8 +44,10 @@ open_task = cbor({1: 2, 2: "task", 3: "0198f2aa-0000-7000-8000-0000000000aa", 4:
 
 presentation = cbor({1: bytes([0xD0]) * 48, 2: [bytes([0xD1]) * 24], 3: bytes([0xD2]) * 32})
 statement = cbor({1: "host.operations", 2: 1, 3: "ed25519-sha256-v1", 4: [], 5: bytes([0xD3]) * 16})
+attest = cbor({1: "0198f2aa-0000-7000-8000-000000000001.control.attest", 2: 1,
+               3: "ed25519-sha256-v1", 4: [], 5: bytes([0xD4]) * 16})
 PROOF = "eyJ0eXAiOiJwZXJtZ3VhcmQtZmlyc3QtY29udGFjdCtqd3QifQ.e30.c2lnbmF0dXJl"
-proved = cbor({1: PROOF, 2: presentation, 3: statement})
+proved = cbor({1: PROOF, 2: presentation, 3: statement, 4: attest})
 
 refused = [
     {"case": "version_1", "bytes": cbor({1: 1, 2: "prove", 5: CHALLENGE, 6: "production"}).hex()},
@@ -69,7 +71,7 @@ out = {"comment": "Membership session messages, version 2; see README.md and ses
        "challenge": CHALLENGE,
        "open_prove": open_prove.hex(), "open_enroll": open_enroll.hex(),
        "open_membership": open_membership.hex(), "open_task": open_task.hex(),
-       "presentation": presentation.hex(), "statement": statement.hex(),
+       "presentation": presentation.hex(), "statement": statement.hex(), "attest": attest.hex(),
        "key_ring": "sha256:" + hashlib.sha256(statement).hexdigest(),
        "proof": PROOF, "proved": proved.hex(),
        "refused": refused}

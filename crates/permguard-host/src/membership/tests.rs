@@ -10,7 +10,7 @@ use permguard_core::KeyManager as _;
 
 use super::record::{Action, MembershipAnswer, MembershipRequest};
 use super::*;
-use crate::keys::ring::Policy;
+use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, Policy};
 use crate::storage::volume::Volume;
 use crate::time::TimeGuard;
 
@@ -47,7 +47,7 @@ fn data_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
 /// test are two Control Planes.
 fn control_space_of(host_id: &[u8; 16]) -> crate::spaces::Space {
     crate::spaces::Space::new(
-        crate::spaces::PlaneId::from_bytes([0x25; 16]),
+        crate::keys::ring::testing::CONTROL_SPACE,
         permguard_core::identifier::Identifier::parse(&format!(
             "permguard://localhost/global/local/control-plane/cp-{}",
             hex(&host_id[10..])
@@ -448,7 +448,6 @@ fn request(
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![decisions("plane/data/*")],
         member: member.host_ref(),
-        ring_statements: vec![member.statement(DATA_ATTEST)],
         groups: None,
         name: None,
         authority: None,
@@ -516,7 +515,6 @@ pub(crate) fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<T
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks,
         member_assurance: AssuranceProfile::Production,
-        ring_statements: Vec::new(),
         requested_at: permguard_core::time::unix_now(),
         coordinator_address: Some("https://coordinator:7443".to_owned()),
         identity: None,
@@ -870,7 +868,7 @@ fn the_lifecycle_between_two_hosts() {
     );
     assert_eq!(sync(&c, &m, &id), Status::Pending, "nothing to accept yet");
 
-    let (manifest, _, _) = c
+    let (manifest, _) = c
         .store
         .check_approve(
             &c.coordinator(),
@@ -1138,18 +1136,10 @@ fn approval_narrows_and_never_widens() {
         groups: None,
         name: None,
     };
-    let (manifest, _, _) = approve(Some(narrower), &capabilities()).expect("narrowed");
+    let (manifest, _) = approve(Some(narrower), &capabilities()).expect("narrowed");
     assert_eq!(
         manifest.selector.to_string(),
         "plane/data/tenant/application/profile/native/zone/z1/*"
-    );
-    assert!(
-        manifest
-            .ring_pins
-            .iter()
-            .any(|pin| pin.owner == Role::Member
-                && crate::keys::ring::of_kind(&pin.ring, DATA_ATTEST)),
-        "the member's data ring is pinned for decisions.ship"
     );
     assert!(matches!(
         approve(None, &Capabilities::default()),
@@ -1271,7 +1261,7 @@ fn a_task_requiring_a_control_is_approved_only_on_the_evidence_the_policy_wants(
             &[permguard_core::assurance::Control::CustodyHsm],
         ),
     }];
-    let (manifest, _, approvals) = with(&evidence).expect("approvable");
+    let (manifest, approvals) = with(&evidence).expect("approvable");
     assert!(approvals.is_empty());
     let binding = manifest.assurance_binding.clone().expect("a binding");
     assert_eq!(binding.task_ids, ["decisions"]);
@@ -1296,7 +1286,7 @@ fn a_task_requiring_a_control_is_approved_only_on_the_evidence_the_policy_wants(
 fn same_epoch_other_digest_is_equivocation_and_a_skipped_revision_is_refused() {
     let (c, m) = (Host::new("equiv-c"), Host::new("equiv-m"));
     let id = enroll(&c, &m).membership_id;
-    let (manifest, _, _) = c
+    let (manifest, _) = c
         .store
         .check_approve(
             &c.coordinator(),
@@ -1398,7 +1388,7 @@ fn a_coordinator_restored_from_an_older_snapshot_re_anchors_the_chain_its_member
     let (c, m) = (Host::new("reanchor-c"), Host::new("reanchor-m"));
     let id = enroll(&c, &m).membership_id;
     let now = permguard_core::time::unix_now();
-    let (manifest, _, _) = c
+    let (manifest, _) = c
         .store
         .check_approve(
             &c.coordinator(),
@@ -1848,6 +1838,7 @@ pub(crate) mod protocol {
                 slot.fill(registrations).expect("filled once");
                 CoordinatingSpace {
                     identifier: host.control_space().identifier().clone(),
+                    plane_id: host.control_space().plane_id(),
                     registrations: slot,
                     service,
                     attesting: host.attestation("control").0,
@@ -2012,7 +2003,14 @@ pub(crate) mod protocol {
             membership_id: Option<String>,
             task: Option<String>,
             exporter: [u8; 32],
-        ) -> Result<(Responder, crate::identity::Verified), crate::session::Refusal> {
+        ) -> Result<
+            (
+                Responder,
+                crate::identity::Verified,
+                crate::session::ProvedRings,
+            ),
+            crate::session::Refusal,
+        > {
             registered(self.member, self.coordinator);
             let now = permguard_core::time::unix_now();
             let space = target.space.map_or_else(
@@ -2047,7 +2045,7 @@ pub(crate) mod protocol {
                 Some(Frame::Proved(proved)) => proved,
                 other => panic!("a proved frame, not {other:?}"),
             };
-            let peer = crate::session::check_proved(
+            let (peer, rings) = crate::session::check_proved(
                 &proved,
                 &challenge,
                 &target.identifier,
@@ -2058,7 +2056,7 @@ pub(crate) mod protocol {
                 },
                 now,
             )?;
-            Ok((responder, peer))
+            Ok((responder, peer, rings))
         }
     }
 
@@ -2078,7 +2076,7 @@ pub(crate) mod protocol {
                     None,
                     EXPORTER,
                 )
-                .map(|(_, peer)| crate::membership::member::ProvedPeer {
+                .map(|(_, peer, _)| crate::membership::member::ProvedPeer {
                     identifier: target.identifier.clone(),
                     host_id: peer.host_id,
                     epoch: peer.epoch,
@@ -2094,7 +2092,7 @@ pub(crate) mod protocol {
             exchange: Exchange,
         ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::session::Refusal>> {
             let result = (|| {
-                let (mut responder, peer) = self.opened(
+                let (mut responder, peer, rings) = self.opened(
                     &target,
                     exchange.operation,
                     exchange.membership_id.as_ref().map(uuid_text),
@@ -2113,7 +2111,11 @@ pub(crate) mod protocol {
                     }
                     other => panic!("an answer, not {other:?}"),
                 };
-                Ok(Exchanged { peer, answer })
+                Ok(Exchanged {
+                    peer,
+                    rings,
+                    answer,
+                })
             })();
             Box::pin(std::future::ready(result))
         }
@@ -2130,7 +2132,7 @@ pub(crate) mod protocol {
                 let exporter = super::TASK_EXPORTER
                     .with(std::cell::Cell::get)
                     .unwrap_or(EXPORTER);
-                let (mut responder, peer) = self.opened(
+                let (mut responder, peer, rings) = self.opened(
                     &target,
                     crate::session::record::Operation::Task,
                     Some(uuid_text(&open.membership_id)),
@@ -2144,6 +2146,7 @@ pub(crate) mod protocol {
                 };
                 Ok(crate::membership::member::TaskOpened {
                     peer,
+                    rings,
                     // `tamper` reports another connection than the one the lease was bound to.
                     exporter: if self.tamper { [0xE2; 32] } else { exporter },
                     answer,
@@ -2168,7 +2171,6 @@ pub(crate) mod protocol {
             connector,
             declared_assurance: AssuranceProfile::Production,
             time: &side.context.time,
-            streams: None,
             shipping: None,
         }
     }
@@ -2193,7 +2195,7 @@ pub(crate) mod protocol {
             .expect("joined")
             .request
             .membership_id;
-        let (manifest, _, _) = c
+        let (manifest, _) = c
             .host
             .store
             .check_approve(
@@ -2293,7 +2295,7 @@ pub(crate) mod protocol {
                 evidence: appraisal::tests::evidence(&nonce, controls),
             }]
         };
-        let (manifest, _, _) = c
+        let (manifest, _) = c
             .host
             .store
             .check_approve(
@@ -2867,7 +2869,7 @@ pub(crate) mod protocol {
         assert_eq!(held_m.coordinator.host_id, c.host.identity.host_id());
         assert!(held_c.member.is(&m.host.member()));
 
-        let (manifest, _, _) = c
+        let (manifest, _) = c
             .host
             .store
             .check_approve(
@@ -3058,10 +3060,6 @@ fn every_membership_action_is_a_registered_mutation() {
         AUDIT_JOINED,
         AUDIT_SYNCED,
         AUDIT_ORPHANED,
-        repin::AUDIT_REPINNED,
-        repin::AUDIT_CUTOVER,
-        repin::AUDIT_ACKNOWLEDGED,
-        repin::AUDIT_PIN_RETIRED,
     ] {
         let schema = crate::audit::REGISTRY
             .iter()
@@ -3331,7 +3329,7 @@ fn a_member_refuses_a_genesis_wider_than_its_request() {
     let (c, m) = (Host::new("strict-c"), Host::new("strict-m"));
     let pending = enroll(&c, &m);
     let id = pending.membership_id;
-    let (mut wider, _, _) = c
+    let (mut wider, _) = c
         .store
         .check_approve(
             &c.coordinator(),
@@ -3354,12 +3352,7 @@ fn a_member_refuses_a_genesis_wider_than_its_request() {
         &wider,
     )
     .expect("signed");
-    let statements = wider
-        .ring_pins
-        .iter()
-        .filter(|pin| pin.owner == Role::Coordinator)
-        .map(|pin| c.statement(&pin.ring))
-        .collect();
+    let statements = vec![c.statement(HOST_OPERATIONS)];
     let answer = MembershipAnswer {
         status: Status::Active,
         manifests: vec![envelope],
@@ -3382,7 +3375,7 @@ fn a_member_refuses_a_manifest_already_past_its_not_after() {
     let (c, m) = (Host::new("late-c"), Host::new("late-m"));
     let pending = enroll(&c, &m);
     let id = pending.membership_id;
-    let (genesis, _, _) = c
+    let (genesis, _) = c
         .store
         .check_approve(
             &c.coordinator(),
@@ -3403,12 +3396,7 @@ fn a_member_refuses_a_manifest_already_past_its_not_after() {
         &genesis,
     )
     .expect("signed");
-    let statements = genesis
-        .ring_pins
-        .iter()
-        .filter(|pin| pin.owner == Role::Coordinator)
-        .map(|pin| c.statement(&pin.ring))
-        .collect();
+    let statements = vec![c.statement(HOST_OPERATIONS)];
     let answer = MembershipAnswer {
         status: Status::Active,
         manifests: vec![envelope],
@@ -3465,7 +3453,26 @@ fn a_selector_is_within_another_only_when_everything_it_covers_is() {
 #[test]
 fn an_enrollment_too_large_to_keep_is_refused_before_anything_is_written() {
     let (c, m) = (Host::new("large-c"), Host::new("large-m"));
-    let (invitation, token) = invite(&c, None);
+    // An invitation whose task takes any resource type: the request may name as many as fit.
+    let mut any = decisions("plane/data/*");
+    any.resource_types = vec!["*".to_owned()];
+    let (invitation, token) = c
+        .store
+        .invite(
+            &Applying::for_tests(1),
+            NewInvite {
+                selector: Selector::parse("plane/data/*").expect("a selector"),
+                tasks: vec![any],
+                expires: None,
+                expected_fingerprint: None,
+                min_assurance: Some(AssuranceProfile::Production),
+                groups: None,
+                name: None,
+            },
+            "operator",
+            permguard_core::time::unix_now(),
+        )
+        .expect("invited");
     let verified = m.verified();
     let presentation = m.presentation();
     let enrolling = Enrolling {
@@ -3477,13 +3484,10 @@ fn an_enrollment_too_large_to_keep_is_refused_before_anything_is_written() {
         exporter: &EXPORTER,
     };
     let mut request = request(&c, &m, &invitation, &token, &EXPORTER);
-    // JSON whitespace keeps the key's thumbprint and grows the record past its bound.
-    let key = request.ring_statements[0].keys[0].clone();
-    request.ring_statements[0].keys[0] = format!(
-        "{}{}",
-        key.trim_end_matches('}'),
-        " ".repeat(record::MAX_RECORD_BYTES)
-    ) + "}";
+    // Resource types of the longest name, as many as grow the record past its bound.
+    request.tasks[0].resource_types = (0..record::MAX_RECORD_BYTES / record::MAX_NAME_BYTES)
+        .map(|n| format!("{n:0>width$}", width = record::MAX_NAME_BYTES))
+        .collect();
     assert!(matches!(
         c.store.check_enroll(
             &c.coordinator(),
@@ -3527,11 +3531,6 @@ fn enroll_task(
             permguard_core::time::unix_now(),
         )
         .expect("invited");
-    let statements = rings_needed(std::slice::from_ref(&task))
-        .into_iter()
-        .filter(|(owner, _)| *owner == Role::Member)
-        .map(|(_, ring)| member.statement(ring))
-        .collect();
     let request = EnrollRequest {
         endpoints: None,
         capabilities: declared,
@@ -3545,7 +3544,6 @@ fn enroll_task(
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task],
         member: member.host_ref(),
-        ring_statements: statements,
         groups: None,
         name: None,
         authority: None,
@@ -3716,7 +3714,7 @@ fn approval_refuses_a_version_the_provider_did_not_register() {
         version: 2,
         role: record::ContractRole::Consumer,
     });
-    let (manifest, _, _) = approve(&both, None).expect("version 2 on both sides");
+    let (manifest, _) = approve(&both, None).expect("version 2 on both sides");
     assert_eq!(manifest.tasks[0].version, 2);
     // A narrowing that changes the version widens it.
     assert!(matches!(
@@ -3733,62 +3731,31 @@ fn approval_refuses_a_version_the_provider_did_not_register() {
     ));
 }
 
-/// WP-7.2b: the `control.attest` set a mirror verifies under is the coordinator's pin in force,
-/// never a retiring one nor a member's, with the held statement that matches it, whatever else is
-/// held beside it.
+/// WP-7.2b: the `control.attest` set a mirror verifies under is the coordinator's, its binding
+/// verified under the Host identity a session proved: never another kind's set, nor a set another
+/// Host bound.
 #[test]
-fn the_control_attest_pin_in_force_is_chosen_with_its_matching_statement() {
-    let c = Host::new("pin-pick");
+fn a_coordinators_set_is_verified_under_its_proved_identity_and_kind() {
+    let c = Host::new("ring-verify");
     let held = c.statement(CONTROL_ATTEST);
-    let pin = |owner: Role, retiring: bool, epoch: u64| RingPin {
-        owner,
-        ring: held.ring.clone(),
-        epoch,
-        key_set_digest: super::keys_digest(&held).expect("a digest"),
-        binding: held.binding.clone(),
-        retiring,
-    };
-    let current = pin(Role::Coordinator, false, held.epoch);
-    let retiring = pin(Role::Coordinator, true, held.epoch + 1);
-    let other = c.statement(HOST_OPERATIONS);
-    let statements = vec![other.clone(), held.clone()];
-
-    let pins = vec![retiring.clone(), current.clone()];
-    let (chosen, statement) =
-        super::pinned_control_attest(&pins, &statements).expect("the pin in force");
-    assert_eq!(chosen, &current, "never the retiring pin");
-    assert_eq!(
-        statement, &held,
-        "the statement that matches, not the first held"
-    );
-
-    assert!(super::pinned_control_attest(&[retiring], &statements).is_none());
-    assert!(
-        super::pinned_control_attest(&[pin(Role::Member, false, held.epoch)], &statements)
-            .is_none(),
-        "a member's pin is not the coordinator's"
-    );
-    assert!(
-        super::pinned_control_attest(std::slice::from_ref(&current), &[other]).is_none(),
-        "no statement of the pinned set held"
-    );
-
-    // Verified under the coordinator's identity, and under no other Host's.
     let ring =
-        super::verified_control_attest(std::slice::from_ref(&current), &statements, &c.verified())
-            .expect("the coordinator's binding");
+        super::verified_ring(&held, &c.verified(), CONTROL_ATTEST).expect("the coordinator's");
     assert_eq!(
         (ring.epoch, ring.key_set_digest, ring.binding.clone()),
         (
-            current.epoch,
-            current.key_set_digest,
-            current.binding.clone()
+            held.epoch,
+            super::keys_digest(&held).expect("a digest"),
+            held.binding.clone()
         )
     );
     assert_eq!(ring.keys, held.keys);
-    let stranger = Host::new("pin-pick-stranger");
     assert!(
-        super::verified_control_attest(&[current], &statements, &stranger.verified()).is_none(),
+        super::verified_ring(&held, &c.verified(), HOST_OPERATIONS).is_err(),
+        "another kind's set"
+    );
+    let stranger = Host::new("ring-verify-stranger");
+    assert!(
+        super::verified_ring(&held, &stranger.verified(), CONTROL_ATTEST).is_err(),
         "a binding is the coordinator's or nothing"
     );
 }
@@ -3807,7 +3774,7 @@ fn approve_named(
         name: name.map(str::to_owned),
         groups: groups.map(|groups| groups.iter().map(|g| (*g).to_owned()).collect()),
     });
-    let (manifest, _, _) = c.store.check_approve(
+    let (manifest, _) = c.store.check_approve(
         &c.coordinator(),
         &capabilities(),
         id,
@@ -4069,7 +4036,6 @@ fn renaming_or_regrouping_a_member_revises_every_live_membership_of_its_host() {
 
     assert!(matches!(
         c.store.check_member_record(
-            &c.coordinator(),
             &first,
             Some("dp-b".to_owned()),
             None,
@@ -4080,7 +4046,6 @@ fn renaming_or_regrouping_a_member_revises_every_live_membership_of_its_host() {
     let successors = c
         .store
         .check_member_record(
-            &c.coordinator(),
             &first,
             Some("dp-renamed".to_owned()),
             Some(vec!["eu".to_owned(), "us".to_owned()]),
@@ -4114,7 +4079,6 @@ fn renaming_or_regrouping_a_member_revises_every_live_membership_of_its_host() {
     assert!(
         c.store
             .check_member_record(
-                &c.coordinator(),
                 &first,
                 Some("dp-renamed".to_owned()),
                 None,
@@ -4390,7 +4354,6 @@ fn a_rename_racing_an_approval_never_leaves_a_name_on_two_hosts() {
     let renames = c
         .store
         .check_member_record(
-            &c.coordinator(),
             &first,
             Some("edge".to_owned()),
             None,
@@ -4434,7 +4397,6 @@ fn a_member_with_a_held_membership_is_not_renamed_half_way() {
         .expect("held for review");
     assert!(matches!(
         c.store.check_member_record(
-            &c.coordinator(),
             &first,
             Some("dp-b".to_owned()),
             None,
@@ -4638,10 +4600,6 @@ fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
                 task,
             },
             format!("progress/{m}/{task}.session"),
-        ),
-        (
-            Doc::Delivered { membership: &id },
-            format!("progress/{m}/manifest.delivered"),
         ),
         (
             Doc::ZoneReceipt {

@@ -276,7 +276,6 @@ mod tests {
             member_assurance: AssuranceProfile::Development,
             min_assurance: None,
             assurance_binding: None,
-            ring_pins: Vec::new(),
             epoch: 1,
             lease_policy: LeasePolicy {
                 max_session_seconds: 3600,

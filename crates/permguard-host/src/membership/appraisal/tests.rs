@@ -177,7 +177,6 @@ fn manifest(tasks: Vec<Task>, binding: Option<AssuranceBinding>) -> Manifest {
         member_assurance: AssuranceProfile::Production,
         min_assurance: None,
         assurance_binding: binding,
-        ring_pins: Vec::new(),
         epoch: 1,
         lease_policy: LeasePolicy {
             max_session_seconds: 3600,

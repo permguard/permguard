@@ -7432,26 +7432,13 @@
             "minimum": 0,
             "description": "How many keys left the published set past their retention: counted, not listed.",
             "x-grpc-field": "archived"
-          },
-          "held_activation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/HeldActivation"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The prepublished key past its window that waits for memberships to pin its epoch while the active key goes on signing; `null` when none is held back.",
-            "x-grpc-field": "held_activation"
           }
         },
         "required": [
           "ring",
           "epoch",
           "keys",
-          "archived",
-          "held_activation"
+          "archived"
         ],
         "additionalProperties": false,
         "description": "What `GET /host/v1/keys/{ring}/states` answers: where each key of a ring stands, for an operator (BUG-0439).",
@@ -7534,39 +7521,6 @@
         "additionalProperties": false,
         "description": "One key of a ring and where it stands (BUG-0439).",
         "x-grpc-message": "permguard.host.v1.KeyState"
-      },
-      "HeldActivation": {
-        "type": "object",
-        "properties": {
-          "epoch": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "The epoch whose pin the memberships do not hold yet.",
-            "x-grpc-field": "epoch"
-          },
-          "due_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When the key fell due.",
-            "x-grpc-field": "due_at"
-          },
-          "waiting": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The memberships it waits for, as UUID text.",
-            "x-grpc-field": "waiting"
-          }
-        },
-        "required": [
-          "epoch",
-          "due_at",
-          "waiting"
-        ],
-        "additionalProperties": false,
-        "description": "A prepublished key the activation gate holds back past its window (BUG-0439).",
-        "x-grpc-message": "permguard.host.v1.HeldActivation"
       },
       "KeyBundlePage": {
         "type": "object",

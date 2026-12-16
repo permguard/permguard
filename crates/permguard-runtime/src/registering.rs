@@ -6,7 +6,8 @@
 //! registration, Memberships step 3, Audit Plane, Inventory Plane, Instances).
 //!
 //! ```text
-//! at start, once each coordinator is published, and every audit.ship_interval:
+//! at start, once each coordinator is published, within a second of a key set's rotation, and
+//! every audit.ship_interval:
 //!   Inventory Plane  ◀── the Host's enrollment, with its own token
 //!   Audit Plane      ◀── the Host's enrollment, then each space's keys, each with its own token
 //!   Control Plane    ◀── the Host's enrollment, then the keys of each space that follows it,
@@ -118,6 +119,10 @@ pub struct Driving {
     /// `audit.ship_interval`.
     pub every: Duration,
     pub time: Arc<TimeGuard>,
+    /// How many spaces the last pass registered at the Control Plane each follows, none refused:
+    /// what a join at start waits for, since a Control Plane opens no session to a space it holds
+    /// no registration of (SEC-002).
+    pub at_control_planes: tokio::sync::watch::Sender<usize>,
 }
 
 /// The coordinators published: the Audit and the Inventory Plane, and how many spaces follow a
@@ -199,9 +204,12 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle) -> Reached {
                 .iter()
                 .map(|(control, space)| (control.as_ref(), *space))
                 .collect();
-            refused.extend(
-                runtime.block_on(registering.at_control_planes(&controls, driving.time.now_secs())),
-            );
+            let at_controls =
+                runtime.block_on(registering.at_control_planes(&controls, driving.time.now_secs()));
+            driving
+                .at_control_planes
+                .send_replace(controls.len().saturating_sub(at_controls.len()));
+            refused.extend(at_controls);
             for (at, refusal) in &refused {
                 tracing::warn!(
                     event.name = "host.registration_refused",
@@ -229,21 +237,45 @@ impl Drop for Driven {
     }
 }
 
-/// Runs the pass at once each coordinator is published, and every `audit.ship_interval` after.
+/// The key each registering set signs with now: a rotation, a revocation's replacement included,
+/// is the next registration in the chain (`req1-iam-community.md` Key registration), made at the
+/// next look rather than at the next interval, so the coordinators verify the new key's batches
+/// as soon as they can.
+fn signing(driving: &Driving) -> Vec<Option<String>> {
+    use permguard_core::keys::Sign as _;
+    driving
+        .spaces
+        .iter()
+        .flat_map(|space| space.keys.iter())
+        .map(|key| {
+            key.0
+                .active_key_id()
+                .ok()
+                .map(|kid| kid.as_str().to_owned())
+        })
+        .collect()
+}
+
+/// Runs the pass at once each coordinator is published, at once a key set rotates, and every
+/// `audit.ship_interval` after.
 pub fn drive(driving: Driving) -> Driven {
     let driving = Arc::new(driving);
     Driven(tokio::spawn(async move {
         let mut looks = tokio::time::interval(LOOK);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reached = (false, false, 0);
+        let mut signed = Vec::new();
         let mut last: Option<tokio::time::Instant> = None;
         loop {
             looks.tick().await;
             let published = published(&driving);
+            let signing = signing(&driving);
             let due = last.is_none_or(|last| last.elapsed() >= driving.every);
-            if published == (false, false, 0) || (published == reached && !due) {
+            if published == (false, false, 0) || (published == reached && signing == signed && !due)
+            {
                 continue;
             }
+            signed = signing;
             let (driving, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
             match tokio::task::spawn_blocking(move || pass(&driving, &runtime)).await {
                 Ok(passed) => reached = passed,

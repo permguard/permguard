@@ -702,3 +702,33 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// SEC-002, SEC-018, SEC-042 (its PostgreSQL half; `permguard-host` proves the same on a volume):
+/// a coordinator verifies a member's batches with the keys the member's registrations registered,
+/// the same at every instance of the coordinator over one database: a key its registration holds,
+/// a rotation's key once its registration is acknowledged and the key it replaced; never a key of
+/// a revoked registration or Host, nor a stranger's.
+#[test]
+fn sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql()
+ {
+    let test = "sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql";
+    let Some(server) = server(test) else {
+        return;
+    };
+    // The cases live through the test: dropping them drops their databases.
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let (first, second) = (instance(&database), instance(&database));
+    let root = scratch("member-keys-postgresql");
+    permguard_host::membership::registration::testing::member_keys(&first, &root);
+    // The other instance reads the same registry: every key the first registered, and what it
+    // revoked.
+    let registry = second.registry().expect("read");
+    assert_eq!(
+        registry.keys.len(),
+        3,
+        "the chain's two keys and the stranger's"
+    );
+    assert!(!registry.revoked_keys.is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}

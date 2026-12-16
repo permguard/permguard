@@ -86,7 +86,6 @@ fn hosting<'a>(side: &'a Side, connector: &'a dyn Connector) -> Member<'a> {
         connector,
         declared_assurance: permguard_core::assurance::AssuranceProfile::Production,
         time: &side.context.time,
-        streams: None,
         shipping: None,
     }
 }
@@ -167,7 +166,7 @@ async fn zoned_with(c: &Side, m: &Side, tasks: Vec<Task>) -> [u8; 16] {
         .expect("joined")
         .request
         .membership_id;
-    let (manifest, _, _) = c
+    let (manifest, _) = c
         .host
         .store
         .check_approve(
@@ -206,6 +205,7 @@ fn context(c: &Side, id: &[u8; 16], resource: &str, nonce: [u8; 32]) -> TaskCont
         epoch: held.epoch(),
         resource: resource.to_owned(),
         member: held.request.member.host_id,
+        member_plane_id: [0x5a; 16],
         request_id: "r-1".to_owned(),
         limits: zone_task(&[]).limits,
         channel_binding: nonce,

@@ -13,7 +13,7 @@
 //! | `key`        | {1 type, 2 ring, 3 kid, 4 jwk, 5 epoch it was prepublished at, 6 state there}     |
 //! | `binding`    | {1 type, 2 ring, 3 epoch, 4 envelope}: the first binding of that epoch            |
 //! | `revocation` | {1 type, 2 ring, 3 kid, 4 epoch, 5 at, 6 reason, 7? compromised_at}               |
-//! | `peer`       | {1 type, 2 manifest (COSE), 3 member presentation, 4 member ring statements, 5 coordinator ring statements} (WP-4.1) |
+//! | `peer`       | {1 type, 2 manifest (COSE), 3 member presentation, 5 coordinator ring statements} (WP-4.1) |
 //! | `peers`      | {1 type, 2 [[membership_id, epoch, manifest digest]]}, sorted by membership (WP-4.1) |
 //! | frontier     | {1 identity_epoch, 2 rings [[ring, epoch, seq, key_set_digest]], 3? peers [membership journal seq, count, digest of the `peers` item]}, rings sorted |
 //! | manifest     | {1 host_id, 2 resource, 3 frontier (its bytes), 4 items, 5 bundle_digest}         |
@@ -30,10 +30,9 @@
 //!
 //! A bundle for a resource an active membership's task covers also carries that membership's peer
 //! (WP-4.1, owner decision of 2026-10-09), when this Host coordinates it: the manifest of the
-//! frontier's epoch, the member's identity as its enrollment session proved it and the ring
-//! statements the manifest pins. One bundle then verifies two pinned producers: the verifier walks
-//! this Host's identity, its `host.operations` key, the manifest, the member's identity from the
-//! fingerprint the manifest pins, the bindings and the keys. Signer manifests of the streams
+//! frontier's epoch and the member's identity as its enrollment session proved it: the verifier
+//! walks this Host's identity, its `host.operations` key, the manifest, and the member's identity
+//! from the fingerprint the manifest names. Signer manifests of the streams
 //! (WP-5.x) are added by their packages; every resource receives the Host's rings.
 
 use std::fmt;
@@ -163,14 +162,14 @@ pub enum Item {
         reason: String,
         compromised_at: Option<u64>,
     },
-    /// A membership this Host coordinates (WP-4.1): its manifest at the frontier's epoch, the
-    /// member's presentation its enrollment session proved, and the member's ring statements.
+    /// A membership this Host coordinates (WP-4.1): its manifest at the frontier's epoch and the
+    /// member's presentation its enrollment session proved. The member's keys are its
+    /// registration's, checked where its batches are received (Key registration).
     Peer {
         manifest: Vec<u8>,
         presentation: Vec<u8>,
-        statements: Vec<RingStatement>,
-        /// This Host's statements of the rings the manifest pins, as it signed: its
-        /// `host.operations` set, which the manifest's signer belongs to.
+        /// This Host's `host.operations` statements as it signed the manifest: the set its
+        /// signer belongs to.
         coordinator: Vec<RingStatement>,
     },
     /// The memberships the bundle projects, as the frontier's digest names them (WP-4.1).
@@ -242,21 +241,11 @@ impl Item {
             Self::Peer {
                 manifest,
                 presentation,
-                statements,
                 coordinator,
             } => encode(vec![
                 (Value::Int(1), text(PEER)),
                 (Value::Int(2), Value::Bytes(manifest.clone())),
                 (Value::Int(3), Value::Bytes(presentation.clone())),
-                (
-                    Value::Int(4),
-                    Value::Array(
-                        statements
-                            .iter()
-                            .map(RingStatement::value)
-                            .collect::<Result<_, _>>()?,
-                    ),
-                ),
                 (
                     Value::Int(5),
                     Value::Array(
@@ -332,16 +321,6 @@ impl Item {
             PEER => {
                 let manifest = map.bytes(2)?;
                 let presentation = map.bytes(3)?;
-                let values = map.array(4)?;
-                if values.len() > membership::record::MAX_RINGS {
-                    return Err(RecordError(
-                        "more ring statements than a membership pins".to_owned(),
-                    ));
-                }
-                let statements = values
-                    .into_iter()
-                    .map(RingStatement::read)
-                    .collect::<Result<_, _>>()?;
                 let values = map.array(5)?;
                 if values.is_empty() || values.len() > membership::record::MAX_RINGS {
                     return Err(RecordError(
@@ -351,7 +330,6 @@ impl Item {
                 Self::Peer {
                     manifest,
                     presentation,
-                    statements,
                     coordinator: values
                         .into_iter()
                         .map(RingStatement::read)
@@ -721,19 +699,6 @@ impl Source<'_> {
             {
                 continue;
             }
-            let statements: Vec<RingStatement> = request
-                .ring_statements
-                .iter()
-                .filter(|statement| {
-                    manifest.ring_pins.iter().any(|pin| {
-                        pin.owner == membership::record::Role::Member
-                            && pin.ring == statement.ring
-                            && pin.epoch == statement.epoch
-                            && pin.binding == statement.binding
-                    })
-                })
-                .cloned()
-                .collect();
             projected.push((
                 PeerFrontier {
                     membership_id: manifest.membership_id,
@@ -743,7 +708,6 @@ impl Source<'_> {
                 Item::Peer {
                     manifest: envelope,
                     presentation,
-                    statements,
                     coordinator,
                 },
             ));
@@ -985,10 +949,8 @@ pub struct Verified {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPeer {
     pub membership_id: [u8; 16],
-    /// The member's identity chain, from the fingerprint the manifest pins.
+    /// The member's identity chain, from the fingerprint the manifest names.
     pub identity: identity::Verified,
-    /// Each pinned ring with the keys its binding vouches for.
-    pub rings: Vec<RingStatement>,
 }
 
 /// The suite and public key bytes a JWK names.
@@ -1271,8 +1233,8 @@ pub fn verify(
     }
 
     // 6. Each peer, once every item is known to be the manifest's: the list the frontier's
-    // digest names, then each membership's manifest under this Host's operations key its own pin
-    // binds, the member's identity from the fingerprint that manifest pins, each pinned ring.
+    // digest names, then each membership's manifest under this Host's operations key its identity
+    // binds, the member's identity from the fingerprint that manifest names.
     let peers = verify_peers(
         &decoded,
         frontier,
@@ -1346,7 +1308,6 @@ fn verify_peers(
         let Item::Peer {
             manifest,
             presentation,
-            statements,
             coordinator,
         } = item
         else {
@@ -1359,40 +1320,25 @@ fn verify_peers(
             .ok()
             .and_then(|header| String::from_utf8(header.kid).ok())
             .ok_or_else(|| BundleError::Malformed("a peer manifest names no key".to_owned()))?;
-        // Read before its signature only to find the pin that names its signer's set.
-        let claimed = membership::record::Manifest::decode(envelope.payload_unverified())?;
-        let pin = claimed
-            .ring_pins
-            .iter()
-            .find(|pin| {
-                pin.owner == membership::record::Role::Coordinator && pin.ring == HOST_OPERATIONS
-            })
-            .ok_or_else(|| {
-                BundleError::Unbound(format!(
-                    "a peer manifest pins no `{HOST_OPERATIONS}` of its coordinator"
-                ))
-            })?;
-        // That set, as this Host stated it when it signed: bound by this Host's identity, its
-        // keys digesting to the pin's set; the signer is one of them, and never a revoked key.
+        // The set its signer belongs to, as this Host stated it when it signed: bound by this
+        // Host's identity; the signer is one of its keys, and never a revoked key.
         let set = coordinator
             .iter()
             .find(|statement| {
                 statement.ring == HOST_OPERATIONS
-                    && statement.epoch == pin.epoch
-                    && statement.binding == pin.binding
+                    && statement
+                        .keys
+                        .iter()
+                        .filter_map(|text| serde_json::from_str::<Jwk>(text).ok())
+                        .any(|jwk| jwk.kid == kid)
             })
             .ok_or_else(|| {
                 BundleError::Unbound(format!(
-                    "a peer carries no statement of the `{HOST_OPERATIONS}` set its manifest pins"
+                    "a peer carries no `{HOST_OPERATIONS}` statement holding its manifest's signer"
                 ))
             })?;
-        let bound = membership::verify_statement(set, chain, None)
+        membership::verify_statement(set, chain, None)
             .map_err(|error| BundleError::Signature(error.to_string()))?;
-        if bound.key_set_digest != pin.key_set_digest {
-            return Err(BundleError::Signature(
-                "a peer manifest's operations pin binds another set".to_owned(),
-            ));
-        }
         let (suite, public_key) = set
             .keys
             .iter()
@@ -1401,7 +1347,7 @@ fn verify_peers(
             .and_then(|jwk| public_of(&jwk))
             .ok_or_else(|| {
                 BundleError::Signature(format!(
-                    "a peer manifest is signed by `{kid}`, no key of the set its pin binds"
+                    "a peer manifest is signed by `{kid}`, no key of the set carried"
                 ))
             })?;
         if operations_keys
@@ -1471,36 +1417,9 @@ fn verify_peers(
                 "the member's identity is not the one the manifest pins".to_owned(),
             ));
         }
-        let pins: Vec<&membership::record::RingPin> = pinned
-            .ring_pins
-            .iter()
-            .filter(|pin| pin.owner == membership::record::Role::Member)
-            .collect();
-        if statements.len() != pins.len() {
-            return Err(BundleError::Malformed(
-                "a peer carries other rings than its manifest pins".to_owned(),
-            ));
-        }
-        for pin in pins {
-            let statement = statements
-                .iter()
-                .find(|statement| statement.ring == pin.ring)
-                .ok_or_else(|| {
-                    BundleError::Unbound(format!("the member's `{}` is not carried", pin.ring))
-                })?;
-            let binding = membership::verify_statement(statement, &member, None)
-                .map_err(|error| BundleError::Signature(error.to_string()))?;
-            if binding.epoch != pin.epoch || binding.key_set_digest != pin.key_set_digest {
-                return Err(BundleError::Signature(format!(
-                    "the member's `{}` is not the set its manifest pins",
-                    pin.ring
-                )));
-            }
-        }
         peers.push(VerifiedPeer {
             membership_id: id,
             identity: member,
-            rings: statements.clone(),
         });
     }
     Ok(peers)

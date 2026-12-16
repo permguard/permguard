@@ -16,7 +16,8 @@
 //!         ─▶ `members.sync`: one transaction per manifest accepted
 //! revoke  ─▶ session `membership` {revoke} ─▶ the successor in status `revoked`, the receipt
 //! task    ─▶ session `task` (membership and task in the hello) ─▶ lease request {epoch, boot id}
-//!         ─▶ the lease verified under the pinned operations key, bound to the connection, kept
+//!         ─▶ the lease verified under the operations key the session's proof presented, bound
+//!            to the connection, kept
 //!         ─▶ task messages on the same connection, each naming the lease's epoch (WP-4.3)
 //! ```
 
@@ -27,13 +28,13 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 
 use super::record::{
-    Action, Cutover, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest,
-    MembershipAnswer, MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef,
-    Status, Task, TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
+    Action, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer,
+    MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef, Status, Task,
+    TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
 };
 use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
-    MembershipError, SYNC, Store, rings_needed, statement_of, token_proof,
+    MembershipError, SYNC, Store, token_proof,
 };
 use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
@@ -95,6 +96,8 @@ pub struct Exchange {
 /// identifier, and its answer.
 pub struct Exchanged {
     pub peer: Verified,
+    /// The coordinator's key sets the proof presented, bound to `peer`.
+    pub rings: crate::session::ProvedRings,
     pub answer: Vec<u8>,
 }
 
@@ -111,6 +114,8 @@ pub struct TaskOpen {
 /// messages that follow.
 pub struct TaskOpened {
     pub peer: Verified,
+    /// The coordinator's key sets the proof presented, bound to `peer`.
+    pub rings: crate::session::ProvedRings,
     pub exporter: [u8; 32],
     pub answer: Vec<u8>,
     pub channel: Box<dyn TaskChannel>,
@@ -223,8 +228,11 @@ impl LeaseBounds {
 pub struct MemberTask {
     pub lease: Lease,
     channel: Box<dyn TaskChannel>,
-    /// The coordinator as the session proved it: what a re-pin's manifest and lease verify under.
+    /// The coordinator as the session proved it.
     peer: crate::identity::Verified,
+    /// The coordinator's key sets the session's proof presented: what its leases, its head
+    /// statements, its checkpoints and its zone keys verify under.
+    rings: crate::session::ProvedRings,
     /// The request id of the watch this session became (WP-4.4).
     watch: Option<String>,
 }
@@ -233,6 +241,11 @@ impl MemberTask {
     /// The coordinator as the session proved it.
     pub fn peer(&self) -> &crate::identity::Verified {
         &self.peer
+    }
+
+    /// The coordinator's key sets the session's proof presented, bound to [`MemberTask::peer`].
+    pub fn rings(&self) -> &crate::session::ProvedRings {
+        &self.rings
     }
 
     /// The session's connection, for tests that send what a member never would.
@@ -262,28 +275,6 @@ impl MemberTask {
             .exchange(MessageKind::Progress, &request_id, progress.encode()?)
             .await?;
         Ok(ProgressAnswer::decode(&answer)?)
-    }
-
-    /// Sends `body` as a message of `kind`, for tests that send what a member never would.
-    #[cfg(test)]
-    pub(crate) async fn exchange_for_tests(
-        &mut self,
-        kind: MessageKind,
-        body: Vec<u8>,
-    ) -> Result<Vec<u8>, MembershipError> {
-        self.exchange(kind, "test", body).await
-    }
-
-    /// Sends `cutover`, the first sequence of each stream under a re-pinned set (WP-4.5): answered
-    /// once the coordinator journaled it.
-    pub async fn cutover(&mut self, cutover: &Cutover) -> Result<(), MembershipError> {
-        self.exchange(
-            MessageKind::Cutover,
-            &format!("cutover-{}-{}", cutover.ring, cutover.epoch),
-            cutover.encode()?,
-        )
-        .await
-        .map(|_| ())
     }
 
     /// Turns this session into a watch from `positions`, the counter held per key (WP-4.4): the
@@ -419,9 +410,6 @@ pub struct Member<'a> {
     pub connector: &'a dyn Connector,
     pub declared_assurance: AssuranceProfile,
     pub time: &'a TimeGuard,
-    /// The streams this Host signs, as a re-pin cuts them over (WP-5.2); without an engine it
-    /// signs none.
-    pub streams: Option<&'a dyn crate::composition::StreamCutovers>,
     /// The streams this Host ships, as its ship tasks deliver them (WP-5.4); without an engine
     /// it ships none.
     pub shipping: Option<&'a dyn crate::composition::StreamShipping>,
@@ -538,7 +526,7 @@ impl Member<'_> {
     /// What this Host checks of `join` before anything is sent, as if the memberships `ending`
     /// had ended: tasks, the one `control` coordinator (iteration 05, decisions C3 to C5, checked
     /// again where the join is recorded), the Authority Plane (decision C7), the Planes acting in
-    /// each task and the rings they need. A replace checks its invitation so before it ends
+    /// each task. A replace checks its invitation so before it ends
     /// anything (decision C10).
     pub fn admissible(
         &self,
@@ -586,18 +574,6 @@ impl Member<'_> {
                 )));
             }
         }
-        for (owner, ring) in rings_needed(&join.tasks) {
-            if owner == Role::Member
-                && !self
-                    .rings
-                    .iter()
-                    .any(|held| crate::keys::ring::of_kind(held.id(), ring))
-            {
-                return Err(MembershipError::Ring(format!(
-                    "this Host composes no ring `{ring}`"
-                )));
-            }
-        }
         Ok(())
     }
 
@@ -632,27 +608,11 @@ impl Member<'_> {
         // Where this Host is reached, reported only to a coordinator that named its pair: one
         // that reads the label (iteration 05, decisions C8 and I5).
         let endpoints = join.authority.as_ref().map(|_| self.store.endpoints());
-        // The rings the member's tasks need pinned, presented with their bindings.
-        let mut statements = Vec::new();
-        for (owner, ring) in rings_needed(&join.tasks) {
-            if owner != Role::Member {
-                continue;
-            }
-            let held = self
-                .rings
-                .iter()
-                .find(|held| crate::keys::ring::of_kind(held.id(), ring))
-                .ok_or_else(|| {
-                    MembershipError::Ring(format!("this Host composes no ring `{ring}`"))
-                })?;
-            statements.push(statement_of(held)?);
-        }
         let token = join.token.clone();
         let member = me;
         let (selector, tasks, invite_id) =
             (join.selector.clone(), join.tasks.clone(), join.invite_id);
         let request_member = member.clone();
-        let request_statements = statements.clone();
         let capabilities = self.capabilities.list();
         let request_capabilities = capabilities.clone();
         let name = join
@@ -678,7 +638,6 @@ impl Member<'_> {
                 selector,
                 tasks,
                 member: request_member,
-                ring_statements: request_statements,
                 capabilities: request_capabilities.clone(),
                 name: request_name.clone(),
                 groups: request_groups.clone(),
@@ -731,7 +690,6 @@ impl Member<'_> {
             selector: join.selector,
             tasks: join.tasks,
             member_assurance: self.declared_assurance,
-            ring_statements: statements,
             requested_at: now,
             coordinator_address: Some(join.coordinator.address),
             identity: None,
@@ -869,14 +827,7 @@ impl Member<'_> {
                     },
                     |applying| {
                         self.store
-                            .accept_with(
-                                applying,
-                                &manifest,
-                                &envelope,
-                                &digest,
-                                &answer.ring_statements,
-                                now,
-                            )
+                            .accept(applying, &manifest, &envelope, &digest, now)
                             .map_err(failure)?;
                         Ok(Applied {
                             revision: self.store.membership(id).map_or(0, |held| held.revision),
@@ -983,26 +934,24 @@ impl Member<'_> {
     }
 
     /// Accepts `envelope`, a revision the coordinator answered on a task session, as the exact
-    /// successor of the manifest held.
+    /// successor of the manifest held: verified under the `host.operations` set the session's
+    /// proof presented, `rings`.
     fn accept_revision(
         &self,
         initiator: Initiator,
         id: &[u8; 16],
         peer: &crate::identity::Verified,
+        rings: &crate::session::ProvedRings,
         envelope: Vec<u8>,
         now: u64,
     ) -> Result<(), MembershipError> {
-        let held = self.store.membership(id).ok_or_else(|| {
-            MembershipError::Unknown(format!("no membership `{}`", uuid_text(id)))
-        })?;
-        let statements = self.store.statements_held(id, held.epoch());
         let accepted = self.store.check_sync(
             id,
             peer,
             &MembershipAnswer {
                 status: Status::Active,
                 manifests: vec![envelope],
-                ring_statements: statements.clone(),
+                ring_statements: vec![rings.operations.clone()],
                 authority: None,
             },
             now,
@@ -1020,7 +969,7 @@ impl Member<'_> {
                     },
                     |applying| {
                         self.store
-                            .accept_with(applying, &manifest, &envelope, &digest, &statements, now)
+                            .accept(applying, &manifest, &envelope, &digest, now)
                             .map_err(failure)?;
                         Ok(Applied {
                             revision: 0,
@@ -1049,216 +998,6 @@ impl Member<'_> {
                 "the ship tasks of an accepted manifest could not be registered: the next pass does"
             );
         }
-    }
-
-    /// Re-pins this Host's `ring` on the membership of `task` (WP-4.5): the statement of the
-    /// ring's current set, the manifest the coordinator answers accepted as the exact successor
-    /// carrying it, and the new lease on the same connection, which the session goes on under.
-    /// Only once this returns may the ring's prepublished key take over.
-    pub async fn repin(
-        &self,
-        initiator: Initiator,
-        task: &mut MemberTask,
-        ring: &str,
-    ) -> Result<(), MembershipError> {
-        let id = task.lease.membership_id;
-        let statement = super::statement_of(
-            self.rings
-                .iter()
-                .find(|held| held.id() == ring)
-                .ok_or_else(|| MembershipError::Ring(format!("this Host composes no `{ring}`")))?,
-        )?;
-        let answer = task
-            .exchange(
-                MessageKind::Repin,
-                &format!("repin-{ring}-{}", statement.epoch),
-                statement.encode()?,
-            )
-            .await?;
-        let answer = LeaseAnswer::decode(&answer)?;
-        let envelope = answer.manifest.ok_or_else(|| {
-            MembershipError::Unverified("the re-pin answered no manifest".to_owned())
-        })?;
-        let now = self.time.now_secs();
-        let peer = task.peer.clone();
-        // A revision this Host cannot verify with the statements it holds (the coordinator's own
-        // rings moved since) is fetched with them by a sync (after the review).
-        if let Err(MembershipError::Unverified(_)) =
-            self.accept_revision(initiator.clone(), &id, &peer, envelope, now)
-        {
-            self.sync(initiator, &id).await?;
-        }
-        let held = self.store.membership(&id).ok_or_else(|| {
-            MembershipError::Storage("the membership is no longer held".to_owned())
-        })?;
-        let Some((manifest, ..)) = &held.manifest else {
-            return Err(MembershipError::Storage("no manifest held".to_owned()));
-        };
-        // The manifest pins the set this Host presented, and keeps the one it replaced retiring.
-        let pinned = manifest.ring_pins.iter().any(|pin| {
-            pin.owner == Role::Member
-                && pin.ring == ring
-                && !pin.retiring
-                && pin.epoch == statement.epoch
-                && pin.binding == statement.binding
-        });
-        if !pinned {
-            return Err(MembershipError::Unverified(format!(
-                "the manifest does not pin the `{ring}` set this Host presented"
-            )));
-        }
-        let statements = self.store.statements_held(&id, manifest.epoch);
-        let lease = super::verify_lease(&answer.lease, &peer, manifest, &statements)?;
-        let skew = manifest.lease_policy.clock_skew_seconds;
-        let same = Lease {
-            epoch: task.lease.epoch,
-            issued_at: task.lease.issued_at,
-            ..lease.clone()
-        } == task.lease;
-        if !same || lease.epoch != manifest.epoch || lease.issued_at > now.saturating_add(skew) {
-            return Err(MembershipError::Unverified(
-                "the re-pin's lease is not this session's at the manifest's epoch".to_owned(),
-            ));
-        }
-        self.store.keep_lease(&id, &lease.task_id, &answer.lease)?;
-        task.lease = lease;
-        Ok(())
-    }
-
-    /// A task session of `id` on the first of `tasks` that takes one, over the resource its
-    /// selector names; a selector of a tenant's native resources or of every tenant names none.
-    async fn any_session(
-        &self,
-        initiator: &Initiator,
-        id: &[u8; 16],
-        tasks: &[Task],
-    ) -> Result<MemberTask, MembershipError> {
-        let mut last = MembershipError::Invalid("the membership grants no task".to_owned());
-        for task in tasks {
-            let Some(resource) = task.selector.resource() else {
-                continue;
-            };
-            match self
-                .open_task(
-                    initiator.clone(),
-                    id,
-                    &task.task_id,
-                    &resource.to_string(),
-                    Vec::new(),
-                )
-                .await
-            {
-                Ok(session) => return Ok(session),
-                Err(error) => last = error,
-            }
-        }
-        Err(last)
-    }
-
-    /// Ends the grace of every ring of this Host that an active membership it is a member of keeps
-    /// retiring, once the ring activated its new key: the cutover names each stream the
-    /// membership fences under the ring from the first sequence the new key seals, and is
-    /// stream-less only when this Host signs none (WP-5.2, owner decision). A stream engine that
-    /// cannot say which streams it signs sends nothing. Answers how many rings were cut over.
-    pub async fn cutover_due(&self, initiator: Initiator) -> usize {
-        let mut done = 0;
-        for (id, held) in self.store.memberships() {
-            if held.role != Role::Member || held.status != Status::Active {
-                continue;
-            }
-            let Some((manifest, ..)) = &held.manifest else {
-                continue;
-            };
-            for pin in manifest
-                .ring_pins
-                .iter()
-                .filter(|pin| pin.owner == Role::Member && !pin.retiring)
-            {
-                let retiring = manifest
-                    .ring_pins
-                    .iter()
-                    .filter(|other| {
-                        other.owner == Role::Member && other.ring == pin.ring && other.retiring
-                    })
-                    .map(|other| other.epoch)
-                    .max();
-                let Some(ring) = self.rings.iter().find(|ring| ring.id() == pin.ring) else {
-                    continue;
-                };
-                // Activated: the active key is one the current pin's set published and the
-                // retiring one did not. A key a later rotation prepublished meanwhile waits for
-                // its own re-pin, which this cutover's grace holds back: it never holds the
-                // cutover back in turn (BUG-0104).
-                let activated = retiring.is_some_and(|retired| {
-                    ring.active_published_epoch()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|published| published > retired && published <= pin.epoch)
-                });
-                if !activated {
-                    continue;
-                }
-                let streams = match self.due_streams(&id, ring) {
-                    Ok(streams) => streams,
-                    Err(error) => {
-                        tracing::warn!(
-                            event.name = "host.membership.cutover_failed",
-                            component = "host",
-                            membership_id = %uuid_text(&id),
-                            ring = %pin.ring,
-                            error = %error,
-                            "a ring's streams are unknown: no cutover is sent, the next pass tries again"
-                        );
-                        continue;
-                    }
-                };
-                let sent = async {
-                    let mut session = self.any_session(&initiator, &id, &manifest.tasks).await?;
-                    let mut chunks: Vec<&[(String, u64)]> =
-                        streams.1.chunks(super::record::MAX_STREAMS).collect();
-                    if chunks.is_empty() {
-                        chunks.push(&[]);
-                    }
-                    for chunk in chunks {
-                        session
-                            .cutover(&Cutover {
-                                ring: pin.ring.clone(),
-                                epoch: pin.epoch,
-                                streams: chunk.to_vec(),
-                            })
-                            .await?;
-                    }
-                    Ok::<_, MembershipError>(())
-                }
-                .await;
-                match sent {
-                    Ok(()) => {
-                        done += 1;
-                        if let (Some(engine), false) = (self.streams, streams.1.is_empty())
-                            && let Err(error) = engine.journaled(&pin.ring, &streams.0, &streams.1)
-                        {
-                            tracing::warn!(
-                                event.name = "host.membership.cutover_failed",
-                                component = "host",
-                                membership_id = %uuid_text(&id),
-                                ring = %pin.ring,
-                                error = %error,
-                                "a journaled cutover could not be recorded: the next pass sends it again"
-                            );
-                        }
-                    }
-                    Err(error) => tracing::warn!(
-                        event.name = "host.membership.cutover_failed",
-                        component = "host",
-                        membership_id = %uuid_text(&id),
-                        ring = %pin.ring,
-                        error = %error,
-                        "a ring's cutover could not be sent: the next pass tries again"
-                    ),
-                }
-            }
-        }
-        done
     }
 
     /// Ships what every active ship task of this Host's memberships has due (WP-5.4, owner
@@ -1328,12 +1067,6 @@ impl Member<'_> {
         let Some(engine) = self.shipping else {
             return round;
         };
-        // A ring moved since the coordinator last saw it is re-pinned, and a key activated since
-        // cut over, before anything is shipped: a batch shipped under a set the coordinator does
-        // not pin yet is answered `unverifiable`, and its subscription would wait for the
-        // membership pass (BUG-0409). Nothing is sent when nothing moved.
-        self.repin_due(initiator.clone()).await;
-        self.cutover_due(initiator.clone()).await;
         let mut live = std::collections::BTreeSet::new();
         let ignored = self.store.ignored();
         for (id, held) in self.store.memberships() {
@@ -1806,90 +1539,12 @@ impl Member<'_> {
         }
     }
 
-    /// The active key of `ring` and the streams of membership `id` it cuts over, in order.
-    fn due_streams(
-        &self,
-        id: &[u8; 16],
-        ring: &Ring,
-    ) -> Result<(String, Vec<(String, u64)>), String> {
-        use permguard_core::keys::Sign as _;
-        let kid = ring
-            .active_key_id()
-            .map_err(|error| error.to_string())?
-            .as_str()
-            .to_owned();
-        let mut streams = match self.streams {
-            Some(engine) => engine.due(id, ring.id(), &kid)?,
-            None => Vec::new(),
-        };
-        streams.sort();
-        streams.dedup();
-        if streams.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err("a stream is due from two sequences".to_owned());
-        }
-        Ok((kid, streams))
-    }
-
-    /// Re-pins every ring of this Host that an active membership it is a member of pins at an
-    /// older epoch, or under a binding the ring has since issued again (WP-4.5, BUG-0442): one
-    /// task session per ring and membership, on the first task that takes one. A failure is
-    /// logged and the next one tried; answers how many were re-pinned.
-    pub async fn repin_due(&self, initiator: Initiator) -> usize {
-        let mut done = 0;
-        for (id, held) in self.store.memberships() {
-            if held.role != Role::Member || held.status != Status::Active {
-                continue;
-            }
-            let Some((manifest, ..)) = &held.manifest else {
-                continue;
-            };
-            for pin in manifest
-                .ring_pins
-                .iter()
-                .filter(|pin| pin.owner == Role::Member && !pin.retiring)
-            {
-                // A set at a later epoch, or the pinned set bound again: an identity rotation,
-                // or a renewal, has the ring issue the binding of the same set anew, which the
-                // coordinator's pin must carry before it verifies a batch again (BUG-0442).
-                let lagging = self
-                    .rings
-                    .iter()
-                    .find(|ring| ring.id() == pin.ring)
-                    .and_then(|ring| super::statement_of(ring).ok())
-                    .is_some_and(|statement| {
-                        statement.epoch > pin.epoch
-                            || (statement.epoch == pin.epoch && statement.binding != pin.binding)
-                    });
-                if !lagging {
-                    continue;
-                }
-                let repinned = async {
-                    let mut session = self.any_session(&initiator, &id, &manifest.tasks).await?;
-                    self.repin(initiator.clone(), &mut session, &pin.ring).await
-                }
-                .await;
-                match repinned {
-                    Ok(()) => done += 1,
-                    Err(error) => tracing::warn!(
-                        event.name = "host.membership.repin_failed",
-                        component = "host",
-                        membership_id = %uuid_text(&id),
-                        ring = %pin.ring,
-                        error = %error,
-                        "a ring could not be re-pinned: the next pass tries again, and its key waits"
-                    ),
-                }
-            }
-        }
-        done
-    }
-
     /// Opens a task session of `id` over `resource` (WP-4.3): only the member opens one. The
-    /// lease is verified under the coordinator's pinned operations key, bound to this
-    /// connection and this incarnation, and kept; evidence, when given, is appraised first and
-    /// the revised manifest accepted as the exact successor.
+    /// lease is verified under the `host.operations` key the session's proof presented, bound to
+    /// this connection and this incarnation, and kept; evidence, when given, is appraised first
+    /// and the revised manifest accepted as the exact successor.
     /// A coordinator that moved past the epoch held is synced with once, and the session asked
-    /// for again (WP-4.5, after the review: its own rings re-pinned).
+    /// for again.
     pub async fn open_task(
         &self,
         initiator: Initiator,
@@ -1985,7 +1640,14 @@ impl Member<'_> {
         let now = self.time.now_secs();
         // A revision the appraisal at the session issued: the exact successor, accepted first.
         if let Some(envelope) = answer.manifest {
-            self.accept_revision(initiator.clone(), id, &opened.peer, envelope, now)?;
+            self.accept_revision(
+                initiator.clone(),
+                id,
+                &opened.peer,
+                &opened.rings,
+                envelope,
+                now,
+            )?;
         }
         let held = self.store.membership(id).ok_or_else(|| {
             MembershipError::Storage("the membership is no longer held".to_owned())
@@ -1993,8 +1655,21 @@ impl Member<'_> {
         let Some((manifest, ..)) = &held.manifest else {
             return Err(MembershipError::Storage("no manifest held".to_owned()));
         };
-        let statements = self.store.statements_held(id, manifest.epoch);
-        let lease = super::verify_lease(&answer.lease, &opened.peer, manifest, &statements)?;
+        // The key sets the proof presented are this Control Plane's: its space, the membership's.
+        if crate::keys::ring::space_of(&opened.rings.attest.ring).map(|space| *space.as_bytes())
+            != Some(manifest.coordinator.plane_id)
+        {
+            return Err(MembershipError::Unverified(
+                "the session presented another space's `control.attest` than the membership's \
+                 coordinator"
+                    .to_owned(),
+            ));
+        }
+        let lease = super::verify_lease(
+            &answer.lease,
+            &opened.peer,
+            std::slice::from_ref(&opened.rings.operations),
+        )?;
         let skew = manifest.lease_policy.clock_skew_seconds;
         let granted = manifest.tasks.iter().find(|task| task.task_id == task_id);
         let ours = lease.membership_id == *id
@@ -2031,6 +1706,7 @@ impl Member<'_> {
         self.store.keep_lease(id, task_id, &answer.lease)?;
         Ok(MemberTask {
             peer: opened.peer.clone(),
+            rings: opened.rings,
             watch: None,
             lease,
             channel: opened.channel,

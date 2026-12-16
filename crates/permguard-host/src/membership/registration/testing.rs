@@ -382,3 +382,176 @@ pub fn coordinator_in(
     .expect("opens");
     (registrar, engine)
 }
+
+/// A key of a space's `data.attest` set at `epoch`, the Ed25519 key of `seed`: what a space's
+/// registration names, a rotation's successor at the next epoch.
+pub struct SetKey {
+    pair: ring::signature::Ed25519KeyPair,
+    epoch: u64,
+}
+
+impl SetKey {
+    pub fn of(seed: u8, epoch: u64) -> Self {
+        Self {
+            pair: ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key"),
+            epoch,
+        }
+    }
+
+    /// Its public key, the suite's raw bytes: what a batch it signs is checked with.
+    pub fn public(&self) -> Vec<u8> {
+        use ring::signature::KeyPair as _;
+        self.pair.public_key().as_ref().to_vec()
+    }
+}
+
+impl RegisteringKey for SetKey {
+    fn prepare(
+        &self,
+    ) -> Result<(super::record::RegisteredKey, Box<dyn Countersigner + '_>), String> {
+        Ok((
+            super::record::RegisteredKey {
+                set: "attest".to_owned(),
+                purpose: crate::composition::DATA_ATTEST.as_str().to_owned(),
+                epoch: self.epoch,
+                suite: Suite::Ed25519Sha256V1,
+                public: self.public(),
+            },
+            Box::new(SetSigner(&self.pair)),
+        ))
+    }
+}
+
+struct SetSigner<'a>(&'a ring::signature::Ed25519KeyPair);
+
+impl Countersigner for SetSigner<'_> {
+    fn countersign(
+        &self,
+        envelope: &mut permguard_objects::cose::Sign,
+        kid: &[u8],
+    ) -> Result<(), String> {
+        envelope
+            .add(super::keys::Alg::EdDsa.cose(), kid, |bytes| {
+                Ok(self.0.sign(bytes).as_ref().to_vec())
+            })
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// What a coordinator verifies a member's batches with, on any backend of its registry
+/// (`req1-iam-community.md` Key registration, step 3, "Key rotation: the next in the chain";
+/// Revocation, Key of a replica revoked): the keys the space's registrations registered there.
+/// A key its registration holds verifies; after a rotation, the next registration's key and the
+/// one it replaced; a key a revoked registration names, or that no registration of the space
+/// registered for that purpose, a stranger's among them, does not.
+pub fn member_keys(registrar: &Registrar, root: &std::path::Path) {
+    let host = TestHost::new(root.join("host"));
+    let stranger = TestHost::new(root.join("stranger"));
+    let space = data_space(&host);
+    let live = Live::default();
+    let purpose = crate::composition::DATA_ATTEST.as_str();
+    let plane = *space.plane_id.as_bytes();
+    let registration =
+        |host: &TestHost,
+         space: &TestSpace,
+         key: &SetKey,
+         previous: Option<permguard_objects::digest::Digest>| {
+            let challenge = registrar.challenge(&asker(), NOW).expect("a challenge");
+            let (body, signers) = body(
+                host,
+                space,
+                &[key],
+                Generation::Claim(1),
+                previous,
+                challenge,
+            );
+            let registration = signed(host, space, body, &signers);
+            register(registrar, space, &registration, &live, NOW)
+                .expect("registered")
+                .digest
+        };
+    let forbidden = |public: &[u8], what: &str| {
+        let refused = registrar
+            .check_key(&plane, purpose, public)
+            .expect_err(what);
+        assert_eq!(
+            refused.code,
+            permguard_core::codes::common::FORBIDDEN,
+            "{what}"
+        );
+    };
+    enroll(registrar, &host);
+
+    // A key its registration holds.
+    let first = SetKey::of(0x11, 1);
+    let held = registration(&host, &space, &first, None);
+    registrar
+        .check_key(&plane, purpose, &first.public())
+        .expect("a key its registration holds");
+    assert!(
+        registrar
+            .check_key(&plane, HOST_OPERATIONS, &first.public())
+            .is_err(),
+        "never for another purpose"
+    );
+
+    // A rotation, the next registration in the chain: the new key verifies once it is
+    // acknowledged, and the key it replaced, not revoked, still verifies what it sealed.
+    let next = SetKey::of(0x12, 2);
+    forbidden(&next.public(), "a key before its registration");
+    let previous = permguard_objects::digest::Digest::parse(&held).ok();
+    registration(&host, &space, &next, previous);
+    registrar
+        .check_key(&plane, purpose, &next.public())
+        .expect("the rotation's key, once registered");
+    registrar
+        .check_key(&plane, purpose, &first.public())
+        .expect("the key the rotation replaced");
+    let mut registered = registrar.registered_keys(&plane, purpose).expect("listed");
+    registered.sort();
+    let mut expected = vec![first.public(), next.public()];
+    expected.sort();
+    assert_eq!(registered, expected, "every key of the chain, once");
+
+    // A stranger's key: its own space's registration at this coordinator, or none at all.
+    enroll(registrar, &stranger);
+    let elsewhere = TestSpace {
+        plane_id: PlaneId::from_bytes([3; 16]),
+        ..data_space(&stranger)
+    };
+    let theirs = SetKey::of(0x21, 1);
+    registration(&stranger, &elsewhere, &theirs, None);
+    forbidden(&theirs.public(), "another space's key");
+    forbidden(&SetKey::of(0x31, 1).public(), "a key no registration holds");
+
+    // A revoked key: the attestation key the space's registrations proved, and every key they
+    // registered with it.
+    registrar
+        .revoke_key(&principal(ISSUER), space.key.thumbprint(), NOW)
+        .expect("revoked");
+    forbidden(&next.public(), "a key of a revoked registration");
+    forbidden(
+        &first.public(),
+        "a key the revoked registration's chain registered",
+    );
+    assert!(
+        registrar
+            .registered_keys(&plane, purpose)
+            .expect("listed")
+            .is_empty(),
+        "none listed"
+    );
+    // A revoked Host: nothing it registered verifies.
+    registrar
+        .check_key(elsewhere.plane_id.as_bytes(), purpose, &theirs.public())
+        .expect("the stranger's own key, for its own space");
+    registrar
+        .revoke_host(&principal(ISSUER), &stranger.identity.host_id(), NOW)
+        .expect("revoked");
+    assert!(
+        registrar
+            .check_key(elsewhere.plane_id.as_bytes(), purpose, &theirs.public())
+            .is_err(),
+        "a revoked Host's key"
+    );
+}

@@ -291,17 +291,6 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
                 selector: Selector::parse("plane/data/*").expect("a selector"),
                 tasks: vec![decisions()],
                 member: m.space_ref(),
-                ring_statements: vec![
-                    membership::statement_of(
-                        m.rings
-                            .iter()
-                            .find(|ring| {
-                                ring.id() == permguard_host::keys::ring::testing::DATA_ATTEST
-                            })
-                            .expect("the ring"),
-                    )
-                    .expect("a statement"),
-                ],
                 groups: None,
                 name: None,
                 authority: None,
@@ -322,7 +311,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         evidence: &[],
         principal: "operator",
     };
-    let (manifest, _, _) = store
+    let (manifest, _) = store
         .check_approve(
             &c.coordinator(),
             &capabilities,

@@ -9,7 +9,7 @@ use permguard_stream::engine::anchor::Anchor;
 use permguard_stream::engine::batch::SealedBatch;
 use permguard_stream::engine::ingest::{Answer, Ship};
 use permguard_stream::engine::{
-    self, ConsumerState, Cutover, ForkMark, RunEnd, RunStatement, Spans, State, Subscription,
+    self, ConsumerState, ForkMark, RunEnd, RunStatement, Spans, State, Subscription,
     encode_group,
 };
 
@@ -30,9 +30,6 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(spans) = Spans::decode(data) {
         assert_eq!(spans.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(cutover) = Cutover::decode(data) {
-        assert_eq!(cutover.encode().ok().as_deref(), Some(data));
     }
     // A batch file is canonical JSON: what decodes re-encodes to the same bytes (WP-5.2).
     if let Ok(batch) = SealedBatch::decode(data) {

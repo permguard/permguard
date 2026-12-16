@@ -19,7 +19,7 @@
 //! | [`stream_gc`]   | the streams' garbage collection                                               |
 //! | [`shipping`]    | the streams an incomplete drain left, and the local ship tasks                |
 //! | [`registering`] | the Host enrolled and its spaces' keys registered at the shared Planes in process |
-//! | [`repin`]       | the re-pin pass of a coordinator and of a member                              |
+//! | [`memberships`] | the member side's pass: sync, shipping, import and checkpoint export          |
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
 //! | [`zone`]        | the zone keys a member receives and confirms                                  |
 //! | [`join`]        | a member joining the coordinator its configured invitation names              |
@@ -38,10 +38,10 @@ pub mod dormancy;
 pub mod host;
 pub mod imports;
 pub mod join;
+pub mod memberships;
 pub mod objectives;
 pub mod planes;
 pub mod registering;
-pub mod repin;
 pub mod shipping;
 pub mod storage_quota;
 pub mod stream_gc;

@@ -51,6 +51,7 @@ fn every_message_round_trips_and_refuses_an_unknown_label() {
         proof: "a.b.c".to_owned(),
         presentation: vec![1, 2],
         statement: vec![3],
+        attest: vec![4],
     };
     let bytes = proved.encode().expect("encoded");
     assert_eq!(Proved::decode(&bytes).expect("decoded"), proved);

@@ -129,11 +129,6 @@ fn key_states_out(states: api::RingKeyStates) -> v1::GetKeyRingStatesResponse {
             })
             .collect(),
         archived: states.archived,
-        held_activation: states.held_activation.map(|held| v1::HeldActivation {
-            epoch: held.epoch,
-            due_at: held.due_at,
-            waiting: held.waiting,
-        }),
     }
 }
 

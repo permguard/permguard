@@ -297,7 +297,13 @@ fn launch_host(
                 ring.maintain().expect("the first key");
                 ring
             };
-            let rings = vec![open_ring(HOST_OPERATIONS), open_ring(DATA_ATTEST)];
+            // The Control Plane space's `control.attest` beside them, which every session's proof
+            // presents.
+            let rings = vec![
+                open_ring(HOST_OPERATIONS),
+                open_ring(DATA_ATTEST),
+                open_ring(permguard_host::keys::ring::testing::CONTROL_ATTEST),
+            ];
             let data_ring = Arc::clone(&rings[1]);
             audit.seal_with(Arc::clone(&rings[0])
                 as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
@@ -316,7 +322,7 @@ fn launch_host(
             });
             // The Host's spaces and their attestations under the test Authority Plane's CA.
             let control = Space::new(
-                PlaneId::from_bytes([0x25; 16]),
+                permguard_host::keys::ring::testing::CONTROL_SPACE,
                 members::control_plane(&stem),
             )
             .expect("a space");
@@ -418,7 +424,6 @@ fn launch_host(
                         connector: Some(connector),
                         appraisal: golden_appraisal(),
                         live: Arc::clone(&tasks.live),
-                        streams: None,
                         shipping: None,
                         importing: None,
                     })],

@@ -55,7 +55,6 @@ const SHAPED: &[&str] = &[
     "GetKeyRingStatesRequest",
     "GetKeyRingStatesResponse",
     "KeyState",
-    "HeldActivation",
     "Jwk",
     "GetStatusResponse",
     "HostDegraded",

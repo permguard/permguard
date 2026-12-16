@@ -1288,13 +1288,6 @@ fn keys_bundle_samples() -> Vec<Sample> {
             Item::Peer {
                 manifest: vec![0x84],
                 presentation: vec![0xA0],
-                statements: vec![permguard_host::membership::record::RingStatement {
-                    ring: "data.attest".to_owned(),
-                    epoch: 1,
-                    suite: permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
-                    keys: vec!["{}".to_owned()],
-                    binding: vec![0x84],
-                }],
                 coordinator: vec![permguard_host::membership::record::RingStatement {
                     ring: "host.operations".to_owned(),
                     epoch: 1,
@@ -1383,9 +1376,9 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_host::membership::record::{
         Action, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry, Invitation, Kind,
         Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest, MembershipAnswer,
-        MembershipRequest, OperatorApproval, Pending, RingPin, RingStatement, Role, SpaceRef,
-        Status, Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes,
-        result_bytes, result_digest,
+        MembershipRequest, OperatorApproval, Pending, RingStatement, SpaceRef, Status, Task,
+        TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
+        result_digest,
     };
     use permguard_objects::crypto::suite::Suite;
     use permguard_objects::digest::Digest;
@@ -1472,24 +1465,6 @@ fn membership_samples() -> Vec<Sample> {
         member_assurance: AssuranceProfile::Production,
         min_assurance: (epoch > 1).then_some(AssuranceProfile::Development),
         assurance_binding: (epoch > 1).then(|| binding.clone()),
-        // Past genesis the member re-pinned its ring: the replaced set retiring beside it.
-        ring_pins: std::iter::once(RingPin {
-            retiring: false,
-            owner: Role::Member,
-            ring: "data.attest".to_owned(),
-            epoch: if epoch > 1 { 2 } else { 1 },
-            key_set_digest: [9; 32],
-            binding: vec![0x84],
-        })
-        .chain((epoch > 1).then(|| RingPin {
-            retiring: true,
-            owner: Role::Member,
-            ring: "data.attest".to_owned(),
-            epoch: 1,
-            key_set_digest: [8; 32],
-            binding: vec![0x84],
-        }))
-        .collect(),
         epoch,
         lease_policy: LeasePolicy {
             max_session_seconds: 3600,
@@ -1554,7 +1529,6 @@ fn membership_samples() -> Vec<Sample> {
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task.clone()],
         member_assurance: AssuranceProfile::Production,
-        ring_statements: vec![statement.clone()],
         requested_at: 1_800_000_000,
         coordinator_address: optional.then(|| "https://coordinator:7443".to_owned()),
         identity: optional.then(|| vec![0xA0]),
@@ -1615,7 +1589,6 @@ fn membership_samples() -> Vec<Sample> {
                 "manifest.assurance_binding",
                 "manifest.restore",
                 "claim.record",
-                "ring_pin.retiring",
             ],
             decoder(|bytes| verdict(Manifest::decode(bytes))),
         ),
@@ -1624,49 +1597,6 @@ fn membership_samples() -> Vec<Sample> {
             statement.encode().expect("encodes"),
             &[],
             decoder(|bytes| verdict(RingStatement::decode(bytes))),
-        ),
-        sample(
-            "cutover",
-            permguard_host::membership::record::Cutover {
-                ring: "data.attest".to_owned(),
-                epoch: 2,
-                streams: vec![
-                    ("permguard.decisions".to_owned(), 41),
-                    ("permguard.events".to_owned(), 7),
-                ],
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            decoder(|bytes| verdict(permguard_host::membership::record::Cutover::decode(bytes))),
-        ),
-        sample(
-            "acknowledgement",
-            permguard_host::membership::record::Acknowledgement {
-                ring: "data.attest".to_owned(),
-                epoch: 2,
-                stream: "permguard.decisions".to_owned(),
-                through_seq: 40,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            decoder(|bytes| {
-                verdict(permguard_host::membership::record::Acknowledgement::decode(
-                    bytes,
-                ))
-            }),
-        ),
-        sample(
-            "delivered",
-            permguard_host::membership::record::Delivered {
-                epoch: 2,
-                at: 1_800_000_100,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            decoder(|bytes| verdict(permguard_host::membership::record::Delivered::decode(bytes))),
         ),
         sample(
             "zone_request",
@@ -1771,14 +1701,7 @@ fn membership_samples() -> Vec<Sample> {
                             anchor: None,
                         },
                     ],
-                    pins: vec![permguard_host::membership::record::RingPin {
-                        owner: permguard_host::membership::record::Role::Member,
-                        ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
-                        epoch: 2,
-                        key_set_digest: [0xA2; 32],
-                        binding: vec![0xA2; 8],
-                        retiring: false,
-                    }],
+                    keys: vec![vec![0xA2; 32]],
                 }],
                 issued_at: 1_800_000_100,
                 channel_binding: [7; 32],
@@ -2149,7 +2072,6 @@ fn membership_samples() -> Vec<Sample> {
                 selector: Selector::parse("plane/data/*").expect("a selector"),
                 tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                ring_statements: vec![statement.clone()],
                 name: Some("dp-eu-1".to_owned()),
                 groups: Some(vec!["eu".to_owned()]),
                 authority: Some(permguard_host::membership::record::Authority::new(
@@ -2187,7 +2109,6 @@ fn membership_samples() -> Vec<Sample> {
                 selector: Selector::parse("plane/data/*").expect("a selector"),
                 tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                ring_statements: vec![statement.clone()],
                 name: None,
                 groups: None,
                 authority: None,
@@ -2215,7 +2136,6 @@ fn membership_samples() -> Vec<Sample> {
                 selector: Selector::parse("plane/data/*").expect("a selector"),
                 tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                ring_statements: vec![statement.clone()],
                 name: None,
                 groups: None,
                 authority: None,
@@ -2456,8 +2376,8 @@ fn keys_samples() -> Vec<Sample> {
 fn stream_samples() -> Vec<Sample> {
     use permguard_stream::engine::ingest::{Answer, Outcome, Ship};
     use permguard_stream::engine::{
-        ConsumerState, Cutover, Fence, ForkMark, RunEnd, RunStatement, Span, Spans, State,
-        StreamKey, Subscription, SubscriptionState,
+        ConsumerState, Fence, ForkMark, RunEnd, RunStatement, Span, Spans, State, StreamKey,
+        Subscription, SubscriptionState,
     };
 
     let key = StreamKey::new(
@@ -2528,18 +2448,6 @@ fn stream_samples() -> Vec<Sample> {
                 vec![span(1, "data.attest:a"), span(9, "data.attest:b")],
             ),
         ],
-    };
-    let cutover = Cutover {
-        stream: format!(
-            "data/decisions/{}/{}",
-            key.resource_component(),
-            "06".repeat(16)
-        ),
-        membership_id: SCOPE_ID,
-        ring: "data.attest".to_owned(),
-        kid: "data.attest:b".to_owned(),
-        from_seq: 9,
-        confirmed: true,
     };
     let statement_decoder = || -> Option<Decoder> {
         Some(Box::new(|bytes: &[u8]| {
@@ -2614,12 +2522,6 @@ fn stream_samples() -> Vec<Sample> {
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(Spans::decode(bytes)))),
         ),
-        sample(
-            "stream_cutover",
-            cutover.encode().expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Cutover::decode(bytes)))),
-        ),
         // WP-5.3: the ingest's message and answers, a consumer's STATE and fork mark.
         sample(
             "ship_message",
@@ -2690,24 +2592,6 @@ fn stream_samples() -> Vec<Sample> {
             .encode()
             .expect("encodes"),
             &[],
-            Some(Box::new(|bytes: &[u8]| {
-                verdict(Subscription::decode(bytes))
-            })),
-        ),
-        sample(
-            "subscription",
-            Subscription {
-                membership_id: SCOPE_ID,
-                task_id: "decisions".to_owned(),
-                required: false,
-                runs: Vec::new(),
-                boots: Vec::new(),
-                points: Vec::new(),
-                state: SubscriptionState::Paused { epoch: 2 },
-            }
-            .encode()
-            .expect("encodes"),
-            &["subscription.paused_epoch"],
             Some(Box::new(|bytes: &[u8]| {
                 verdict(Subscription::decode(bytes))
             })),
@@ -2861,6 +2745,7 @@ fn session_samples() -> Vec<Sample> {
                 proof: "a.b.c".to_owned(),
                 presentation: vec![0x80],
                 statement: vec![0x80],
+                attest: vec![0x80],
             }
             .encode()
             .expect("encodes"),

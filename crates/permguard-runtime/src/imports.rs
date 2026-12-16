@@ -5,10 +5,10 @@
 //!
 //! `shared-bounded` decides only on shared history the Host verified within
 //! `events.pull.max_staleness`, and the Host verifies a coordinator's checkpoint when it imports.
-//! The re-pin pass imports once a minute, so a bound below a minute refused most decisions with
-//! nothing behind. A `shared-bounded` member imports on its own pass instead, every half of its
-//! bound, within [`FLOOR`] and [`CEILING`]: a healthy import keeps the history fresher than the bound
-//! asks, and the re-pin pass leaves the import to it.
+//! The membership pass imports once a minute, so a bound below a minute refused most decisions
+//! with nothing behind. A `shared-bounded` member imports on its own pass instead, every half of
+//! its bound, within [`FLOOR`] and [`CEILING`]: a healthy import keeps the history fresher than the
+//! bound asks, and the membership pass leaves the import to it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,8 +17,8 @@ use permguard_host::api::HostApi;
 
 /// The shortest pass: each one opens an import session per ledger.
 pub const FLOOR: Duration = Duration::from_secs(2);
-/// The longest: the re-pin pass's.
-pub const CEILING: Duration = crate::repin::PASS;
+/// The longest: the membership pass's.
+pub const CEILING: Duration = crate::memberships::PASS;
 
 /// The pass a bound of `max_staleness` is met by: half of it, within [`FLOOR`] and [`CEILING`].
 pub fn interval_for(max_staleness: Duration) -> Duration {

@@ -71,9 +71,9 @@ use sha2::{Digest as _, Sha256};
 
 pub use consumer::{Admission, Consumer, ConsumerState, ForkMark, MAX_VIEW_BYTES};
 pub use producer::{
-    Cutover, MAX_CUTOVER_BYTES, MAX_SIGNERS_BYTES, MAX_SUBSCRIPTION_BYTES, Position,
-    PressureBounds, Producer, Receipt, Restored, Sealing, Span, Spans, Subscription,
-    SubscriptionState, canonical_jwk, decode_group, encode_group,
+    MAX_SIGNERS_BYTES, MAX_SUBSCRIPTION_BYTES, Position, PressureBounds, Producer, Receipt,
+    Restored, Sealing, Span, Spans, Subscription, SubscriptionState, canonical_jwk, decode_group,
+    encode_group,
 };
 pub use run::{Fence, RunEnd, RunStatement};
 pub use state::State;
@@ -333,18 +333,12 @@ impl Descriptor {
             ));
         }
         if let Some(task) = self.task {
-            // The ring the task's provider signs with: what `rings_needed` adds to the
-            // coordinator's `host.operations`, which every manifest pins.
-            let ring = permguard_host::membership::rings_needed(&[task_of(task)])
-                .into_iter()
-                .find(|needed| {
-                    *needed
-                        != (
-                            permguard_host::membership::record::Role::Coordinator,
-                            HOST_OPERATIONS,
-                        )
-                })
-                .map_or(HOST_OPERATIONS, |(_, ring)| ring);
+            // The ring the task's provider signs with: its registered key's purpose.
+            let ring = match task {
+                TaskType::DecisionsShip | TaskType::EventsShip => DATA_ATTEST,
+                TaskType::PolicyMirror | TaskType::EventsImport => CONTROL_ATTEST,
+                TaskType::AuditCheckpoints | TaskType::ZoneSecrets => HOST_OPERATIONS,
+            };
             if ring != self.ring {
                 return refused(format!(
                     "the `{}` task is not signed with `{}`",
@@ -394,26 +388,6 @@ impl Descriptor {
             &resource.to_string(),
             producer,
         )
-    }
-}
-
-/// A task of `task_type`, for the ring a task needs.
-fn task_of(task_type: TaskType) -> permguard_host::membership::record::Task {
-    permguard_host::membership::record::Task {
-        task_id: "stream".to_owned(),
-        task_type,
-        selector: permguard_core::authz::Selector::exactly(Resource::host()),
-        resource_types: Vec::new(),
-        required: false,
-        limits: permguard_host::membership::record::Limits {
-            max_body_bytes: 1,
-            max_concurrency: 1,
-            max_rate_per_minute: 1,
-            max_batch_records: 1,
-            retention_seconds: 1,
-        },
-        assurance_requirements: Vec::new(),
-        version: 1,
     }
 }
 
@@ -577,13 +551,11 @@ impl Streams {
 }
 
 /// The producers the engine serves, by the name a Plane declares its stream under: what the
-/// server hands the composition as its [`permguard_host::composition::StreamEngine`], and the
-/// membership side as its [`permguard_host::composition::StreamCutovers`] (WP-5.2).
+/// server hands the composition as its [`permguard_host::composition::StreamEngine`].
 #[derive(Default)]
 pub struct Served {
     producers:
         std::collections::BTreeMap<String, Arc<dyn permguard_host::composition::StreamAppender>>,
-    cutovers: Vec<Arc<dyn permguard_host::composition::StreamCutovers>>,
     shipping: Vec<Arc<dyn permguard_host::composition::StreamShipping>>,
     prunables: Vec<Arc<dyn retention::Prunable>>,
     inspected: Vec<Arc<dyn reads::Inspect>>,
@@ -618,7 +590,6 @@ impl Served {
     pub fn with<P>(mut self, name: &str, producer: Arc<P>) -> Self
     where
         P: permguard_host::composition::StreamAppender
-            + permguard_host::composition::StreamCutovers
             + permguard_host::composition::StreamShipping
             + retention::Prunable
             + reads::Inspect
@@ -628,8 +599,6 @@ impl Served {
             name.to_owned(),
             Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamAppender>,
         );
-        self.cutovers
-            .push(Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>);
         self.prunables
             .push(Arc::clone(&producer) as Arc<dyn retention::Prunable>);
         self.inspected
@@ -669,28 +638,6 @@ impl permguard_host::composition::StreamEngine for Served {
         stream: &str,
     ) -> Option<Arc<dyn permguard_host::composition::StreamConsumerReads>> {
         self.consumers.get(stream).map(Arc::clone)
-    }
-}
-
-impl permguard_host::composition::StreamCutovers for Served {
-    fn due(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        kid: &str,
-    ) -> Result<Vec<(String, u64)>, String> {
-        let mut due = Vec::new();
-        for producer in &self.cutovers {
-            due.extend(producer.due(membership_id, ring, kid)?);
-        }
-        Ok(due)
-    }
-
-    fn journaled(&self, ring: &str, kid: &str, streams: &[(String, u64)]) -> Result<(), String> {
-        for producer in &self.cutovers {
-            producer.journaled(ring, kid, streams)?;
-        }
-        Ok(())
     }
 }
 

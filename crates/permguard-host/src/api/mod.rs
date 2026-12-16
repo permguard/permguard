@@ -59,9 +59,9 @@ pub use identity::{
     IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
 };
 pub use keys::{
-    HeldActivationView, KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke,
-    RingBinding, RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings,
-    RotateRing, RunKeyRevoke,
+    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke, RingBinding,
+    RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing,
+    RunKeyRevoke,
 };
 pub use replay::Replay;
 pub use status::{Assurance, ComponentView, DegradedView, StatusView};
@@ -265,8 +265,6 @@ pub struct HostApi {
     /// The shipper's wake, `true` asking it to reconcile, once the runtime drives one
     /// (iteration 04, WP-31.3).
     shipper: std::sync::OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
-    /// Called when an operator's revocation committed (BUG-0223).
-    rings_moved: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// How this facade waits between the shipping passes of a drain it runs itself, once the
     /// runtime gives one (iteration 05, decision C10): this library holds no timer of its own.
     pause: std::sync::OnceLock<Pause>,
@@ -333,7 +331,6 @@ impl HostApi {
             local_shipping: None,
             ship_sessions: Arc::default(),
             shipper: std::sync::OnceLock::new(),
-            rings_moved: std::sync::OnceLock::new(),
             pause: std::sync::OnceLock::new(),
             approval_ttl: plans::DEFAULT_APPROVAL_TTL,
             token_standing: None,
@@ -378,16 +375,6 @@ impl HostApi {
         self.approval_ttl = ttl;
         self.token_standing = Some(tokens);
         self
-    }
-
-    /// Calls `hook` whenever an operator's revocation committed (BUG-0223): a revoked active key
-    /// is replaced at once, without the publish-ahead window, so the re-pin pass revises the
-    /// memberships this Host coordinates then, not at its next minute, and a member opening its
-    /// next session pins the replacement. Set once; a second hook is refused.
-    pub fn on_rings_moved(&self, hook: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
-        self.rings_moved
-            .set(hook)
-            .map_err(|_| "the rings' hook is set already".to_owned())
     }
 
     /// This facade shipping its Data Plane's streams to its own Control Plane through `local`
@@ -1402,7 +1389,6 @@ pub(crate) mod testing {
                 // these controls are untouched (WP-4.2).
                 appraisal: crate::membership::appraisal::tests::appraisal(),
                 live: Arc::default(),
-                streams: None,
                 shipping: None,
                 importing: None,
             })],

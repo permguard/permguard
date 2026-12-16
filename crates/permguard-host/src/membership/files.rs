@@ -18,8 +18,7 @@
 //! ├── progress/<membership_id>/
 //! │   ├── <task_id>.cbor                 the last report, with the coordinator's received_at
 //! │   ├── <task_id>.session              the last session leased for the task
-//! │   ├── <task_id>.<sha256(resource)>.zone   a zone receipt
-//! │   └── manifest.delivered             the last manifest epoch delivered
+//! │   └── <task_id>.<sha256(resource)>.zone   a zone receipt
 //! ├── replay/<membership_id>/<task_id>/0000.cbor … 1023.cbor
 //! ├── verifications/<membership_id>      a coordinator's pending proof request
 //! │   └── results/<operation_id>         immutable exact answers for recovery and replay
@@ -74,7 +73,6 @@ const META: &str = "META";
 const LAST: &str = "LAST";
 const ANCHOR: &str = "ANCHOR";
 const FORKED: &str = "FORKED";
-const DELIVERED: &str = "manifest.delivered";
 const ZONE_RECEIPT: &str = "zone";
 
 impl From<StorageError> for MembershipError {
@@ -148,11 +146,6 @@ fn place(doc: &Doc<'_>) -> Place {
         Doc::Session { membership, task } => (
             vec![PROGRESS.to_owned(), hex(membership)],
             format!("{task}.session"),
-            false,
-        ),
-        Doc::Delivered { membership } => (
-            vec![PROGRESS.to_owned(), hex(membership)],
-            DELIVERED.to_owned(),
             false,
         ),
         Doc::ZoneReceipt {
@@ -414,9 +407,7 @@ impl FileMembers {
                 let dir = progress.subdir(&member, false)?;
                 for name in names(&dir)? {
                     let bytes = view(&dir, &name)?;
-                    let doc = if name == DELIVERED {
-                        DocOwned::Delivered(membership)
-                    } else if let Some(stem) = name.strip_suffix(&format!(".{ZONE_RECEIPT}")) {
+                    let doc = if let Some(stem) = name.strip_suffix(&format!(".{ZONE_RECEIPT}")) {
                         let (task, digest) =
                             stem.rsplit_once('.').ok_or_else(|| unexpected(&name))?;
                         let resource = super::zone::Receipt::decode(&bytes)?.resource;
@@ -560,7 +551,6 @@ enum DocOwned {
     Lease([u8; 16], String),
     Progress([u8; 16], String),
     Session([u8; 16], String),
-    Delivered([u8; 16]),
     ZoneReceipt([u8; 16], String, String),
     ReplaySlot([u8; 16], String, u64),
     Verification([u8; 16]),
@@ -578,7 +568,6 @@ impl DocOwned {
             Self::Lease(membership, task) => Doc::Lease { membership, task },
             Self::Progress(membership, task) => Doc::Progress { membership, task },
             Self::Session(membership, task) => Doc::Session { membership, task },
-            Self::Delivered(membership) => Doc::Delivered { membership },
             Self::ZoneReceipt(membership, task, resource) => Doc::ZoneReceipt {
                 membership,
                 task,

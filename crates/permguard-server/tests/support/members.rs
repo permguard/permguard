@@ -340,6 +340,7 @@ pub fn coordinating(
     (
         CoordinatingSpace {
             identifier: coordinator.space.identifier().clone(),
+            plane_id,
             registrations: slot,
             service: coordinator.service,
             attesting: coordinator.attestation.attesting(),

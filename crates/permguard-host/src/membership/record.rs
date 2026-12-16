@@ -11,9 +11,8 @@
 //! | task               | {1 task_id, 2 type, 3 provider_role, 4 consumer_role, 5 selector, 6 resource_types, 7 required, 8 limits, 9 assurance_requirements, 10 version} (10: WP-4.4) |
 //! | capability         | {1 type, 2 version, 3 role}: a contract a Host registered, `provider` or `consumer` (WP-4.4) |
 //! | lease_policy       | {1 max_session_seconds, 2 offline_grace_seconds, 3 clock_skew_seconds, 4 dormant_after_seconds, 5 revoke_after_seconds} |
-//! | ring_pin           | {1 owner, 2 ring, 3 epoch, 4 key_set_digest, 5 binding, 6? retiring} (6: WP-4.5)             |
 //! | ring_statement     | {1 ring, 2 epoch, 3 suite, 4 keys, 5 binding}                                                 |
-//! | manifest payload   | {1 membership_id, 2 coordinator, 3 member, 4 selector, 5 tasks, 6 member_assurance, 7? min_assurance, 8? assurance_binding, 9 ring_pins, 10 epoch, 11 lease_policy, 12? previous_manifest_digest, 13 issued_at, 14 not_after, 15 status} |
+//! | manifest payload   | {1 membership_id, 2 coordinator, 3 member, 4 selector, 5 tasks, 6 member_assurance, 7? min_assurance, 8? assurance_binding, 10 epoch, 11 lease_policy, 12? previous_manifest_digest, 13 issued_at, 14 not_after, 15 status} |
 //! | claim              | {1 control, 2 class, 3 by, 4? record} (WP-4.2)                                                |
 //! | assurance_binding  | {1 member, 2 task_ids, 3 policy_revision, 4 claims, 5 result_digest, 6 appraised_by, 7 issued_at, 8 expires_at, 9 verdict} (WP-4.2) |
 //! | assurance_result   | {1 member, 2 task_ids, 3 policy_revision, 4 claims}, digested (WP-4.2)                       |
@@ -31,13 +30,10 @@
 //! | last_session       | {1 at, 2 member_boot_id}: `progress/<membership_id>/<task_id>.session` (WP-4.4)               |
 //! | watch_request      | {1 positions [{1 key, 2 counter}]} (WP-4.4)                                                   |
 //! | watch_event        | {1 hints [{1 key, 2 head, 3 counter}]}, empty a heartbeat (WP-4.4)                            |
-//! | cutover            | {1 ring, 2 epoch, 3 streams [{1 stream, 2 from_seq}]} (WP-4.5)                              |
-//! | acknowledgement    | {1 ring, 2 epoch, 3 stream, 4 through_seq} (WP-4.5)                                         |
-//! | delivered          | {1 epoch, 2 at}: `progress/<membership_id>/manifest.delivered` (WP-4.5)                     |
 //! | replay_entry       | {1 task_id, 2 request_id, 3 message_digest, 4 answer, 5 seq}: `replay/<membership_id>/` (WP-4.4) |
 //! | invitation         | {1 invite_id, 2 token_key, 3 selector, 4 tasks, 5 expires, 6? expected_fingerprint, 7? min_assurance, 8 max_uses, 9 created_at, 10 created_by} |
-//! | enrollment request | {1 invite_id, 2 token_proof, 3 selector, 4 tasks, 5 member, 6 ring_statements, 7 capabilities} (7: WP-4.4) |
-//! | pending membership | {1 membership_id, 2 invite_id, 3 coordinator, 4 member, 5 selector, 6 tasks, 7 member_assurance, 8 ring_statements, 9 requested_at, 10? coordinator_address, 11? identity, 12 capabilities} (12: WP-4.4) |
+//! | enrollment request | {1 invite_id, 2 token_proof, 3 selector, 4 tasks, 5 member, 7 capabilities} (7: WP-4.4) |
+//! | pending membership | {1 membership_id, 2 invite_id, 3 coordinator, 4 member, 5 selector, 6 tasks, 7 member_assurance, 9 requested_at, 10? coordinator_address, 11? identity, 12 capabilities} (12: WP-4.4) |
 //! | enroll answer      | {1 membership_id, 2 status, 3 coordinator}                                                    |
 //! | membership request | {1 action, 2 membership_id, 3? held_epoch}                                                    |
 //! | membership answer  | {1 status, 2 manifests, 3 ring_statements}                                                    |
@@ -58,12 +54,12 @@ use permguard_objects::digest::Digest;
 
 use crate::identity::record::{Labelled, RecordError, encode, is_uuid_v7, uint};
 
-/// The most bytes one record takes: a manifest with its pins, a pending membership with its ring
+/// The most bytes one record takes: a manifest with its tasks, a journal entry with its ring
 /// statements.
 pub const MAX_RECORD_BYTES: usize = 256 * 1024;
 /// The most tasks one membership grants.
 pub const MAX_TASKS: usize = 32;
-/// The most rings one membership pins, or one request presents.
+/// The most ring statements one record carries.
 pub const MAX_RINGS: usize = 16;
 /// The most keys one ring statement carries.
 pub const MAX_KEYS: usize = 64;
@@ -643,34 +639,6 @@ fn capabilities_value(capabilities: &[Capability]) -> Result<Value, RecordError>
     ))
 }
 
-/// A manifest's pins: one current set per owner and ring, and at most one retiring set beside
-/// it, of a lower epoch (WP-4.5).
-fn check_pins(pins: Vec<RingPin>) -> Result<Vec<RingPin>, RecordError> {
-    for pin in &pins {
-        let same = |retiring: bool| {
-            pins.iter()
-                .filter(|other| {
-                    other.owner == pin.owner && other.ring == pin.ring && other.retiring == retiring
-                })
-                .collect::<Vec<_>>()
-        };
-        if same(pin.retiring).len() != 1 {
-            return Err(RecordError(format!(
-                "the {} `{}` is pinned twice",
-                pin.owner.as_str(),
-                pin.ring
-            )));
-        }
-        if pin.retiring && !same(false).iter().any(|current| current.epoch > pin.epoch) {
-            return Err(RecordError(format!(
-                "a retiring `{}` needs a current set of a later epoch",
-                pin.ring
-            )));
-        }
-    }
-    Ok(pins)
-}
-
 /// Reads the tasks of a record: at most [`MAX_TASKS`], ids unique.
 fn read_tasks(values: Vec<Value>) -> Result<Vec<Task>, RecordError> {
     if values.len() > MAX_TASKS {
@@ -869,60 +837,7 @@ impl MemberRecord {
     }
 }
 
-/// A ring a membership pins: whose, which, at what epoch and set, and the identity-signed
-/// binding that vouches for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RingPin {
-    pub owner: Role,
-    pub ring: String,
-    pub epoch: u64,
-    pub key_set_digest: [u8; 32],
-    pub binding: Vec<u8>,
-    /// The set a re-pin replaced, kept to verify the spans below each stream's cutover until
-    /// they are acknowledged (WP-4.5, owner decision); label 6 present only when set.
-    pub retiring: bool,
-}
-
-impl RingPin {
-    pub(crate) fn value(&self) -> Result<Value, RecordError> {
-        Ok(Value::Map(
-            vec![
-                (Value::Int(1), Value::Text(self.owner.as_str().to_owned())),
-                (Value::Int(2), Value::Text(self.ring.clone())),
-                (Value::Int(3), uint(self.epoch)?),
-                (Value::Int(4), Value::Bytes(self.key_set_digest.to_vec())),
-                (Value::Int(5), Value::Bytes(self.binding.clone())),
-            ]
-            .into_iter()
-            .chain(self.retiring.then_some((Value::Int(6), Value::Bool(true))))
-            .collect(),
-        ))
-    }
-
-    pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a ring pin")?;
-        let pin = Self {
-            owner: map.text(1)?.parse()?,
-            ring: map.text(2)?,
-            epoch: map.uint(3)?,
-            key_set_digest: map.fixed(4)?,
-            binding: map.bytes(5)?,
-            retiring: match map.optional_value(6)? {
-                None => false,
-                Some(Value::Bool(true)) => true,
-                Some(_) => {
-                    return Err(RecordError(
-                        "a ring pin's label 6 is `true` or absent".to_owned(),
-                    ));
-                }
-            },
-        };
-        map.finish()?;
-        Ok(pin)
-    }
-}
-
-/// A ring as a Host presents it for pinning: its keys and the binding of their set.
+/// A key set as a Host presents it: its keys and the binding of their set to its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingStatement {
     pub ring: String,
@@ -1039,7 +954,6 @@ pub struct Manifest {
     pub min_assurance: Option<AssuranceProfile>,
     /// The coordinator's appraisal of the controls the tasks require; `None` when none does.
     pub assurance_binding: Option<AssuranceBinding>,
-    pub ring_pins: Vec<RingPin>,
     pub epoch: u64,
     pub lease_policy: LeasePolicy,
     /// The digest of the manifest this one succeeds; `None` at genesis.
@@ -1074,15 +988,6 @@ impl Manifest {
         if let Some(binding) = &self.assurance_binding {
             pairs.push((Value::Int(8), binding.value()?));
         }
-        pairs.push((
-            Value::Int(9),
-            Value::Array(
-                self.ring_pins
-                    .iter()
-                    .map(RingPin::value)
-                    .collect::<Result<_, _>>()?,
-            ),
-        ));
         pairs.push((Value::Int(10), uint(self.epoch)?));
         pairs.push((Value::Int(11), self.lease_policy.value()?));
         if let Some(previous) = &self.previous {
@@ -1101,10 +1006,6 @@ impl Manifest {
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         bounded(bytes, "a membership manifest")?;
         let mut map = Labelled::read(bytes, "a membership manifest")?;
-        let pins = map.array(9)?;
-        if pins.len() > MAX_RINGS {
-            return Err(RecordError(format!("at most {MAX_RINGS} ring pins")));
-        }
         let manifest = Self {
             membership_id: map.id(1)?,
             coordinator: SpaceRef::read(map.value(2)?)?,
@@ -1117,11 +1018,6 @@ impl Manifest {
                 .optional_value(8)?
                 .map(AssuranceBinding::read)
                 .transpose()?,
-            ring_pins: check_pins(
-                pins.into_iter()
-                    .map(RingPin::read)
-                    .collect::<Result<_, _>>()?,
-            )?,
             epoch: map.uint(10)?,
             lease_policy: LeasePolicy::read(map.value(11)?)?,
             previous: map.optional_digest(12)?,
@@ -1717,7 +1613,6 @@ pub struct EnrollRequest {
     pub selector: Selector,
     pub tasks: Vec<Task>,
     pub member: SpaceRef,
-    pub ring_statements: Vec<RingStatement>,
     /// The contracts the member registered (WP-4.4).
     pub capabilities: Vec<Capability>,
     /// The member name requested, or fixed by the invitation; the approval decides.
@@ -1740,7 +1635,6 @@ impl EnrollRequest {
             (Value::Int(3), Value::Text(self.selector.to_string())),
             (Value::Int(4), tasks_value(&self.tasks)?),
             (Value::Int(5), self.member.value()?),
-            (Value::Int(6), statements_value(&self.ring_statements)?),
             (Value::Int(7), capabilities_value(&self.capabilities)?),
         ];
         if let Some(name) = &self.name {
@@ -1767,7 +1661,6 @@ impl EnrollRequest {
             selector: selector(&map.text(3)?)?,
             tasks: read_tasks(map.array(4)?)?,
             member: SpaceRef::read(map.value(5)?)?,
-            ring_statements: read_statements(map.array(6)?)?,
             capabilities: read_capabilities(map.array(7)?)?,
             name: map.optional_text(8)?.map(member_name).transpose()?,
             groups: map.optional_array(9)?.map(read_groups).transpose()?,
@@ -1789,7 +1682,6 @@ pub struct Pending {
     pub selector: Selector,
     pub tasks: Vec<Task>,
     pub member_assurance: AssuranceProfile,
-    pub ring_statements: Vec<RingStatement>,
     pub requested_at: u64,
     /// Where the member reaches its coordinator: the member's copy only.
     pub coordinator_address: Option<String>,
@@ -1820,7 +1712,6 @@ impl Pending {
                 Value::Int(7),
                 Value::Text(self.member_assurance.as_str().to_owned()),
             ),
-            (Value::Int(8), statements_value(&self.ring_statements)?),
             (Value::Int(9), uint(self.requested_at)?),
         ];
         if let Some(address) = &self.coordinator_address {
@@ -1853,7 +1744,6 @@ impl Pending {
             selector: selector(&map.text(5)?)?,
             tasks: read_tasks(map.array(6)?)?,
             member_assurance: profile(&map.text(7)?)?,
-            ring_statements: read_statements(map.array(8)?)?,
             requested_at: map.uint(9)?,
             coordinator_address: map.optional_text(10)?,
             identity: map.optional_bytes(11)?,
@@ -1977,8 +1867,8 @@ impl MembershipRequest {
 }
 
 /// What the coordinator answers a `membership` session: the status, the manifests the member
-/// does not hold yet, oldest first, and the statements of the coordinator's pinned rings, which
-/// verify them.
+/// does not hold yet, oldest first, and the statements of the coordinator's `host.operations` set
+/// each was signed under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MembershipAnswer {
     pub status: Status,
@@ -2029,7 +1919,7 @@ pub enum Kind {
     /// A member enrolled, consuming its invitation; the detail is the pending membership.
     Enrolled,
     /// A manifest was issued or accepted: approval, rejection, suspension, resumption, fence,
-    /// revocation, expiry or a re-pin; the detail is the signed manifest.
+    /// revocation or expiry; the detail is the signed manifest.
     Manifest,
     /// The member side joined a coordinator: the detail is the pending membership as the member
     /// keeps it.
@@ -2039,11 +1929,6 @@ pub enum Kind {
     /// The coordinator saw an epoch it never issued: the membership is held for review until
     /// revoked (WP-4.3); the entry's epoch is the one seen.
     Held,
-    /// A member's cutover to a re-pinned set; the detail is the [`Cutover`] (WP-4.5).
-    Cutover,
-    /// A stream's spans under a retiring set acknowledged; the detail is the
-    /// [`Acknowledgement`] (WP-4.5).
-    Acknowledged,
     /// The coordinator learnt that the Authority Plane revoked the Host its subject names, by
     /// `host_id`: held revoked from then on, across restarts (Revocation, Host compromised).
     HostRevoked,
@@ -2059,8 +1944,6 @@ impl Kind {
             Self::Joined => "joined",
             Self::Orphaned => "orphaned",
             Self::Held => "held",
-            Self::Cutover => "cutover",
-            Self::Acknowledged => "acknowledged",
             Self::HostRevoked => "host_revoked",
         }
     }
@@ -2078,8 +1961,6 @@ impl FromStr for Kind {
             Self::Joined,
             Self::Orphaned,
             Self::Held,
-            Self::Cutover,
-            Self::Acknowledged,
             Self::HostRevoked,
         ]
         .into_iter()
@@ -2459,10 +2340,6 @@ pub enum MessageKind {
     Progress,
     /// A [`WatchRequest`]: the session then belongs to the watch.
     Watch,
-    /// A [`RingStatement`] the member's ring moved to: the re-pin (WP-4.5).
-    Repin,
-    /// A [`Cutover`] fixing each stream's first sequence under the new set (WP-4.5).
-    Cutover,
 }
 
 impl MessageKind {
@@ -2471,8 +2348,6 @@ impl MessageKind {
             Self::Handler => None,
             Self::Progress => Some("progress"),
             Self::Watch => Some("watch"),
-            Self::Repin => Some("repin"),
-            Self::Cutover => Some("cutover"),
         }
     }
 
@@ -2481,8 +2356,6 @@ impl MessageKind {
             None => Ok(Self::Handler),
             Some("progress") => Ok(Self::Progress),
             Some("watch") => Ok(Self::Watch),
-            Some("repin") => Ok(Self::Repin),
-            Some("cutover") => Ok(Self::Cutover),
             Some(other) => Err(RecordError(format!("`{other}` is not a task message kind"))),
         }
     }
@@ -2967,13 +2840,8 @@ impl ReplayEntry {
     }
 }
 
-/// The most streams one cutover names (WP-4.5).
-pub const MAX_STREAMS: usize = 64;
-/// The longest stream name.
-pub const MAX_STREAM_BYTES: usize = 256;
-
 impl RingStatement {
-    /// The statement's bytes, as a re-pin carries it (WP-4.5).
+    /// The statement's bytes, as a session's proof, a shipped batch or a journal entry carries it.
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let Value::Map(pairs) = self.value()? else {
             return Err(RecordError("a ring statement is a map".to_owned()));
@@ -2987,147 +2855,4 @@ impl RingStatement {
             .map_err(|error| RecordError(format!("a ring statement: {error}")))?;
         Self::read(value)
     }
-}
-
-fn ring_name(text: String) -> Result<String, RecordError> {
-    bounded_text(text, MAX_NAME_BYTES, "a ring")
-}
-
-/// A member's cutover to the set a re-pin accepted: the first sequence each stream signs under
-/// it (WP-4.5, owner decision); the old set verifies only below.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cutover {
-    pub ring: String,
-    /// The ring epoch the re-pin accepted.
-    pub epoch: u64,
-    /// `(stream, from_seq)`, in stream order, each once.
-    pub streams: Vec<(String, u64)>,
-}
-
-impl Cutover {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let mut streams = self.streams.clone();
-        streams.sort();
-        encode(vec![
-            (Value::Int(1), Value::Text(self.ring.clone())),
-            (Value::Int(2), uint(self.epoch)?),
-            (
-                Value::Int(3),
-                Value::Array(
-                    streams
-                        .iter()
-                        .map(|(stream, from)| {
-                            Ok(Value::Map(vec![
-                                (Value::Int(1), Value::Text(stream.clone())),
-                                (Value::Int(2), uint(*from)?),
-                            ]))
-                        })
-                        .collect::<Result<_, RecordError>>()?,
-                ),
-            ),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        bounded(bytes, "a cutover")?;
-        let mut map = Labelled::read(bytes, "a cutover")?;
-        let ring = ring_name(map.text(1)?)?;
-        let epoch = map.uint(2)?;
-        let values = map.array(3)?;
-        map.finish()?;
-        // None when the member signs no stream under the ring (owner decision, after the review).
-        if values.len() > MAX_STREAMS {
-            return Err(RecordError(format!(
-                "a cutover names at most {MAX_STREAMS} streams"
-            )));
-        }
-        let mut streams = Vec::with_capacity(values.len());
-        for value in values {
-            let mut stream = Labelled::from_value(value, "a cutover stream")?;
-            let name = bounded_text(stream.text(1)?, MAX_STREAM_BYTES, "a stream")?;
-            let from = stream.uint(2)?;
-            stream.finish()?;
-            streams.push((name, from));
-        }
-        if !streams.windows(2).all(|pair| pair[0].0 < pair[1].0) {
-            return Err(RecordError(
-                "a cutover names its streams in order, each once".to_owned(),
-            ));
-        }
-        Ok(Self {
-            ring,
-            epoch,
-            streams,
-        })
-    }
-}
-
-/// One stream's spans under a retiring set, acknowledged through `through_seq` (WP-4.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Acknowledgement {
-    pub ring: String,
-    pub epoch: u64,
-    pub stream: String,
-    pub through_seq: u64,
-}
-
-impl Acknowledgement {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
-            (Value::Int(1), Value::Text(self.ring.clone())),
-            (Value::Int(2), uint(self.epoch)?),
-            (Value::Int(3), Value::Text(self.stream.clone())),
-            (Value::Int(4), uint(self.through_seq)?),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        small_bounded(bytes, "an acknowledgement")?;
-        let mut map = Labelled::read(bytes, "an acknowledgement")?;
-        let acknowledgement = Self {
-            ring: ring_name(map.text(1)?)?,
-            epoch: map.uint(2)?,
-            stream: bounded_text(map.text(3)?, MAX_STREAM_BYTES, "a stream")?,
-            through_seq: map.uint(4)?,
-        };
-        map.finish()?;
-        Ok(acknowledgement)
-    }
-}
-
-/// The last manifest epoch a coordinator delivered to its member, by a lease or a sync (WP-4.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Delivered {
-    pub epoch: u64,
-    pub at: u64,
-}
-
-impl Delivered {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
-            (Value::Int(1), uint(self.epoch)?),
-            (Value::Int(2), uint(self.at)?),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        small(bytes, "a delivery")?;
-        let mut map = Labelled::read(bytes, "a delivery")?;
-        let delivered = Self {
-            epoch: map.uint(1)?,
-            at: map.uint(2)?,
-        };
-        map.finish()?;
-        Ok(delivered)
-    }
-}
-
-/// The most bytes an acknowledgement takes: two names and two numbers.
-const MAX_ACKNOWLEDGEMENT_BYTES: usize = 1024;
-
-fn small_bounded(bytes: &[u8], what: &str) -> Result<(), RecordError> {
-    if bytes.len() > MAX_ACKNOWLEDGEMENT_BYTES {
-        return Err(RecordError(format!("{what} is out of its bound")));
-    }
-    Ok(())
 }

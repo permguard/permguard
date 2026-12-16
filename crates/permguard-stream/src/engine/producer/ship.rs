@@ -66,10 +66,6 @@ const BACKOFF_CAP_MS: u64 = 30_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscriptionState {
     Active,
-    /// Answered `unverifiable` at the membership's `epoch`: resumes once the epoch moves.
-    Paused {
-        epoch: u64,
-    },
     /// Answered `fork`, `gone`, `closed`, or acknowledged beyond what the producer holds:
     /// stopped until an operator acts.
     Stopped {
@@ -234,10 +230,6 @@ impl Subscription {
         ];
         match &self.state {
             SubscriptionState::Active => pairs.push((5, uint(0)?)),
-            SubscriptionState::Paused { epoch } => {
-                pairs.push((5, uint(1)?));
-                pairs.push((6, uint(*epoch)?));
-            }
             SubscriptionState::Stopped { reason } => {
                 pairs.push((5, uint(2)?));
                 pairs.push((7, Value::Text(reason.clone())));
@@ -319,9 +311,6 @@ impl Subscription {
         }
         let state = match map.uint(5)? {
             0 => SubscriptionState::Active,
-            1 => SubscriptionState::Paused {
-                epoch: map.uint(6)?,
-            },
             2 => SubscriptionState::Stopped {
                 reason: map.text(7)?,
             },
@@ -1196,7 +1185,7 @@ impl<C: RecordCodec> Producer<C> {
             }
             match self.seal_within(&resource, max_records, max_record_bytes)? {
                 super::Sealing::Sealed { .. } => continue,
-                super::Sealing::Nothing | super::Sealing::AwaitingCutover { .. } => {
+                super::Sealing::Nothing => {
                     return Ok(None);
                 }
             }
@@ -1394,11 +1383,8 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             loop {
                 match self.seal(&resource, u64::MAX) {
                     Ok(super::Sealing::Sealed { .. }) => sealed += 1,
-                    // A forked stream seals nothing; one awaiting its cutover is sealed by the
-                    // key the coordinator journals, which the reset retires: left to the drain's
-                    // mark.
-                    Ok(super::Sealing::Nothing | super::Sealing::AwaitingCutover { .. })
-                    | Err(StreamError::Forked { .. }) => break,
+                    // A forked stream seals nothing: left to the drain's mark.
+                    Ok(super::Sealing::Nothing) | Err(StreamError::Forked { .. }) => break,
                     Err(error) => return Err(error.to_string()),
                 }
             }
@@ -1415,7 +1401,6 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             for subscription in subscriptions {
                 let state = match &subscription.state {
                     SubscriptionState::Active => continue,
-                    SubscriptionState::Paused { epoch } => format!("paused at epoch {epoch}"),
                     // Stopped by this member, not by an answer of the coordinator (BUG-0441).
                     SubscriptionState::Stopped { reason }
                         if reason == codes::stream::UNSHIPPABLE =>
@@ -1590,27 +1575,12 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             }
             let resource = physical.key.resource.clone();
             let writer = physical.writer();
-            // A new key waiting for its cutover ships nothing until it is journaled (after the
-            // review): no session is opened for it.
-            if super::seal::cutover_of(&writer.dir)
-                .map_err(wrap)?
-                .is_some_and(|cutover| !cutover.confirmed)
-            {
-                continue;
-            }
             let mut subscription =
                 subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)
                     .map_err(wrap)?
                     .unwrap_or_else(|| Subscription::new(subscribed));
-            let mut changed = subscription.required != subscribed.required;
+            let changed = subscription.required != subscribed.required;
             subscription.required = subscribed.required;
-            match subscription.state {
-                SubscriptionState::Paused { epoch } if subscribed.epoch > epoch => {
-                    subscription.state = SubscriptionState::Active;
-                    changed = true;
-                }
-                _ => {}
-            }
             if changed
                 || subscription_of(&writer.dir, &subscribed.membership_id, subscribed.task_id)
                     .map_err(wrap)?
@@ -1898,8 +1868,9 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                     subscription.set_acked(shipment.run, answer.acked);
                     true
                 }
-                // Said when it happens (BUG-0104): the subscription waits for the membership to
-                // move, and nothing ships under it until then.
+                // Said when it happens (BUG-0104): the batch is signed by a key the coordinator
+                // holds no registration of yet, a rotation this space's next registration
+                // carries; the subscription backs off and ships it again then.
                 Outcome::Unverifiable => {
                     tracing::warn!(
                         event.name = "host.stream.unverifiable",
@@ -1907,13 +1878,9 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
                         code = codes::stream::UNVERIFIABLE,
                         stream = %resource,
                         run = %hex(&shipment.run),
-                        epoch = subscribed.epoch,
-                        "the coordinator cannot verify the batch under the pins of this epoch: \
-                         the subscription is paused until the membership moves"
+                        "the coordinator cannot verify the batch under the keys this space \
+                         registered there: shipped again once its registration carries the key"
                     );
-                    subscription.state = SubscriptionState::Paused {
-                        epoch: subscribed.epoch,
-                    };
                     false
                 }
                 Outcome::Fork | Outcome::Gone | Outcome::Closed => {
@@ -1952,10 +1919,16 @@ impl<C: RecordCodec> StreamShipping for Producer<C> {
             keep_subscription(&writer.dir, &subscription).map_err(wrap)?;
             go_on
         };
-        self.backoff
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&Self::backoff_key(resource, subscribed));
+        // A batch the coordinator cannot verify yet is offered again later, backing off as a
+        // deferral does; any other answer ends the backoff.
+        if answer.outcome == Outcome::Unverifiable {
+            self.deferred(subscribed, resource)?;
+        } else {
+            self.backoff
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&Self::backoff_key(resource, subscribed));
+        }
         self.truncate(&physical).map_err(wrap)?;
         Ok(go_on)
     }

@@ -24,6 +24,9 @@ const CAPABILITY: &str = "join";
 const MAX_BYTES: u64 = 64 * 1024;
 /// The longest wait between two attempts while the coordinator does not answer.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// The longest a join at start waits for its space's registration at the Control Plane it
+/// follows: past it, the join is made all the same, and refused by name if nothing registered.
+const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
 
 /// The running joins; dropping it stops them with the server.
 pub struct Joining(tokio::task::JoinHandle<()>);
@@ -38,7 +41,16 @@ impl Drop for Joining {
 /// already holds as many memberships as it names invitations never reads them again: an operator
 /// may remove or reissue them once the replica joined. A Host that cannot join at all, with no
 /// client to reach a coordinator, is refused at start rather than retried for ever.
-pub fn drive(api: Arc<HostApi>, join: HostJoin, health: Health) -> anyhow::Result<Joining> {
+///
+/// A Control Plane opens no session to a space it holds no registration of (SEC-002), so the
+/// joins wait first, at most [`REGISTRATION_WAIT`], for the registering pass to have registered a
+/// space at the Control Plane it follows, when `registered` carries that pass's count.
+pub fn drive(
+    api: Arc<HostApi>,
+    join: HostJoin,
+    health: Health,
+    registered: Option<tokio::sync::watch::Receiver<usize>>,
+) -> anyhow::Result<Joining> {
     if let Err(refusal) = api.can_join() {
         anyhow::bail!(
             "host.join: this Host cannot reach a coordinator: {}",
@@ -46,6 +58,18 @@ pub fn drive(api: Arc<HostApi>, join: HostJoin, health: Health) -> anyhow::Resul
         );
     }
     Ok(Joining(tokio::spawn(async move {
+        if let Some(mut registered) = registered {
+            let waited =
+                tokio::time::timeout(REGISTRATION_WAIT, registered.wait_for(|count| *count > 0))
+                    .await;
+            if !matches!(waited, Ok(Ok(_))) {
+                tracing::warn!(
+                    event.name = "host.join_unregistered",
+                    component = "host",
+                    "no space of this Host registered at the Control Plane it follows in time:                      the join is made all the same"
+                );
+            }
+        }
         let (held, pending) = api.joined_memberships();
         let mut waiting = pending;
         let mut refusal: Option<String> = None;

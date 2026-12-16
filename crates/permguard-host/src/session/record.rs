@@ -8,7 +8,7 @@
 //! | ------------ | ------------------------------------------------------------------------------------------------------ |
 //! | presentation | {1 identity document, 2 [succession records], 3 epoch-1 public key}: what `GET /host/v1/identity` answers |
 //! | `open`       | {1 version, 2 operation, 3? membership_id, 4? task, 5 challenge, 6 declared_assurance}                 |
-//! | `proved`     | {1 proof, 2 presentation, 3 statement}                                                                 |
+//! | `proved`     | {1 proof, 2 presentation, 3 statement, 4 attest}                                                       |
 //!
 //! Every map is closed and canonical; an absent optional member is omitted, never null. The
 //! `proof` is the compact JWS `first_contact::Attesting::prove` signs, for the `open`'s challenge:
@@ -206,15 +206,19 @@ impl Open {
 }
 
 /// The coordinator's answer to `open`: its first-contact proof for the member's challenge, the
-/// Host identity the proof names, and the ring statement whose digest it binds.
+/// Host identity the proof names, the ring statement whose digest it binds, and the Control Plane
+/// space's `control.attest` statement, bound to that Host identity by its binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proved {
     pub proof: String,
     /// The coordinator Host identity's presentation.
     pub presentation: Vec<u8>,
     /// The deterministic CBOR of the coordinator's `host.operations` ring statement, what signs
-    /// manifests and leases.
+    /// manifests, leases and zone keys.
     pub statement: Vec<u8>,
+    /// The deterministic CBOR of the Control Plane space's `control.attest` ring statement, what
+    /// signs head statements and import checkpoints.
+    pub attest: Vec<u8>,
 }
 
 impl Proved {
@@ -223,6 +227,7 @@ impl Proved {
             (Value::Int(1), Value::Text(self.proof.clone())),
             (Value::Int(2), Value::Bytes(self.presentation.clone())),
             (Value::Int(3), Value::Bytes(self.statement.clone())),
+            (Value::Int(4), Value::Bytes(self.attest.clone())),
         ])
     }
 
@@ -233,6 +238,7 @@ impl Proved {
             proof: map.text(1)?,
             presentation: map.bytes(2)?,
             statement: map.bytes(3)?,
+            attest: map.bytes(4)?,
         };
         map.finish()?;
         Ok(proved)
