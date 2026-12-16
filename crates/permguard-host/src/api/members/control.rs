@@ -6,27 +6,28 @@
 //!
 //! | Route                                          | Grant              | Answer                              |
 //! | ---------------------------------------------- | ------------------ | ----------------------------------- |
-//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, the join     |
+//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, those joined |
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended               |
 
 use permguard_core::idempotency::Idempotency;
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Principal, operations};
 use permguard_core::{ErrorClass, codes};
 
 use super::{
-    CoordinatorView, DOMAIN, HostApi, JoinMembership, MemberView, Mutation, NarrowView, REVOKE_RUN,
-    Receipt, Refusal, failure, id_of, invalid, refusal_of, selector, tasks,
+    DOMAIN, HostApi, MemberView, Mutation, REVOKE_RUN, Receipt, Refusal, failure, invalid,
+    refusal_of,
 };
 use crate::identity::record::uuid_text;
 use crate::membership::AUDIT_REVOKED;
-use crate::membership::member::Join;
+use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Failure};
 
 /// How long a replace waits for its streams to drain unless told otherwise.
@@ -36,9 +37,9 @@ pub const DRAIN_TIMEOUT_MAX: Duration = Duration::from_secs(3600);
 /// How often a draining replace looks again.
 const DRAIN_RETRY: Duration = Duration::from_millis(500);
 
-/// `POST /host/v1/memberships/control/replace`: the invitation of the new coordinator, as
-/// `POST /host/v1/memberships/join` takes it, and how the old one is left.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `POST /host/v1/memberships/control/replace`: how the coordinator in force is left before the
+/// space joins the one its configuration names now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceControl {
     /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
@@ -47,15 +48,6 @@ pub struct ReplaceControl {
     pub idempotency: Idempotency,
     /// Why, recorded with each revocation: printable text of 1 to 256 bytes.
     pub reason: String,
-    pub coordinator: CoordinatorView,
-    pub invite_id: String,
-    /// The token the new coordinator's operator handed over, base64url; never kept.
-    pub token: String,
-    pub requested: NarrowView,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
     /// How long the ship subscriptions may take to acknowledge their streams' heads: 60 seconds
     /// unless given, at most 3600.
     #[serde(default)]
@@ -63,17 +55,6 @@ pub struct ReplaceControl {
     /// Revokes even when a stream is still behind, its records left in the trail.
     #[serde(default)]
     pub abandon_unshipped: bool,
-}
-
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for ReplaceControl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReplaceControl")
-            .field("idempotency", &self.idempotency)
-            .field("invite_id", &self.invite_id)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
 }
 
 /// `POST /host/v1/memberships/control/release`.
@@ -116,8 +97,9 @@ pub struct StreamAbandoned {
 pub struct ControlReplaced {
     pub ended: Vec<ControlEnded>,
     pub abandoned: Vec<StreamAbandoned>,
-    /// The membership joined with the new coordinator, pending its approval.
-    pub joined: MemberView,
+    /// The memberships joined with the new coordinator, one under each grant there that admits
+    /// the space.
+    pub joined: Vec<MemberView>,
 }
 
 /// What a release did.
@@ -150,10 +132,11 @@ fn reason_of(reason: &str) -> Result<(), Refusal> {
 }
 
 impl HostApi {
-    /// `POST /host/v1/memberships/control/replace`: checks the new invitation as a join would,
-    /// waits until no stream is behind its subscriptions, revokes every `control` membership of
-    /// the coordinator in force, then joins the new one (iteration 05, decision C10). A check
-    /// that fails or a drain that does not complete changes nothing.
+    /// `POST /host/v1/memberships/control/replace`: once the space's configuration names its new
+    /// Control Plane (`dataPlane.control`), waits until no stream is behind its subscriptions,
+    /// revokes every `control` membership of the coordinator in force, then joins the new one
+    /// inside its grants (iteration 05, decision C10). A check that fails or a drain that does not
+    /// complete changes nothing.
     pub async fn replace_control(
         &self,
         actor: &Actor,
@@ -175,25 +158,7 @@ impl HostApi {
             }
             Some(_) => return Err(invalid("`drain_timeout_seconds` is 1 to 3600")),
         };
-        let join = Join {
-            coordinator: Self::followed(memberships)?,
-            invite_id: id_of(&replace.invite_id)?,
-            token: URL_SAFE_NO_PAD
-                .decode(&replace.token)
-                .map_err(|_| invalid("`token` is base64url"))?,
-            selector: selector(&replace.requested.selector)?,
-            tasks: tasks(&replace.requested.tasks)?,
-            name: replace.name.clone(),
-            groups: replace.groups.clone(),
-            authority: replace.coordinator.authority.as_ref().map(Into::into),
-        };
-        if crate::membership::record::MembershipKind::of(&join.tasks)
-            != Some(crate::membership::record::MembershipKind::Control)
-        {
-            return Err(invalid(
-                "the invitation grants no `control` membership: join it beside the coordinator",
-            ));
-        }
+        let coordinator = Self::followed(memberships)?;
         // The coordinator in force and its live `control` memberships: what the replace ends.
         let ignored = memberships.store.ignored();
         let in_force: BTreeMap<[u8; 16], [u8; 16]> = memberships
@@ -205,9 +170,10 @@ impl HostApi {
         // A replace to the coordinator already in force has nothing to replace: refused, so a
         // replace asked again after it completed never ends the coordinator it joined.
         if in_force.keys().any(|id| {
-            memberships.store.membership(id).is_some_and(|held| {
-                held.request.coordinator.identifier == join.coordinator.identifier
-            })
+            memberships
+                .store
+                .membership(id)
+                .is_some_and(|held| held.request.coordinator.identifier == coordinator.identifier)
         }) {
             return Err(Refusal::new(
                 ErrorClass::Conflict,
@@ -215,7 +181,7 @@ impl HostApi {
                 format!(
                     "the coordinator {} is the `control` coordinator in force already: nothing \
                      to replace",
-                    join.coordinator.identifier
+                    coordinator.identifier
                 ),
             ));
         }
@@ -227,10 +193,14 @@ impl HostApi {
                 "this Host has no `control` coordinator to replace: join the new one",
             ));
         }
-        // Checked first, so nothing ends for an invitation the join would refuse.
-        self.acting_member(memberships, connector)?
-            .admissible(&join, &ending)
-            .map_err(refusal_of)?;
+        // Checked first, so nothing ends for a join this space could never make.
+        if memberships.capabilities.runs_a_control_plane() {
+            return Err(refusal_of(
+                crate::membership::MembershipError::MembershipConflict(
+                    "a Control Plane's space follows no Control Plane".to_owned(),
+                ),
+            ));
+        }
         let behind = self.drain_shipping(timeout).await?;
         if !behind.is_empty() && !replace.abandon_unshipped {
             let named: Vec<String> = behind
@@ -276,22 +246,13 @@ impl HostApi {
             );
         }
         let joined = self
-            .join_membership(
-                actor,
-                JoinMembership {
-                    idempotency: replace.idempotency.clone(),
-                    coordinator: replace.coordinator.clone(),
-                    invite_id: replace.invite_id.clone(),
-                    token: replace.token.clone(),
-                    requested: replace.requested.clone(),
-                    name: replace.name.clone(),
-                    groups: replace.groups.clone(),
-                },
-            )
+            .acting_member(memberships, connector)?
+            .join(Initiator::of(&admitted.principal), coordinator)
             .await
-            .map_err(|refusal| {
+            .map_err(|error| {
                 // The one step no check can take first: the new coordinator's answer. It keeps
-                // its class and code, and says what was ended before it.
+                // its code, and says what was ended before it.
+                let refusal = refusal_of(error);
                 let Some(error) = refusal.error() else {
                     return refusal;
                 };
@@ -299,8 +260,8 @@ impl HostApi {
                     error.class(),
                     error.code(),
                     format!(
-                        "{}; the `control` memberships {} were ended first: join the new \
-                         coordinator again with a good invitation",
+                        "{}; the `control` memberships {} were ended first: the space joins the \
+                         new coordinator at its next start, inside a grant there",
                         error.disclosed_message(permguard_core::Disclosure::Minimal),
                         ended
                             .iter()
@@ -314,6 +275,11 @@ impl HostApi {
                 }
                 Refusal::Api(said)
             })?;
+        let viewing = self.viewing(memberships);
+        let joined = joined
+            .iter()
+            .map(|held| MemberView::of(held, &viewing))
+            .collect();
         Ok(ControlReplaced {
             ended,
             abandoned: behind

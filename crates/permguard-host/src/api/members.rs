@@ -5,9 +5,9 @@
 //!
 //! | Route                                          | Grant              | Answer                                   |
 //! | ---------------------------------------------- | ------------------ | ---------------------------------------- |
-//! | `POST /host/v1/members/invites`                | `membership.admin` | the invitation and its token, once       |
-//! | `GET /host/v1/members/invites`                 | `membership.read`  | the invitations, by hash, never a token  |
-//! | `DELETE /host/v1/members/invites/{id}`         | `membership.admin` | a receipt                                |
+//! | `POST /host/v1/members/grants`                 | `members.grant`    | the grant, with a management answer      |
+//! | `GET /host/v1/members/grants`, `…/{id}`        | `membership.read`  | the grants, paginated                    |
+//! | `POST …/grants/{id}/suspend`, `resume`, `revoke` | `members.revoke` | the grant and what the change reached    |
 //! | `GET /host/v1/members`, `…/{id}`               | `membership.read`  | status, selector, tasks, epoch, lease    |
 //! | `POST …/{id}/approve`, `reject`                | `membership.admin` | a receipt and the manifest               |
 //! | `POST …/{id}/suspend`, `resume`, `fence`       | `membership.admin` | a receipt and the manifest, a new epoch  |
@@ -15,8 +15,7 @@
 //! | `GET …/{id}/sessions`                          | `membership.read`  | the open task sessions, with boot ids    |
 //! | `POST …/{id}/verify`                           | `membership.admin` | proof now, or a durable scheduled proof  |
 //! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | `membership.admin` | a plan; a receipt and the manifest       |
-//! | `POST /host/v1/memberships/join`, `…/{id}/sync`| `membership.admin` | the member's view of the membership      |
-//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, the one joined    |
+//! | `POST /host/v1/memberships/{id}/sync`          | `membership.admin` | the member's view of the membership      |
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended                    |
 //!
 //! `POST /host/v1/members/enroll` and `POST /host/v1/tasks/{task}/session` run only inside a
@@ -43,19 +42,18 @@ use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{Planned, rfc3339};
 use crate::identity::record::uuid_text;
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
-use crate::membership::member::{Connector, Join, Member, Target};
+use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::{
-    AssuranceBinding, Invitation, LeasePolicy, Limits, Manifest, OperatorApproval, Role, SpaceRef,
-    Status, Task, TaskType,
+    AssuranceBinding, LeasePolicy, Limits, Manifest, OperatorApproval, Role, SpaceRef, Status,
+    Task, TaskType,
 };
 use crate::membership::service::code_of;
 use crate::membership::{
     APPRAISE, APPROVE, AUDIT_APPRAISED, AUDIT_APPROVED, AUDIT_ASSURANCE_APPROVED,
-    AUDIT_ASSURANCE_REVOKED, AUDIT_FENCED, AUDIT_INVITE_REVOKED, AUDIT_INVITED,
-    AUDIT_MEMBER_RECORD, AUDIT_REJECTED, AUDIT_RESUMED, AUDIT_REVOKE_PLANNED, AUDIT_REVOKED,
-    AUDIT_SUSPENDED, AUDIT_VERIFIED, Capabilities, Coordinator, DOMAIN, FENCE, Held, INVITE,
-    INVITE_REVOKE, MEMBER_RECORD, MembershipError, Narrow, NewInvite, Offered, REJECT, RESUME,
-    REVOKE_PLAN, REVOKE_RUN, SUSPEND, Store, VERIFY,
+    AUDIT_ASSURANCE_REVOKED, AUDIT_FENCED, AUDIT_MEMBER_RECORD, AUDIT_REJECTED, AUDIT_RESUMED,
+    AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_SUSPENDED, AUDIT_VERIFIED, Capabilities,
+    Coordinator, DOMAIN, FENCE, Held, MEMBER_RECORD, MembershipError, Narrow, Offered, REJECT,
+    RESUME, REVOKE_PLAN, REVOKE_RUN, SUSPEND, Store, VERIFY,
 };
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Failure};
@@ -63,10 +61,13 @@ use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use permguard_objects::cose::Sign1;
 
 mod control;
+mod grants;
+
 pub use control::{
     ClusterLeft, ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT,
     DRAIN_TIMEOUT_MAX, ReleaseControl, ReplaceControl, StreamAbandoned,
 };
+pub use grants::{ChangeGrant, CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer};
 
 /// The revocation a plan names.
 const REVOKE: &str = "members.revoke";
@@ -238,8 +239,8 @@ impl TaskView {
 
 /// Refuses a ship task whose `max_body_bytes` is below the floor one batch needs (BUG-0441): its
 /// member could seal a batch no message of the task carries, and the membership would look
-/// healthy and ship nothing. Asked of an invitation, a join and an approval, never of a manifest
-/// already signed.
+/// healthy and ship nothing. Asked of a grant and an approval, never of a manifest already
+/// signed.
 fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
     let Some(floor) = crate::membership::shipping::ship_floor(task.task_type) else {
         return Ok(());
@@ -284,7 +285,7 @@ fn time(text: &str, what: &str) -> Result<u64, Refusal> {
         .ok_or_else(|| invalid(format!("`{what}` is an RFC 3339 time")))
 }
 
-/// Reads a membership or invitation id in its UUID text.
+/// Reads a membership or grant id in its UUID text.
 pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
     if !text.is_ascii() {
         return Err(invalid("an id is the UUID's text"));
@@ -302,52 +303,6 @@ pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
         return Err(invalid(format!("`{text}` is not an id")));
     }
     Ok(id)
-}
-
-/// `POST /host/v1/members/invites`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateInvite {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    /// RFC 3339; 24 hours from now when absent, at most 7 days.
-    #[serde(default)]
-    pub expires: Option<String>,
-    #[serde(default)]
-    pub expected_fingerprint: Option<String>,
-    #[serde(default)]
-    pub min_assurance: Option<String>,
-    /// Always 1: an invitation is used once.
-    #[serde(default = "one")]
-    pub max_uses: u64,
-    /// The member name (WP-10.1): 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The member's groups (WP-10.1), sorted, each once.
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
-}
-
-fn one() -> u64 {
-    1
-}
-
-/// What creating an invitation answers: the token, once.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteCreated {
-    pub receipt: Receipt,
-    pub invite_id: String,
-    /// 256 random bits, base64url without padding: shown now and never again.
-    pub token: String,
-    pub expires: String,
-    /// The Authority Plane this Host trusts (iteration 05, decisions C7 and I5): what the
-    /// handoff carries to the member; `null` when the Host holds no trust.
-    #[serde(default)]
-    pub authority: Option<AuthorityView>,
 }
 
 /// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
@@ -373,79 +328,6 @@ impl From<&AuthorityView> for crate::membership::record::Authority {
     fn from(view: &AuthorityView) -> Self {
         Self::new(view.issuer.as_deref(), &view.audience)
     }
-}
-
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for InviteCreated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InviteCreated")
-            .field("invite_id", &self.invite_id)
-            .field("expires", &self.expires)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
-}
-
-/// What the engine keeps of an invitation's issue: everything but the token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct InviteIssued {
-    receipt: Receipt,
-    invite_id: String,
-    expires: String,
-}
-
-/// The refusal of a retried invitation: its token was shown once and is held nowhere.
-fn shown_once() -> Refusal {
-    Refusal::new(
-        ErrorClass::Conflict,
-        codes::host::INVITE_TOKEN_SHOWN,
-        "the invitation was issued and its token cannot be shown again: delete it and invite again",
-    )
-}
-
-/// One invitation, as listed: by its hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteView {
-    pub invite_id: String,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    pub expires: String,
-    pub expected_fingerprint: Option<String>,
-    pub min_assurance: Option<String>,
-    pub max_uses: u64,
-    /// `issued`, `consumed`, `expired` or `revoked`.
-    pub status: String,
-    pub created_at: String,
-    pub created_by: String,
-}
-
-impl InviteView {
-    fn of(invitation: &Invitation, status: &str) -> Self {
-        Self {
-            invite_id: uuid_text(&invitation.invite_id),
-            selector: invitation.selector.to_string(),
-            tasks: invitation.tasks.iter().map(TaskView::from).collect(),
-            expires: rfc3339(invitation.expires),
-            expected_fingerprint: invitation.expected_fingerprint.clone(),
-            min_assurance: invitation.min_assurance.map(|p| p.as_str().to_owned()),
-            max_uses: invitation.max_uses,
-            status: status.to_owned(),
-            created_at: rfc3339(invitation.created_at),
-            created_by: invitation.created_by.clone(),
-        }
-    }
-}
-
-/// `GET /host/v1/members/invites`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Invites {
-    pub invites: Vec<InviteView>,
-}
-
-/// What deleting an invitation answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteDeleted {
-    pub receipt: Receipt,
 }
 
 /// A membership's party, as the Host API spells it: a space, by its identifier and plane id, on
@@ -499,6 +381,8 @@ impl From<&LeasePolicy> for LeasePolicyView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberView {
     pub membership_id: String,
+    /// The grant the membership was made under.
+    pub grant_id: String,
     /// This Host's role in it.
     pub role: String,
     pub status: String,
@@ -1031,6 +915,7 @@ impl MemberView {
         };
         Self {
             membership_id: uuid_text(&held.request.membership_id),
+            grant_id: uuid_text(&held.request.grant_id),
             role: held.role.as_str().to_owned(),
             status: held.status.as_str().to_owned(),
             epoch: held.epoch(),
@@ -1333,49 +1218,6 @@ pub struct RunMemberRevoke {
     pub receipt: String,
 }
 
-/// `POST /host/v1/memberships/join`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct JoinMembership {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    pub coordinator: CoordinatorView,
-    pub invite_id: String,
-    /// The token the coordinator's operator handed over, base64url; never kept.
-    pub token: String,
-    pub requested: NarrowView,
-    /// The member name (WP-10.1): 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The member's groups (WP-10.1), sorted, each once.
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
-}
-
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for JoinMembership {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JoinMembership")
-            .field("idempotency", &self.idempotency)
-            .field("invite_id", &self.invite_id)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
-}
-
-/// What an invitation says of its coordinator, out of band with the token: where and who it is
-/// are the Control Plane the joining space follows (`dataPlane.control`), never the invitation's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoordinatorView {
-    /// The Authority Plane the coordinator trusts, as its invitation named it (iteration 05,
-    /// decision C7); absent from an older coordinator.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<AuthorityView>,
-}
-
 /// `POST /host/v1/memberships/{id}/sync`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1454,7 +1296,7 @@ pub fn coordinator_changed(reason: &str) -> bool {
 const COORDINATOR_CHANGED: &str = "the Control Plane the membership names is proved by another \
      Host than the one it names: if its identity was reset, its memberships ended there; end \
      this one on this Host with `permguard host members revoke plan <id>` and `revoke run`, which \
-     records it `orphaned`, and join the coordinator's new identity with a new invitation";
+     records it `orphaned`; the space joins the coordinator's new identity at its next start";
 
 pub fn refusal_of(error: MembershipError) -> Refusal {
     // What the coordinator refused keeps its code where the caller can act on it; a transport
@@ -1482,9 +1324,13 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
             codes::host::MEMBERSHIP_UNKNOWN => {
                 (ErrorClass::NotFound, codes::host::MEMBERSHIP_UNKNOWN)
             }
-            // The name the join asked for is another live member Host's (BUG-0289).
-            codes::host::MEMBER_NAME_TAKEN => {
-                (ErrorClass::Conflict, codes::host::MEMBER_NAME_TAKEN)
+            // No grant there admits the space, or the one that does refused it.
+            codes::iam::GRANT_OUTSIDE_LINEAGE => {
+                (ErrorClass::Validation, codes::iam::GRANT_OUTSIDE_LINEAGE)
+            }
+            codes::host::TASK_UNSERVED => (ErrorClass::Validation, codes::host::TASK_UNSERVED),
+            codes::host::MEMBERSHIP_CONFLICT => {
+                (ErrorClass::Conflict, codes::host::MEMBERSHIP_CONFLICT)
             }
             codes::host::IDENTITY_RESET_INCOMPLETE => {
                 (ErrorClass::Conflict, codes::host::IDENTITY_RESET_INCOMPLETE)
@@ -1497,16 +1343,17 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
             ),
             _ => (ErrorClass::Unavailable, codes::common::UNAVAILABLE),
         };
-        let message = if code == codes::host::MEMBER_NAME_TAKEN {
-            "the coordinator refused the member name asked for: another live member Host holds \
-             it; choose another name, or revoke that Host's memberships first"
-        } else {
-            "the coordinator did not complete it"
-        };
+        let message = "the coordinator did not complete it";
         return Refusal::Api(
             permguard_core::ApiError::new(class, code, message)
                 .with_internal(format!("`{said}`: {reason}")),
         );
+    }
+    if let MembershipError::GrantUnstanding(message) = &error {
+        return Refusal::Denied(permguard_core::AccessDenial::Forbidden {
+            code: codes::common::FORBIDDEN,
+            message: message.clone(),
+        });
     }
     if let MembershipError::Fenced(message) = &error {
         return Refusal::Denied(permguard_core::AccessDenial::Forbidden {
@@ -1515,7 +1362,7 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         });
     }
     let class = match &error {
-        MembershipError::Unknown(_) => ErrorClass::NotFound,
+        MembershipError::Unknown(_) | MembershipError::GrantUnknown(_) => ErrorClass::NotFound,
         MembershipError::Conflict { expected, current } => {
             return Refusal::revision_mismatch(*expected, *current);
         }
@@ -1528,6 +1375,7 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         | MembershipError::RecordConflict(_)
         | MembershipError::MembershipConflict(_)
         | MembershipError::AuthorityMismatch(_)
+        | MembershipError::GrantTerminal(_)
         | MembershipError::OutOfOrder(_) => ErrorClass::Conflict,
         MembershipError::AssuranceUnavailable(_)
         | MembershipError::Ring(_)
@@ -1830,173 +1678,6 @@ impl HostApi {
         })
     }
 
-    /// `POST /host/v1/members/invites`.
-    pub async fn create_invite(
-        &self,
-        actor: &Actor,
-        invite: CreateInvite,
-    ) -> Result<InviteCreated, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        // A retired identity offers nothing more.
-        self.host_identity()?;
-        let memberships = self.memberships_now_of(actor)?;
-        if invite.max_uses != 1 {
-            return Err(invalid("`max_uses` is 1: an invitation is used once"));
-        }
-        let offered = tasks(&invite.tasks)?;
-        // `zone.secrets` is offered only by a Host that serves it, one running a Control Plane:
-        // the approval refuses it `task_unserved` otherwise, and a member would join for keys it
-        // never receives (BUG-0096).
-        for task in offered
-            .iter()
-            .filter(|task| task.task_type == crate::membership::record::TaskType::ZoneSecrets)
-        {
-            if !memberships.capabilities.acts(
-                task.task_type,
-                task.version,
-                crate::membership::record::Role::Coordinator,
-            ) {
-                return Err(Refusal::new(
-                    ErrorClass::Validation,
-                    codes::host::TASK_UNSERVED,
-                    format!(
-                        "this Host serves no `{}` version {} as a coordinator: it cannot offer it",
-                        task.task_type.as_str(),
-                        task.version
-                    ),
-                ));
-            }
-        }
-        let new = NewInvite {
-            selector: selector(&invite.selector)?,
-            tasks: offered,
-            expires: invite
-                .expires
-                .as_deref()
-                .map(|text| time(text, "expires"))
-                .transpose()?,
-            expected_fingerprint: invite.expected_fingerprint.clone(),
-            min_assurance: invite.min_assurance.as_deref().map(profile).transpose()?,
-            name: invite.name.clone(),
-            groups: invite.groups.clone(),
-        };
-        let mutation = Mutation {
-            idempotency: invite.idempotency.clone(),
-            expected_revision: None,
-        };
-        let now = self.time.now_secs();
-        let by = admitted.principal.to_string();
-        // The engine keeps what a mutation answers, to replay it: the token stays out of it, in
-        // this cell, so it reaches the caller once and no file.
-        let minted = std::cell::Cell::new(None::<[u8; 32]>);
-        let issued = self.transact(
-            DOMAIN,
-            &admitted.principal,
-            INVITE,
-            AUDIT_INVITED,
-            &mutation,
-            &invite,
-            None,
-            || Ok(()),
-            |applying| {
-                let (invitation, token) = memberships
-                    .store
-                    .invite(applying, new.clone(), &by, now)
-                    .map_err(failure)?;
-                minted.set(Some(token));
-                Ok(Applied {
-                    revision: 0,
-                    target: Some(uuid_text(&invitation.invite_id)),
-                    value: InviteIssued {
-                        receipt: self.receipt(applying.operation_id(), 0),
-                        invite_id: uuid_text(&invitation.invite_id),
-                        expires: rfc3339(invitation.expires),
-                    },
-                })
-            },
-            |_, _, _| Err(shown_once()),
-        )?;
-        // A retry is answered from the replay window, which holds no token.
-        let token = minted.take().ok_or_else(shown_once)?;
-        Ok(InviteCreated {
-            receipt: issued.receipt,
-            invite_id: issued.invite_id,
-            token: URL_SAFE_NO_PAD.encode(token),
-            expires: issued.expires,
-            // The Authority Plane this Host trusts, for the member to compare before it sends
-            // anything, and the sign that this Host reads the labels of iteration 05 (decisions
-            // C7 and I5).
-            authority: memberships.store.authority().map(Into::into),
-        })
-    }
-
-    /// `GET /host/v1/members/invites`.
-    pub fn invites(&self, actor: &Actor) -> Result<Invites, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
-        let now = self.time.now_secs();
-        Ok(Invites {
-            invites: self
-                .memberships_now_of(actor)?
-                .store
-                .invitations(now)
-                .iter()
-                .map(|(invitation, status)| InviteView::of(invitation, status))
-                .collect(),
-        })
-    }
-
-    /// `DELETE /host/v1/members/invites/{id}`.
-    pub async fn delete_invite(
-        &self,
-        actor: &Actor,
-        id: &str,
-        idempotency: Idempotency,
-    ) -> Result<InviteDeleted, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now_of(actor)?;
-        let invite_id = id_of(id)?;
-        let mutation = Mutation {
-            idempotency,
-            expected_revision: None,
-        };
-        let now = self.time.now_secs();
-        self.transact(
-            DOMAIN,
-            &admitted.principal,
-            INVITE_REVOKE,
-            AUDIT_INVITE_REVOKED,
-            &mutation,
-            &id,
-            Some(id.to_owned()),
-            || Ok(()),
-            |applying| {
-                memberships
-                    .store
-                    .revoke_invite(applying, &invite_id, now)
-                    .map_err(|error| match error {
-                        MembershipError::Unknown(detail) => Failure::Refused(Refusal::new(
-                            ErrorClass::NotFound,
-                            codes::host::INVITE_UNKNOWN,
-                            detail,
-                        )),
-                        other => failure(other),
-                    })?;
-                Ok(Applied {
-                    revision: 0,
-                    target: Some(id.to_owned()),
-                    value: InviteDeleted {
-                        receipt: self.receipt(applying.operation_id(), 0),
-                    },
-                })
-            },
-            |operation_id, revision, _| {
-                Ok(InviteDeleted {
-                    receipt: self.receipt(operation_id, revision),
-                })
-            },
-        )
-    }
-
     /// `GET /host/v1/members?status=`.
     pub fn members(&self, actor: &Actor, status: Option<&str>) -> Result<Members, Refusal> {
         let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
@@ -2282,8 +1963,8 @@ impl HostApi {
             policy.check().map_err(|error| invalid(error.0))?;
         }
         // Every ship task approved carries one batch, the requested ones as the narrowed
-        // (BUG-0441): a request enrolled from an invitation issued before the floor is refused
-        // here, before anything is signed.
+        // (BUG-0441): a request enrolled under a grant made before the floor is refused here,
+        // before anything is signed.
         match &narrow {
             Some(narrow) => narrow.tasks.iter().try_for_each(check_ship_floor)?,
             None => {
@@ -3053,24 +2734,6 @@ impl HostApi {
             .revoke(crate::operations::journal::Initiator::of(principal), id)
             .await
             .map_err(|error| error.to_string())
-    }
-
-    /// The side a join this Host makes by itself is about, with the client it reaches its
-    /// coordinator with: the one side of a Host that keeps one, else its one Data Plane's.
-    fn member_side(&self) -> Result<(&MembershipService, &dyn Connector), Refusal> {
-        let memberships = match self.memberships() {
-            Ok(only) => only,
-            Err(several) => {
-                let mut following = self.sides().filter(|side| {
-                    side.space.kind() == permguard_core::identifier::Kind::DataPlane
-                });
-                match (following.next(), following.next()) {
-                    (Some(only), None) => only,
-                    _ => return Err(several),
-                }
-            }
-        };
-        Ok((memberships, Self::connector_of(memberships)?))
     }
 
     /// The member side a call is about, the space its token is for, with the client it reaches
@@ -4068,44 +3731,6 @@ impl HostApi {
         )
     }
 
-    /// `POST /host/v1/memberships/join`: enrolls with a coordinator and records the membership
-    /// `pending` on this side.
-    pub async fn join_membership(
-        &self,
-        actor: &Actor,
-        join: JoinMembership,
-    ) -> Result<MemberView, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let (memberships, connector) = self.member_side_of(actor)?;
-        Mutation {
-            idempotency: join.idempotency.clone(),
-            expected_revision: None,
-        }
-        .validated()?;
-        let coordinator = Self::followed(memberships)?;
-        let token = URL_SAFE_NO_PAD
-            .decode(&join.token)
-            .map_err(|_| invalid("`token` is base64url"))?;
-        let held = self
-            .acting_member(memberships, connector)?
-            .join(
-                Initiator::of(&admitted.principal),
-                Join {
-                    coordinator,
-                    invite_id: id_of(&join.invite_id)?,
-                    token,
-                    selector: selector(&join.requested.selector)?,
-                    tasks: tasks(&join.requested.tasks)?,
-                    name: join.name.clone(),
-                    groups: join.groups.clone(),
-                    authority: join.coordinator.authority.as_ref().map(Into::into),
-                },
-            )
-            .await
-            .map_err(refusal_of)?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
-    }
-
     /// Whether this Host holds a membership as a member, whatever its status.
     pub fn holds_a_membership_as_member(&self) -> bool {
         self.sides().any(|memberships| {
@@ -4115,36 +3740,6 @@ impl HostApi {
                 .into_iter()
                 .any(|(_, held)| held.role == Role::Member)
         })
-    }
-
-    /// The membership this Host joined with `handoff`'s invitation, as a member, whatever it
-    /// became, and whether it still waits for its approval: such an invitation is never joined
-    /// again (TD-5).
-    pub fn joined_with(
-        &self,
-        handoff: &super::host_input::InvitationHandoff,
-    ) -> Option<(String, bool)> {
-        self.sides()
-            .find_map(|memberships| self.joined_with_in(memberships, handoff))
-    }
-
-    fn joined_with_in(
-        &self,
-        memberships: &MembershipService,
-        handoff: &super::host_input::InvitationHandoff,
-    ) -> Option<(String, bool)> {
-        let invite = id_of(&handoff.invite_id).ok()?;
-        let me = self.host_identity().ok()?.host_id();
-        memberships
-            .store
-            .memberships()
-            .into_iter()
-            .find(|(_, held)| {
-                held.role == Role::Member
-                    && held.request.invite_id == invite
-                    && held.request.member.host_id == me
-            })
-            .map(|(id, held)| (uuid_text(&id), held.status == Status::Pending))
     }
 
     /// The memberships this Host's identity holds as a member and that have not ended, and those
@@ -4162,8 +3757,7 @@ impl HostApi {
         let Ok(me) = self.host_identity().map(|identity| identity.host_id()) else {
             return (0, Vec::new());
         };
-        // A membership that ended, rejected, revoked or expired, holds no place: a reissued
-        // invitation in its file is read and joined again.
+        // A membership that ended, rejected, revoked or expired, holds no place.
         let mine: Vec<_> = memberships
             .store
             .memberships()
@@ -4182,54 +3776,50 @@ impl HostApi {
         (mine.len(), pending)
     }
 
-    /// Whether this Host can join a coordinator at all: a membership side and a client to reach
-    /// the coordinator with; a refusal here is the configuration's, never the coordinator's.
+    /// Whether every space of this Host that follows a Control Plane can reach it: a client to
+    /// dial with; a refusal here is the configuration's, never the coordinator's.
     pub fn can_join(&self) -> Result<(), Refusal> {
-        self.member_side().map(|_| ())
+        self.sides()
+            .filter(|side| side.control.is_some())
+            .try_for_each(|side| Self::connector_of(side).map(|_| ()))
     }
 
-    /// Joins with a configured invitation, as this Host itself, at start (iteration 02, TD-5;
-    /// the bridge until grants replace invitations): the handoff of version 1, not expired, the
-    /// coordinator the Control Plane the joining Data Plane space follows (`dataPlane.control`),
-    /// the session carrying that space's token. The join makes a pending membership the
-    /// coordinator approves as any other.
-    pub async fn join_from_invitation(
+    /// Joins, as this Host itself, the Control Plane the Data Plane `plane_id` follows
+    /// (`dataPlane.control`), with that space's token (Memberships, Example: the Hosts join at
+    /// start): one membership under each grant there that admits the space, approved at once
+    /// inside an automatic grant, else pending an operator's approval. Answers every membership
+    /// the coordinator named.
+    pub async fn join_followed(
         &self,
-        handoff: &super::host_input::InvitationHandoff,
-        name: Option<String>,
-        groups: Vec<String>,
-    ) -> Result<MemberView, Refusal> {
-        if handoff.version != 1 {
-            return Err(invalid("the invitation handoff's version is not 1"));
-        }
-        let expires = permguard_core::time::from_rfc3339(&handoff.expires)
-            .ok_or_else(|| invalid("the invitation's expiry does not read"))?;
-        if expires <= self.time.now() {
-            return Err(invalid("the invitation expired"));
-        }
-        let (memberships, connector) = self.member_side()?;
+        plane_id: crate::spaces::PlaneId,
+    ) -> Result<Vec<MemberView>, Refusal> {
+        let memberships = self.side(plane_id).ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::NotFound,
+                codes::common::NOT_FOUND,
+                format!("this Host runs no space {plane_id}"),
+            )
+        })?;
+        let connector = Self::connector_of(memberships)?;
         let coordinator = Self::followed(memberships)?;
-        let token = URL_SAFE_NO_PAD
-            .decode(&handoff.token)
-            .map_err(|_| invalid("the invitation's token is not base64url"))?;
         let held = self
             .acting_member(memberships, connector)?
-            .join(
-                Initiator::System("join".to_owned()),
-                Join {
-                    coordinator,
-                    invite_id: id_of(&handoff.invite_id)?,
-                    token,
-                    selector: selector(&handoff.requested.selector)?,
-                    tasks: tasks(&handoff.requested.tasks)?,
-                    name,
-                    groups: (!groups.is_empty()).then_some(groups),
-                    authority: handoff.coordinator.authority.as_ref().map(Into::into),
-                },
-            )
+            .join(Initiator::System("join".to_owned()), coordinator)
             .await
             .map_err(refusal_of)?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
+        let viewing = self.viewing(memberships);
+        Ok(held
+            .iter()
+            .map(|held| MemberView::of(held, &viewing))
+            .collect())
+    }
+
+    /// The Data Plane spaces of this Host that follow a Control Plane: what joins at start.
+    pub fn following(&self) -> Vec<crate::spaces::PlaneId> {
+        self.sides()
+            .filter(|side| side.control.is_some())
+            .map(|side| side.space.plane_id())
+            .collect()
     }
 
     /// Syncs a membership this Host joined by itself (TD-5): what the coordinator decided of it,

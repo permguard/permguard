@@ -9,7 +9,7 @@
 //!
 //! | Operation    | Request                         | Answer                         | Mutation          |
 //! | ------------ | ------------------------------- | ------------------------------ | ----------------- |
-//! | `enroll`     | [`EnrollRequest`]               | [`EnrollAnswer`], `pending`    | `members.enroll`  |
+//! | `enroll`     | [`EnrollRequest`]               | [`EnrollAnswer`], each membership under a grant that admits the member | `members.enroll`, then `members.approve` for each approved at once |
 //! | `membership` | [`MembershipRequest`] `fetch`   | [`MembershipAnswer`]           | none              |
 //! | `membership` | [`MembershipRequest`] `revoke`  | [`MembershipAnswer`], `revoked`| `members.revoke.peer` |
 //!
@@ -21,10 +21,12 @@ use std::sync::Arc;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
 
-use super::record::{Action, EnrollAnswer, EnrollRequest, MembershipRequest, Status};
+use super::record::{
+    Action, EnrollAnswer, EnrollRequest, Joined, MembershipRequest, Pending, Status,
+};
 use super::{
-    AUDIT_ENROLLED, AUDIT_REVOKED, Capabilities, Coordinator, DOMAIN, ENROLL, Enrolling,
-    MembershipError, REVOKE_PEER, Store,
+    APPROVE, AUDIT_APPROVED, AUDIT_ENROLLED, AUDIT_REVOKED, Capabilities, Coordinator, DOMAIN,
+    ENROLL, Enrolling, MembershipError, Offered, REVOKE_PEER, Store,
 };
 use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
@@ -76,6 +78,10 @@ pub fn code_of(error: &MembershipError) -> &'static str {
         MembershipError::OutOfOrder(_) => codes::host::REPORT_OUT_OF_ORDER,
         MembershipError::TaskUnserved(_) => codes::host::TASK_UNSERVED,
         MembershipError::Fenced(_) => codes::iam::TENANT_FENCED,
+        MembershipError::GrantUnknown(_) => codes::host::GRANT_UNKNOWN,
+        MembershipError::GrantTerminal(_) => codes::host::GRANT_TERMINAL,
+        MembershipError::OutsideLineage(_) => codes::iam::GRANT_OUTSIDE_LINEAGE,
+        MembershipError::GrantUnstanding(_) => codes::common::FORBIDDEN,
         MembershipError::Unavailable(_) => codes::common::UNAVAILABLE,
         MembershipError::HostRevoked(_) => codes::host::MEMBERSHIP_TRANSITION_REFUSED,
         _ => codes::common::INVALID_ARGUMENT,
@@ -148,7 +154,6 @@ impl Coordinating {
         session: &Session,
         peer: &Verified,
         presentation: &[u8],
-        exporter: &[u8; EXPORTER_BYTES],
         bytes: &[u8],
     ) -> Result<Vec<u8>, Refusal> {
         let request =
@@ -161,52 +166,140 @@ impl Coordinating {
             peer,
             presentation,
             declared_assurance: session.declared_assurance,
-            exporter,
         };
-        let pending = self
+        let coordinator = self.coordinator();
+        let plan = self
             .store
-            .check_enroll(&self.coordinator(), &enrolling, &request, now)
+            .check_join(&coordinator, &enrolling, &request, now)
             .map_err(of)?;
-        let outcome = self
-            .mutations
-            .run(
-                Begin {
-                    domain: DOMAIN,
-                    operation: ENROLL,
-                    action: AUDIT_ENROLLED,
-                    initiator: Initiator::of(&session.principal),
-                    request: None,
-                    target: Some(uuid_text(&pending.membership_id)),
-                },
-                |applying| {
-                    standing(session)?;
-                    self.store
-                        .enroll(applying, &pending, now)
-                        .map_err(failure)?;
-                    Ok(Applied {
-                        revision: 1,
-                        target: Some(uuid_text(&pending.membership_id)),
-                        value: (),
-                    })
-                },
-            )
-            .map_err(engine)?;
-        if !matches!(outcome, Outcome::Applied(())) {
-            return Err(refusal(
-                codes::common::UNAVAILABLE,
-                "the enrollment answered without applying",
-            ));
+        let made: Vec<_> = plan
+            .new
+            .iter()
+            .map(|(pending, _)| pending.clone())
+            .collect();
+        if !made.is_empty() {
+            let outcome = self
+                .mutations
+                .run(
+                    Begin {
+                        domain: DOMAIN,
+                        operation: ENROLL,
+                        action: AUDIT_ENROLLED,
+                        initiator: Initiator::of(&session.principal),
+                        request: None,
+                        target: Some(uuid_text(&made[0].membership_id)),
+                    },
+                    |applying| {
+                        standing(session)?;
+                        self.store.enroll(applying, &made, now).map_err(failure)?;
+                        Ok(Applied {
+                            revision: 1,
+                            target: Some(uuid_text(&made[0].membership_id)),
+                            value: (),
+                        })
+                    },
+                )
+                .map_err(engine)?;
+            if !matches!(outcome, Outcome::Applied(())) {
+                return Err(refusal(
+                    codes::common::UNAVAILABLE,
+                    "the enrollment answered without applying",
+                ));
+            }
         }
-        // Where the member says it is reached, labelled member-reported (iteration 05, C8).
-        self.store
-            .note_endpoints(&pending.membership_id, request.endpoints.as_ref(), now);
+        let mut joined = plan.held;
+        for (pending, at_once) in &plan.new {
+            // Where the member says it is reached, labelled member-reported (iteration 05, C8).
+            self.store
+                .note_endpoints(&pending.membership_id, request.endpoints.as_ref(), now);
+            let status = if *at_once {
+                self.approve_at_once(session, &coordinator, pending, now)
+            } else {
+                Status::Pending
+            };
+            joined.push(Joined {
+                membership_id: pending.membership_id,
+                grant_id: pending.grant_id,
+                status,
+                selector: pending.selector.clone(),
+                tasks: pending.tasks.clone(),
+            });
+        }
         EnrollAnswer {
-            membership_id: pending.membership_id,
-            status: Status::Pending,
-            coordinator: pending.coordinator,
+            joined,
+            coordinator: coordinator
+                .party(self.space.identifier(), *self.space.plane_id().as_bytes()),
         }
         .encode()
         .map_err(|error| refusal(codes::common::UNAVAILABLE, error.0))
+    }
+
+    /// Approves `pending` at once inside its automatic grant, as an approval with nothing offered
+    /// would: a task whose controls want evidence or an operator's approval leaves it `pending`,
+    /// for an operator, and so does any refusal. Answers the status it ends in.
+    fn approve_at_once(
+        &self,
+        session: &Session,
+        coordinator: &Coordinator<'_>,
+        pending: &Pending,
+        now: u64,
+    ) -> Status {
+        let id = pending.membership_id;
+        let principal = session.principal.to_string();
+        let offered = Offered {
+            appraisal: &self.tasks.appraisal,
+            approvals: &[],
+            evidence: &[],
+            principal: &principal,
+        };
+        let approved = self.mutations.run(
+            Begin {
+                domain: DOMAIN,
+                operation: APPROVE,
+                action: AUDIT_APPROVED,
+                initiator: Initiator::of(&session.principal),
+                request: None,
+                target: Some(uuid_text(&id)),
+            },
+            |applying| {
+                standing(session)?;
+                let (manifest, ..) = self
+                    .store
+                    .check_approve(
+                        coordinator,
+                        &self.capabilities,
+                        &id,
+                        None,
+                        None,
+                        &offered,
+                        Some(1),
+                        now,
+                    )
+                    .map_err(failure)?;
+                self.store
+                    .approve(applying, coordinator, &manifest, now)
+                    .map_err(failure)?;
+                Ok(Applied {
+                    revision: 2,
+                    target: Some(uuid_text(&id)),
+                    value: (),
+                })
+            },
+        );
+        match approved {
+            Ok(Outcome::Applied(())) => Status::Active,
+            Ok(_) => Status::Pending,
+            Err(error) => {
+                tracing::info!(
+                    event.name = "host.membership.approval_awaited",
+                    component = "host",
+                    membership = %uuid_text(&id),
+                    reason = %error,
+                    "a join inside an automatic grant waits for an operator's approval"
+                );
+                Status::Pending
+            }
+        }
     }
 
     fn membership(&self, session: &Session, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
@@ -322,7 +415,7 @@ impl Service for Coordinating {
         session: &Session,
         peer: &Verified,
         presentation: &[u8],
-        exporter: &[u8; EXPORTER_BYTES],
+        _exporter: &[u8; EXPORTER_BYTES],
         request: &[u8],
     ) -> Result<Vec<u8>, Refusal> {
         // A reset retired this identity: a session established before it serves nothing more.
@@ -333,7 +426,7 @@ impl Service for Coordinating {
             ));
         }
         match session.operation {
-            Operation::Enroll => self.enroll(session, peer, presentation, exporter, request),
+            Operation::Enroll => self.enroll(session, peer, presentation, request),
             Operation::Membership => self.membership(session, request),
             // A task session is opened by its lease request, never served as one request; a
             // `prove` serves nothing.

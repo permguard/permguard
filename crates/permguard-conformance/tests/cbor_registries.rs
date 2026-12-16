@@ -1374,11 +1374,11 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_core::authz::Selector;
     use permguard_host::membership::appraisal::Policy;
     use permguard_host::membership::record::{
-        Action, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry, Invitation, Kind,
-        Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest, MembershipAnswer,
-        MembershipRequest, OperatorApproval, Pending, RingStatement, SpaceRef, Status, Task,
-        TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
-        result_digest,
+        Action, Admits, Approval, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry,
+        Grant, Joined, Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest,
+        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, RingStatement, SpaceRef,
+        Status, Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes,
+        result_bytes, result_digest,
     };
     use permguard_objects::crypto::suite::Suite;
     use permguard_objects::digest::Digest;
@@ -1502,19 +1502,29 @@ fn membership_samples() -> Vec<Sample> {
         channel_binding: [0xC1; 32],
         binding_digest: optional.then(|| Digest::compute(b"binding")),
     };
-    let invitation = |optional: bool| Invitation {
-        invite_id: SCOPE_ID,
-        token_key: [2; 32],
+    let grant = |optional: bool| {
+        Grant {
+        grant_id: SCOPE_ID,
+        parent: optional.then_some(HOST_ID),
+        admits: Admits::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+            .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task.clone()],
-        expires: 1_800_086_400,
-        expected_fingerprint: optional.then(|| format!("sha256:{}", "cd".repeat(32))),
+        approval: if optional {
+            Approval::Automatic
+        } else {
+            Approval::Manual
+        },
+        auto_approve_limit: optional.then_some(4),
+        max_instances: optional.then_some(8),
+        max_depth: 1,
+        expires: optional.then_some(1_800_086_400),
         min_assurance: optional.then_some(AssuranceProfile::Production),
-        max_uses: 1,
         created_at: 1_800_000_000,
-        created_by: "spiffe://acme/operators/root".to_owned(),
-        name: optional.then(|| "dp-eu-1".to_owned()),
-        groups: optional.then(|| vec!["eu".to_owned()]),
+        created_by: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario".to_owned(),
+        issuer: optional
+            .then(|| "permguard://acme.com/global/eu-west-1/authority-plane".to_owned()),
+    }
     };
     let pending = |optional: bool| Pending {
         capabilities: vec![permguard_host::membership::record::Capability {
@@ -1523,7 +1533,7 @@ fn membership_samples() -> Vec<Sample> {
             role: permguard_host::membership::record::ContractRole::Provider,
         }],
         membership_id: SCOPE_ID,
-        invite_id: SCOPE_ID,
+        grant_id: SCOPE_ID,
         coordinator: host(HOST_ID),
         member: host(ZONE_ID),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -2043,21 +2053,23 @@ fn membership_samples() -> Vec<Sample> {
             }),
         ),
         sample(
-            "invitation",
-            invitation(true).encode().expect("encodes"),
+            "grant",
+            grant(true).encode().expect("encodes"),
             &[
-                "invitation.expected_fingerprint",
-                "invitation.min_assurance",
-                "invitation.name",
-                "invitation.groups",
+                "grant.parent",
+                "grant.auto_approve_limit",
+                "grant.max_instances",
+                "grant.expires",
+                "grant.min_assurance",
+                "grant.issuer",
             ],
-            decoder(|bytes| verdict(Invitation::decode(bytes))),
+            decoder(|bytes| verdict(Grant::decode(bytes))),
         ),
         sample(
-            "invitation",
-            invitation(false).encode().expect("encodes"),
+            "grant",
+            grant(false).encode().expect("encodes"),
             &[],
-            decoder(|bytes| verdict(Invitation::decode(bytes))),
+            decoder(|bytes| verdict(Grant::decode(bytes))),
         ),
         sample(
             "enroll_request",
@@ -2067,13 +2079,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                invite_id: SCOPE_ID,
-                token_proof: [1; 64],
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                name: Some("dp-eu-1".to_owned()),
-                groups: Some(vec!["eu".to_owned()]),
                 authority: Some(permguard_host::membership::record::Authority::new(
                     Some("https://authority.acme"),
                     "permguard",
@@ -2086,8 +2092,6 @@ fn membership_samples() -> Vec<Sample> {
             .encode()
             .expect("encodes"),
             &[
-                "enroll_request.name",
-                "enroll_request.groups",
                 "enroll_request.authority",
                 "authority.issuer",
                 "enroll_request.endpoints",
@@ -2104,13 +2108,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                invite_id: SCOPE_ID,
-                token_proof: [1; 64],
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                name: None,
-                groups: None,
                 authority: None,
                 // Reported by a member bound on every interface: the map, with neither address.
                 endpoints: Some(permguard_host::membership::record::Endpoints {
@@ -2131,13 +2129,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                invite_id: SCOPE_ID,
-                token_proof: [1; 64],
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                name: None,
-                groups: None,
                 authority: None,
                 endpoints: None,
             }
@@ -2168,8 +2160,13 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "enroll_answer",
             EnrollAnswer {
-                membership_id: SCOPE_ID,
-                status: Status::Pending,
+                joined: vec![Joined {
+                    membership_id: SCOPE_ID,
+                    grant_id: HOST_ID,
+                    status: Status::Pending,
+                    selector: Selector::parse("plane/data/*").expect("a selector"),
+                    tasks: vec![task.clone()],
+                }],
                 coordinator: host(HOST_ID),
             }
             .encode()

@@ -1,5 +1,5 @@
 {
-  "artifact": "Membership records (WP-4.1) assurance appraisal (WP-4.2) task sessions (WP-4.3) the task router (WP-4.4) and the keys a member registered (WP-24, req1-iam-community.md Key registration): the manifest payload, signed as a COSE_Sign1 of the profile in crates/permguard-objects/src/cose.rs by the coordinator's host.operations key, content type permguard.membership.manifest.v1, its kid that key's <ring>:<thumbprint>; the invitation, the pending membership and the journal entry each space keeps under spaces/<plane_id>/members/; the enrollment and membership requests and answers a peer session carries",
+  "artifact": "Membership records (WP-4.1) assurance appraisal (WP-4.2) task sessions (WP-4.3) the task router (WP-4.4) and the keys a member registered (WP-24, req1-iam-community.md Key registration): the manifest payload, signed as a COSE_Sign1 of the profile in crates/permguard-objects/src/cose.rs by the coordinator's host.operations key, content type permguard.membership.manifest.v1, its kid that key's <ring>:<thumbprint>; the grant, the pending membership and the journal entry each space keeps under spaces/<plane_id>/members/; the enrollment and membership requests and answers a peer session carries",
   "authority": "1-architecture/3-architecture-server-host-membership.md, 7-contracts/8-contract-host-api.md (Membership), owner decisions of 2026-10-09 (files, byte shapes, token proof, manifest delivery, identity reset) of 2026-10-10 (assurance appraisal, task sessions and leases) and of 2026-10-11 (versioned contracts, progress, watches, the replay window); crates/permguard-host/src/membership/record.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
@@ -67,7 +67,7 @@
         { "label": 4, "name": "selector", "type": "text", "occurs": "required" },
         { "label": 5, "name": "tasks", "type": "array<map:task>", "occurs": "required", "note": "1 to 32" },
         { "label": 6, "name": "member_assurance", "type": "text", "occurs": "required", "note": "the profile the member declared" },
-        { "label": 7, "name": "min_assurance", "type": "text", "occurs": "optional", "note": "the invitation's floor" },
+        { "label": 7, "name": "min_assurance", "type": "text", "occurs": "optional", "note": "the floor of the grant's lineage, read again at every lease" },
         { "label": 8, "name": "assurance_binding", "type": "map:assurance_binding", "occurs": "optional", "note": "the coordinator's appraisal of the controls the tasks require; absent when no task requires one" },
         { "label": 10, "name": "epoch", "type": "uint", "occurs": "required", "note": "the fence: one more at every manifest, from 1" },
         { "label": 11, "name": "lease_policy", "type": "map:lease_policy", "occurs": "required" },
@@ -95,43 +95,40 @@
         { "label": 3, "name": "groups", "type": "array<text>", "occurs": "required", "note": "0 to 16 names of the same grammar, sorted, each once; decided by the coordinator" }
       ]
     },
-    "invitation": {
+    "grant": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "invite_id", "type": "bytes", "occurs": "required", "note": "16 bytes" },
-        { "label": 2, "name": "token_key", "type": "bytes", "occurs": "required", "note": "the Ed25519 public key whose seed is SHA-256 of `permguard.membership.token-key.v1\\n` and the token: nothing the coordinator holds signs a proof" },
-        { "label": 3, "name": "selector", "type": "text", "occurs": "required" },
-        { "label": 4, "name": "tasks", "type": "array<map:task>", "occurs": "required" },
-        { "label": 5, "name": "expires", "type": "uint", "occurs": "required", "note": "at most 7 days after creation" },
-        { "label": 6, "name": "expected_fingerprint", "type": "text", "occurs": "optional" },
-        { "label": 7, "name": "min_assurance", "type": "text", "occurs": "optional" },
-        { "label": 8, "name": "max_uses", "type": "uint", "occurs": "required", "note": "1" },
-        { "label": 9, "name": "created_at", "type": "uint", "occurs": "required" },
-        { "label": 10, "name": "created_by", "type": "text", "occurs": "required", "note": "the principal that issued it" },
-        { "label": 11, "name": "name", "type": "text", "occurs": "optional", "note": "the member name the invitation fixes; an enrollment requesting another is refused" },
-        { "label": 12, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups the invitation fixes, sorted, each once" }
+        { "label": 1, "name": "grant_id", "type": "bytes", "occurs": "required", "note": "16 bytes, a UUIDv7" },
+        { "label": 2, "name": "parent", "type": "bytes", "occurs": "optional", "note": "the grant it was made under: every dimension of this one keeps within it" },
+        { "label": 3, "name": "prefix", "type": "text", "occurs": "required", "note": "whom it admits: an identifier prefix ending with `/`, or one identifier, canonical" },
+        { "label": 4, "name": "selector", "type": "text", "occurs": "required" },
+        { "label": 5, "name": "tasks", "type": "array<map:task>", "occurs": "required", "note": "each within the selector, and with a parent a narrowing of one of its tasks" },
+        { "label": 6, "name": "approval", "type": "text", "occurs": "required", "note": "`automatic` or `manual`" },
+        { "label": 7, "name": "auto_approve_limit", "type": "uint", "occurs": "optional", "note": "with `automatic` only, then required" },
+        { "label": 8, "name": "max_instances", "type": "uint", "occurs": "optional", "note": "from 1" },
+        { "label": 9, "name": "max_depth", "type": "uint", "occurs": "required", "note": "the levels of grants its lineage holds from it down, itself included: 1 to 8" },
+        { "label": 10, "name": "expires", "type": "uint", "occurs": "optional", "note": "required with `automatic`" },
+        { "label": 11, "name": "min_assurance", "type": "text", "occurs": "optional" },
+        { "label": 12, "name": "created_at", "type": "uint", "occurs": "required" },
+        { "label": 13, "name": "created_by", "type": "text", "occurs": "required", "note": "its maker's identifier" },
+        { "label": 14, "name": "issuer", "type": "text", "occurs": "optional", "note": "the Authority Plane that vouched for its maker" }
       ]
     },
     "enroll_request": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "invite_id", "type": "bytes", "occurs": "required", "note": "16 bytes" },
-        { "label": 2, "name": "token_proof", "type": "bytes", "occurs": "required", "note": "64 bytes: the token key's Ed25519 signature over `permguard.membership.enroll.v1\\n` ‖ coordinator host_id ‖ member host_id ‖ the connection's RFC 9266 exporter" },
-        { "label": 3, "name": "selector", "type": "text", "occurs": "required" },
-        { "label": 4, "name": "tasks", "type": "array<map:task>", "occurs": "required" },
         { "label": 5, "name": "member", "type": "map:space_ref", "occurs": "required" },
+
         { "label": 7, "name": "capabilities", "type": "array<map:capability>", "occurs": "required", "note": "the contracts the member registered, in order, each once, at most 64 (WP-4.4)" },
-        { "label": 8, "name": "name", "type": "text", "occurs": "optional", "note": "the member name requested; the approval decides" },
-        { "label": 9, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups requested, sorted, each once; the approval decides" },
-        { "label": 10, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, sent only when the invitation's handoff named the coordinator's (iteration 05, C7)" },
-        { "label": 11, "name": "endpoints", "type": "map:endpoints", "occurs": "optional", "note": "where the member is reached, sent only when the invitation's handoff named the coordinator's Authority Plane (iteration 05, C8)" }
+        { "label": 10, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the member's Authority Plane, compared by the coordinator for a `control` membership (iteration 05, C7)" },
+        { "label": 11, "name": "endpoints", "type": "map:endpoints", "occurs": "optional", "note": "where the member is reached (iteration 05, C8)" }
       ]
     },
     "pending": {
       "keys": "int",
       "fields": [
         { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required" },
-        { "label": 2, "name": "invite_id", "type": "bytes", "occurs": "required" },
+        { "label": 2, "name": "grant_id", "type": "bytes", "occurs": "required", "note": "the one grant the membership was made under" },
         { "label": 3, "name": "coordinator", "type": "map:space_ref", "occurs": "required" },
         { "label": 4, "name": "member", "type": "map:space_ref", "occurs": "required" },
         { "label": 5, "name": "selector", "type": "text", "occurs": "required" },
@@ -141,16 +138,25 @@
         { "label": 10, "name": "coordinator_address", "type": "text", "occurs": "optional", "note": "the member's copy: `https://<host>:<port>`" },
         { "label": 11, "name": "identity", "type": "bytes", "occurs": "optional", "note": "the coordinator's copy: the member's presentation its enrollment session proved (session.json presentation)" },
         { "label": 12, "name": "capabilities", "type": "array<map:capability>", "occurs": "required", "note": "the contracts the member declared in its request (WP-4.4)" },
-        { "label": 13, "name": "name", "type": "text", "occurs": "optional", "note": "the member name the invitation fixed or the request asked for" },
-        { "label": 14, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups the invitation fixed or the request asked for" },
+        { "label": 13, "name": "name", "type": "text", "occurs": "optional", "note": "the member name the approval gave" },
+        { "label": 14, "name": "groups", "type": "array<text>", "occurs": "optional", "note": "the groups the approval gave" },
         { "label": 15, "name": "authority", "type": "map:authority", "occurs": "optional", "note": "the other Host's Authority Plane: the member's on the coordinator, the coordinator's on the member (iteration 05, C7)" }
+      ]
+    },
+    "joined": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required" },
+        { "label": 2, "name": "grant_id", "type": "bytes", "occurs": "required" },
+        { "label": 3, "name": "status", "type": "text", "occurs": "required", "note": "`pending`, or `active` once approved at once inside an automatic grant" },
+        { "label": 4, "name": "selector", "type": "text", "occurs": "required" },
+        { "label": 5, "name": "tasks", "type": "array<map:task>", "occurs": "required" }
       ]
     },
     "enroll_answer": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "membership_id", "type": "bytes", "occurs": "required" },
-        { "label": 2, "name": "status", "type": "text", "occurs": "required", "note": "pending" },
+        { "label": 1, "name": "joined", "type": "array<map:joined>", "occurs": "required", "note": "each membership of the member under a grant that admits it, made now or held before" },
         { "label": 3, "name": "coordinator", "type": "map:space_ref", "occurs": "required", "note": "the coordinating party the pending membership records: the Control Plane's space, on the Host the session proved" }
       ]
     },
@@ -191,13 +197,13 @@
       "keys": "int",
       "fields": [
         { "label": 1, "name": "seq", "type": "uint", "occurs": "required", "note": "from 1" },
-        { "label": 2, "name": "kind", "type": "text", "occurs": "required", "note": "invited, invite_revoked, enrolled, manifest, joined, orphaned, held or host_revoked" },
-        { "label": 3, "name": "subject", "type": "bytes", "occurs": "required", "note": "the invitation's or the membership's id; for `host_revoked`, the `host_id` revoked" },
+        { "label": 2, "name": "kind", "type": "text", "occurs": "required", "note": "granted, grant_suspended, grant_resumed, grant_revoked, enrolled, manifest, joined, orphaned, held or host_revoked" },
+        { "label": 3, "name": "subject", "type": "bytes", "occurs": "required", "note": "the grant's or the membership's id; for `host_revoked`, the `host_id` revoked" },
         { "label": 4, "name": "epoch", "type": "uint", "occurs": "optional", "note": "a manifest's epoch; for `held`, the epoch the peer named" },
         { "label": 5, "name": "at", "type": "uint", "occurs": "required" },
         { "label": 6, "name": "operation_id", "type": "bytes", "occurs": "optional", "note": "the mutation that wrote it" },
         { "label": 7, "name": "previous", "type": "digest", "occurs": "required", "note": "the digest of the entry before it under `permguard.membership.journal.v1\\n`, of nothing for the first" },
-        { "label": 8, "name": "detail", "type": "bytes", "occurs": "optional", "note": "the record the entry concerns: an invitation, a pending membership or a manifest envelope" },
+        { "label": 8, "name": "detail", "type": "bytes", "occurs": "optional", "note": "the record the entry concerns: a grant, a pending membership or a manifest envelope" },
         { "label": 9, "name": "statements", "type": "array<map:ring_statement>", "occurs": "optional", "note": "on a manifest the coordinator issued: its host.operations statement as it stood at the signature; absent when empty" }
       ]
     },
@@ -540,5 +546,5 @@
       { "position": 1, "name": "evidence", "type": "bytes", "note": "digested under `permguard.membership.assurance-evidence.v1\\n`, never kept" }
     ]
   },
-  "root": ["manifest", "invitation", "enroll_request", "pending", "enroll_answer", "membership_request", "membership_answer", "journal_entry", "operator_approval", "appraisal_policy", "assurance_result", "assurance_evidence", "lease_request", "lease", "lease_answer", "task_message", "task_answer", "task_progress", "progress_answer", "kept_progress", "last_session", "watch_request", "watch_event", "replay_entry", "ring_statement", "zone_request", "zone_delivery", "zone_receipt", "import_request", "import_origins", "import_checkpoint", "import_state"]
+  "root": ["manifest", "grant", "enroll_request", "pending", "enroll_answer", "membership_request", "membership_answer", "journal_entry", "operator_approval", "appraisal_policy", "assurance_result", "assurance_evidence", "lease_request", "lease", "lease_answer", "task_message", "task_answer", "task_progress", "progress_answer", "kept_progress", "last_session", "watch_request", "watch_event", "replay_entry", "ring_statement", "zone_request", "zone_delivery", "zone_receipt", "import_request", "import_origins", "import_checkpoint", "import_state"]
 }

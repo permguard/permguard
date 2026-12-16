@@ -253,14 +253,17 @@ It is written once: a second bootstrap naming the same fingerprint is the first,
 
 ## host members
 
-Membership enrollment, approval and lifecycle on the Host listener: a coordinator invites, a member joins, and the coordinator approves.
-A member joins the Control Plane its Data Plane follows, `dataPlane.control`: the session shows the Data Plane's attestation and carries its token, and the Control Plane proves its identifier by its attestation and first-contact proof, so nothing is pinned.
+Grants and the memberships' lifecycle on the Operations API: a Control Plane's operator grants an identifier prefix, each Data Plane under it joins by itself, and the coordinator approves.
+A Data Plane's Host joins at start the Control Plane its `dataPlane.control` names: the session shows the Data Plane's attestation and carries its token, the Control Plane proves its identifier by its attestation and first-contact proof, and the space gets one membership under each grant there that admits it.
+There is nothing to run on the member: the join is asked again every minute, so a grant made after the start is joined without a restart.
 
 ```sh
-permguard host members invite create [OPTIONS] --selector <SELECTOR> --tasks <FILE>
-permguard host members invite list [OPTIONS]
-permguard host members invite revoke [OPTIONS] <ID>
-permguard host members join [OPTIONS]
+permguard host members grants --space <IDENTIFIER> create [OPTIONS] --prefix <PREFIX> --selector <SELECTOR> --tasks <FILE> --approval <APPROVAL>
+permguard host members grants --space <IDENTIFIER> list [OPTIONS]
+permguard host members grants --space <IDENTIFIER> get [OPTIONS] <ID>
+permguard host members grants --space <IDENTIFIER> suspend [OPTIONS] <ID>
+permguard host members grants --space <IDENTIFIER> resume [OPTIONS] <ID>
+permguard host members grants --space <IDENTIFIER> revoke [OPTIONS] <ID>
 permguard host members pending [OPTIONS]
 permguard host members approve [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
 permguard host members reject [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
@@ -275,84 +278,81 @@ permguard host members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
 permguard host members revoke run [OPTIONS] --confirm-file <FILE> <ID>
 permguard host members sessions [OPTIONS] [ID]
 permguard host members verify [OPTIONS] <ID>
-permguard host members control replace [OPTIONS] --invitation <FILE> --reason <REASON>
+permguard host members control replace [OPTIONS] --reason <REASON>
 permguard host members control release [OPTIONS] --reason <REASON>
 ```
 
-| Command                        | What it does                                                                           |
-| ------------------------------ | -------------------------------------------------------------------------------------- |
-| `invite create`                | creates a one-time invitation and prints its private handoff once                      |
-| `invite list`, `invite revoke` | lists invitations without their tokens; revokes an unused one                          |
-| `join`                         | on the member: joins the Control Plane a Data Plane follows with the handoff file      |
-| `pending`                      | lists pending enrollment requests                                                      |
-| `approve`, `reject`            | approves, and optionally narrows, or rejects a pending membership                      |
-| `record`                       | renames a member or changes its groups                                                 |
-| `list`, `get`                  | lists memberships; gets one                                                            |
-| `sync`                         | on the member: fetches the coordinator's manifests, activating an approved membership  |
-| `suspend`, `resume`, `fence`   | suspends or resumes a membership; fences it and all its sessions                       |
-| `revoke plan`, `revoke run`    | revokes a membership in two steps                                                      |
-| `sessions`                     | lists live task sessions, for one member or for all                                    |
-| `verify`                       | proves a member now, or schedules its next inbound proof                               |
-| `control replace`              | on the member: moves it to another `control` coordinator once its streams have shipped |
-| `control release`              | on the member: ends every `control` membership it holds, its coordinator asked         |
+| Command                                | What it does                                                                                     |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `grants create`                        | makes a grant: the instances under a prefix may join, inside its selector, with its tasks        |
+| `grants list`, `grants get`            | lists the space's grants a page at a time; gets one                                              |
+| `grants suspend`, `resume`, `revoke`   | stops a grant and everything under it until resumed; ends it for good, its memberships revoked   |
+| `pending`                              | lists pending memberships                                                                        |
+| `approve`, `reject`                    | approves, and optionally narrows, or rejects a pending membership                                |
+| `record`                               | renames a member or changes its groups                                                           |
+| `list`, `get`                          | lists memberships, each with the grant it was made under; gets one                               |
+| `sync`                                 | on the member: fetches the coordinator's manifests, activating an approved membership            |
+| `suspend`, `resume`, `fence`           | suspends or resumes a membership; fences it and all its sessions                                 |
+| `revoke plan`, `revoke run`            | revokes a membership in two steps                                                                |
+| `sessions`                             | lists live task sessions, for one member or for all                                              |
+| `verify`                               | proves a member now, or schedules its next inbound proof                                         |
+| `control replace`                      | on the member: moves to the Control Plane its configuration names now, once its streams shipped  |
+| `control release`                      | on the member: ends every `control` membership it holds, its coordinator asked                   |
 
-| Flag                               | Meaning                                                                         |
-| ---------------------------------- | ------------------------------------------------------------------------------- |
-| `--selector <SELECTOR>`            | `invite create`: the maximum resource selector the member may receive           |
-| `--tasks <FILE>`                   | `invite create`: a closed JSON array of membership tasks                        |
-| `--expires <EXPIRES>`              | `invite create`: the invitation's expiry, RFC 3339                              |
-| `--expect-fingerprint <FP>`        | `invite create`: the member's epoch-1 fingerprint expected out of band          |
-| `--min-assurance <PROFILE>`        | `invite create`: the minimum assurance profile the member must prove            |
-| `--space <IDENTIFIER>`             | `join`, `control replace`: the Data Plane; `revoke`, `sessions`: the space      |
-| `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
-| `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
-| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it      |
-| `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                  |
-| `--expected-revision <N>`          | the membership revision the operator read                                       |
-| `--reason <REASON>`                | the accountable reason for the transition                                       |
-| `--invitation <FILE>`              | `control replace`: the new coordinator's invitation handoff file                |
-| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given       |
-| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept          |
+| Flag                               | Meaning                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>`             | `grants`, `revoke`, `sessions`: the space that answers; `control replace`: the Data Plane, required with several |
+| `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                                      |
+| `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form                                                  |
+| `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                                         |
+| `--approval <APPROVAL>`            | `grants create`: `automatic`, within `--auto-approve-limit`, or `manual`                                         |
+| `--auto-approve-limit <N>`         | `grants create`: the joins approved at once, shared by every grant under it                                      |
+| `--max-instances <N>`              | `grants create`: a join beyond it is refused outright                                                            |
+| `--max-depth <N>`                  | `grants create`: the levels of grants its lineage may hold, 1 by default: no grant of a grant                    |
+| `--expires <EXPIRES>`              | `grants create`: its expiry, RFC 3339; required with `automatic`                                                 |
+| `--min-assurance <PROFILE>`        | `grants create`: the least assurance a member's Host declares, read again at every lease                         |
+| `--parent <ID>`                    | `grants create`: the grant it is made under, one of yours                                                        |
+| `--status <STATUS>`                | `grants list`: `active`, `suspended`, `revoked` or `expired`                                                     |
+| `--name <NAME>`, `--group <GROUP>` | `approve`, `record`: the member's name; a group, repeated for several                                            |
+| `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                                                       |
+| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it                                       |
+| `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                                                   |
+| `--expected-revision <N>`          | the membership's, or the grant's, revision the operator read                                                     |
+| `--reason <REASON>`                | the accountable reason for the transition                                                                        |
+| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given                                        |
+| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept                                           |
 
 ```sh
-permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json
-permguard --token-file invitation.json host members join
+SPACE=permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard host members grants --space $SPACE create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
+  --selector "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
+  --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
 permguard host members pending
 permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
 permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
 permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
 permguard host members sessions --space permguard://acme.com/global/eu-west-1/control-plane/billing
-permguard host members control replace --invitation new-coordinator.json --reason "move to us-east"
+permguard host members control replace --reason "move to us-east"
 ```
 
-`join` and `control replace` take no address and no fingerprint: `host identity pin` and `--pin-fingerprint` are removed, and naming either is refused with what replaces it.
+A grant with no parent lies inside the selector of its maker's own `members.grant`; one made under a parent keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth, refused `grant_outside_lineage` otherwise.
+What a grant allows is the intersection of its whole lineage, read again at every join, lease and session: a grant suspended, revoked or expired stops every grant and membership under it at its next check.
+`host members invite` and `host members join` are removed, and naming either is refused with what replaces it, as `host identity pin` and `--pin-fingerprint` are.
 
 `--space` names the space whose side answers, its token asked for it: required on a Host that keeps the memberships of more than one space.
 Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run --space <old Control Plane>`, and confirms with `sessions --space <old Control Plane>` that none of its replicas holds a session there.
 
 A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
-`invite create`, `join`, `control replace` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
+`grants create` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
 
 The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a member holds them with one coordinator, under the same Authority Plane, and a join that would add a second is refused `membership_conflict`.
-`control replace` checks the new invitation first, waits until every stream has shipped, revokes the coordinator in force and joins the new one; one that cannot ship in time is refused `control_not_drained` and changes nothing.
+`control replace` waits until every stream has shipped, revokes the coordinator in force and joins the one the configuration names now; one that cannot ship in time is refused `control_not_drained` and changes nothing.
 
 On a member, `list` and `get` show each task of a live membership in `task_leases`, as the last lease this Host kept for it stands, with `lease_expires_at` and `grace_until`.
 A task is `unleased` until a session leases it, `live` while its lease runs, `grace` once the lease expired and until the offline grace the coordinator signed (`offline_grace_seconds`) ends, then `offline`.
 What an `offline` `policy.mirror` task mirrors is not served, and `host status` names every required task that is `offline` under `degraded` until a session leases it again.
 
-A Host started with `PERMGUARD_HOST_JOIN_INVITATION_FILE` and `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT` joins on its own when it starts, with `PERMGUARD_HOST_JOIN_NAME` and `PERMGUARD_HOST_JOIN_GROUPS` when the invitation leaves them open.
-The pinned fingerprint proves the coordinator's identity, and the session signs the connection's exporter, so no other Host and no relay completes it.
-Beneath it each Host proves its certificate's key on the other's listener, which checks the certificate's dates and names no authority:
-
-```yaml
-admin:
-  tls:
-    cert: tls/server.pem
-    key: tls/server.key
-    client_auth: attestation
-```
-
-The autogenerated server certificate names only `localhost` and `127.0.0.1`: Hosts on other machines or containers present certificates issued for the names they are reached by.
+The Host reports `join` degraded while a Data Plane it runs holds no membership at the Control Plane it follows, naming why.
 A join that fails on a certificate logs `host.join_retry` with a `hint` naming the side whose certificate was refused and what to renew.
 
 ## host keys

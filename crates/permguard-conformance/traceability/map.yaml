@@ -458,12 +458,12 @@ sections:
       - crates/permguard-host/src/membership/service.rs
       - crates/permguard-host/src/api/members.rs
     tests:
-      - crates/permguard-host/src/api/members/tests.rs::an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_file
-      - crates/permguard-host/src/membership/tests.rs::an_invitation_lives_at_most_seven_days_and_an_expired_one_enrolls_nobody
-      - crates/permguard-host/src/membership/tests.rs::a_token_enrolls_once_and_its_proof_binds_the_connection
-      - crates/permguard-host/src/membership/tests.rs::two_enrollments_racing_for_one_invitation_leave_one_and_a_store_that_opens
-      - crates/permguard-host/src/membership/tests.rs::an_expected_fingerprint_refuses_another_member
-      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
+      - crates/permguard-host/src/api/members/tests.rs::arch_006_the_grants_keep_the_management_api_contract
+      - crates/permguard-host/src/membership/tests.rs::an_expired_grant_admits_nobody_and_a_presentation_of_another_host_is_refused
+      - crates/permguard-host/src/membership/tests.rs::a_join_makes_one_membership_under_each_grant_that_admits_the_space_and_again_answers_it
+      - crates/permguard-host/src/membership/tests.rs::two_joins_racing_under_one_grant_leave_one_and_a_store_that_opens
+      - crates/permguard-host/src/membership/tests.rs::a_grant_admits_only_the_identifiers_under_its_prefix
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
   "1-architecture/3-architecture-server-host-membership.md#manifest-and-key-bootstrap":
     paths:
       - crates/permguard-host/src/membership/record.rs
@@ -581,7 +581,7 @@ sections:
     tests:
       - crates/permguard-host/src/membership/tests.rs::the_lifecycle_between_two_hosts
       - crates/permguard-host/src/membership/tests.rs::a_tampered_journal_does_not_open
-      - crates/permguard-host/src/api/members/tests.rs::an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_file
+      - crates/permguard-host/src/api/members/tests.rs::arch_006_the_grants_keep_the_management_api_contract
       - crates/permguard-host/src/membership/task/tests.rs::the_member_keeps_its_lease_and_reads_it_back_after_a_restart
       - crates/permguard-host/src/membership/task/tests.rs::an_identical_repeat_is_answered_its_stored_answer_across_a_restart
   "1-architecture/3-architecture-server-host-membership.md#host-api":
@@ -590,8 +590,8 @@ sections:
       - crates/permguard-server/src/host_api/http.rs
       - crates/permguard-server/src/host_api/grpc.rs
     tests:
-      - crates/permguard-host/src/api/members/tests.rs::an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_file
-      - crates/permguard-host/src/api/members/tests.rs::every_admin_route_is_denied_without_membership_admin
+      - crates/permguard-host/src/api/members/tests.rs::arch_006_the_grants_keep_the_management_api_contract
+      - crates/permguard-host/src/api/members/tests.rs::every_admin_route_is_denied_without_its_right
       - crates/permguard-host/src/api/members/tests.rs::a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_member
       - crates/permguard-host/src/api/members/tests.rs::the_member_view_shows_member_reported_progress_apart_from_receipt
       - crates/permguard-server/tests/peer_session.rs::a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it
@@ -1220,7 +1220,7 @@ sections:
       - crates/permguard-host/src/storage/journal.rs::a_generation_that_decreases_is_a_stale_writer_and_nothing_is_cut
       - crates/permguard-host/src/membership/task/tests.rs::a_copied_volume_beside_the_original_suspends_the_membership_with_a_clone_alarm
       - crates/permguard-host/tests/crash_points.rs::every_crash_point_of_a_journal_append_and_roll_recovers
-      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-host/src/api/plans/tests.rs::the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per_principal
   "1-architecture/7-architecture-security.md#trust-decisions":
     paths:
@@ -1231,7 +1231,7 @@ sections:
       - crates/permguard-stream/src/engine/ingest.rs
       - crates/permguard-host/src/restore.rs
     tests:
-      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-host/src/membership/appraisal/tests.rs::admission_takes_an_active_membership_one_task_and_a_resource_inside_it
       - crates/permguard-host/src/keys/ring/tests.rs::rollback_and_equivocation_are_refused_and_only_a_bound_higher_epoch_is_accepted
       - crates/permguard-client/tests/verify_negative.rs::a_replayed_older_head_is_rollback
@@ -1266,7 +1266,7 @@ sections:
       - crates/permguard-host/src/storage/volume.rs
       - crates/permguard-host/src/membership/dormancy.rs
     tests:
-      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-stream/src/cursor.rs::a_cursor_presented_under_another_scope_is_a_stable_refusal
       - crates/permguard-host/src/storage/dir.rs::a_symbolic_link_is_never_followed
       - crates/permguard-host/tests/volume_lock.rs::a_second_process_on_the_same_mount_fails_on_the_lock
@@ -3713,7 +3713,6 @@ sections:
     tests:
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_cli_drives_a_two_host_membership_lifecycle_over_rest
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_cli_drives_a_two_host_membership_lifecycle_over_grpc
-      - crates/permguard-cli/tests/cli.rs::host_members_join_rejects_insecure_transports_before_reading_the_invitation
       - crates/permguard-cli/tests/cli.rs::the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_them
       - crates/permguard-host/src/api/members/tests.rs::the_member_view_shows_member_reported_progress_apart_from_receipt
   "6-command-line/2-command-line-commands.md#keys-and-secrets":
@@ -4652,7 +4651,7 @@ sections:
       - crates/permguard-server/src/host_api/http.rs
       - crates/permguard-server/src/host_api/grpc.rs
     tests:
-      - crates/permguard-host/src/api/members/tests.rs::an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_file
+      - crates/permguard-host/src/api/members/tests.rs::arch_006_the_grants_keep_the_management_api_contract
       - crates/permguard-host/src/api/members/tests.rs::a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_member
       - crates/permguard-host/src/api/members/tests.rs::the_live_sessions_of_a_membership_name_their_boot_ids
       - crates/permguard-host/src/api/members/tests.rs::the_member_view_shows_member_reported_progress_apart_from_receipt
@@ -4672,7 +4671,7 @@ sections:
       - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
       - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names_another_identifier
       - crates/permguard-server/tests/peer_session.rs::a_listener_that_serves_no_peer_sessions_refuses_the_channel
-      - crates/permguard-host/src/membership/tests.rs::a_token_proof_made_for_another_connection_is_refused
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-host/src/membership/appraisal/tests.rs::a_declaration_never_satisfies_what_the_policy_wants_appraised
       - crates/permguard-server/tests/host_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
   "7-contracts/8-contract-host-api.md#keys-and-secrets":
@@ -5089,9 +5088,9 @@ sections:
       - crates/permguard-runtime/src/join.rs
       - crates/permguard-host/src/api/members.rs
     tests:
-      - crates/permguard-server/tests/peer_session.rs::a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval
-      - crates/permguard-core/tests/refusals.rs::a_join_names_its_invitation_from_any_layer
-      - crates/permguard-runtime/src/join.rs::an_invitation_file_is_read_only_when_no_other_user_can
+      - crates/permguard-server/tests/peer_session.rs::a_data_plane_joins_its_control_plane_at_start_inside_a_grant
+      - crates/permguard-core/tests/configuration_classes.rs::a_retired_listener_variable_fails_startup_naming_what_replaces_it
+      - crates/permguard-runtime/src/join.rs::a_trust_failure_names_the_side_and_the_setting
   "1-architecture/11-architecture-deployment-conformance.md#the-host-identity-under-production":
     paths:
       - crates/permguard-server/src/app.rs
@@ -5104,7 +5103,6 @@ sections:
     paths:
       - crates/permguard-host/src/membership/mod.rs
     tests:
-      - crates/permguard-host/src/membership/tests.rs::an_invitation_fixes_the_name_and_groups_an_enrollment_may_only_repeat
       - crates/permguard-host/src/membership/tests.rs::the_groups_a_member_asks_for_are_never_taken_unless_the_approval_names_them
   "1-architecture/3-architecture-server-host-membership.md#stores":
     paths:

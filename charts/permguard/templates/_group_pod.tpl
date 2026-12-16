@@ -67,8 +67,8 @@ containers:
       # environment names the mount, and the environment is read over the file.
       - name: PERMGUARD_WORKING_DIR
         value: /var/lib/permguard/volume
-      {{- if and (not .recover) (or $provisions $g.join) }}
-      # The replica's ordinal: what names its own invitations and its own witness.
+      {{- if and (not .recover) $provisions }}
+      # The replica's ordinal: what names its own witness.
       - name: POD_INDEX
         valueFrom:
           fieldRef:
@@ -80,23 +80,6 @@ containers:
       # drain Job reads the witness of the ordinal whose claim it drains.
       - name: PERMGUARD_HOST_IDENTITY_WITNESS_FILE
         value: {{ ternary "/etc/permguard-identity/witness-__ORDINAL__" "/etc/permguard-identity/witness-$(POD_INDEX)" (eq (toString .recover) "true") | quote }}
-      {{- end }}
-      {{- with $g.join }}
-      {{- if not $.recover }}
-      # TD-5: the replica joins the control plane's Host by itself, from its own invitations, the
-      # Secret's `<invitation>-<ordinal>`, its coordinator pinned apart from them. The approval stays
-      # the coordinator's; a replica that joined never reads the file again.
-      # One invitation per membership the `-membership` ConfigMap states, `control` and `data`.
-      {{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
-      - name: PERMGUARD_HOST_JOIN_INVITATION_FILE
-        value: {{ $files := list }}{{ range $name := (.invitations | default (ternary (list "control" "data") (list "control") (not (empty $memberships.data)))) }}{{ $files = append $files (printf "/var/run/permguard/join/%s-$(POD_INDEX)" $name) }}{{ end }}{{ join "," $files | quote }}
-      - name: PERMGUARD_HOST_JOIN_PIN_FINGERPRINT
-        value: {{ .pinFingerprint | quote }}
-      - name: PERMGUARD_HOST_JOIN_NAME
-        value: {{ printf "%s-$(POD_INDEX)" (.namePrefix | default $g.name) | quote }}
-      - name: PERMGUARD_HOST_JOIN_GROUPS
-        value: {{ join "," (.groups | default (list $g.name)) | quote }}
-      {{- end }}
       {{- end }}
       {{- if .recover }}
       # A recovery drain (TD-2): stop once started, and print the receipt of a complete drain.
@@ -151,11 +134,6 @@ containers:
         readOnly: true
       {{- end }}
       {{- include "permguard.platformAnchorMount" $root | nindent 6 }}
-      {{- if and $g.join (not .recover) }}
-      - name: join
-        mountPath: /var/run/permguard/join
-        readOnly: true
-      {{- end }}
       {{- if $provisions }}
       - name: identity
         mountPath: /etc/permguard-identity
@@ -190,16 +168,6 @@ volumes:
       secretName: {{ $dp.hostListener.tls.secretName }}
   {{- end }}
   {{- include "permguard.platformAnchorVolume" $root | nindent 2 }}
-  {{- if and $g.join (not .recover) }}
-  # The invitations, readable by the server's group only (fsGroup), never by every user: 0440,
-  # written in decimal so every YAML reader reads the same mode.
-  - name: join
-    secret:
-      secretName: {{ $g.join.secret }}
-      defaultMode: 288
-      # A replica that joined never reads its invitations again: the Secret may then be removed.
-      optional: true
-  {{- end }}
   {{- if $provisions }}
   # The replicas' witnesses, `witness-<ordinal>`: optional, since none is recorded before the
   # first replica printed its own.

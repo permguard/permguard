@@ -25,16 +25,15 @@ use std::sync::Arc;
 
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::Selector;
 
 use super::record::{
     Action, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer,
-    MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef, Status, Task,
-    TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
+    MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef, Status, TaskAnswer,
+    TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
 };
 use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
-    MembershipError, SYNC, Store, token_proof,
+    MembershipError, SYNC, Store,
 };
 use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
@@ -337,35 +336,6 @@ impl MemberTask {
     }
 }
 
-/// What a join names: the invitation, the bridge until grants replace it, and the Control Plane
-/// the joining space follows (`dataPlane.control`).
-#[derive(Clone)]
-pub struct Join {
-    pub coordinator: Target,
-    pub invite_id: [u8; 16],
-    /// The token, from the coordinator's operator out of band; never kept.
-    pub token: Vec<u8>,
-    pub selector: Selector,
-    pub tasks: Vec<Task>,
-    /// The member name to ask for; the coordinator's approval decides (WP-10.1).
-    pub name: Option<String>,
-    /// The groups to ask for; the coordinator's approval decides (WP-10.1).
-    pub groups: Option<Vec<String>>,
-    /// The Authority Plane the coordinator trusts, as its invitation names it (iteration 05,
-    /// decision C7); none from an older coordinator.
-    pub authority: Option<super::record::Authority>,
-}
-
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for Join {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Join")
-            .field("invite_id", &self.invite_id)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
-}
-
 /// The member's memberships, and what reaching their coordinators takes.
 /// The answers that end a session for the membership's state, after which the member syncs the
 /// membership before it opens another (`1-architecture/3`, Sessions, leases and fencing).
@@ -522,130 +492,49 @@ impl Member<'_> {
         Ok(())
     }
 
-    /// Joins a coordinator: enrolls on a session to it, then records the membership `pending`.
-    /// What this Host checks of `join` before anything is sent, as if the memberships `ending`
-    /// had ended: tasks, the one `control` coordinator (iteration 05, decisions C3 to C5, checked
-    /// again where the join is recorded), the Authority Plane (decision C7), the Planes acting in
-    /// each task. A replace checks its invitation so before it ends
-    /// anything (decision C10).
-    pub fn admissible(
-        &self,
-        join: &Join,
-        ending: &std::collections::BTreeSet<[u8; 16]>,
-    ) -> Result<(), MembershipError> {
-        if join.tasks.is_empty() {
-            return Err(MembershipError::Invalid(
-                "a membership grants at least one task".to_owned(),
-            ));
-        }
-        let control = super::record::MembershipKind::of(&join.tasks)
-            == Some(super::record::MembershipKind::Control);
-        if control && self.capabilities.runs_a_control_plane() {
+    /// What this space checks before it joins `coordinator` (Memberships, Uniqueness): a
+    /// Control Plane's space follows none, and a space follows one Control Plane, the one its
+    /// configuration names.
+    pub fn may_join(&self, coordinator: &Identifier) -> Result<(), MembershipError> {
+        if self.capabilities.runs_a_control_plane() {
             return Err(MembershipError::MembershipConflict(
-                "this Host runs a Control Plane, its own `control` coordinator: it joins no other"
+                "this space runs a Control Plane: a Control Plane's space follows no Control Plane"
                     .to_owned(),
             ));
         }
-        if let Some(conflict) =
-            self.store
-                .control_conflict_ending(&join.coordinator.identifier, &join.tasks, ending)
+        if let Some((id, other)) = self
+            .store
+            .follows_another(coordinator, self.space.plane_id().as_bytes())
         {
-            return Err(MembershipError::MembershipConflict(conflict));
-        }
-        // A membership of no kind is not compared.
-        if control
-            && let Some(why) = join
-                .authority
-                .as_ref()
-                .and_then(|theirs| self.store.authority_mismatch(theirs))
-        {
-            return Err(MembershipError::AuthorityMismatch(why));
-        }
-        for task in &join.tasks {
-            if !self
-                .capabilities
-                .acts(task.task_type, task.version, Role::Member)
-            {
-                return Err(MembershipError::TaskUnserved(format!(
-                    "no Plane of this Host registered the {} of `{}` version {}",
-                    super::record::ContractRole::of(task.task_type, Role::Member).as_str(),
-                    task.task_type.as_str(),
-                    task.version
-                )));
-            }
+            return Err(MembershipError::MembershipConflict(format!(
+                "this space is the member of the membership {} of the Control Plane {other}: a \
+                 space follows one Control Plane",
+                uuid_text(&id)
+            )));
         }
         Ok(())
     }
 
-    pub async fn join(&self, initiator: Initiator, join: Join) -> Result<Held, MembershipError> {
-        // A join retried after it was recorded answers what it recorded: the token is spent, and
-        // the coordinator would refuse it. Only this identity's: after a reset the membership an
-        // old identity joined is never the new one's (WP-4.9).
+    /// Joins `coordinator`, the Control Plane this space follows (Memberships, step 2): enrolls
+    /// on a session carrying the space's token, then records `pending` every membership the
+    /// coordinator answers that this side does not hold yet, one under each grant that admits
+    /// the space. A join made again records only what is new: a grant made since, or an answer
+    /// an earlier attempt lost. Answers every membership the coordinator named.
+    pub async fn join(
+        &self,
+        initiator: Initiator,
+        coordinator: Target,
+    ) -> Result<Vec<Held>, MembershipError> {
+        self.may_join(&coordinator.identifier)?;
         let me = self.party();
-        if let Some((_, held)) = self.store.memberships().into_iter().find(|(_, held)| {
-            held.role == Role::Member
-                && held.request.invite_id == join.invite_id
-                && held.request.coordinator.identifier == join.coordinator.identifier
-                && held.request.member.host_id == me.host_id
-                && held.request.member.plane_id == me.plane_id
-        }) {
-            let same = held.request.coordinator_address.as_deref()
-                == Some(join.coordinator.address.as_str())
-                && held.request.selector == join.selector
-                && held.request.tasks == join.tasks;
-            if !same {
-                return Err(MembershipError::Invalid(
-                    "this invitation was joined with another request: its membership is held"
-                        .to_owned(),
-                ));
-            }
-            return Ok(held);
-        }
-        self.admissible(&join, &std::collections::BTreeSet::new())?;
-        // This Host's pair, shown only to a coordinator that named its own: an older one reads
-        // no such label.
-        let shown = join.authority.as_ref().and(self.store.authority());
-        // Where this Host is reached, reported only to a coordinator that named its pair: one
-        // that reads the label (iteration 05, decisions C8 and I5).
-        let endpoints = join.authority.as_ref().map(|_| self.store.endpoints());
-        let token = join.token.clone();
-        let member = me;
-        let (selector, tasks, invite_id) =
-            (join.selector.clone(), join.tasks.clone(), join.invite_id);
-        let request_member = member.clone();
-        let capabilities = self.capabilities.list();
-        let request_capabilities = capabilities.clone();
-        let name = join
-            .name
-            .clone()
-            .map(super::record::member_name)
-            .transpose()?;
-        let groups = join
-            .groups
-            .clone()
-            .map(super::record::member_groups)
-            .transpose()?;
-        let (request_name, request_groups) = (name.clone(), groups.clone());
-        let build: super::member::Build = Box::new(move |coordinator, exporter| {
-            EnrollRequest {
-                invite_id,
-                token_proof: token_proof(
-                    &token,
-                    &coordinator.host_id,
-                    &request_member.host_id,
-                    exporter,
-                ),
-                selector,
-                tasks,
-                member: request_member,
-                capabilities: request_capabilities.clone(),
-                name: request_name.clone(),
-                groups: request_groups.clone(),
-                authority: shown.clone(),
-                endpoints: endpoints.clone(),
-            }
-            .encode()
-            .map_err(|error| Refusal {
+        let request = EnrollRequest {
+            member: me.clone(),
+            capabilities: self.capabilities.list(),
+            authority: self.store.authority(),
+            endpoints: Some(self.store.endpoints()),
+        };
+        let build: super::member::Build = Box::new(move |_, _| {
+            request.encode().map_err(|error| Refusal {
                 code: permguard_core::codes::common::INVALID_ARGUMENT,
                 reason: error.0,
             })
@@ -653,7 +542,7 @@ impl Member<'_> {
         // The session carries this space's token, whatever the target named.
         let target = Target {
             space: Some(self.space.plane_id()),
-            ..join.coordinator.clone()
+            ..coordinator.clone()
         };
         let exchanged = self
             .connector
@@ -670,7 +559,7 @@ impl Member<'_> {
         let answer = EnrollAnswer::decode(&exchanged.answer)?;
         // A join has no membership yet: the coordinator is whichever Host proved the Control Plane
         // the space follows, and the party it records is that Host in that Control Plane's space.
-        if answer.coordinator.identifier != join.coordinator.identifier
+        if answer.coordinator.identifier != coordinator.identifier
             || answer.coordinator.host_id != exchanged.peer.host_id
             || answer.coordinator.epoch != exchanged.peer.epoch
             || answer.coordinator.fingerprint != exchanged.peer.first_fingerprint()
@@ -682,22 +571,58 @@ impl Member<'_> {
             ));
         }
         let now = self.time.now_secs();
-        let pending = Pending {
-            membership_id: answer.membership_id,
-            invite_id: join.invite_id,
-            coordinator: answer.coordinator,
-            member,
-            selector: join.selector,
-            tasks: join.tasks,
-            member_assurance: self.declared_assurance,
-            requested_at: now,
-            coordinator_address: Some(join.coordinator.address),
-            identity: None,
-            capabilities,
-            name,
-            groups,
-            authority: join.authority,
-        };
+        let mut held = Vec::new();
+        let mut refused = None;
+        for joined in answer.joined {
+            let id = joined.membership_id;
+            if let Some(known) = self.store.membership(&id) {
+                held.push(known);
+                continue;
+            }
+            let pending = Pending {
+                membership_id: id,
+                grant_id: joined.grant_id,
+                coordinator: answer.coordinator.clone(),
+                member: me.clone(),
+                selector: joined.selector,
+                tasks: joined.tasks,
+                member_assurance: self.declared_assurance,
+                requested_at: now,
+                coordinator_address: Some(coordinator.address.clone()),
+                identity: None,
+                capabilities: self.capabilities.list(),
+                name: None,
+                groups: None,
+                // The coordinator's pair, as its answers to this membership name it.
+                authority: None,
+            };
+            match self.record_joined(initiator.clone(), &pending, now) {
+                Ok(recorded) => held.push(recorded),
+                Err(error) => {
+                    tracing::warn!(
+                        event.name = "host.membership.join_unrecorded",
+                        component = "host",
+                        membership = %uuid_text(&id),
+                        reason = %error,
+                        "the coordinator made a membership this space does not take"
+                    );
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+        match refused {
+            Some(error) if held.is_empty() => Err(error),
+            _ => Ok(held),
+        }
+    }
+
+    /// Records `pending` as this side's copy of a membership its coordinator made.
+    fn record_joined(
+        &self,
+        initiator: Initiator,
+        pending: &Pending,
+        now: u64,
+    ) -> Result<Held, MembershipError> {
         let id = pending.membership_id;
         let outcome = self
             .mutations
@@ -711,7 +636,7 @@ impl Member<'_> {
                     target: Some(uuid_text(&id)),
                 },
                 |applying| {
-                    self.store.join(applying, &pending, now).map_err(failure)?;
+                    self.store.join(applying, pending, now).map_err(failure)?;
                     Ok(Applied {
                         revision: 1,
                         target: Some(uuid_text(&id)),
@@ -759,18 +684,14 @@ impl Member<'_> {
                 "this Host is the coordinator of that membership".to_owned(),
             ));
         }
-        // This Host's pair, shown only to a coordinator whose own it holds (iteration 05,
-        // decision C7): an older one reads no such label.
+        // This Host's pair and where it is reached, compared and noted by the coordinator
+        // (iteration 05, decisions C7 and C8).
         let request = MembershipRequest {
             action,
             membership_id: *id,
             held_epoch: Some(held.epoch()),
-            authority: held.request.authority.as_ref().and(self.store.authority()),
-            endpoints: held
-                .request
-                .authority
-                .as_ref()
-                .map(|_| self.store.endpoints()),
+            authority: self.store.authority(),
+            endpoints: Some(self.store.endpoints()),
         }
         .encode()?;
         let exchanged = self

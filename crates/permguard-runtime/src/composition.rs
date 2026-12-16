@@ -1556,14 +1556,6 @@ impl Composition {
         let auth = file
             .host_auth_knowing(&self.plane_operations(config))
             .with_context(|| format!("in the configuration file {}", config_file.display()))?;
-        // A coordinator is never a member of another: only a member joins from an invitation
-        // (TD-5).
-        if config.host_join().is_some() && !self.is_member(config) {
-            bail!(
-                "host.join is a member's: this Host runs a Control Plane, or no Data Plane, and \
-                 never joins another coordinator; remove host.join"
-            );
-        }
         let AuthzStores {
             bootstrap,
             held: kept,
@@ -4135,25 +4127,16 @@ impl Composition {
                 own_coordinator.clone(),
             )
         });
-        // A member joins the coordinator its configured invitation names, by itself (TD-5).
-        let _joining = match (config.host_join(), serving.as_ref()) {
-            (Some(join), Some(api)) => Some(crate::join::drive(
+        // Each Data Plane joins, at start, the Control Plane `dataPlane.control` names, inside the
+        // grants there (Memberships, step 2), once its space registered there (SEC-002), and only
+        // after it dropped what it kept of a cluster it left (step 5, above).
+        let _joining = match serving.as_ref() {
+            Some(api) => crate::join::drive(
                 Arc::clone(api),
-                join.clone(),
                 context.health().clone(),
                 _registering.as_ref().map(|_| registered_at_control),
-            )?),
-            (Some(_), None) if config.is_embedded() => bail!(
-                "host.join needs the Control Plane the Data Plane follows: set \
-                 `dataPlane.control.url` and `dataPlane.control.identifier`; an embedded Host \
-                 binds no listener and joins through its membership side, with its Data Plane's \
-                 token"
-            ),
-            (Some(_), None) => bail!(
-                "host.join needs this Host's listener (`admin.addr` and its TLS): the join is \
-                 made through its membership side"
-            ),
-            (None, _) => None,
+            )?,
+            None => None,
         };
         // Streams an incomplete drain left are shipped again before the Host leaves Load
         // (WP-5.8, owner decision): one pass within the drain budget.

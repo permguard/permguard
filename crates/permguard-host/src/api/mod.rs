@@ -28,7 +28,6 @@ pub mod bounds;
 pub mod config;
 pub mod drain;
 pub mod gc;
-pub mod host_input;
 pub mod identity;
 pub mod imports;
 pub mod keys;
@@ -555,6 +554,29 @@ impl HostApi {
             && let Some(token) = context.token()
         {
             self.record_token(&principal, token, operation, resource);
+        }
+        Ok(Admitted {
+            principal,
+            _permit: permit,
+        })
+    }
+
+    /// [`Self::admit`] on everything `selector` covers, whole: what a membership grant asks of its
+    /// maker (`req1-iam-community.md` Grants and delegation).
+    fn admit_selector(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        selector: &permguard_core::authz::Selector,
+    ) -> Result<Admitted<'_>, Refusal> {
+        self.authorization
+            .authorize_selector(actor, operation, selector)?;
+        let principal = actor.principal()?;
+        let permit = self.bounds.admit(&principal)?;
+        if let Actor::Authenticated(context) = actor
+            && let Some(token) = context.token()
+        {
+            self.record_token(&principal, token, operation, &Resource::host());
         }
         Ok(Admitted {
             principal,
@@ -1405,13 +1427,29 @@ pub(crate) mod testing {
 
     /// [`admin`], its token for `audience`: a space's identifier for a call about that space.
     pub(crate) fn admin_toward(audience: &str) -> Actor {
-        let mut scopes = vec![permguard_core::authz::AuthorizationDetail {
-            actions: operations::ALL
+        let every = || {
+            operations::ALL
                 .iter()
                 .map(|operation| (*operation).to_owned())
-                .collect(),
+                .collect()
+        };
+        // The Host's own operations, and those a membership grant asks on the Planes' trees.
+        let mut scopes = vec![permguard_core::authz::AuthorizationDetail {
+            actions: every(),
             selector: Selector::under(Resource::host()),
         }];
+        scopes.extend(["plane/control/*", "plane/data/*"].map(|selector| {
+            permguard_core::authz::AuthorizationDetail {
+                actions: [
+                    operations::MEMBERS_GRANT,
+                    operations::MEMBERS_APPROVE,
+                    operations::MEMBERS_REVOKE,
+                ]
+                .map(str::to_owned)
+                .into(),
+                selector: Selector::parse(selector).expect("a selector"),
+            }
+        }));
         scopes.extend(
             GRANTED.with(|granted| granted.borrow().get(ADMIN).cloned().unwrap_or_default()),
         );

@@ -98,7 +98,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let pending = Pending {
         capabilities: crate::membership::tests::member_capabilities(),
         membership_id: host(0x44).host_id,
-        invite_id: host(0x33).host_id,
+        grant_id: host(0x33).host_id,
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -114,28 +114,25 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let request = EnrollRequest {
         endpoints: None,
         capabilities: crate::membership::tests::member_capabilities(),
-        invite_id: host(0x33).host_id,
-        token_proof: [1; 64],
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
         member: host(0x22),
-        groups: None,
-        name: None,
         authority: None,
     };
-    let invitation = Invitation {
-        invite_id: host(0x33).host_id,
-        token_key: [2; 32],
+    let grant = Grant {
+        grant_id: host(0x33).host_id,
+        parent: Some(host(0x55).host_id),
+        admits: Admits::parse("permguard://localhost/global/local/data-plane/")
+            .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
-        expires: 9,
-        expected_fingerprint: None,
+        approval: Approval::Automatic,
+        auto_approve_limit: Some(4),
+        max_instances: None,
+        max_depth: 1,
+        expires: Some(9),
         min_assurance: Some(AssuranceProfile::Production),
-        max_uses: 1,
         created_at: 1,
-        created_by: "operator".to_owned(),
-        groups: None,
-        name: None,
+        created_by: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario".to_owned(),
+        issuer: Some("permguard://localhost/global/local/authority-plane".to_owned()),
     };
     let entry = Entry {
         seq: 1,
@@ -162,8 +159,13 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         authority: None,
     };
     let enroll_answer = EnrollAnswer {
-        membership_id: host(0x44).host_id,
-        status: Status::Pending,
+        joined: vec![Joined {
+            membership_id: host(0x44).host_id,
+            grant_id: host(0x33).host_id,
+            status: Status::Pending,
+            selector: Selector::parse("plane/data/*").expect("a selector"),
+            tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
+        }],
         coordinator: host(0x11),
     };
 
@@ -181,8 +183,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         request
     );
     assert_eq!(
-        Invitation::decode(&invitation.encode().expect("e")).expect("d"),
-        invitation
+        Grant::decode(&grant.encode().expect("e")).expect("d"),
+        grant
     );
     assert_eq!(
         Entry::decode(&entry.encode().expect("e")).expect("d"),
@@ -204,7 +206,13 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     assert!(Manifest::decode(&foreign(&manifest.encode().expect("e"))).is_err());
     assert!(Pending::decode(&foreign(&pending.encode().expect("e"))).is_err());
     assert!(EnrollRequest::decode(&foreign(&request.encode().expect("e"))).is_err());
-    assert!(Invitation::decode(&foreign(&invitation.encode().expect("e"))).is_err());
+    assert!(Grant::decode(&foreign(&grant.encode().expect("e"))).is_err());
+    // An automatic grant is bounded: a limit and an expiry.
+    let unbounded = Grant {
+        expires: None,
+        ..grant.clone()
+    };
+    assert!(Grant::decode(&unbounded.encode().expect("e")).is_err());
     assert!(Entry::decode(&foreign(&entry.encode().expect("e"))).is_err());
     assert!(MembershipRequest::decode(&foreign(&membership.encode().expect("e"))).is_err());
     assert!(MembershipAnswer::decode(&foreign(&answer.encode().expect("e"))).is_err());

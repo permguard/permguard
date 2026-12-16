@@ -135,7 +135,6 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
       "temporal" (not (empty $temporal))
       "pullMode" (toString (dig "mode" "local" $pull))
       "pullLedgers" (dig "ledgers" list $pull | default list)
-      "join" ($g.join | default dict)
       "identity" ($g.identity | default dict)
 -}}
 {{- $groups = append $groups $resolved -}}
@@ -199,7 +198,7 @@ true
 {{- end -}}
 
 {{/*
-The membership tasks of a resolved group, as the closed task contract (`host members invite create
+The membership tasks of a resolved group, as the closed task contract (`host members grants create
 --tasks`, version 1): `{"tasks": [...]}` as JSON, in type order.
 
 The defaults: `policy.mirror` always, on the Control Plane's tree the group's selector names (its

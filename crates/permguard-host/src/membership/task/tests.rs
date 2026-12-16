@@ -1002,15 +1002,18 @@ async fn the_coordinators_own_guards_refuse_another_peer_a_pending_or_suspended_
     // one task is held as a build before the `control` rule held it (iteration 05).
     m.host.store.join_as_before_the_rule();
     let pending = {
-        let (invitation, token) = crate::membership::tests::invite_for(&c.host, &m.host);
+        let grant = crate::membership::tests::grant_tasks(
+            &c.host,
+            vec![crate::membership::tests::decisions("plane/data/*")],
+        );
         let connector = loopback(&m, &c);
         member(&m, &connector)
-            .join(
-                who(),
-                crate::membership::tests::protocol::join_of(&c, &invitation, &token),
-            )
+            .join(who(), crate::membership::tests::protocol::target_of(&c))
             .await
             .expect("joined")
+            .into_iter()
+            .find(|held| held.request.grant_id == grant.grant_id)
+            .expect("under the grant")
             .request
             .membership_id
     };
@@ -1307,15 +1310,15 @@ async fn a_hold_committed_after_a_fence_was_checked_stops_the_fence_and_holds_on
     // A pending membership is never held: another member's, since this one holds its
     // `control` coordinator's grant already (iteration 05).
     let o = Side::new("race-o", false);
-    let (invitation, token) = crate::membership::tests::invite_for(&c.host, &o.host);
+    let grant = crate::membership::tests::grant_of(&c.host);
     let connector = loopback(&o, &c);
     let pending = member(&o, &connector)
-        .join(
-            who(),
-            crate::membership::tests::protocol::join_of(&c, &invitation, &token),
-        )
+        .join(who(), crate::membership::tests::protocol::target_of(&c))
         .await
         .expect("joined")
+        .into_iter()
+        .find(|held| held.request.grant_id == grant.grant_id)
+        .expect("under the grant")
         .request
         .membership_id;
     assert!(matches!(

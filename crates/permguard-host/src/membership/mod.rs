@@ -1,15 +1,16 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Memberships (WP-4.1): direct, bilateral grants between two Host identities (owner decisions
-//! of 2026-10-09), kept by a [`store::MemberStore`] (`1-architecture/3` Stores): [`files`], the
+//! Memberships (`req1-iam-community.md` Memberships): a coordinating space's grants on identifier
+//! prefixes ([`grants`]), and the memberships the spaces they admit join with their own tokens,
+//! kept by a [`store::MemberStore`] (`1-architecture/3` Stores): [`files`], the
 //! default, is `spaces/<plane_id>/members/` on the volume, each space its own side
 //! ([`sides`]).
 //!
 //! | Transition                            | Who                     | Journal entry | Manifest               |
 //! | ------------------------------------- | ----------------------- | ------------- | ---------------------- |
-//! | invitation issued, revoked            | the coordinator         | `invited`, `invite_revoked` | none     |
-//! | enrollment: invitation consumed       | the member, in a proven session | `enrolled` | none, `pending` |
+//! | grant made, suspended, resumed, revoked | the coordinator       | `granted`, `grant_suspended`, `grant_resumed`, `grant_revoked` | none |
+//! | enrollment under each grant that admits the member | the member, in a session on its token | `enrolled` | none, `pending` |
 //! | approve, reject                       | the coordinator         | `manifest`    | epoch 1                |
 //! | suspend, resume, fence, revoke        | the coordinator         | `manifest`    | the successor          |
 //! | revoke asked by the member            | the member, in a session | `manifest`   | the successor, `revoked` |
@@ -27,6 +28,7 @@ pub mod contracts;
 pub mod dormancy;
 pub mod egress;
 pub mod files;
+pub mod grants;
 pub mod import;
 pub mod local;
 pub mod member;
@@ -50,13 +52,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest as _, Sha256};
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
-use permguard_core::domains::{digest as domain, protected};
+use permguard_core::domains::protected;
 use permguard_core::keys::{Jwk, Sign as _};
 use permguard_objects::cbor;
 use permguard_objects::cose::Sign1;
@@ -74,22 +74,28 @@ use crate::operations::mutation::{Applying, Domain, Observed};
 use store::{Doc, MemberStore};
 
 use record::{
-    EnrollRequest, Entry, Invitation, Kind, LeasePolicy, Manifest, OperatorApproval, Pending,
-    RingStatement, Role, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
+    Entry, Kind, LeasePolicy, Manifest, OperatorApproval, Pending, RingStatement, Role, SpaceRef,
+    Status, Task, TaskType, chain, manifest_digest,
 };
 
 pub use sides::{Side, Sides, keeps_a_side};
 
 pub use files::{
-    CURRENT, DIRECTORY, FORMAT, HISTORY, INVITES, JOURNAL, LAYOUT_VERSION, LEASES, MANIFESTS,
-    SNAPSHOT, VERIFICATION_RESULTS, VERIFICATIONS,
+    CURRENT, DIRECTORY, FORMAT, HISTORY, JOURNAL, LAYOUT_VERSION, LEASES, MANIFESTS, SNAPSHOT,
+    VERIFICATION_RESULTS, VERIFICATIONS,
 };
 
 /// The mutation domain.
 pub const DOMAIN: &str = "memberships";
 /// The operations.
-pub const INVITE: &str = "members.invite";
-pub const INVITE_REVOKE: &str = "members.invite.revoke";
+/// A grant made, under `members.grant`.
+pub const GRANT: &str = "members.grant";
+/// A grant suspended, under `members.revoke`.
+pub const GRANT_SUSPEND: &str = "members.grant.suspend";
+/// A grant resumed, under `members.revoke`.
+pub const GRANT_RESUME: &str = "members.grant.resume";
+/// A grant revoked, with every grant and membership under it, under `members.revoke`.
+pub const GRANT_REVOKE: &str = "members.grant.revoke";
 pub const ENROLL: &str = "members.enroll";
 pub const APPROVE: &str = "members.approve";
 pub const REJECT: &str = "members.reject";
@@ -123,8 +129,10 @@ pub const RECORD_REVOKED_HOST: &str = "members.host_revoked";
 pub const MEMBER_RECORD: &str = "members.record";
 
 /// The audit actions.
-pub const AUDIT_INVITED: &str = "host.membership.invited";
-pub const AUDIT_INVITE_REVOKED: &str = "host.membership.invite_revoked";
+pub const AUDIT_GRANTED: &str = "host.membership.granted";
+pub const AUDIT_GRANT_SUSPENDED: &str = "host.membership.grant_suspended";
+pub const AUDIT_GRANT_RESUMED: &str = "host.membership.grant_resumed";
+pub const AUDIT_GRANT_REVOKED: &str = "host.membership.grant_revoked";
 pub const AUDIT_ENROLLED: &str = "host.membership.enrolled";
 pub const AUDIT_APPROVED: &str = "host.membership.approved";
 pub const AUDIT_REJECTED: &str = "host.membership.rejected";
@@ -162,10 +170,6 @@ pub const AUDIT_ASSURANCE_APPROVED: &str = "host.membership.assurance_approved";
 /// A binding an appraisal revoked, with its principal, reason and controls (WP-4.2).
 pub const AUDIT_ASSURANCE_REVOKED: &str = "host.membership.assurance_revoked";
 
-/// The longest an invitation lives, and how long when the request names no expiry (decided in
-/// the package, 2026-10-09).
-pub const INVITE_MAX_SECONDS: u64 = 7 * 86_400;
-pub const INVITE_DEFAULT_SECONDS: u64 = 86_400;
 /// How long a manifest is valid from its issue.
 pub const MANIFEST_LIFETIME_SECONDS: u64 = 365 * 86_400;
 /// The most journal entries one store reads: far beyond any real history.
@@ -201,8 +205,17 @@ pub const DEFAULT_LEASE_POLICY: LeasePolicy = LeasePolicy {
 pub enum MembershipError {
     /// A request this store never writes: malformed, out of its bounds or contradicting itself.
     Invalid(String),
-    /// No invitation or membership of that id.
+    /// No membership of that id.
     Unknown(String),
+    /// No grant of that id.
+    GrantUnknown(String),
+    /// The grant is revoked or expired: nothing changes it any more.
+    GrantTerminal(String),
+    /// A grant outside its parent on a dimension, or a join past a limit of its lineage.
+    OutsideLineage(String),
+    /// A grant above the membership does not serve now: suspended, revoked or expired, or the
+    /// member's Host is below its assurance.
+    GrantUnstanding(String),
     /// The revision named is not the current one.
     Conflict { expected: u64, current: u64 },
     /// The transition does not leave this status.
@@ -259,7 +272,13 @@ impl fmt::Display for MembershipError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(detail) => write!(f, "{detail}"),
-            Self::Unknown(detail) => write!(f, "{detail}"),
+            Self::Unknown(detail)
+            | Self::GrantUnknown(detail)
+            | Self::GrantTerminal(detail)
+            | Self::GrantUnstanding(detail) => write!(f, "{detail}"),
+            Self::OutsideLineage(detail) => {
+                write!(f, "outside the grant's lineage: {detail}")
+            }
             Self::Conflict { expected, current } => write!(
                 f,
                 "the revision named is {expected}, and the membership is at {current}"
@@ -416,25 +435,6 @@ impl Capabilities {
     }
 }
 
-/// An invitation's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InviteState {
-    Issued,
-    Consumed,
-    Revoked,
-}
-
-impl InviteState {
-    pub fn as_str(self, expired: bool) -> &'static str {
-        match self {
-            Self::Issued if expired => "expired",
-            Self::Issued => "issued",
-            Self::Consumed => "consumed",
-            Self::Revoked => "revoked",
-        }
-    }
-}
-
 /// One membership as the store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -480,7 +480,8 @@ struct State {
     seq: u64,
     /// The bytes of the last entry: what the next one chains to.
     last: Option<Vec<u8>>,
-    invites: BTreeMap<[u8; 16], (Invitation, InviteState)>,
+    /// The grants this side coordinates, by id.
+    grants: BTreeMap<[u8; 16], grants::HeldGrant>,
     memberships: BTreeMap<[u8; 16], Held>,
     /// The manifests each membership issued or accepted, by epoch.
     history: BTreeMap<[u8; 16], Vec<Vec<u8>>>,
@@ -580,7 +581,7 @@ pub struct Store {
     pending: Arc<Mutex<BTreeMap<u64, State>>>,
     /// Serializes appends: the chain is a function of the order.
     writing: Mutex<()>,
-    /// Set by an identity reset once it starts settling: no invitation, enrollment, approval or
+    /// Set by an identity reset once it starts settling: no grant, enrollment, approval or
     /// join is taken from then on in this process.
     fenced: std::sync::atomic::AtomicBool,
     /// What holds the fence every instance sees, on a store they share (X171).
@@ -598,7 +599,7 @@ pub struct Store {
     /// Set while a thread reads the store's new entries for the bound: the others read the state
     /// as it is meanwhile, rather than all asking the store at once.
     following: std::sync::atomic::AtomicBool,
-    /// When a missing membership or invitation was last asked of the store, by what was missing:
+    /// When a missing membership or grant was last asked of the store, by what was missing:
     /// a peer naming ids nobody holds is not a query each.
     asked: Mutex<BTreeMap<Vec<u8>, std::time::Instant>>,
     /// Whether this Host runs a Control Plane: its own `control` coordinator, so every remote
@@ -629,7 +630,7 @@ pub struct Store {
     /// Host or under a key no pin names: kept in memory, found again at the next pass after a
     /// restart (BUG-0164).
     coordinator_changed: Mutex<BTreeSet<[u8; 16]>>,
-    /// The tenant fences a new invitation, enrollment or approval is held to (Tenants): those of
+    /// The tenant fences a new grant, enrollment or approval is held to (Tenants): those of
     /// the Control Plane whose side this is; none on a side that coordinates nothing.
     fences: RwLock<Option<Arc<crate::composition::FenceGate>>>,
     /// The Hosts the Authority Plane revoked, as this process's readings of its revocations found
@@ -831,7 +832,7 @@ fn random<const N: usize>() -> Result<[u8; N], MembershipError> {
     Ok(bytes)
 }
 
-/// The name a member gets when neither its invitation, its request nor its approval named one:
+/// The name a member gets when its approval named none:
 /// `member-` and the twelve hex digits of its Host id's random tail. Never its leading digits: a
 /// UUIDv7 begins with its time, which Hosts made in the same second share.
 fn default_member_name(member: &SpaceRef) -> String {
@@ -840,66 +841,6 @@ fn default_member_name(member: &SpaceRef) -> String {
 
 fn fresh_id(now: u64) -> Result<[u8; 16], MembershipError> {
     Ok(uuid_v7(now.saturating_mul(1000), random()?))
-}
-
-/// The Ed25519 key pair an invitation's token derives: its seed is SHA-256 of the registered
-/// domain and the token (owner decision of 2026-10-10). The coordinator keeps only the public key,
-/// so nothing it holds can sign a proof.
-fn token_key(token: &[u8]) -> Ed25519KeyPair {
-    let seed: [u8; 32] = Sha256::new()
-        .chain_update(domain::MEMBERSHIP_TOKEN_KEY.as_bytes())
-        .chain_update(token)
-        .finalize()
-        .into();
-    Ed25519KeyPair::from_seed_unchecked(&seed)
-        .unwrap_or_else(|_| unreachable!("every 32-byte seed is an Ed25519 key"))
-}
-
-/// The public key of the token's key pair: what the coordinator keeps of an invitation.
-pub fn token_public(token: &[u8]) -> [u8; 32] {
-    let mut public = [0u8; 32];
-    public.copy_from_slice(token_key(token).public_key().as_ref());
-    public
-}
-
-/// What an enrollment's token proof signs: the domain, both Host ids and the connection's RFC
-/// 9266 exporter.
-fn token_message(coordinator: &[u8; 16], member: &[u8; 16], exporter: &[u8; 32]) -> Vec<u8> {
-    let mut message = domain::MEMBERSHIP_ENROLL.as_bytes().to_vec();
-    message.extend_from_slice(coordinator);
-    message.extend_from_slice(member);
-    message.extend_from_slice(exporter);
-    message
-}
-
-/// The token proof a member computes: the token key's Ed25519 signature over the coordinator,
-/// itself and the connection's exporter, valid in that session only.
-pub fn token_proof(
-    token: &[u8],
-    coordinator: &[u8; 16],
-    member: &[u8; 16],
-    exporter: &[u8; 32],
-) -> [u8; 64] {
-    let mut proof = [0u8; 64];
-    proof.copy_from_slice(
-        token_key(token)
-            .sign(&token_message(coordinator, member, exporter))
-            .as_ref(),
-    );
-    proof
-}
-
-/// Whether `proof` is the token proof of the key `public` for that session.
-fn token_proof_verifies(
-    public: &[u8; 32],
-    coordinator: &[u8; 16],
-    member: &[u8; 16],
-    exporter: &[u8; 32],
-    proof: &[u8; 64],
-) -> bool {
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
-        .verify(&token_message(coordinator, member, exporter), proof)
-        .is_ok()
 }
 
 /// Verifies a ring statement presented by `owner` (a verified identity chain) at `now`: the
@@ -1163,23 +1104,9 @@ pub fn succession(
     }
 }
 
-/// The new invitation an operator asks for.
-#[derive(Debug, Clone)]
-pub struct NewInvite {
-    pub selector: Selector,
-    pub tasks: Vec<Task>,
-    pub expires: Option<u64>,
-    pub expected_fingerprint: Option<String>,
-    pub min_assurance: Option<AssuranceProfile>,
-    /// The member name the invitation fixes (WP-10.1).
-    pub name: Option<String>,
-    /// The groups the invitation fixes (WP-10.1).
-    pub groups: Option<Vec<String>>,
-}
-
 /// What an enrolling member brings: the space its session's registration names, its Host's
-/// identity as its enrollment at this Control Plane proved it, its declared profile and the
-/// connection's exporter, all from the session; and the Control Plane's space it enrolls with.
+/// identity as its enrollment at this Control Plane proved it and its declared profile, all from
+/// the session; and the Control Plane's space it enrolls with.
 pub struct Enrolling<'a> {
     pub member: &'a crate::session::Member,
     pub space: &'a crate::spaces::Space,
@@ -1187,7 +1114,6 @@ pub struct Enrolling<'a> {
     /// The presentation `peer` was verified from, kept with the pending membership.
     pub presentation: &'a [u8],
     pub declared_assurance: AssuranceProfile,
-    pub exporter: &'a [u8; 32],
 }
 
 /// An approval's narrowing.
@@ -1381,7 +1307,7 @@ impl Store {
         Ok(())
     }
 
-    /// Holds every new invitation, enrollment and approval to `gate`, the tenant fences the Control
+    /// Holds every new grant, enrollment and approval to `gate`, the tenant fences the Control
     /// Plane whose side this is keeps (Tenants).
     pub fn hold_fences(&self, gate: Arc<crate::composition::FenceGate>) {
         *self.fences.write().unwrap_or_else(PoisonError::into_inner) = Some(gate);
@@ -1630,7 +1556,7 @@ impl Store {
     }
 
     /// [`Store::catch_up`] for what a lookup did not find, `missing`, at most once every
-    /// [`ASK_MISSING_EVERY`] for the same: a membership or an invitation another instance made a
+    /// [`ASK_MISSING_EVERY`] for the same: a membership or a grant another instance made a
     /// moment ago is found at once, and ids nobody holds are not a query each.
     fn catch_up_missing(&self, missing: &[u8]) {
         if !self.store.shared() {
@@ -2183,17 +2109,6 @@ impl Store {
 
     // ---- reads ----
 
-    /// Every invitation, with its state at `now`; never a token.
-    pub fn invitations(&self, now: u64) -> Vec<(Invitation, &'static str)> {
-        self.read()
-            .invites
-            .values()
-            .map(|(invitation, state)| {
-                (invitation.clone(), state.as_str(now >= invitation.expires))
-            })
-            .collect()
-    }
-
     /// Every membership, by id.
     pub fn memberships(&self) -> Vec<([u8; 16], Held)> {
         self.read()
@@ -2443,259 +2358,6 @@ impl Store {
 
     // ---- the coordinator ----
 
-    /// Issues an invitation: answers it and the token, which is never kept.
-    pub fn invite(
-        &self,
-        applying: &Applying<'_>,
-        new: NewInvite,
-        by: &str,
-        now: u64,
-    ) -> Result<(Invitation, [u8; 32]), MembershipError> {
-        let writing = self.begin();
-        self.unfenced()?;
-        check_tasks(&new.selector, &new.tasks, None)?;
-        self.tenants_take(&new.selector, &new.tasks, "new invitation")?;
-        let expires = new.expires.unwrap_or(now + INVITE_DEFAULT_SECONDS);
-        if expires <= now || expires > now + INVITE_MAX_SECONDS {
-            return Err(MembershipError::Invalid(format!(
-                "an invitation expires within {} days",
-                INVITE_MAX_SECONDS / 86_400
-            )));
-        }
-        if let Some(fingerprint) = &new.expected_fingerprint {
-            Digest::parse(fingerprint).map_err(|_| {
-                MembershipError::Invalid(
-                    "an expected fingerprint is `sha256:` and 64 hex digits".to_owned(),
-                )
-            })?;
-        }
-        let name = new.name.map(record::member_name).transpose()?;
-        let groups = new.groups.map(record::member_groups).transpose()?;
-        let token = random::<32>()?;
-        let invitation = Invitation {
-            invite_id: fresh_id(now)?,
-            token_key: token_public(&token),
-            selector: new.selector,
-            tasks: new.tasks,
-            expires,
-            expected_fingerprint: new.expected_fingerprint,
-            min_assurance: new.min_assurance,
-            max_uses: 1,
-            created_at: now,
-            created_by: by.to_owned(),
-            name,
-            groups,
-        };
-        let bytes = invitation.encode()?;
-        self.commit(
-            &writing,
-            applying,
-            Kind::Invited,
-            invitation.invite_id,
-            None,
-            now,
-            Some(bytes.clone()),
-        )?;
-        // The view follows the journal, best effort.
-        if let Err(error) = self.store.keep_invitation(&invitation.invite_id, &bytes) {
-            tracing::warn!(
-                event.name = "host.membership.view_unwritten",
-                component = "host",
-                error = %error,
-                "an invitation view was not written; the journal stays authoritative"
-            );
-        }
-        Ok((invitation, token))
-    }
-
-    /// Revokes an invitation not used yet.
-    pub fn revoke_invite(
-        &self,
-        applying: &Applying<'_>,
-        invite_id: &[u8; 16],
-        now: u64,
-    ) -> Result<Invitation, MembershipError> {
-        let writing = self.begin();
-        let (invitation, state) = self.read().invites.get(invite_id).cloned().ok_or_else(|| {
-            MembershipError::Unknown(format!("no invitation `{}`", uuid_text(invite_id)))
-        })?;
-        if state != InviteState::Issued {
-            return Err(MembershipError::Invalid(format!(
-                "the invitation is {}",
-                state.as_str(false)
-            )));
-        }
-        self.commit(
-            &writing,
-            applying,
-            Kind::InviteRevoked,
-            *invite_id,
-            None,
-            now,
-            None,
-        )?;
-        Ok(invitation)
-    }
-
-    /// Checks an enrollment without writing: the invitation, the proof, the peer, the request.
-    /// Answers the pending membership the enrollment would create. The invitation is read as the
-    /// store holds it: one another instance issued a moment ago is found (WP-28.6).
-    pub fn check_enroll(
-        &self,
-        coordinator: &Coordinator<'_>,
-        enrolling: &Enrolling<'_>,
-        request: &EnrollRequest,
-        now: u64,
-    ) -> Result<Pending, MembershipError> {
-        let refused = |detail: &str| MembershipError::Enrollment(detail.to_owned());
-        let held = self.read().invites.get(&request.invite_id).cloned();
-        let held = match held {
-            Some(held) => Some(held),
-            None => {
-                // One another instance issued a moment ago is read at once (WP-28.6).
-                self.catch_up_missing(&request.invite_id);
-                self.read().invites.get(&request.invite_id).cloned()
-            }
-        };
-        let (invitation, state) = held.ok_or_else(|| refused("no invitation of that id"))?;
-        if state != InviteState::Issued {
-            return Err(refused("the invitation was used or revoked"));
-        }
-        if now >= invitation.expires {
-            return Err(refused("the invitation expired"));
-        }
-        let coordinator_id = coordinator.identity.host_id();
-        if !token_proof_verifies(
-            &invitation.token_key,
-            &coordinator_id,
-            &enrolling.peer.host_id,
-            enrolling.exporter,
-            &request.token_proof,
-        ) {
-            return Err(refused("the token proof does not verify"));
-        }
-        let peer = enrolling.peer;
-        self.revocations_stand(now)?;
-        if self.host_revoked(&peer.host_id) {
-            return Err(refused("the Authority Plane revoked this Host"));
-        }
-        if !request.member.is(enrolling.member)
-            || request.member.epoch != peer.epoch
-            || request.member.fingerprint != peer.first_fingerprint()
-        {
-            return Err(refused(
-                "the request names another space or Host than the session's registration",
-            ));
-        }
-        if let Some(expected) = &invitation.expected_fingerprint
-            && !expected.eq_ignore_ascii_case(peer.first_fingerprint())
-        {
-            return Err(refused("the invitation expects another member"));
-        }
-        if let Some(min) = invitation.min_assurance
-            && rank(enrolling.declared_assurance) < rank(min)
-        {
-            return Err(refused(
-                "the declared profile is below the invitation's floor",
-            ));
-        }
-        check_tasks(
-            &request.selector,
-            &request.tasks,
-            Some((&invitation.selector, &invitation.tasks)),
-        )
-        .map_err(|error| MembershipError::Enrollment(error.to_string()))?;
-        self.tenants_take(&request.selector, &request.tasks, "membership")?;
-        // What the invitation fixes, the request may repeat but never change (WP-10.1).
-        if invitation.name.is_some() && request.name.is_some() && invitation.name != request.name {
-            return Err(refused("the invitation fixes another member name"));
-        }
-        if invitation.groups.is_some()
-            && request.groups.is_some()
-            && invitation.groups != request.groups
-        {
-            return Err(refused("the invitation fixes other groups"));
-        }
-        // A name another live member Host holds is refused now, not left for the approval: the
-        // approving operator decides the name, never which of two Hosts keeps it.
-        // Refused under its own code, `member_name_taken`, as at approval and rename (BUG-0289):
-        // the joining Host is told why, not only the coordinator's log.
-        if let Some(name) = invitation.name.as_ref().or(request.name.as_ref()) {
-            self.check_name_free(name, &peer.host_id)?;
-        }
-        // One Authority Plane per `control` relationship (iteration 05, decision C7): the pair a
-        // member shows is compared; an older member shows none, and a membership of no kind is
-        // not compared.
-        if record::MembershipKind::of(&request.tasks) == Some(record::MembershipKind::Control)
-            && let Some(why) = request
-                .authority
-                .as_ref()
-                .and_then(|theirs| self.authority_mismatch(theirs))
-        {
-            return Err(MembershipError::AuthorityMismatch(why));
-        }
-        Ok(Pending {
-            membership_id: fresh_id(now)?,
-            invite_id: request.invite_id,
-            coordinator: coordinator.party(
-                enrolling.space.identifier(),
-                *enrolling.space.plane_id().as_bytes(),
-            ),
-            member: request.member.clone(),
-            selector: request.selector.clone(),
-            tasks: request.tasks.clone(),
-            member_assurance: enrolling.declared_assurance,
-            requested_at: now,
-            coordinator_address: None,
-            identity: Some(presented(enrolling)?),
-            capabilities: request.capabilities.clone(),
-            name: invitation.name.clone().or_else(|| request.name.clone()),
-            groups: invitation.groups.clone().or_else(|| request.groups.clone()),
-            authority: request.authority.clone(),
-        })
-        .and_then(|pending| {
-            // What the journal keeps stays within a record's bound, its entry's fields included.
-            if pending.encode()?.len() > record::MAX_RECORD_BYTES - 4096 {
-                return Err(refused(
-                    "the request and its presentation are too large to keep",
-                ));
-            }
-            Ok(pending)
-        })
-    }
-
-    /// Records an enrollment checked by [`Self::check_enroll`]: the invitation consumed and the
-    /// membership `pending`, one entry.
-    pub fn enroll(
-        &self,
-        applying: &Applying<'_>,
-        pending: &Pending,
-        now: u64,
-    ) -> Result<(), MembershipError> {
-        let writing = self.begin();
-        self.unfenced()?;
-        if self
-            .read()
-            .invites
-            .get(&pending.invite_id)
-            .is_none_or(|(_, state)| *state != InviteState::Issued)
-        {
-            return Err(MembershipError::Enrollment(
-                "the invitation was used or revoked".to_owned(),
-            ));
-        }
-        self.commit(
-            &writing,
-            applying,
-            Kind::Enrolled,
-            pending.membership_id,
-            None,
-            now,
-            Some(pending.encode()?),
-        )?;
-        Ok(())
-    }
-
     fn expect(held: &Held, expected_revision: Option<u64>) -> Result<(), MembershipError> {
         if let Some(expected) = expected_revision
             && expected != held.revision
@@ -2738,8 +2400,7 @@ impl Store {
     /// The member record an approval of `pending` carries (WP-10.1, WP-10.2): the live record of
     /// its Host when it has one, which an approval neither renames nor regroups; otherwise a new
     /// member, its name from the approval, then the request, then a default, refused while another
-    /// live member Host holds the name; its groups from the approval, then the invitation, never
-    /// from the request alone.
+    /// live member Host holds the name; its groups from the approval alone.
     fn member_for(
         &self,
         pending: &Pending,
@@ -2764,14 +2425,8 @@ impl Store {
                 .unwrap_or_else(|| default_member_name(&pending.member)),
         )?;
         // Groups widen what a token addressed to a group reaches, so they are the coordinator's:
-        // the approval's, or those its invitation fixed. What the member asked for alone is shown
-        // to the approver and never taken unless the approval names it.
-        let fixed = self
-            .read()
-            .invites
-            .get(&pending.invite_id)
-            .and_then(|(invitation, _)| invitation.groups.clone());
-        let groups = record::member_groups(groups.or(fixed).unwrap_or_default())?;
+        // the approval's alone.
+        let groups = record::member_groups(groups.unwrap_or_default())?;
         self.check_name_free(&name, &pending.member.host_id)?;
         Ok(record::MemberRecord {
             member_id: fresh_id(now)?,
@@ -2944,11 +2599,7 @@ impl Store {
                 selector,
                 tasks,
                 member_assurance: held.request.member_assurance,
-                min_assurance: self
-                    .read()
-                    .invites
-                    .get(&held.request.invite_id)
-                    .and_then(|(invitation, _)| invitation.min_assurance),
+                min_assurance: self.floor_of(&held.request.grant_id, now),
                 assurance_binding: outcome.binding,
                 epoch: 1,
                 lease_policy,
@@ -3481,6 +3132,33 @@ impl Store {
         control_conflict(state, coordinator, tasks, ending)
     }
 
+    /// The live `control` membership the space `plane_id` holds as a member of another Control
+    /// Plane than `coordinator`, with that Control Plane: a space follows one (Memberships,
+    /// Uniqueness); a membership of no kind is not compared (iteration 05, C3).
+    pub fn follows_another(
+        &self,
+        coordinator: &permguard_core::identifier::Identifier,
+        plane_id: &[u8; 16],
+    ) -> Option<([u8; 16], permguard_core::identifier::Identifier)> {
+        #[cfg(test)]
+        if self
+            .before_the_rule
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        self.catch_up();
+        self.read()
+            .memberships
+            .iter()
+            .find(|(_, held)| {
+                held.live_control()
+                    && held.request.member.plane_id == *plane_id
+                    && held.request.coordinator.identifier != *coordinator
+            })
+            .map(|(id, held)| (*id, held.request.coordinator.identifier.clone()))
+    }
+
     /// Tests only: this store joins from now on as a build before iteration 05 did, without
     /// the `control` rule.
     #[cfg(test)]
@@ -3695,28 +3373,22 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
             .as_deref()
             .ok_or_else(|| corrupt("carries no detail".to_owned()))
     };
-    let mut revision = 0;
+    let revision;
     match entry.kind {
-        Kind::Invited => {
-            let invitation = Invitation::decode(detail()?)?;
-            if invitation.invite_id != entry.subject || state.invites.contains_key(&entry.subject) {
-                return Err(corrupt("an invitation issued twice".to_owned()));
-            }
-            state
-                .invites
-                .insert(entry.subject, (invitation, InviteState::Issued));
+        Kind::Granted | Kind::GrantSuspended | Kind::GrantResumed | Kind::GrantRevoked => {
+            revision = grants::apply(
+                state,
+                entry.kind,
+                entry.subject,
+                entry.detail.as_deref(),
+                entry.at,
+            )
+            .map_err(corrupt)?;
         }
-        Kind::InviteRevoked => match state.invites.get_mut(&entry.subject) {
-            Some((_, invite_state @ InviteState::Issued)) => *invite_state = InviteState::Revoked,
-            _ => return Err(corrupt("revokes no issued invitation".to_owned())),
-        },
         Kind::Enrolled => {
             let pending = Pending::decode(detail()?)?;
-            match state.invites.get_mut(&pending.invite_id) {
-                Some((_, invite_state @ InviteState::Issued)) => {
-                    *invite_state = InviteState::Consumed
-                }
-                _ => return Err(corrupt("consumes no issued invitation".to_owned())),
+            if !state.grants.contains_key(&pending.grant_id) {
+                return Err(corrupt("enrolls under no grant held".to_owned()));
             }
             if pending.membership_id != entry.subject
                 || state.memberships.contains_key(&entry.subject)

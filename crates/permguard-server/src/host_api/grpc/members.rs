@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard.host.v1.MembershipService` (WP-4.1): the memberships, each rpc one call into the
-//! facade the REST routes call. Bytes the facade answers base64url travel raw; an empty string is
+//! `permguard.host.v1.MembershipService` (WP-4.1) and `GrantService`: the memberships and the
+//! grants, each rpc one call into the facade the REST routes call. Bytes the facade answers base64url travel raw; an empty string is
 //! an absent member, as it is everywhere on gRPC.
 
 use base64::Engine as _;
@@ -10,14 +10,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tonic::{Request, Response, Status};
 
 use permguard_host::api::members::{
-    AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, AuthorityView,
-    ChangeMember, ChangeMemberRecord, ControlEnded, CoordinatorView, CreateInvite, EvidenceView,
-    JoinMembership, LeasePolicyView, LimitsView, MemberChanged, MemberView, NarrowView,
+    AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, ChangeGrant,
+    ChangeMember, ChangeMemberRecord, ControlEnded, CreateGrant, EvidenceView, GrantChanged,
+    GrantView, LeasePolicyView, LimitsView, MemberChanged, MemberView, NarrowView,
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RevokeBinding, RunMemberRevoke,
     SyncMembership, TaskView, VerifyMember,
 };
+use permguard_host::membership::grants::GrantChange;
 
 use super::super::v1;
+use super::super::v1::grant_service_server::GrantService;
 use super::super::v1::membership_service_server::MembershipService;
 use super::{Answer, Served, blank, raw, receipt};
 use permguard_core::idempotency::Idempotency;
@@ -149,6 +151,7 @@ fn assurance_out(view: AssuranceView) -> v1::AssuranceBinding {
 fn member_out(view: MemberView) -> Result<v1::Member, Status> {
     Ok(v1::Member {
         membership_id: view.membership_id,
+        grant_id: view.grant_id,
         role: view.role,
         status: view.status,
         epoch: view.epoch,
@@ -314,95 +317,6 @@ fn changed(changed: MemberChanged) -> Result<Changed, Status> {
 
 #[tonic::async_trait]
 impl MembershipService for Served {
-    async fn create_invite(
-        &self,
-        request: Request<v1::CreateInviteRequest>,
-    ) -> Answer<v1::CreateInviteResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let created = self
-            .api
-            .create_invite(
-                &actor,
-                CreateInvite {
-                    idempotency,
-                    selector: asked.selector,
-                    tasks: asked.tasks.into_iter().map(task_in).collect(),
-                    expires: asked.expires,
-                    expected_fingerprint: asked.expected_fingerprint,
-                    min_assurance: asked.min_assurance,
-                    max_uses: asked.max_uses.unwrap_or(1),
-                    name: asked.name,
-                    groups: asked.groups.map(|groups| groups.names),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
-        Ok(Response::new(v1::CreateInviteResponse {
-            receipt: Some(receipt(created.receipt)),
-            invite_id: created.invite_id,
-            token: raw(&created.token)?,
-            expires: created.expires,
-            authority: created.authority.map(|authority| v1::MembershipAuthority {
-                issuer: authority.issuer,
-                audience: authority.audience,
-            }),
-        }))
-    }
-
-    async fn list_invites(
-        &self,
-        request: Request<v1::ListInvitesRequest>,
-    ) -> Answer<v1::ListInvitesResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let listed = self
-            .api
-            .invites(&actor)
-            .map_err(|refusal| self.refuse(refusal))?;
-        Ok(Response::new(v1::ListInvitesResponse {
-            invites: listed
-                .invites
-                .into_iter()
-                .map(|invite| v1::Invite {
-                    invite_id: invite.invite_id,
-                    selector: invite.selector,
-                    tasks: invite.tasks.into_iter().map(task_out).collect(),
-                    expires: invite.expires,
-                    expected_fingerprint: invite.expected_fingerprint,
-                    min_assurance: invite.min_assurance,
-                    max_uses: invite.max_uses,
-                    status: invite.status,
-                    created_at: invite.created_at,
-                    created_by: invite.created_by,
-                })
-                .collect(),
-        }))
-    }
-
-    async fn delete_invite(
-        &self,
-        request: Request<v1::DeleteInviteRequest>,
-    ) -> Answer<v1::DeleteInviteResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let deleted = self
-            .api
-            .delete_invite(&actor, &asked.invite_id, idempotency)
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
-        Ok(Response::new(v1::DeleteInviteResponse {
-            receipt: Some(receipt(deleted.receipt)),
-        }))
-    }
-
     async fn list_members(
         &self,
         request: Request<v1::ListMembersRequest>,
@@ -835,7 +749,6 @@ impl MembershipService for Served {
             &request.get_ref().idempotency_key,
         );
         let asked = request.into_inner();
-        let coordinator = asked.coordinator.unwrap_or_default();
         let replaced = self
             .api
             .replace_control(
@@ -843,17 +756,6 @@ impl MembershipService for Served {
                 ReplaceControl {
                     idempotency,
                     reason: asked.reason,
-                    coordinator: CoordinatorView {
-                        authority: coordinator.authority.map(|authority| AuthorityView {
-                            issuer: authority.issuer,
-                            audience: authority.audience,
-                        }),
-                    },
-                    invite_id: asked.invite_id,
-                    token: URL_SAFE_NO_PAD.encode(&asked.token),
-                    requested: scope_in(asked.requested.unwrap_or_default()),
-                    name: asked.name,
-                    groups: asked.groups.map(|groups| groups.names),
                     drain_timeout_seconds: asked.drain_timeout_seconds,
                     abandon_unshipped: asked.abandon_unshipped,
                 },
@@ -872,7 +774,11 @@ impl MembershipService for Served {
                     acknowledged_through: stream.acknowledged_through,
                 })
                 .collect(),
-            joined: Some(member_out(replaced.joined)?),
+            joined: replaced
+                .joined
+                .into_iter()
+                .map(member_out)
+                .collect::<Result<_, _>>()?,
         }))
     }
 
@@ -899,43 +805,6 @@ impl MembershipService for Served {
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::ReleaseControlResponse {
             ended: released.ended.into_iter().map(ended_out).collect(),
-        }))
-    }
-
-    async fn join_membership(
-        &self,
-        request: Request<v1::JoinMembershipRequest>,
-    ) -> Answer<v1::JoinMembershipResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let idempotency = permguard_transport::idempotency_in(
-            request.extensions(),
-            &request.get_ref().idempotency_key,
-        );
-        let asked = request.into_inner();
-        let coordinator = asked.coordinator.unwrap_or_default();
-        let view = self
-            .api
-            .join_membership(
-                &actor,
-                JoinMembership {
-                    idempotency,
-                    coordinator: CoordinatorView {
-                        authority: coordinator.authority.map(|authority| AuthorityView {
-                            issuer: authority.issuer,
-                            audience: authority.audience,
-                        }),
-                    },
-                    invite_id: asked.invite_id,
-                    token: URL_SAFE_NO_PAD.encode(&asked.token),
-                    requested: scope_in(asked.requested.unwrap_or_default()),
-                    name: asked.name,
-                    groups: asked.groups.map(|groups| groups.names),
-                },
-            )
-            .await
-            .map_err(|refusal| self.refuse(refusal))?;
-        Ok(Response::new(v1::JoinMembershipResponse {
-            member: Some(member_out(view)?),
         }))
     }
 
@@ -984,6 +853,167 @@ impl MembershipService for Served {
     }
 }
 
+fn grant_out(grant: GrantView) -> v1::Grant {
+    v1::Grant {
+        grant_id: grant.grant_id,
+        parent: grant.parent,
+        prefix: grant.prefix,
+        selector: grant.selector,
+        tasks: grant.tasks.into_iter().map(task_out).collect(),
+        approval: grant.approval,
+        auto_approve_limit: grant.auto_approve_limit,
+        max_instances: grant.max_instances,
+        max_depth: grant.max_depth,
+        expires: grant.expires,
+        min_assurance: grant.min_assurance,
+        status: grant.status,
+        revision: grant.revision,
+        created_at: grant.created_at,
+        created_by: grant.created_by,
+        issuer: grant.issuer,
+    }
+}
+
+fn grant_changed(changed: GrantChanged) -> v1::GrantResponse {
+    v1::GrantResponse {
+        answer: Some(v1::ManagementAnswer {
+            operation_id: changed.answer.operation_id,
+            state: changed.answer.state,
+            revision: changed.answer.revision,
+            tokens_revoked: changed.answer.tokens_revoked,
+            propagation: changed.answer.propagation,
+            bounded_at: changed.answer.bounded_at,
+            witnessed: changed.answer.witnessed,
+        }),
+        grant: Some(grant_out(changed.grant)),
+        grants_affected: changed.grants_affected,
+        memberships_affected: changed.memberships_affected,
+    }
+}
+
+impl Served {
+    async fn change_grant(
+        &self,
+        request: Request<v1::GrantChangeRequest>,
+        change: GrantChange,
+    ) -> Answer<v1::GrantResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let changed = self
+            .api
+            .change_grant(
+                &actor,
+                &asked.grant_id,
+                change,
+                ChangeGrant {
+                    idempotency,
+                    expected_revision: asked.expected_revision,
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(grant_changed(changed)))
+    }
+}
+
+/// `permguard.host.v1.GrantService` (Grants and delegation): each rpc one call into the facade
+/// the REST routes call.
+#[tonic::async_trait]
+impl GrantService for Served {
+    async fn create_grant(
+        &self,
+        request: Request<v1::CreateGrantRequest>,
+    ) -> Answer<v1::GrantResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let created = self
+            .api
+            .create_grant(
+                &actor,
+                CreateGrant {
+                    idempotency,
+                    parent: asked.parent,
+                    prefix: asked.prefix,
+                    selector: asked.selector,
+                    tasks: asked.tasks.into_iter().map(task_in).collect(),
+                    approval: asked.approval,
+                    auto_approve_limit: asked.auto_approve_limit,
+                    max_instances: asked.max_instances,
+                    max_depth: asked.max_depth,
+                    expires: asked.expires,
+                    min_assurance: asked.min_assurance,
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(grant_changed(created)))
+    }
+
+    async fn list_grants(
+        &self,
+        request: Request<v1::ListGrantsRequest>,
+    ) -> Answer<v1::ListGrantsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let listed = self
+            .api
+            .grants(
+                &actor,
+                blank(asked.status).as_deref(),
+                (asked.page_size != 0).then_some(asked.page_size as usize),
+                blank(asked.page_token).as_deref(),
+            )
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::ListGrantsResponse {
+            grants: listed.grants.into_iter().map(grant_out).collect(),
+            next_page_token: listed.next_page_token,
+        }))
+    }
+
+    async fn get_grant(
+        &self,
+        request: Request<v1::GetGrantRequest>,
+    ) -> Answer<v1::GetGrantResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let grant = self
+            .api
+            .grant(&actor, &request.get_ref().grant_id)
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::GetGrantResponse {
+            grant: Some(grant_out(grant)),
+        }))
+    }
+
+    async fn suspend_grant(
+        &self,
+        request: Request<v1::GrantChangeRequest>,
+    ) -> Answer<v1::GrantResponse> {
+        self.change_grant(request, GrantChange::Suspend).await
+    }
+
+    async fn resume_grant(
+        &self,
+        request: Request<v1::GrantChangeRequest>,
+    ) -> Answer<v1::GrantResponse> {
+        self.change_grant(request, GrantChange::Resume).await
+    }
+
+    async fn revoke_grant(
+        &self,
+        request: Request<v1::GrantChangeRequest>,
+    ) -> Answer<v1::GrantResponse> {
+        self.change_grant(request, GrantChange::Revoke).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1029,6 +1059,7 @@ mod tests {
         };
         let nonce = [0xA7_u8; 32];
         let view = MemberView {
+            grant_id: "0190a5c3-0000-7000-8000-000000000033".to_owned(),
             task_progress: Vec::new(),
             audit_forks: Vec::new(),
             member_id: None,

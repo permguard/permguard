@@ -456,9 +456,6 @@ fn the_memberships_are_imported_as_they_were() {
     files
         .keep_manifest(&M, 2, "d2", b"manifest 2")
         .expect("kept");
-    files
-        .keep_invitation(&[0x41; 16], b"invitation")
-        .expect("kept");
     let docs: Vec<(Doc<'_>, Vec<u8>)> = vec![
         (
             Doc::Lease {
@@ -557,8 +554,8 @@ fn the_memberships_are_imported_as_they_were() {
         permguard_host::membership::sides::testing::SPACE,
     );
     let carried = files.copy_into(&target).expect("imported");
-    // Two entries, the summary, two manifests, an invitation, the documents, two checkpoints.
-    assert_eq!(carried, 2 + 1 + 2 + 1 + docs.len() + 2);
+    // Two entries, the summary, two manifests, the documents, two checkpoints.
+    assert_eq!(carried, 2 + 1 + 2 + docs.len() + 2);
     assert_eq!(
         target.entries().expect("read"),
         files.entries().expect("read")

@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 
@@ -20,7 +20,7 @@ use permguard_host::api::audit::{
 };
 use permguard_host::api::authority::{PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::members::{
-    AppraiseMember, ApproveMember, ChangeMember, ChangeMemberRecord, CreateInvite, JoinMembership,
+    AppraiseMember, ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, CreateGrant,
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
     VerifyMember,
 };
@@ -123,10 +123,13 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/keys/{ring}/revoke/run", post(run_key_revoke))
         .route("/host/v1/members", get(list_members))
         .route(
-            "/host/v1/members/invites",
-            get(list_invites).post(create_invite),
+            "/host/v1/members/grants",
+            get(list_grants).post(create_grant),
         )
-        .route("/host/v1/members/invites/{id}", delete(delete_invite))
+        .route("/host/v1/members/grants/{id}", get(get_grant))
+        .route("/host/v1/members/grants/{id}/suspend", post(suspend_grant))
+        .route("/host/v1/members/grants/{id}/resume", post(resume_grant))
+        .route("/host/v1/members/grants/{id}/revoke", post(revoke_grant))
         .route("/host/v1/members/enroll", post(enroll_over_rest))
         .route("/host/v1/members/{id}", get(get_member))
         .route("/host/v1/members/{id}/verify", post(verify_member))
@@ -148,7 +151,6 @@ fn host_routes() -> Router<Served> {
             post(plan_member_revoke),
         )
         .route("/host/v1/members/{id}/revoke/run", post(run_member_revoke))
-        .route("/host/v1/memberships/join", post(join_membership))
         .route(
             "/host/v1/memberships/control/replace",
             post(replace_control),
@@ -691,37 +693,120 @@ async fn run_key_revoke(
     )
 }
 
-async fn list_invites(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.invites(&actor))
-}
-
-async fn create_invite(
+async fn list_grants(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Idempotent(idempotency): Idempotent,
-    Closed(mut invite): Closed<CreateInvite>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    invite.idempotency = idempotency;
+    let ([status, page_size, page_token], malformed) =
+        read_query(query.as_deref(), ["status", "page_size", "page_token"]);
+    let page_size = match page_size.as_deref().map(str::parse::<usize>).transpose() {
+        Ok(size) => size,
+        Err(_) => {
+            return refuse_query(
+                &served,
+                &actor,
+                &[operations::MEMBERSHIP_READ],
+                None,
+                "`page_size` is a number",
+            );
+        }
+    };
+    if let Some(malformed) = malformed {
+        return refuse_query(
+            &served,
+            &actor,
+            &[operations::MEMBERSHIP_READ],
+            None,
+            &malformed,
+        );
+    }
     answer(
         &served,
-        StatusCode::CREATED,
-        served.api.create_invite(&actor, invite).await,
+        StatusCode::OK,
+        served
+            .api
+            .grants(&actor, status.as_deref(), page_size, page_token.as_deref()),
     )
 }
 
-/// `DELETE` carries no body: its idempotency key is the `Idempotency-Key` header, as every
-/// change's.
-async fn delete_invite(
+async fn create_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut create): Closed<CreateGrant>,
+) -> Response {
+    create.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.create_grant(&actor, create).await,
+    )
+}
+
+async fn get_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+) -> Response {
+    answer(&served, StatusCode::OK, served.api.grant(&actor, &id))
+}
+
+async fn change_grant(
+    served: Served,
+    actor: Arc<permguard_core::authz::Actor>,
+    id: String,
+    change: permguard_host::membership::grants::GrantChange,
+    idempotency: permguard_core::idempotency::Idempotency,
+    mut request: ChangeGrant,
+) -> Response {
+    request.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.change_grant(&actor, &id, change, request).await,
+    )
+}
+
+async fn suspend_grant(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
     Idempotent(idempotency): Idempotent,
+    Closed(request): Closed<ChangeGrant>,
 ) -> Response {
-    answer(
-        &served,
-        StatusCode::OK,
-        served.api.delete_invite(&actor, &id, idempotency).await,
+    use permguard_host::membership::grants::GrantChange;
+    change_grant(
+        served,
+        actor,
+        id,
+        GrantChange::Suspend,
+        idempotency,
+        request,
     )
+    .await
+}
+
+async fn resume_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    Closed(request): Closed<ChangeGrant>,
+) -> Response {
+    use permguard_host::membership::grants::GrantChange;
+    change_grant(served, actor, id, GrantChange::Resume, idempotency, request).await
+}
+
+async fn revoke_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    Closed(request): Closed<ChangeGrant>,
+) -> Response {
+    use permguard_host::membership::grants::GrantChange;
+    change_grant(served, actor, id, GrantChange::Revoke, idempotency, request).await
 }
 
 /// An enrollment is never a request of its own: refused whoever asks, before any body is read.
@@ -1033,20 +1118,6 @@ async fn run_member_revoke(
         &served,
         StatusCode::OK,
         served.api.run_member_revoke(&actor, &id, run).await,
-    )
-}
-
-async fn join_membership(
-    State(served): State<Served>,
-    ActorOf(actor): ActorOf,
-    Idempotent(idempotency): Idempotent,
-    Closed(mut join): Closed<JoinMembership>,
-) -> Response {
-    join.idempotency = idempotency;
-    answer(
-        &served,
-        StatusCode::CREATED,
-        served.api.join_membership(&actor, join).await,
     )
 }
 

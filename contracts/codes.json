@@ -582,12 +582,6 @@
       "kind": "refusal",
       "class": "conflict"
     },
-    "host.INVITE_UNKNOWN": {
-      "code": "invite_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
-      "kind": "refusal",
-      "class": "not_found"
-    },
     "host.MEMBERSHIP_UNKNOWN": {
       "code": "membership_unknown",
       "contract": "7-contracts/8-contract-host-api.md",
@@ -744,12 +738,6 @@
       "kind": "refusal",
       "class": "conflict"
     },
-    "host.INVITE_TOKEN_SHOWN": {
-      "code": "invite_token_shown",
-      "contract": "7-contracts/8-contract-host-api.md",
-      "kind": "refusal",
-      "class": "conflict"
-    },
     "host.SESSION_REFUSED": {
       "code": "session_refused",
       "contract": "7-contracts/8-contract-host-api.md",
@@ -794,11 +782,8 @@
     "iam.GRANT_OUTSIDE_LINEAGE": {
       "code": "grant_outside_lineage",
       "contract": "req1-iam-community.md",
-      "kind": "unused",
-      "planned": {
-        "kind": "refusal",
-        "class": "validation"
-      }
+      "kind": "refusal",
+      "class": "validation"
     },
     "iam.IDEMPOTENCY_CONFLICT": {
       "code": "idempotency_conflict",

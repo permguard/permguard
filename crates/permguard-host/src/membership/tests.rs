@@ -4,11 +4,12 @@
 #![allow(clippy::expect_used)]
 
 use permguard_core::encoding::hex;
+use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 
 use permguard_core::KeyManager as _;
 
-use super::record::{Action, MembershipAnswer, MembershipRequest};
+use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest};
 use super::*;
 use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, Policy};
 use crate::storage::volume::Volume;
@@ -398,95 +399,132 @@ pub(crate) fn offered_nothing() -> Offered<'static> {
     }
 }
 
-/// An invitation from `coordinator` for decisions under `plane/data/*`, and its token.
-/// An invitation from `coordinator` that expects `member`, and its token.
-pub(crate) fn invite_for(coordinator: &Host, member: &Host) -> (Invitation, [u8; 32]) {
-    invite(
-        coordinator,
-        Some(member.identity.first_fingerprint().to_owned()),
+/// Who makes the tests' grants: an administrator of the Authority Plane `localhost`.
+pub(crate) fn maker() -> permguard_core::authz::Principal {
+    permguard_core::authz::Principal::identified(
+        "permguard://localhost/global/local/authority-plane",
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+        )
+        .expect("an identifier"),
     )
 }
 
-fn invite(coordinator: &Host, expected: Option<String>) -> (Invitation, [u8; 32]) {
-    coordinator
-        .store
-        .invite(
-            &Applying::for_tests(1),
-            NewInvite {
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![decisions("plane/data/*")],
-                expires: None,
-                expected_fingerprint: expected,
-                min_assurance: Some(AssuranceProfile::Production),
-                groups: None,
-                name: None,
-            },
-            "operator",
-            permguard_core::time::unix_now(),
-        )
-        .expect("invited")
+/// The grant every test Data Plane joins `coordinator` under: every Data Plane of the partition,
+/// `tasks` under `plane/data/*`, approved by an operator.
+pub(crate) fn grant_tasks(coordinator: &Host, tasks: Vec<Task>) -> super::record::Grant {
+    grant_with(coordinator, new_grant(tasks))
 }
 
-/// The request `member` sends with `token` on a connection whose exporter is `exporter`.
-fn request(
-    coordinator: &Host,
-    member: &Host,
-    invitation: &Invitation,
-    token: &[u8; 32],
-    exporter: &[u8; 32],
-) -> EnrollRequest {
+/// A grant of `tasks` under `plane/data/*` to every Data Plane of the partition, approved by an
+/// operator, for Hosts declaring `production` at least.
+pub(crate) fn new_grant(tasks: Vec<Task>) -> grants::NewGrant {
+    grants::NewGrant {
+        parent: None,
+        admits: super::record::Admits::parse("permguard://localhost/global/local/data-plane/")
+            .expect("a prefix"),
+        selector: Selector::parse("plane/data/*").expect("a selector"),
+        tasks,
+        approval: super::record::Approval::Manual,
+        auto_approve_limit: None,
+        max_instances: None,
+        max_depth: None,
+        expires: None,
+        min_assurance: Some(AssuranceProfile::Production),
+    }
+}
+
+/// Records `new` at `coordinator`, made by [`maker`].
+pub(crate) fn grant_with(coordinator: &Host, new: grants::NewGrant) -> super::record::Grant {
+    let now = permguard_core::time::unix_now();
+    let grant = coordinator
+        .store
+        .check_grant(&coordinator.control_space(), new, &maker(), now)
+        .expect("the grant checks");
+    coordinator
+        .store
+        .record_grant(&Applying::for_tests(1), &grant, now)
+        .expect("granted");
+    grant
+}
+
+/// The grant for decisions under `plane/data/*`: the one `coordinator` made already, else a new
+/// one. A space runs a `control` task over a selector in one membership, so every member of a
+/// test joins under the one grant.
+pub(crate) fn grant_of(coordinator: &Host) -> super::record::Grant {
+    let wanted = new_grant(vec![decisions("plane/data/*")]);
+    coordinator
+        .store
+        .grants()
+        .into_iter()
+        .map(|held| held.grant)
+        .find(|grant| {
+            grant.parent.is_none()
+                && grant.selector == wanted.selector
+                && grant.tasks == wanted.tasks
+                && grant.min_assurance == wanted.min_assurance
+        })
+        .unwrap_or_else(|| grant_with(coordinator, wanted))
+}
+
+/// The request `member` sends when it joins.
+pub(crate) fn request(member: &Host) -> EnrollRequest {
     EnrollRequest {
         endpoints: None,
         capabilities: member_capabilities(),
-        invite_id: invitation.invite_id,
-        token_proof: token_proof(
-            token,
-            &coordinator.identity.host_id(),
-            &member.identity.host_id(),
-            exporter,
-        ),
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![decisions("plane/data/*")],
         member: member.host_ref(),
-        groups: None,
-        name: None,
         authority: None,
     }
 }
 
-/// Enrolls `member` with `coordinator`: the pending membership on both sides. The member's
-/// store records it whatever it holds already, as a build before the `control` rule did: the
-/// tests calling this are the coordinator's, which approves what its operators decide
-/// (iteration 05, decision C4); the member's rule is tested apart.
-fn enroll(coordinator: &Host, member: &Host) -> Pending {
+/// What `member` brings to a join at `coordinator`, as its session proves it.
+pub(crate) fn enrolling<'a>(
+    member: &'a crate::session::Member,
+    space: &'a crate::spaces::Space,
+    verified: &'a identity::Verified,
+    presentation: &'a [u8],
+) -> Enrolling<'a> {
+    Enrolling {
+        member,
+        space,
+        peer: verified,
+        presentation,
+        declared_assurance: AssuranceProfile::Production,
+    }
+}
+
+/// Enrolls `member` with `coordinator` under a new grant: the pending membership on both sides.
+/// The member's store records it whatever it holds already, as a build before the `control`
+/// rule did: the tests calling this are the coordinator's, which approves what its operators
+/// decide (iteration 05, decision C4); the member's rule is tested apart.
+pub(crate) fn enroll(coordinator: &Host, member: &Host) -> Pending {
     member.store.join_as_before_the_rule();
-    let (invitation, token) = invite(
-        coordinator,
-        Some(member.identity.first_fingerprint().to_owned()),
-    );
-    let request = request(coordinator, member, &invitation, &token, &EXPORTER);
+    let grant = grant_tasks(coordinator, vec![decisions("plane/data/*")]);
     let verified = member.verified();
-    let pending = coordinator
+    let (registered, space, presentation) = (
+        member.member(),
+        coordinator.control_space(),
+        member.presentation(),
+    );
+    let plan = coordinator
         .store
-        .check_enroll(
+        .check_join(
             &coordinator.coordinator(),
-            &Enrolling {
-                member: &member.member(),
-                space: &coordinator.control_space(),
-                peer: &verified,
-                presentation: &member.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &request,
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(member),
             permguard_core::time::unix_now(),
         )
-        .expect("the enrollment checks");
+        .expect("the join checks");
+    let (pending, _) = plan
+        .new
+        .into_iter()
+        .find(|(pending, _)| pending.grant_id == grant.grant_id)
+        .expect("a membership under the grant");
     coordinator
         .store
         .enroll(
             &Applying::for_tests(2),
-            &pending,
+            std::slice::from_ref(&pending),
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
@@ -509,7 +547,7 @@ fn enroll(coordinator: &Host, member: &Host) -> Pending {
 pub(crate) fn pending_of(id: u8, coordinator: &Host, member: &Host, tasks: Vec<Task>) -> Pending {
     Pending {
         membership_id: [id; 16],
-        invite_id: [id; 16],
+        grant_id: [id; 16],
         coordinator: coordinator.coordinator_ref(),
         member: member.host_ref(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -967,124 +1005,88 @@ fn the_lifecycle_between_two_hosts() {
 }
 
 #[test]
-fn a_token_enrolls_once_and_its_proof_binds_the_connection() {
-    let (c, m) = (Host::new("token-c"), Host::new("token-m"));
-    let (invitation, token) = invite(&c, None);
+fn a_join_makes_one_membership_under_each_grant_that_admits_the_space_and_again_answers_it() {
+    let (c, m) = (Host::new("join-c"), Host::new("join-m"));
+    let grant = grant_of(&c);
     let verified = m.verified();
-    let check = |request: &EnrollRequest, declared: AssuranceProfile, exporter: &[u8; 32]| {
-        c.store.check_enroll(
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let check = |declared: AssuranceProfile| {
+        c.store.check_join(
             &c.coordinator(),
             &Enrolling {
-                member: &m.member(),
-                space: &c.control_space(),
-                peer: &verified,
-                presentation: &m.presentation(),
                 declared_assurance: declared,
-                exporter,
+                ..enrolling(&registered, &space, &verified, &presentation)
             },
-            request,
+            &request(&m),
             permguard_core::time::unix_now(),
         )
     };
-    let good = request(&c, &m, &invitation, &token, &EXPORTER);
-    // A proof computed for another connection, or with another token, is refused.
+    // Below the grant's floor: the one grant that admits the space makes nothing, and says why.
     assert!(matches!(
-        check(&good, AssuranceProfile::Production, &[0xE2; 32]),
+        check(AssuranceProfile::Development),
         Err(MembershipError::Enrollment(_))
     ));
-    assert!(matches!(
-        check(
-            &request(&c, &m, &invitation, &[7; 32], &EXPORTER),
-            AssuranceProfile::Production,
-            &EXPORTER
-        ),
-        Err(MembershipError::Enrollment(_))
-    ));
-    // Below the invitation's floor.
-    assert!(matches!(
-        check(&good, AssuranceProfile::Development, &EXPORTER),
-        Err(MembershipError::Enrollment(_))
-    ));
-    // Asking for more than offered.
-    let mut wider = good.clone();
-    wider.selector = Selector::parse("plane/control/*").expect("a selector");
-    assert!(check(&wider, AssuranceProfile::Production, &EXPORTER).is_err());
-
-    let pending = check(&good, AssuranceProfile::Production, &EXPORTER).expect("checks");
+    let plan = check(AssuranceProfile::Production).expect("checks");
+    assert!(plan.held.is_empty());
+    let [(pending, at_once)] = plan.new.as_slice() else {
+        panic!("one membership, under the one grant: {plan:?}");
+    };
+    assert!(!at_once, "a manual grant approves nothing at once");
+    assert_eq!(pending.grant_id, grant.grant_id);
+    assert_eq!(pending.selector, grant.selector);
+    assert_eq!(pending.tasks, grant.tasks);
     c.store
         .enroll(
             &Applying::for_tests(2),
-            &pending,
+            std::slice::from_ref(pending),
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
-    assert!(
-        matches!(
-            check(&good, AssuranceProfile::Production, &EXPORTER),
-            Err(MembershipError::Enrollment(_))
-        ),
-        "a second use"
-    );
-    assert_eq!(
-        c.store.invitations(permguard_core::time::unix_now())[0].1,
-        "consumed"
-    );
-
-    // The token never reaches the volume.
-    for entry in walk(&c.root) {
-        let bytes = crate::storage::testing::read_held(&entry).expect("reads");
-        assert!(
-            !bytes.windows(token.len()).any(|window| window == token),
-            "{} holds the token",
-            entry.display()
-        );
-    }
-    assert!(
-        c.root
-            .join(format!(
-                "spaces/{}/members/invites/{}.cbor",
-                crate::membership::sides::testing::SPACE,
-                hex(&invitation.invite_id)
-            ))
-            .is_file()
-    );
-}
-
-fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).expect("lists").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                files.push(path);
-            }
-        }
-    }
-    files
+    // Joined again: the membership held is answered, nothing new is made.
+    let again = check(AssuranceProfile::Production).expect("checks");
+    assert!(again.new.is_empty());
+    assert_eq!(again.held.len(), 1);
+    assert_eq!(again.held[0].membership_id, pending.membership_id);
+    assert_eq!(again.held[0].status, Status::Pending);
 }
 
 #[test]
-fn an_expected_fingerprint_refuses_another_member() {
-    let (c, m, other) = (Host::new("fp-c"), Host::new("fp-m"), Host::new("fp-o"));
-    let (invitation, token) = invite(&c, Some(m.identity.first_fingerprint().to_owned()));
-    let verified = other.verified();
-    let refused = c.store.check_enroll(
-        &c.coordinator(),
-        &Enrolling {
-            member: &other.member(),
-            space: &c.control_space(),
-            peer: &verified,
-            presentation: &other.presentation(),
-            declared_assurance: AssuranceProfile::Production,
-            exporter: &EXPORTER,
+fn a_grant_admits_only_the_identifiers_under_its_prefix() {
+    let (c, m) = (Host::new("prefix-c"), Host::new("prefix-m"));
+    grant_with(
+        &c,
+        grants::NewGrant {
+            admits: super::record::Admits::parse(
+                "permguard://localhost/global/local/data-plane/billing-dp-01",
+            )
+            .expect("an identifier"),
+            ..new_grant(vec![decisions("plane/data/*")])
         },
-        &request(&c, &other, &invitation, &token, &EXPORTER),
+    );
+    let verified = m.verified();
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let plan = c
+        .store
+        .check_join(
+            &c.coordinator(),
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&m),
+            permguard_core::time::unix_now(),
+        )
+        .expect("a join no grant admits refuses nothing");
+    assert!(plan.new.is_empty() && plan.held.is_empty(), "{plan:?}");
+    // A grant admits only its own org and partition.
+    let elsewhere = c.store.check_grant(
+        &c.control_space(),
+        grants::NewGrant {
+            admits: super::record::Admits::parse("permguard://acme.com/global/data-plane/")
+                .expect("a prefix"),
+            ..new_grant(vec![decisions("plane/data/*")])
+        },
+        &maker(),
         permguard_core::time::unix_now(),
     );
-    assert!(matches!(refused, Err(MembershipError::Enrollment(_))));
+    assert!(matches!(elsewhere, Err(MembershipError::Invalid(_))));
 }
 
 #[test]
@@ -1154,58 +1156,42 @@ fn approval_narrows_and_never_widens() {
 fn a_task_requiring_a_control_is_approved_only_on_the_evidence_the_policy_wants() {
     let (c, m) = (Host::new("assurance-c"), Host::new("assurance-m"));
     let mut task = decisions("plane/data/*");
-    let offer = |task: &Task| NewInvite {
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task.clone()],
-        expires: None,
-        expected_fingerprint: None,
+    let offer = |task: &Task| grants::NewGrant {
         min_assurance: None,
-        groups: None,
-        name: None,
+        ..new_grant(vec![task.clone()])
     };
     task.assurance_requirements = vec!["hsm".to_owned()];
     assert!(matches!(
-        c.store.invite(
-            &Applying::for_tests(1),
+        c.store.check_grant(
+            &c.control_space(),
             offer(&task),
-            "operator",
+            &maker(),
             permguard_core::time::unix_now()
         ),
         Err(MembershipError::Invalid(_))
     ));
     task.assurance_requirements = vec![permguard_core::domains::assurance::CUSTODY_HSM.to_owned()];
-    let (invitation, token) = c
-        .store
-        .invite(
-            &Applying::for_tests(1),
-            offer(&task),
-            "operator",
-            permguard_core::time::unix_now(),
-        )
-        .expect("invited");
-    let mut asked = request(&c, &m, &invitation, &token, &EXPORTER);
-    asked.tasks = vec![task];
+    grant_with(&c, offer(&task));
     let verified = m.verified();
-    let pending = c
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let (pending, _) = c
         .store
-        .check_enroll(
+        .check_join(
             &c.coordinator(),
             &Enrolling {
-                member: &m.member(),
-                space: &c.control_space(),
-                peer: &verified,
-                presentation: &m.presentation(),
                 declared_assurance: AssuranceProfile::Regulated,
-                exporter: &EXPORTER,
+                ..enrolling(&registered, &space, &verified, &presentation)
             },
-            &asked,
+            &request(&m),
             permguard_core::time::unix_now(),
         )
-        .expect("checks");
+        .expect("checks")
+        .new
+        .remove(0);
     c.store
         .enroll(
             &Applying::for_tests(2),
-            &pending,
+            std::slice::from_ref(&pending),
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
@@ -1572,7 +1558,7 @@ pub(crate) mod protocol {
 
     use super::*;
     use crate::api::testing::Recording;
-    use crate::membership::member::{Connector, Exchange, Exchanged, Join, Member, Target};
+    use crate::membership::member::{Connector, Exchange, Exchanged, Member, Target};
     use crate::membership::registration::control::ControlRegistrations;
     use crate::membership::service::Coordinating;
     use crate::operations::journal::Initiator as Who;
@@ -2178,10 +2164,7 @@ pub(crate) mod protocol {
     /// A membership of `m` with `c`, joined over the loopback, approved with `lease_policy` and
     /// synced: active on both sides.
     pub(crate) async fn active(c: &Side, m: &Side, lease_policy: Option<LeasePolicy>) -> [u8; 16] {
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        let grant = grant_of(&c.host);
         let loopback = Loopback {
             member: m,
             coordinator: c,
@@ -2189,12 +2172,10 @@ pub(crate) mod protocol {
         };
         let member = member(m, &loopback);
         let who = || Who::named("spiffe://acme/operators/member".to_owned());
-        let id = member
-            .join(who(), join_of(c, &invitation, &token))
-            .await
-            .expect("joined")
-            .request
-            .membership_id;
+        let id = joined_under(
+            &member.join(who(), target_of(c)).await.expect("joined"),
+            &grant,
+        );
         let (manifest, _) = c
             .host
             .store
@@ -2244,24 +2225,13 @@ pub(crate) mod protocol {
         approvals: &[appraisal::Approval],
     ) -> [u8; 16] {
         let controls = attested;
-        let (invitation, token) = c
-            .host
-            .store
-            .invite(
-                &Applying::for_tests(1),
-                NewInvite {
-                    selector: Selector::parse("plane/data/*").expect("a selector"),
-                    tasks: vec![task.clone()],
-                    expires: None,
-                    expected_fingerprint: Some(m.host.identity.first_fingerprint().to_owned()),
-                    min_assurance: None,
-                    groups: None,
-                    name: None,
-                },
-                "operator",
-                permguard_core::time::unix_now(),
-            )
-            .expect("invited");
+        let grant = grant_with(
+            &c.host,
+            grants::NewGrant {
+                min_assurance: None,
+                ..new_grant(vec![task])
+            },
+        );
         let loopback = Loopback {
             member: m,
             coordinator: c,
@@ -2269,18 +2239,10 @@ pub(crate) mod protocol {
         };
         let member = member(m, &loopback);
         let who = || Who::named("spiffe://acme/operators/member".to_owned());
-        let id = member
-            .join(
-                who(),
-                Join {
-                    tasks: vec![task],
-                    ..join_of(c, &invitation, &token)
-                },
-            )
-            .await
-            .expect("joined")
-            .request
-            .membership_id;
+        let id = joined_under(
+            &member.join(who(), target_of(c)).await.expect("joined"),
+            &grant,
+        );
         let pending = c.host.store.membership(&id).expect("held").request;
         let nonce = appraisal::nonce(
             &c.host.identity.host_id(),
@@ -2351,23 +2313,34 @@ pub(crate) mod protocol {
             .expect("issued");
     }
 
-    pub(crate) fn join_of(c: &Side, invitation: &Invitation, token: &[u8; 32]) -> Join {
-        Join {
-            coordinator: Target {
-                address: "https://coordinator:7443".to_owned(),
-                identifier: c.coordinating().identifier.clone(),
-                // The joining member names its own space.
-                space: None,
-                coordinator: None,
-            },
-            invite_id: invitation.invite_id,
-            token: token.to_vec(),
-            selector: Selector::parse("plane/data/*").expect("a selector"),
-            tasks: vec![decisions("plane/data/*")],
-            groups: None,
-            name: None,
-            authority: c.host.store.authority(),
+    /// The Control Plane `c` coordinates, as a member's join names it.
+    pub(crate) fn target_of(c: &Side) -> Target {
+        Target {
+            address: "https://coordinator:7443".to_owned(),
+            identifier: c.coordinating().identifier.clone(),
+            // The joining member names its own space.
+            space: None,
+            coordinator: None,
         }
+    }
+
+    /// The membership of `joined` made under `grant`.
+    pub(crate) fn joined_under(joined: &[Held], grant: &super::record::Grant) -> [u8; 16] {
+        joined
+            .iter()
+            .find(|held| held.request.grant_id == grant.grant_id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a membership under the grant {}: {:?}",
+                    uuid_text(&grant.grant_id),
+                    joined
+                        .iter()
+                        .map(|held| uuid_text(&held.request.grant_id))
+                        .collect::<Vec<_>>()
+                )
+            })
+            .request
+            .membership_id
     }
 
     /// Makes `side` trust the Authority Plane of `issuer` and `audience`, as its runtime holds it.
@@ -2379,65 +2352,8 @@ pub(crate) mod protocol {
             )));
     }
 
-    /// C7: a member trusting another Authority Plane than the coordinator its invitation names
-    /// refuses the join before it sends anything (iteration 05, WP-38.3).
-    #[tokio::test]
-    async fn a_member_refuses_a_coordinator_trusting_another_authority_plane() {
-        let (c, m) = (
-            Side::new("pair-join-c", true),
-            Side::new("pair-join-m", false),
-        );
-        trusting(&c, Some("https://authority.acme/"), "permguard");
-        trusting(&m, Some("https://authority.other"), "permguard");
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
-        let loopback = Loopback {
-            member: &m,
-            coordinator: &c,
-            tamper: false,
-        };
-        let refused = member(&m, &loopback)
-            .join(
-                Who::named("spiffe://acme/operators/member".to_owned()),
-                join_of(&c, &invitation, &token),
-            )
-            .await
-            .expect_err("another Authority Plane");
-        assert!(
-            matches!(&refused, MembershipError::AuthorityMismatch(why)
-                if why.contains("https://authority.acme (audience permguard)")
-                    && why.contains("https://authority.other (audience permguard)")),
-            "{refused}"
-        );
-        assert!(
-            c.host.store.memberships().is_empty(),
-            "the coordinator received no enrollment"
-        );
-        assert!(
-            m.host.store.memberships().is_empty(),
-            "the member holds nothing"
-        );
-
-        // The same issuer, its trailing slash aside, and another audience: still another.
-        trusting(&m, Some("https://authority.acme"), "other");
-        let refused = member(&m, &loopback)
-            .join(
-                Who::named("spiffe://acme/operators/member".to_owned()),
-                join_of(&c, &invitation, &token),
-            )
-            .await
-            .expect_err("another audience");
-        assert!(
-            matches!(&refused, MembershipError::AuthorityMismatch(_)),
-            "{refused}"
-        );
-    }
-
-    /// C7: the coordinator compares the pair the enrollment shows, whatever the handoff said: a
-    /// member whose handoff named a pair the coordinator no longer trusts is refused there, and
-    /// nothing is held (iteration 05, WP-38.3).
+    /// C7: the coordinator compares the pair the enrollment shows: a member trusting another
+    /// Authority Plane is refused there, and nothing is held (iteration 05, WP-38.3).
     #[tokio::test]
     async fn a_coordinator_refuses_an_enrollment_showing_another_authority_plane() {
         let (c, m) = (
@@ -2446,10 +2362,7 @@ pub(crate) mod protocol {
         );
         trusting(&c, Some("https://authority.other"), "permguard");
         trusting(&m, Some("https://authority.acme"), "permguard");
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
@@ -2458,11 +2371,7 @@ pub(crate) mod protocol {
         let refused = member(&m, &loopback)
             .join(
                 Who::named("spiffe://acme/operators/member".to_owned()),
-                Join {
-                    // A handoff written before the coordinator's configuration changed.
-                    authority: m.host.store.authority(),
-                    ..join_of(&c, &invitation, &token)
-                },
+                target_of(&c),
             )
             .await
             .expect_err("refused at enrollment");
@@ -2473,22 +2382,10 @@ pub(crate) mod protocol {
             "{refused}"
         );
         assert!(c.host.store.memberships().is_empty(), "nothing is pending");
-
-        // A member that shows no pair, as an older one, is not refused for it.
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
+        assert!(
+            m.host.store.memberships().is_empty(),
+            "the member holds nothing"
         );
-        member(&m, &loopback)
-            .join(
-                Who::named("spiffe://acme/operators/member".to_owned()),
-                Join {
-                    authority: None,
-                    ..join_of(&c, &invitation, &token)
-                },
-            )
-            .await
-            .expect("an older member joins");
     }
 
     /// C7: the approval compares the member's pair with the one the coordinator trusts then: a
@@ -2502,24 +2399,22 @@ pub(crate) mod protocol {
         );
         trusting(&c, Some("https://authority.acme"), "permguard");
         trusting(&m, Some("https://authority.acme"), "permguard");
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        let grant = grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
             tamper: false,
         };
-        let id = member(&m, &loopback)
-            .join(
-                Who::named("spiffe://acme/operators/member".to_owned()),
-                join_of(&c, &invitation, &token),
-            )
-            .await
-            .expect("joined")
-            .request
-            .membership_id;
+        let id = joined_under(
+            &member(&m, &loopback)
+                .join(
+                    Who::named("spiffe://acme/operators/member".to_owned()),
+                    target_of(&c),
+                )
+                .await
+                .expect("joined"),
+            &grant,
+        );
         assert_eq!(
             c.host
                 .store
@@ -2529,16 +2424,6 @@ pub(crate) mod protocol {
                 .authority,
             m.host.store.authority(),
             "the coordinator holds the member's pair"
-        );
-        assert_eq!(
-            m.host
-                .store
-                .membership(&id)
-                .expect("pending")
-                .request
-                .authority,
-            c.host.store.authority(),
-            "the member holds the coordinator's pair"
         );
         let approvable = |c: &Side| {
             c.host.store.check_approve(
@@ -2610,8 +2495,8 @@ pub(crate) mod protocol {
         assert!(m.host.store.authority_drift().is_empty(), "cleared");
     }
 
-    /// C7 and I5: a membership of no kind is not compared, though its invitation names the pair:
-    /// an auditor may live in another cluster (iteration 05, WP-38.3).
+    /// C7 and I5: a membership of no kind is not compared: an auditor may live in another
+    /// cluster (iteration 05, WP-38.3).
     #[tokio::test]
     async fn a_membership_of_no_kind_joins_a_host_trusting_another_authority_plane() {
         let (c, m) = (
@@ -2621,45 +2506,32 @@ pub(crate) mod protocol {
         trusting(&c, Some("https://authority.auditor"), "audit");
         trusting(&m, Some("https://authority.acme"), "permguard");
         let audit = granting(TaskType::AuditCheckpoints, "plane/data/*");
-        let (invitation, token) = c
-            .host
-            .store
-            .invite(
-                &Applying::for_tests(1),
-                NewInvite {
-                    selector: Selector::parse("plane/data/*").expect("a selector"),
-                    tasks: vec![audit.clone()],
-                    expires: None,
-                    expected_fingerprint: Some(m.host.identity.first_fingerprint().to_owned()),
-                    min_assurance: None,
-                    groups: None,
-                    name: None,
-                },
-                "operator",
-                permguard_core::time::unix_now(),
-            )
-            .expect("invited");
+        let grant = grant_with(
+            &c.host,
+            grants::NewGrant {
+                min_assurance: None,
+                ..new_grant(vec![audit])
+            },
+        );
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
             tamper: false,
         };
         let capabilities = harness(Role::Member).declare(TaskType::AuditCheckpoints, Role::Member);
-        let id = Member {
-            capabilities: &capabilities,
-            ..member(&m, &loopback)
-        }
-        .join(
-            Who::named("spiffe://acme/operators/member".to_owned()),
-            Join {
-                tasks: vec![audit],
-                ..join_of(&c, &invitation, &token)
-            },
-        )
-        .await
-        .expect("not compared")
-        .request
-        .membership_id;
+        let id = joined_under(
+            &Member {
+                capabilities: &capabilities,
+                ..member(&m, &loopback)
+            }
+            .join(
+                Who::named("spiffe://acme/operators/member".to_owned()),
+                target_of(&c),
+            )
+            .await
+            .expect("not compared"),
+            &grant,
+        );
         let other = record::Authority::new(Some("https://authority.other"), "permguard");
         c.host.store.note_authority(&id, Some(&other));
         m.host.store.note_authority(&id, Some(&other));
@@ -2668,8 +2540,7 @@ pub(crate) mod protocol {
     }
 
     /// C8: a member reports where it is reached at its enrollment and at every fetch, and its
-    /// coordinator keeps the last report; a coordinator that named no pair, an older one, is sent
-    /// none (iteration 05, WP-38.4).
+    /// coordinator keeps the last report (iteration 05, WP-38.4).
     #[tokio::test]
     async fn a_member_reports_where_it_is_reached_at_enrollment_and_every_fetch() {
         let (c, m) = (Side::new("reach-c", true), Side::new("reach-m", false));
@@ -2680,10 +2551,7 @@ pub(crate) mod protocol {
             Some("http://member.acme.example:5443".to_owned()),
         );
         m.host.store.hold_endpoints(first.clone());
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
@@ -2691,9 +2559,9 @@ pub(crate) mod protocol {
         };
         let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let id = member(&m, &loopback)
-            .join(who(), join_of(&c, &invitation, &token))
+            .join(who(), target_of(&c))
             .await
-            .expect("joined")
+            .expect("joined")[0]
             .request
             .membership_id;
         assert_eq!(
@@ -2720,33 +2588,6 @@ pub(crate) mod protocol {
             Some(moved),
             "the last report kept"
         );
-
-        // A coordinator that named no pair reads no label of iteration 05: nothing is sent.
-        let (older, m2) = (Side::new("reach-older", true), Side::new("reach-m2", false));
-        m2.host.store.hold_endpoints(record::Endpoints::dialable(
-            Some("https://m2.acme.example:5444".to_owned()),
-            None,
-        ));
-        let (invitation, token) = invite(
-            &older.host,
-            Some(m2.host.identity.first_fingerprint().to_owned()),
-        );
-        let loopback = Loopback {
-            member: &m2,
-            coordinator: &older,
-            tamper: false,
-        };
-        let id = member(&m2, &loopback)
-            .join(who(), join_of(&older, &invitation, &token))
-            .await
-            .expect("joined")
-            .request
-            .membership_id;
-        member(&m2, &loopback)
-            .sync(who(), &id)
-            .await
-            .expect("synced");
-        assert_eq!(older.host.store.reported_endpoints(&id), None);
     }
 
     /// C3 and C4: a member holding a `control` membership sends a second coordinator nothing:
@@ -2760,10 +2601,7 @@ pub(crate) mod protocol {
             Side::new("second-m", false),
         );
         let first = active_with(&c, &m, decisions("plane/data/*"), &[], &[]).await;
-        let (invitation, token) = invite(
-            &other.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        grant_of(&other.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &other,
@@ -2772,7 +2610,7 @@ pub(crate) mod protocol {
         let refused = member(&m, &loopback)
             .join(
                 Who::named("spiffe://acme/operators/member".to_owned()),
-                join_of(&other, &invitation, &token),
+                target_of(&other),
             )
             .await
             .expect_err("a second coordinator");
@@ -2795,10 +2633,7 @@ pub(crate) mod protocol {
             Side::new("all-in-one-c", true),
             Side::new("all-in-one-m", false),
         );
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
@@ -2811,7 +2646,7 @@ pub(crate) mod protocol {
         }
         .join(
             Who::named("spiffe://acme/operators/member".to_owned()),
-            join_of(&c, &invitation, &token),
+            target_of(&c),
         )
         .await
         .expect_err("a remote coordinator");
@@ -2826,10 +2661,7 @@ pub(crate) mod protocol {
     #[tokio::test]
     async fn a_member_joins_syncs_and_revokes_through_proven_sessions() {
         let (c, m) = (Side::new("proto-c", true), Side::new("proto-m", false));
-        let (invitation, token) = invite(
-            &c.host,
-            Some(m.host.identity.first_fingerprint().to_owned()),
-        );
+        let grant = grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
@@ -2838,21 +2670,24 @@ pub(crate) mod protocol {
         let member = member(&m, &loopback);
         let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let held = member
-            .join(who(), join_of(&c, &invitation, &token))
+            .join(who(), target_of(&c))
             .await
-            .expect("joined");
+            .expect("joined")
+            .remove(0);
         let id = held.request.membership_id;
+        assert_eq!(held.request.grant_id, grant.grant_id);
         assert_eq!(held.status, Status::Pending);
         assert_eq!(
             c.host.store.membership(&id).expect("enrolled").status,
             Status::Pending
         );
-        // A join retried after it was recorded answers the membership, not a spent token.
+        // A join made again answers the membership held under the grant, and makes no other.
         let again = member
-            .join(who(), join_of(&c, &invitation, &token))
+            .join(who(), target_of(&c))
             .await
             .expect("the retry answers");
-        assert_eq!(again.request.membership_id, id);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].request.membership_id, id);
         assert_eq!(c.host.store.memberships().len(), 1);
         // Both sides name the same parties: the coordinator's Control Plane space on the Host
         // the session proved, the member's space its registration names.
@@ -2964,52 +2799,25 @@ pub(crate) mod protocol {
             c.host.store.membership(&id).expect("held").status,
             Status::Revoked
         );
-        // A join retried now answers the membership held, revoked: the spent token goes nowhere.
+        // A join made now, the grant still admitting the space, asks a new membership: the one
+        // revoked stays revoked.
         let retried = member
-            .join(who(), join_of(&c, &invitation, &token))
+            .join(who(), target_of(&c))
             .await
-            .expect("answered locally");
-        assert_eq!(retried.status, Status::Revoked);
-        assert_eq!(c.host.store.memberships().len(), 1);
-    }
-
-    #[tokio::test]
-    /// An enrollment's token proof binds the connection it is made on, its exporter: one made for
-    /// another connection, what a relay presents, is refused, and nothing is consumed.
-    async fn a_token_proof_made_for_another_connection_is_refused() {
-        let (c, m) = (
-            Side::new("proto-tamper-c", true),
-            Side::new("proto-tamper-m", false),
-        );
-        let (invitation, token) = invite(&c.host, None);
-        let loopback = Loopback {
-            member: &m,
-            coordinator: &c,
-            tamper: true,
-        };
-        let refused = member(&m, &loopback)
-            .join(
-                Who::named("operator".to_owned()),
-                join_of(&c, &invitation, &token),
-            )
-            .await
-            .expect_err("tampered");
-        assert!(
-            matches!(&refused, MembershipError::Remote { code, .. }
-                if code == permguard_core::codes::host::ENROLLMENT_REFUSED),
-            "{refused}"
-        );
+            .expect("joined again")
+            .remove(0);
+        assert_ne!(retried.request.membership_id, id);
+        assert_eq!(retried.status, Status::Pending);
         assert_eq!(
-            c.host.store.invitations(permguard_core::time::unix_now())[0].1,
-            "issued",
-            "nothing consumed"
+            c.host.store.membership(&id).expect("held").status,
+            Status::Revoked
         );
     }
 
     #[tokio::test]
     async fn a_pending_membership_revoked_by_its_member_ends_by_a_rejection() {
         let (c, m) = (Side::new("pending-c", true), Side::new("pending-m", false));
-        let (invitation, token) = invite(&c.host, None);
+        grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
@@ -3018,9 +2826,10 @@ pub(crate) mod protocol {
         let member = member(&m, &loopback);
         let who = || Who::named("spiffe://acme/operators/member".to_owned());
         let held = member
-            .join(who(), join_of(&c, &invitation, &token))
+            .join(who(), target_of(&c))
             .await
-            .expect("joined");
+            .expect("joined")
+            .remove(0);
         let id = held.request.membership_id;
         // Never approved: the coordinator ends it by a genesis in `rejected`, the receipt.
         let revoked = member.revoke(who(), &id).await.expect("a receipt");
@@ -3030,25 +2839,16 @@ pub(crate) mod protocol {
             c.host.store.membership(&id).expect("held").status,
             Status::Rejected
         );
-        // A join retried with another request is refused, not answered with the membership.
-        let mut other = join_of(&c, &invitation, &token);
-        other.selector = Selector::parse("plane/data/tenant/application/profile/native/zone/z/*")
-            .expect("a selector");
-        other.tasks = vec![decisions(
-            "plane/data/tenant/application/profile/native/zone/z/*",
-        )];
-        assert!(matches!(
-            member.join(who(), other).await,
-            Err(MembershipError::Invalid(_))
-        ));
     }
 }
 
 #[test]
 fn every_membership_action_is_a_registered_mutation() {
     for action in [
-        AUDIT_INVITED,
-        AUDIT_INVITE_REVOKED,
+        AUDIT_GRANTED,
+        AUDIT_GRANT_SUSPENDED,
+        AUDIT_GRANT_RESUMED,
+        AUDIT_GRANT_REVOKED,
         AUDIT_ENROLLED,
         AUDIT_APPROVED,
         AUDIT_REJECTED,
@@ -3087,68 +2887,40 @@ fn every_membership_action_is_a_registered_mutation() {
 }
 
 #[test]
-fn an_invitation_lives_at_most_seven_days_and_an_expired_one_enrolls_nobody() {
+fn an_expired_grant_admits_nobody_and_a_presentation_of_another_host_is_refused() {
     let (c, m) = (Host::new("expiry-c"), Host::new("expiry-m"));
-    let offer = |expires: Option<u64>| NewInvite {
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![decisions("plane/data/*")],
-        expires,
-        expected_fingerprint: None,
-        min_assurance: None,
-        groups: None,
-        name: None,
-    };
     let at = permguard_core::time::unix_now();
-    for expires in [Some(at), Some(at + INVITE_MAX_SECONDS + 1)] {
-        assert!(matches!(
-            c.store
-                .invite(&Applying::for_tests(1), offer(expires), "operator", at),
-            Err(MembershipError::Invalid(_))
-        ));
-    }
-    let (invitation, token) = c
-        .store
-        .invite(
-            &Applying::for_tests(2),
-            offer(Some(at + 60)),
-            "operator",
-            at,
-        )
-        .expect("invited");
-    assert_eq!(invitation.expires, at + 60);
-    let (default, _) = c
-        .store
-        .invite(&Applying::for_tests(3), offer(None), "operator", at)
-        .expect("invited");
-    assert_eq!(default.expires, at + INVITE_DEFAULT_SECONDS);
-
-    // Past its expiry the invitation is listed as expired and enrolls nobody.
-    let verified = m.verified();
-    let enrolling = Enrolling {
-        member: &m.member(),
-        space: &c.control_space(),
-        peer: &verified,
-        presentation: &m.presentation(),
-        declared_assurance: AssuranceProfile::Production,
-        exporter: &EXPORTER,
+    let offer = |expires: Option<u64>| grants::NewGrant {
+        expires,
+        ..new_grant(vec![decisions("plane/data/*")])
     };
-    let request = request(&c, &m, &invitation, &token, &EXPORTER);
     assert!(matches!(
         c.store
-            .check_enroll(&c.coordinator(), &enrolling, &request, at + 61),
-        Err(MembershipError::Enrollment(_))
+            .check_grant(&c.control_space(), offer(Some(at)), &maker(), at),
+        Err(MembershipError::Invalid(_))
     ));
-    assert!(
-        c.store
-            .invitations(at + 61)
-            .iter()
-            .any(|(held, status)| held.invite_id == invitation.invite_id && *status == "expired")
-    );
-    // Before it, the same request enrolls, under a UUIDv7 membership id.
-    let pending = c
+    let grant = grant_with(&c, offer(Some(at + 60)));
+    assert_eq!(grant.expires, Some(at + 60));
+    let verified = m.verified();
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let enrolling = enrolling(&registered, &space, &verified, &presentation);
+    let request = request(&m);
+    // Past its expiry the grant is shown expired and admits nobody.
+    let late = c
         .store
-        .check_enroll(&c.coordinator(), &enrolling, &request, at + 1)
-        .expect("enrolls");
+        .check_join(&c.coordinator(), &enrolling, &request, at + 61)
+        .expect("nothing admits the space");
+    assert!(late.new.is_empty() && late.held.is_empty());
+    assert_eq!(
+        c.store.grant(&grant.grant_id).expect("held").shown(at + 61),
+        "expired"
+    );
+    // Before it, the same request joins, under a UUIDv7 membership id.
+    let plan = c
+        .store
+        .check_join(&c.coordinator(), &enrolling, &request, at + 1)
+        .expect("joins");
+    let pending = &plan.new[0].0;
     assert!(crate::identity::record::is_uuid_v7(&pending.membership_id));
     assert_eq!(
         pending.identity.as_deref(),
@@ -3156,15 +2928,14 @@ fn an_invitation_lives_at_most_seven_days_and_an_expired_one_enrolls_nobody() {
     );
     // A presentation of another Host than the session proved is refused.
     let other = Host::new("expiry-other");
+    let foreign = other.presentation();
     let impostor = Enrolling {
-        member: &m.member(),
-        space: &c.control_space(),
-        presentation: &other.presentation(),
+        presentation: &foreign,
         ..enrolling
     };
     assert!(matches!(
         c.store
-            .check_enroll(&c.coordinator(), &impostor, &request, at + 1),
+            .check_join(&c.coordinator(), &impostor, &request, at + 1),
         Err(MembershipError::Enrollment(_))
     ));
 }
@@ -3201,51 +2972,38 @@ fn recovery_sees_the_operation_that_wrote_a_membership_and_no_other() {
 }
 
 #[test]
-fn two_enrollments_racing_for_one_invitation_leave_one_and_a_store_that_opens() {
+fn two_joins_racing_under_one_grant_leave_one_and_a_store_that_opens() {
     let (c, m) = (Host::new("race-c"), Host::new("race-m"));
-    let (invitation, token) = invite(&c, None);
+    grant_of(&c);
     let verified = m.verified();
-    let presentation = m.presentation();
-    let (enrolling_member, enrolling_space) = (m.member(), c.control_space());
-    let enrolling = || Enrolling {
-        member: &enrolling_member,
-        space: &enrolling_space,
-        peer: &verified,
-        presentation: &presentation,
-        declared_assurance: AssuranceProfile::Production,
-        exporter: &EXPORTER,
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let request = request(&m);
+    let check = || {
+        c.store
+            .check_join(
+                &c.coordinator(),
+                &enrolling(&registered, &space, &verified, &presentation),
+                &request,
+                permguard_core::time::unix_now(),
+            )
+            .expect("checks")
+            .new
+            .remove(0)
+            .0
     };
-    let request = request(&c, &m, &invitation, &token, &EXPORTER);
     // Both checked before either writes, as two sessions would.
-    let first = c
-        .store
-        .check_enroll(
-            &c.coordinator(),
-            &enrolling(),
-            &request,
-            permguard_core::time::unix_now(),
-        )
-        .expect("checks");
-    let second = c
-        .store
-        .check_enroll(
-            &c.coordinator(),
-            &enrolling(),
-            &request,
-            permguard_core::time::unix_now(),
-        )
-        .expect("checks too");
+    let (first, second) = (check(), check());
     c.store
         .enroll(
             &Applying::for_tests(2),
-            &first,
+            &[first],
             permguard_core::time::unix_now(),
         )
         .expect("the first enrolls");
     assert!(matches!(
         c.store.enroll(
             &Applying::for_tests(3),
-            &second,
+            &[second],
             permguard_core::time::unix_now()
         ),
         Err(MembershipError::Enrollment(_))
@@ -3258,27 +3016,19 @@ fn two_enrollments_racing_for_one_invitation_leave_one_and_a_store_that_opens() 
 }
 
 #[test]
-fn an_invitation_naming_a_task_twice_is_refused_before_anything_is_written() {
+fn a_grant_naming_a_task_twice_is_refused_before_anything_is_written() {
     let c = Host::new("twice-c");
-    let refused = c.store.invite(
-        &Applying::for_tests(1),
-        NewInvite {
-            selector: Selector::parse("plane/data/*").expect("a selector"),
-            tasks: vec![decisions("plane/data/*"), decisions("plane/data/*")],
-            expires: None,
-            expected_fingerprint: None,
-            min_assurance: None,
-            groups: None,
-            name: None,
-        },
-        "operator",
+    let refused = c.store.check_grant(
+        &c.control_space(),
+        new_grant(vec![decisions("plane/data/*"), decisions("plane/data/*")]),
+        &maker(),
         permguard_core::time::unix_now(),
     );
     assert!(matches!(refused, Err(MembershipError::Invalid(_))));
     assert!(
         Store::open(&c._volume, crate::membership::sides::testing::SPACE)
             .expect("reopens")
-            .invitations(permguard_core::time::unix_now())
+            .grants()
             .is_empty()
     );
 }
@@ -3451,45 +3201,20 @@ fn a_selector_is_within_another_only_when_everything_it_covers_is() {
 }
 
 #[test]
-fn an_enrollment_too_large_to_keep_is_refused_before_anything_is_written() {
+fn a_join_too_large_to_keep_is_refused_before_anything_is_written() {
     let (c, m) = (Host::new("large-c"), Host::new("large-m"));
-    // An invitation whose task takes any resource type: the request may name as many as fit.
-    let mut any = decisions("plane/data/*");
-    any.resource_types = vec!["*".to_owned()];
-    let (invitation, token) = c
-        .store
-        .invite(
-            &Applying::for_tests(1),
-            NewInvite {
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![any],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: Some(AssuranceProfile::Production),
-                groups: None,
-                name: None,
-            },
-            "operator",
-            permguard_core::time::unix_now(),
-        )
-        .expect("invited");
+    grant_of(&c);
     let verified = m.verified();
-    let presentation = m.presentation();
-    let enrolling = Enrolling {
-        member: &m.member(),
-        space: &c.control_space(),
-        peer: &verified,
-        presentation: &presentation,
-        declared_assurance: AssuranceProfile::Production,
-        exporter: &EXPORTER,
-    };
-    let mut request = request(&c, &m, &invitation, &token, &EXPORTER);
-    // Resource types of the longest name, as many as grow the record past its bound.
-    request.tasks[0].resource_types = (0..record::MAX_RECORD_BYTES / record::MAX_NAME_BYTES)
-        .map(|n| format!("{n:0>width$}", width = record::MAX_NAME_BYTES))
-        .collect();
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let enrolling = enrolling(&registered, &space, &verified, &presentation);
+    let mut request = request(&m);
+    // An Authority Plane's audience long enough to grow the pending record past what is kept.
+    request.authority = Some(record::Authority::new(
+        None,
+        &"a".repeat(record::MAX_RECORD_BYTES - 2048),
+    ));
     assert!(matches!(
-        c.store.check_enroll(
+        c.store.check_join(
             &c.coordinator(),
             &enrolling,
             &request,
@@ -3514,62 +3239,35 @@ fn enroll_task(
     task: Task,
     declared: Vec<record::Capability>,
 ) -> [u8; 16] {
-    let (invitation, token) = coordinator
-        .store
-        .invite(
-            &Applying::for_tests(1),
-            NewInvite {
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
-                expires: None,
-                expected_fingerprint: Some(member.identity.first_fingerprint().to_owned()),
-                min_assurance: Some(AssuranceProfile::Production),
-                groups: None,
-                name: None,
-            },
-            "operator",
-            permguard_core::time::unix_now(),
-        )
-        .expect("invited");
+    let grant = grant_tasks(coordinator, vec![task.clone()]);
     let request = EnrollRequest {
-        endpoints: None,
         capabilities: declared,
-        invite_id: invitation.invite_id,
-        token_proof: token_proof(
-            &token,
-            &coordinator.identity.host_id(),
-            &member.identity.host_id(),
-            &EXPORTER,
-        ),
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task],
-        member: member.host_ref(),
-        groups: None,
-        name: None,
-        authority: None,
+        ..request(member)
     };
     let verified = member.verified();
-    let pending = coordinator
+    let (registered, space, presentation) = (
+        member.member(),
+        coordinator.control_space(),
+        member.presentation(),
+    );
+    let (pending, _) = coordinator
         .store
-        .check_enroll(
+        .check_join(
             &coordinator.coordinator(),
-            &Enrolling {
-                member: &member.member(),
-                space: &coordinator.control_space(),
-                peer: &verified,
-                presentation: &member.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
+            &enrolling(&registered, &space, &verified, &presentation),
             &request,
             permguard_core::time::unix_now(),
         )
-        .expect("the enrollment checks");
+        .expect("the join checks")
+        .new
+        .into_iter()
+        .find(|(pending, _)| pending.grant_id == grant.grant_id)
+        .expect("a membership under the grant");
     coordinator
         .store
         .enroll(
             &Applying::for_tests(2),
-            &pending,
+            std::slice::from_ref(&pending),
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
@@ -3876,124 +3574,30 @@ fn a_member_whose_memberships_all_ended_frees_its_name_and_returns_as_a_new_memb
     );
 }
 
-#[test]
-fn an_invitation_fixes_the_name_and_groups_an_enrollment_may_only_repeat() {
-    let (c, m) = (Host::new("fixed-c"), Host::new("fixed-m"));
-    let (invitation, token) = c
-        .store
-        .invite(
-            &Applying::for_tests(1),
-            NewInvite {
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![decisions("plane/data/*")],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                name: Some("dp-fixed".to_owned()),
-                groups: Some(vec!["eu".to_owned()]),
-            },
-            "operator",
-            permguard_core::time::unix_now(),
-        )
-        .expect("invited");
-    let verified = m.verified();
-    let enrolling = Enrolling {
-        member: &m.member(),
-        space: &c.control_space(),
-        peer: &verified,
-        presentation: &m.presentation(),
-        declared_assurance: AssuranceProfile::Production,
-        exporter: &EXPORTER,
-    };
-    let mut asked = request(&c, &m, &invitation, &token, &EXPORTER);
-    asked.name = Some("dp-other".to_owned());
-    assert!(matches!(
-        c.store.check_enroll(
-            &c.coordinator(),
-            &enrolling,
-            &asked,
-            permguard_core::time::unix_now()
-        ),
-        Err(MembershipError::Enrollment(_))
-    ));
-    asked.name = None;
-    asked.groups = Some(vec!["us".to_owned()]);
-    assert!(matches!(
-        c.store.check_enroll(
-            &c.coordinator(),
-            &enrolling,
-            &asked,
-            permguard_core::time::unix_now()
-        ),
-        Err(MembershipError::Enrollment(_))
-    ));
-    asked.groups = None;
-    let pending = c
-        .store
-        .check_enroll(
-            &c.coordinator(),
-            &enrolling,
-            &asked,
-            permguard_core::time::unix_now(),
-        )
-        .expect("what the invitation fixes is taken");
-    assert_eq!(pending.name.as_deref(), Some("dp-fixed"));
-    assert_eq!(pending.groups, Some(vec!["eu".to_owned()]));
-    // A name or groups out of the grammar never reach an invitation.
-    assert!(
-        c.store
-            .invite(
-                &Applying::for_tests(2),
-                NewInvite {
-                    selector: Selector::parse("plane/data/*").expect("a selector"),
-                    tasks: vec![decisions("plane/data/*")],
-                    expires: None,
-                    expected_fingerprint: None,
-                    min_assurance: None,
-                    name: Some("DP Upper".to_owned()),
-                    groups: None,
-                },
-                "operator",
-                permguard_core::time::unix_now(),
-            )
-            .is_err()
-    );
-}
-
-/// TS-10: groups widen what a token addressed to a group reaches, so a member's request alone
-/// never puts it in one: an approval that names no groups takes the invitation's, here none.
+/// TS-10: groups widen what a token addressed to a group reaches, so only an approval puts a
+/// member in one: an approval that names no groups gives none.
 #[test]
 fn the_groups_a_member_asks_for_are_never_taken_unless_the_approval_names_them() {
     let (c, m) = (Host::new("asked-c"), Host::new("asked-m"));
-    let (invitation, token) = invite(&c, Some(m.identity.first_fingerprint().to_owned()));
-    let mut asked = request(&c, &m, &invitation, &token, &EXPORTER);
-    asked.groups = Some(vec!["admins".to_owned()]);
+    grant_of(&c);
     let verified = m.verified();
-    let pending = c
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    let (pending, _) = c
         .store
-        .check_enroll(
+        .check_join(
             &c.coordinator(),
-            &Enrolling {
-                member: &m.member(),
-                space: &c.control_space(),
-                peer: &verified,
-                presentation: &m.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &asked,
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&m),
             permguard_core::time::unix_now(),
         )
-        .expect("the enrollment checks");
-    assert_eq!(
-        pending.groups,
-        Some(vec!["admins".to_owned()]),
-        "shown to the approver"
-    );
+        .expect("the join checks")
+        .new
+        .remove(0);
+    assert_eq!(pending.groups, None, "a join asks for no groups");
     c.store
         .enroll(
             &Applying::for_tests(2),
-            &pending,
+            std::slice::from_ref(&pending),
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
@@ -4175,104 +3779,6 @@ fn a_peer_address_is_a_scheme_a_host_and_a_port() {
 /// `member_name_taken`, as an approval or a rename is, never the generic `enrollment_refused`;
 /// the joining Host reads it as a conflict, and every other enrollment refusal keeps its code.
 #[test]
-fn an_enrollment_asking_a_taken_name_is_refused_member_name_taken() {
-    let c = Host::new("enroll-name-c");
-    let (m1, m2) = (Host::new("enroll-name-m1"), Host::new("enroll-name-m2"));
-    let first = enroll(&c, &m1).membership_id;
-    let approval = check_named(&c, &first, "edge");
-    c.store
-        .approve(
-            &Applying::for_tests(70),
-            &c.coordinator(),
-            &approval,
-            permguard_core::time::unix_now(),
-        )
-        .expect("edge is m1's");
-
-    let (invitation, token) = invite(&c, Some(m2.identity.first_fingerprint().to_owned()));
-    let verified = m2.verified();
-    let enrolling = Enrolling {
-        member: &m2.member(),
-        space: &c.control_space(),
-        peer: &verified,
-        presentation: &m2.presentation(),
-        declared_assurance: AssuranceProfile::Production,
-        exporter: &EXPORTER,
-    };
-    let refused = c
-        .store
-        .check_enroll(
-            &c.coordinator(),
-            &enrolling,
-            &EnrollRequest {
-                name: Some("edge".to_owned()),
-                ..request(&c, &m2, &invitation, &token, &EXPORTER)
-            },
-            permguard_core::time::unix_now(),
-        )
-        .expect_err("edge is held");
-    assert!(
-        matches!(&refused, MembershipError::NameTaken(name) if name == "edge"),
-        "{refused:?}"
-    );
-    assert_eq!(
-        super::service::code_of(&refused),
-        permguard_core::codes::host::MEMBER_NAME_TAKEN
-    );
-    let at_member = crate::api::members::refusal_of(MembershipError::Remote {
-        code: super::service::code_of(&refused).to_owned(),
-        reason: refused.to_string(),
-    });
-    let error = at_member.error().expect("an API error");
-    assert_eq!(
-        (error.class(), error.code()),
-        (
-            permguard_core::ErrorClass::Conflict,
-            permguard_core::codes::host::MEMBER_NAME_TAKEN
-        )
-    );
-    assert!(
-        error
-            .disclosed_message(permguard_core::api::Disclosure::Minimal)
-            .contains("choose another name"),
-        "{error:?}"
-    );
-    assert!(
-        !crate::api::members::retryable(&at_member),
-        "a taken name is final"
-    );
-
-    // Another refusal keeps `enrollment_refused`; the invitation is not spent by either.
-    let wrong = c
-        .store
-        .check_enroll(
-            &c.coordinator(),
-            &enrolling,
-            &EnrollRequest {
-                token_proof: [0; 64],
-                ..request(&c, &m2, &invitation, &token, &EXPORTER)
-            },
-            permguard_core::time::unix_now(),
-        )
-        .expect_err("a forged proof");
-    assert_eq!(
-        super::service::code_of(&wrong),
-        permguard_core::codes::host::ENROLLMENT_REFUSED
-    );
-    c.store
-        .check_enroll(
-            &c.coordinator(),
-            &enrolling,
-            &EnrollRequest {
-                name: Some("other".to_owned()),
-                ..request(&c, &m2, &invitation, &token, &EXPORTER)
-            },
-            permguard_core::time::unix_now(),
-        )
-        .expect("a free name enrolls on the same invitation");
-}
-
-#[test]
 fn two_approvals_checked_together_never_give_one_name_to_two_hosts() {
     let c = Host::new("race-name-c");
     let (m1, m2) = (Host::new("race-name-m1"), Host::new("race-name-m2"));
@@ -4415,34 +3921,6 @@ fn a_member_with_a_held_membership_is_not_renamed_half_way() {
         "dp-a",
         "nothing was revised"
     );
-}
-
-#[test]
-fn an_enrollment_asking_for_a_name_another_host_holds_is_refused() {
-    let c = Host::new("enroll-taken-c");
-    let (m1, m2) = (Host::new("enroll-taken-m1"), Host::new("enroll-taken-m2"));
-    let first = enroll(&c, &m1).membership_id;
-    approve_named(&c, &first, Some("edge"), None).expect("approvable");
-    let (invitation, token) = invite(&c, None);
-    let mut asked = request(&c, &m2, &invitation, &token, &EXPORTER);
-    asked.name = Some("edge".to_owned());
-    let verified = m2.verified();
-    assert!(matches!(
-        c.store.check_enroll(
-            &c.coordinator(),
-            &Enrolling {
-                member: &m2.member(),
-                space: &c.control_space(),
-                peer: &verified,
-                presentation: &m2.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &asked,
-            permguard_core::time::unix_now(),
-        ),
-        Err(MembershipError::NameTaken(name)) if name == "edge"
-    ));
 }
 
 fn store_scratch(tag: &str) -> std::path::PathBuf {
@@ -4685,8 +4163,6 @@ fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
             .join(format!("manifests/{m}/history/2-bb22.cose"))
             .is_file()
     );
-    store.keep_invitation(&id, b"invitation").expect("kept");
-    assert!(members.join(format!("invites/{m}.cbor")).is_file());
     store.replace_summary(b"summary").expect("written");
     assert!(members.join("snapshot.cbor").is_file());
 
@@ -4747,9 +4223,6 @@ impl MemberStore for SharedView {
     ) -> Result<(), MembershipError> {
         self.0.keep_manifest(membership, epoch, digest, envelope)
     }
-    fn keep_invitation(&self, invite: &[u8; 16], invitation: &[u8]) -> Result<(), MembershipError> {
-        self.0.keep_invitation(invite, invitation)
-    }
     fn doc(&self, doc: &Doc<'_>) -> Result<Option<Vec<u8>>, MembershipError> {
         self.0.doc(doc)
     }
@@ -4785,11 +4258,10 @@ impl MemberStore for SharedView {
     }
 }
 
-/// WP-28.6: a member joins through another instance of its coordinator than the one that issued
-/// its invitation a moment ago, well within the bound a read of the memberships may lag: the
-/// enrollment reads the invitation as the store holds it, and checks.
+/// WP-28.6: a member joins through another instance of its coordinator than the one that made
+/// its grant a moment ago: the join reads the grants as the store holds them, and checks.
 #[test]
-fn an_enrollment_finds_an_invitation_another_instance_just_issued() {
+fn a_join_finds_a_grant_another_instance_just_made() {
     let c = Host::new("shared-enroll-c");
     let m = Host::new("shared-enroll-m");
     let other = Store::open_in(
@@ -4800,30 +4272,21 @@ fn an_enrollment_finds_an_invitation_another_instance_just_issued() {
         None,
     )
     .expect("the other instance opens");
-    assert!(
-        other
-            .invitations(permguard_core::time::unix_now())
-            .is_empty()
-    );
-    let (invitation, token) = invite(&c, Some(m.identity.first_fingerprint().to_owned()));
-    let request = request(&c, &m, &invitation, &token, &EXPORTER);
+    assert!(other.grants().is_empty());
+    let grant = grant_of(&c);
     let verified = m.verified();
-    let pending = other
-        .check_enroll(
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
+    // A grant is listed with the others: the other instance follows the store before it joins.
+    other.catch_up();
+    let plan = other
+        .check_join(
             &c.coordinator(),
-            &Enrolling {
-                member: &m.member(),
-                space: &c.control_space(),
-                peer: &verified,
-                presentation: &m.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &request,
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&m),
             permguard_core::time::unix_now(),
         )
-        .expect("the other instance finds the invitation at once");
-    assert_eq!(pending.invite_id, invitation.invite_id);
+        .expect("the other instance finds the grant");
+    assert_eq!(plan.new[0].0.grant_id, grant.grant_id);
 }
 
 /// WP-28.6: a member's next session reaches another instance than the one its enrollment made
@@ -4930,11 +4393,11 @@ impl crate::composition::TenantFences for OneFence {
 
 /// SEC-039, SEC-038 (Tenants: under `deleting` "no new grant, request, approval or membership
 /// naming the tenant"; under `suspended` nothing but reads, audit, `gc` and the fence): a new
-/// invitation, enrollment or approval whose selector, or a task's, names a tenant whose fence is
+/// grant, join or approval whose selector, or a task's, names a tenant whose fence is
 /// not `open` is refused `tenant_fenced`; one that names no tenant, or another, is taken; a
 /// coordinator whose fences cannot be read takes nothing naming a tenant.
 #[test]
-fn sec_039_no_new_invitation_enrollment_or_approval_names_a_fenced_tenant() {
+fn sec_039_no_new_grant_join_or_approval_names_a_fenced_tenant() {
     use permguard_core::fence::FenceState;
 
     let (c, m) = (Host::new("fenced-c"), Host::new("fenced-m"));
@@ -4946,18 +4409,13 @@ fn sec_039_no_new_invitation_enrollment_or_approval_names_a_fenced_tenant() {
     let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
     let other = "plane/data/tenant/0198f2aa-0000-7000-8000-000000000099/profile/native/zone/z1/*";
     let invite = |selector: &str| {
-        c.store.invite(
-            &Applying::for_tests(7),
-            NewInvite {
+        c.store.check_grant(
+            &c.control_space(),
+            grants::NewGrant {
                 selector: Selector::parse(selector).expect("a selector"),
-                tasks: vec![decisions(selector)],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                groups: None,
-                name: None,
+                ..new_grant(vec![decisions(selector)])
             },
-            "operator",
+            &maker(),
             permguard_core::time::unix_now(),
         )
     };
@@ -4983,7 +4441,7 @@ fn sec_039_no_new_invitation_enrollment_or_approval_names_a_fenced_tenant() {
         *fence.0.lock().expect("held") = state;
         assert!(
             matches!(invite(zone), Err(MembershipError::Fenced(_))),
-            "an invitation under `{state}`"
+            "a grant under `{state}`"
         );
         assert!(
             matches!(approve(zone), Err(MembershipError::Fenced(_))),
@@ -4999,7 +4457,7 @@ fn sec_039_no_new_invitation_enrollment_or_approval_names_a_fenced_tenant() {
         approve(other).expect("another tenant's approval");
     }
     *fence.0.lock().expect("held") = FenceState::Open;
-    invite(zone).expect("an open tenant takes an invitation");
+    invite(zone).expect("an open tenant takes a grant");
     approve(zone).expect("and an approval");
 
     // A Plane declared it keeps the fences and has not filled the gate: nothing naming a
@@ -5012,25 +4470,18 @@ fn sec_039_no_new_invitation_enrollment_or_approval_names_a_fenced_tenant() {
 }
 
 /// SEC-003 (Revocation, Host compromised: "refuse every enrollment of it"): a Host the Authority
-/// Plane revoked enrolls nowhere, whatever invitation it holds.
+/// Plane revoked enrolls nowhere, whatever grant admits it.
 #[test]
 fn sec_003_a_revoked_host_enrolls_nowhere() {
     let (c, m) = (Host::new("revoked-enroll-c"), Host::new("revoked-enroll-m"));
-    let (invitation, token) = invite_for(&c, &m);
-    let request = request(&c, &m, &invitation, &token, &EXPORTER);
+    grant_of(&c);
     let verified = m.verified();
+    let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
     let check = || {
-        c.store.check_enroll(
+        c.store.check_join(
             &c.coordinator(),
-            &Enrolling {
-                member: &m.member(),
-                space: &c.control_space(),
-                peer: &verified,
-                presentation: &m.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &request,
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&m),
             permguard_core::time::unix_now(),
         )
     };

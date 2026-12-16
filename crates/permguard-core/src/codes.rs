@@ -517,8 +517,6 @@ pub mod host {
     /// since it was fixed, or it names a ring or an entry the Host does not hold (WP-3.4). A
     /// bundle asked again without a frontier starts at a new one.
     pub const FRONTIER_UNREPRODUCIBLE: &str = "frontier_unreproducible";
-    /// No invitation of that id is held (WP-4.1).
-    pub const INVITE_UNKNOWN: &str = "invite_unknown";
     /// No membership of that id is held, or it names another peer (WP-4.1).
     pub const MEMBERSHIP_UNKNOWN: &str = "membership_unknown";
     /// The membership's status does not move to the one asked: the state table, or a terminal status (WP-4.1).
@@ -576,8 +574,6 @@ pub mod host {
     pub const PEER_CLIENT_UNCONFIGURED: &str = "peer_client_unconfigured";
     /// A coordinator did not acknowledge the revocation: a normal identity reset does not complete; an emergency one marks those memberships orphaned (WP-4.1).
     pub const IDENTITY_RESET_INCOMPLETE: &str = "identity_reset_incomplete";
-    /// A retried invitation: its token was shown once and is held nowhere (WP-4.1).
-    pub const INVITE_TOKEN_SHOWN: &str = "invite_token_shown";
     /// The route exists in the contract and a later package serves it.
     pub const NOT_SERVED_YET: &str = "not_served_yet";
     /// This listener cannot serve peer Host sessions (WP-2.3): `admin.peer_sessions` is
@@ -1016,7 +1012,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::KEY_REVOKED,
         host::KEY_ROTATION_PENDING,
         host::FRONTIER_UNREPRODUCIBLE,
-        host::INVITE_UNKNOWN,
         host::MEMBERSHIP_UNKNOWN,
         host::MEMBERSHIP_TRANSITION_REFUSED,
         host::MEMBERSHIP_WIDENED,
@@ -1043,7 +1038,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::MANIFEST_NOT_SUCCESSOR,
         host::PEER_CLIENT_UNCONFIGURED,
         host::IDENTITY_RESET_INCOMPLETE,
-        host::INVITE_TOKEN_SHOWN,
         host::NOT_SERVED_YET,
         host::PEER_SESSIONS_UNSERVEABLE,
         host::SESSION_REFUSED,

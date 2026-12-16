@@ -31,10 +31,11 @@ Reach them from your machine, and ask them what they are:
   permguard inspect
 {{- with $groups }}
 
-Each data plane replica enrolls with its group's membership: the ConfigMap `<group>-membership`
-holds the selector, the minimum assurance and `tasks.json` that
-`permguard host members invite create --selector … --min-assurance … --tasks tasks.json` takes, one
-invitation per replica.
+Each data plane replica joins at start, with its space's token, the Control Plane its
+`dataPlane.control` names, inside a grant there: the ConfigMap `<group>-membership` holds the
+selector, the minimum assurance and `tasks.json` that
+`permguard host members grants create --space … --prefix … --selector … --tasks tasks.json` takes,
+once for every replica under the prefix.
 {{- end }}
 {{- end }}
 

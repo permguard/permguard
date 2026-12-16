@@ -8,7 +8,7 @@
 //! | Record     | Kept in                                                                    |
 //! | ---------- | -------------------------------------------------------------------------- |
 //! | entry      | `permguard_member_entries`, a row a space and sequence                     |
-//! | view       | `permguard_member_views`: the summary, the manifests, the invitations      |
+//! | view       | `permguard_member_views`: the summary and the manifests                    |
 //! | document   | `permguard_member_documents`, a row a document, keyed by what names it     |
 //! | checkpoint | `permguard_member_checkpoints`, a row a place of a trail                   |
 //!
@@ -346,10 +346,6 @@ impl MemberStore for PostgresMembers {
             &format!("{}/{epoch:020}/{digest}", hex(membership)),
             envelope,
         )
-    }
-
-    fn keep_invitation(&self, invite: &[u8; 16], invitation: &[u8]) -> Result<(), MembershipError> {
-        self.view("invitation", &hex(invite), invitation)
     }
 
     fn doc(&self, doc: &Doc<'_>) -> Result<Option<Vec<u8>>, MembershipError> {

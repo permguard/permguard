@@ -24,10 +24,10 @@ use permguard_host::api::identity::{
     RotateIdentity, VerifyIdentity,
 };
 use permguard_host::api::members::{
-    ApproveMember, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
-    CreateInvite, InviteCreated, InviteDeleted, Invites, JoinMembership, MemberChanged,
-    MemberSessions, MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl,
-    ReplaceControl, RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
+    ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
+    CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer, MemberChanged, MemberSessions,
+    MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl, ReplaceControl,
+    RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
 };
 use permguard_host::api::sessions::PeerSessionsView;
 use permguard_host::api::status::{
@@ -115,16 +115,25 @@ pub trait Host: Operations {
     fn run_authority_trust(&self, request: &RunAuthorityTrust)
     -> Result<AuthorityTrusted, Failure>;
 
-    /// `POST /host/v1/members/invites`, `MembershipService.CreateInvite`.
-    fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure>;
-    /// `GET /host/v1/members/invites`, `MembershipService.ListInvites`.
-    fn invites(&self) -> Result<Invites, Failure>;
-    /// `DELETE /host/v1/members/invites/{id}`, `MembershipService.DeleteInvite`.
-    fn delete_invite(
+    /// `POST /host/v1/members/grants`, `GrantService.CreateGrant`.
+    fn create_grant(&self, request: &CreateGrant) -> Result<GrantChanged, Failure>;
+    /// `GET /host/v1/members/grants`, `GrantService.ListGrants`.
+    fn grants(
         &self,
-        invite_id: &str,
-        idempotency_key: &str,
-    ) -> Result<InviteDeleted, Failure>;
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Grants, Failure>;
+    /// `GET /host/v1/members/grants/{id}`, `GrantService.GetGrant`.
+    fn grant(&self, grant_id: &str) -> Result<GrantView, Failure>;
+    /// `POST /host/v1/members/grants/{id}/suspend`, `resume` or `revoke`,
+    /// `GrantService.SuspendGrant`, `ResumeGrant` or `RevokeGrant`.
+    fn change_grant(
+        &self,
+        grant_id: &str,
+        change: GrantChangeKind,
+        request: &ChangeGrant,
+    ) -> Result<GrantChanged, Failure>;
     /// `GET /host/v1/members?status=`, `MembershipService.ListMembers`.
     fn members(&self, status: Option<&str>) -> Result<Members, Failure>;
     /// `GET /host/v1/members/{id}`, `MembershipService.GetMember`.
@@ -168,8 +177,6 @@ pub trait Host: Operations {
     ) -> Result<MemberChanged, Failure>;
     /// `GET /host/v1/members/{id}/sessions`, `MembershipService.ListMemberSessions`.
     fn member_sessions(&self, membership_id: &str) -> Result<MemberSessions, Failure>;
-    /// `POST /host/v1/memberships/join`, `MembershipService.JoinMembership`.
-    fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure>;
     /// `POST /host/v1/memberships/{id}/sync`, `MembershipService.SyncMembership`.
     fn sync_membership(
         &self,
@@ -364,30 +371,55 @@ impl Host for RestHost {
         )
     }
 
-    fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure> {
+    fn create_grant(&self, request: &CreateGrant) -> Result<GrantChanged, Failure> {
         self.post_keyed(
-            "/host/v1/members/invites",
+            "/host/v1/members/grants",
             &json(request)?,
             request.idempotency.given(),
         )
     }
 
-    fn invites(&self) -> Result<Invites, Failure> {
-        self.get("/host/v1/members/invites")
+    fn grants(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Grants, Failure> {
+        let mut query = Vec::new();
+        if let Some(status) = status {
+            query.push(format!("status={}", query_value(status)));
+        }
+        if let Some(size) = page_size {
+            query.push(format!("page_size={size}"));
+        }
+        if let Some(token) = page_token {
+            query.push(format!("page_token={}", query_value(token)));
+        }
+        if query.is_empty() {
+            self.get("/host/v1/members/grants")
+        } else {
+            self.get(&format!("/host/v1/members/grants?{}", query.join("&")))
+        }
     }
 
-    fn delete_invite(
+    fn grant(&self, grant_id: &str) -> Result<GrantView, Failure> {
+        self.get(&format!("/host/v1/members/grants/{}", segment(grant_id)?))
+    }
+
+    fn change_grant(
         &self,
-        invite_id: &str,
-        idempotency_key: &str,
-    ) -> Result<InviteDeleted, Failure> {
-        crate::rest::call_keyed(
-            &self.client,
-            &self.endpoint,
-            "DELETE",
-            &format!("/host/v1/members/invites/{}", segment(invite_id)?),
-            None,
-            idempotency_key,
+        grant_id: &str,
+        change: GrantChangeKind,
+        request: &ChangeGrant,
+    ) -> Result<GrantChanged, Failure> {
+        self.post_keyed(
+            &format!(
+                "/host/v1/members/grants/{}/{}",
+                segment(grant_id)?,
+                change.as_str()
+            ),
+            &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -483,14 +515,6 @@ impl Host for RestHost {
             "/host/v1/members/{}/sessions",
             segment(membership_id)?
         ))
-    }
-
-    fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure> {
-        self.post_keyed(
-            "/host/v1/memberships/join",
-            &json(request)?,
-            request.idempotency.given(),
-        )
     }
 
     fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
@@ -935,75 +959,85 @@ impl Host for GrpcHost {
         })
     }
 
-    fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure> {
+    fn create_grant(&self, request: &CreateGrant) -> Result<GrantChanged, Failure> {
         let answer = self
             .0
             .run(
-                "CreateInvite",
-                self.members_client()
-                    .create_invite(proto::CreateInviteRequest {
-                        idempotency_key: request.idempotency.given().to_owned(),
+                "CreateGrant",
+                self.grants_client()
+                    .create_grant(proto::CreateGrantRequest {
+                        parent: request.parent.clone(),
+                        prefix: request.prefix.clone(),
                         selector: request.selector.clone(),
                         tasks: request.tasks.iter().map(map::task_out).collect(),
+                        approval: request.approval.clone(),
+                        auto_approve_limit: request.auto_approve_limit,
+                        max_instances: request.max_instances,
+                        max_depth: request.max_depth,
                         expires: request.expires.clone(),
-                        expected_fingerprint: request.expected_fingerprint.clone(),
                         min_assurance: request.min_assurance.clone(),
-                        max_uses: Some(request.max_uses),
-                        name: request.name.clone(),
-                        groups: request
-                            .groups
-                            .clone()
-                            .map(|names| proto::MemberGroups { names }),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(InviteCreated {
-            receipt: map::receipt(answer.receipt),
-            invite_id: answer.invite_id,
-            token: map::b64(&answer.token),
-            expires: answer.expires,
-            authority: answer.authority.map(|authority| {
-                permguard_host::api::members::AuthorityView {
-                    issuer: authority.issuer,
-                    audience: authority.audience,
-                }
-            }),
-        })
+        Ok(grant_changed_in(answer))
     }
 
-    fn invites(&self) -> Result<Invites, Failure> {
-        let answer = self
-            .0
-            .run(
-                "ListInvites",
-                self.members_client()
-                    .list_invites(proto::ListInvitesRequest {}),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(Invites {
-            invites: answer.invites.into_iter().map(map::invite_in).collect(),
-        })
-    }
-
-    fn delete_invite(
+    fn grants(
         &self,
-        invite_id: &str,
-        idempotency_key: &str,
-    ) -> Result<InviteDeleted, Failure> {
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Grants, Failure> {
         let answer = self
             .0
             .run(
-                "DeleteInvite",
-                self.members_client()
-                    .delete_invite(proto::DeleteInviteRequest {
-                        invite_id: invite_id.to_owned(),
-                        idempotency_key: idempotency_key.to_owned(),
-                    }),
+                "ListGrants",
+                self.grants_client().list_grants(proto::ListGrantsRequest {
+                    status: status.unwrap_or_default().to_owned(),
+                    page_size: page_size.unwrap_or_default(),
+                    page_token: page_token.unwrap_or_default().to_owned(),
+                }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(InviteDeleted {
-            receipt: map::receipt(answer.receipt),
+        Ok(Grants {
+            grants: answer.grants.into_iter().map(grant_in).collect(),
+            next_page_token: answer.next_page_token,
         })
+    }
+
+    fn grant(&self, grant_id: &str) -> Result<GrantView, Failure> {
+        let answer = self
+            .0
+            .run(
+                "GetGrant",
+                self.grants_client().get_grant(proto::GetGrantRequest {
+                    grant_id: grant_id.to_owned(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(grant_in(answer.grant.unwrap_or_default()))
+    }
+
+    fn change_grant(
+        &self,
+        grant_id: &str,
+        change: GrantChangeKind,
+        request: &ChangeGrant,
+    ) -> Result<GrantChanged, Failure> {
+        let asked = proto::GrantChangeRequest {
+            grant_id: grant_id.to_owned(),
+            expected_revision: request.expected_revision,
+            idempotency_key: request.idempotency.given().to_owned(),
+        };
+        let mut client = self.grants_client();
+        let answer = match change {
+            GrantChangeKind::Suspend => self.0.run("SuspendGrant", client.suspend_grant(asked)),
+            GrantChangeKind::Resume => self.0.run("ResumeGrant", client.resume_grant(asked)),
+            GrantChangeKind::Revoke => self.0.run("RevokeGrant", client.revoke_grant(asked)),
+        }
+        .map_err(crate::grpc::failure_of)?;
+        Ok(grant_changed_in(answer))
     }
 
     fn members(&self, status: Option<&str>) -> Result<Members, Failure> {
@@ -1286,39 +1320,7 @@ impl Host for GrpcHost {
         })
     }
 
-    fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure> {
-        let token = map::raw(&request.token).map_err(usage)?;
-        let answer = self
-            .0
-            .run(
-                "JoinMembership",
-                self.members_client()
-                    .join_membership(proto::JoinMembershipRequest {
-                        idempotency_key: request.idempotency.given().to_owned(),
-                        coordinator: Some(proto::MembershipCoordinator {
-                            authority: request.coordinator.authority.clone().map(|authority| {
-                                proto::MembershipAuthority {
-                                    issuer: authority.issuer,
-                                    audience: authority.audience,
-                                }
-                            }),
-                        }),
-                        invite_id: request.invite_id.clone(),
-                        token,
-                        requested: Some(map::scope_out(&request.requested)),
-                        name: request.name.clone(),
-                        groups: request
-                            .groups
-                            .clone()
-                            .map(|names| proto::MemberGroups { names }),
-                    }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(map::member_in(answer.member.unwrap_or_default()))
-    }
-
     fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
-        let token = map::raw(&request.token).map_err(usage)?;
         let answer = self
             .0
             .run(
@@ -1327,22 +1329,6 @@ impl Host for GrpcHost {
                     .replace_control(proto::ReplaceControlRequest {
                         idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
-                        coordinator: Some(proto::MembershipCoordinator {
-                            authority: request.coordinator.authority.clone().map(|authority| {
-                                proto::MembershipAuthority {
-                                    issuer: authority.issuer,
-                                    audience: authority.audience,
-                                }
-                            }),
-                        }),
-                        invite_id: request.invite_id.clone(),
-                        token,
-                        requested: Some(map::scope_out(&request.requested)),
-                        name: request.name.clone(),
-                        groups: request
-                            .groups
-                            .clone()
-                            .map(|names| proto::MemberGroups { names }),
                         drain_timeout_seconds: request.drain_timeout_seconds,
                         abandon_unshipped: request.abandon_unshipped,
                     }),
@@ -1360,7 +1346,7 @@ impl Host for GrpcHost {
                     acknowledged_through: stream.acknowledged_through,
                 })
                 .collect(),
-            joined: map::member_in(answer.joined.unwrap_or_default()),
+            joined: answer.joined.into_iter().map(map::member_in).collect(),
         })
     }
 
@@ -1432,6 +1418,12 @@ impl GrpcHost {
         &self,
     ) -> proto::membership_service_client::MembershipServiceClient<crate::grpc::AuthChannel> {
         proto::membership_service_client::MembershipServiceClient::new(self.0.channel())
+    }
+
+    fn grants_client(
+        &self,
+    ) -> proto::grant_service_client::GrantServiceClient<crate::grpc::AuthChannel> {
+        proto::grant_service_client::GrantServiceClient::new(self.0.channel())
     }
 
     fn evidence_client(
@@ -1530,5 +1522,63 @@ mod tests {
             })
             .is_err()
         );
+    }
+}
+
+/// Which change of a grant a call asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantChangeKind {
+    Suspend,
+    Resume,
+    Revoke,
+}
+
+impl GrantChangeKind {
+    /// The route's last segment.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Suspend => "suspend",
+            Self::Resume => "resume",
+            Self::Revoke => "revoke",
+        }
+    }
+}
+
+fn grant_in(grant: proto::Grant) -> GrantView {
+    GrantView {
+        grant_id: grant.grant_id,
+        parent: grant.parent,
+        prefix: grant.prefix,
+        selector: grant.selector,
+        tasks: grant.tasks.into_iter().map(map::task_in).collect(),
+        approval: grant.approval,
+        auto_approve_limit: grant.auto_approve_limit,
+        max_instances: grant.max_instances,
+        max_depth: grant.max_depth,
+        expires: grant.expires,
+        min_assurance: grant.min_assurance,
+        status: grant.status,
+        revision: grant.revision,
+        created_at: grant.created_at,
+        created_by: grant.created_by,
+        issuer: grant.issuer,
+    }
+}
+
+fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
+    let management = answer.answer.unwrap_or_default();
+    GrantChanged {
+        answer: ManagementAnswer {
+            operation_id: management.operation_id,
+            state: management.state,
+            revision: management.revision,
+            tokens_revoked: management.tokens_revoked,
+            propagation: management.propagation,
+            bounded_at: management.bounded_at,
+            witnessed: management.witnessed,
+        },
+        grant: grant_in(answer.grant.unwrap_or_default()),
+        grants_affected: answer.grants_affected,
+        memberships_affected: answer.memberships_affected,
     }
 }

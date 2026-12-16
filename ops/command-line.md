@@ -111,10 +111,12 @@ Under `operations.dual_control` a `stopped` barrier takes a second principal: `e
 
 | Command                        | Grant              | State   | Why |
 | ------------------------------ | ------------------ | ------- | --- |
-| `host members invite create`   | `membership.admin` | present |     |
-| `host members invite list`     | `membership.admin` | present |     |
-| `host members invite revoke`   | `membership.admin` | present |     |
-| `host members join`            | `membership.admin` | present |     |
+| `host members grants create`   | `members.grant`    | present |     |
+| `host members grants list`     | `membership.read`  | present |     |
+| `host members grants get`      | `membership.read`  | present |     |
+| `host members grants suspend`  | `members.revoke`   | present |     |
+| `host members grants resume`   | `members.revoke`   | present |     |
+| `host members grants revoke`   | `members.revoke`   | present |     |
 | `host members pending`         | `membership.read`  | present |     |
 | `host members approve`         | `membership.admin` | present |     |
 | `host members reject`          | `membership.admin` | present |     |

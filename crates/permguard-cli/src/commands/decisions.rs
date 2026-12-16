@@ -325,7 +325,7 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
                 .to_owned(),
         ));
     }
-    let host = super::host::online_host(globals, trace, false).map_err(|failure| Failure {
+    let host = super::host::online_host(globals, trace).map_err(|failure| Failure {
         message: format!(
             "--pdp {pdp_id} names a producer and not which of its instances, and the Host \
              listener that lists them cannot be used: {}; name one with --instance",

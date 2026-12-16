@@ -132,6 +132,15 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                         scope(operations::ALL, "host"),
                         scope(&[operations::STREAMS_READ], "plane/data"),
                         scope(&[operations::GC_MANAGE], "plane/control"),
+                        // A membership-manager's grants (Grants and delegation).
+                        scope(
+                            &[
+                                operations::MEMBERS_GRANT,
+                                operations::MEMBERS_APPROVE,
+                                operations::MEMBERS_REVOKE,
+                            ],
+                            "plane/data",
+                        ),
                     ],
                     jti: "0198f2aa-0000-7000-8000-0000000000ad".to_owned(),
                     list_uri: "https://authority.example/authority/v1/status-lists/l".to_owned(),
@@ -204,6 +213,27 @@ struct Endpoint {
     /// The Control Plane it runs, and the registrations that Control Plane holds.
     control: permguard_core::identifier::Identifier,
     registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
+    /// Its facade and the Data Plane it runs: what its join at start asks.
+    api: Arc<HostApi>,
+    data: permguard_host::spaces::PlaneId,
+}
+
+impl Endpoint {
+    /// The join this Host makes at start, as `permguard-runtime`'s driver asks it: one membership
+    /// under each grant of the Control Plane its Data Plane follows.
+    fn join(&self) -> Vec<permguard_host::api::members::MemberView> {
+        let (api, data) = (Arc::clone(&self.api), self.data);
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime")
+                .block_on(api.join_followed(data))
+                .expect("joined")
+        })
+        .join()
+        .expect("the join answers")
+    }
 }
 
 /// The Control Plane a member Host's Data Plane follows: where, which, and the registrations it
@@ -478,7 +508,13 @@ fn launch_host(
             .expect("the Host listener binds");
             // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs): the
             // Control Plane's attestation shown, every call under its caller's token.
-            let peer = members::peer_api(api, &trusted, &control_attestation, "127.0.0.1:0").await;
+            let peer = members::peer_api(
+                Arc::clone(&api),
+                &trusted,
+                &control_attestation,
+                "127.0.0.1:0",
+            )
+            .await;
             // A Data Plane registers at the Control Plane it follows before any session.
             if let Some(follows) = &follows {
                 members::register(
@@ -498,6 +534,8 @@ fn launch_host(
                     fingerprint: identity.first_fingerprint().to_owned(),
                     control: control.identifier().clone(),
                     registrations,
+                    api: Arc::clone(&api),
+                    data: data.plane_id(),
                 })
                 .expect("the test waits");
             std::future::pending::<()>().await;
@@ -698,64 +736,52 @@ fn lifecycle(scheme: &str) {
     )
     .expect("assurance result writes");
 
-    let invited = call(
+    // The grant on the coordinator's space: every Data Plane of the partition, the tasks of the
+    // file, approved by an operator.
+    let granted = call(
         &root,
         &coordinator_endpoint,
         &tls,
         &words(&[
             "host",
             "members",
-            "invite",
+            "grants",
+            "--space",
+            &control,
             "create",
+            "--prefix",
+            "permguard://localhost/global/local/data-plane/",
             "--selector",
             "plane/data/*",
             "--tasks",
             "tasks.json",
-            "--expect-fingerprint",
-            &member.fingerprint,
+            "--approval",
+            "manual",
             "--min-assurance",
             "production",
         ]),
     );
-    assert_eq!(invited["version"], 1);
-    // The handoff names no address and no Host: the member joins the Control Plane its Data Plane
-    // follows, which proves its identifier.
-    assert!(invited["coordinator"].get("address").is_none(), "{invited}");
-    assert!(invited["coordinator"].get("host_id").is_none(), "{invited}");
-    let token = invited["token"].as_str().expect("the one-time token");
+    assert_eq!(granted["answer"]["state"], "committed");
+    let grant_id = granted["grant"]["grant_id"].as_str().expect("a grant id");
     let listed = call(
         &root,
         &coordinator_endpoint,
         &tls,
-        &words(&["host", "members", "invite", "list"]),
+        &words(&["host", "members", "grants", "--space", &control, "list"]),
     );
-    assert!(
-        !listed.to_string().contains(token),
-        "the token is printed once"
-    );
+    assert_eq!(listed["grants"][0]["grant_id"], grant_id);
 
-    let handoff = root.join("invitation.json");
-    std::fs::write(
-        &handoff,
-        serde_json::to_vec_pretty(&invited).expect("handoff serializes"),
-    )
-    .expect("handoff writes");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&handoff, std::fs::Permissions::from_mode(0o600))
-            .expect("the handoff is private");
-    }
-    let join = words(&["--token-file", "invitation.json", "host", "members", "join"]);
-    let joined = call(&root, &member_endpoint, &tls, &join);
+    // The member's Host joins at start: nothing to run on its side.
+    let joined = member
+        .join()
+        .into_iter()
+        .find(|view| view.grant_id == grant_id)
+        .expect("a membership under the grant");
     assert_eq!(
-        (joined["status"].as_str(), joined["role"].as_str()),
-        (Some("pending"), Some("member"))
+        (joined.status.as_str(), joined.role.as_str()),
+        ("pending", "member")
     );
-    assert!(
-        !joined.to_string().contains(token),
-        "join never repeats the token"
-    );
+    let joined = serde_json::to_value(&joined).expect("a view");
     let id = joined["membership_id"].as_str().expect("a membership id");
     let pending = call(
         &root,

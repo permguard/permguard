@@ -27,14 +27,13 @@ use permguard_host::operations::mutation::{MutationError, Mutations};
 use permguard_host::storage::volume::Volume;
 
 use crate::args::{
-    Globals, HoldsAction, HostAction, IdentityAction, InviteAction, MemberChangeArgs,
+    Globals, GrantsAction, HoldsAction, HostAction, IdentityAction, MemberChangeArgs,
     MemberControlAction, MemberRevokeAction, MembersAction, ResetAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::output::Report;
 use crate::session::render;
 use crate::trace::Trace;
-use permguard_host::api::host_input::InvitationHandoff;
 
 /// The `--volume` target an offline command works on (TC-1): stated, never guessed.
 pub(crate) fn volume_of(globals: &Globals) -> Result<std::path::PathBuf, Failure> {
@@ -791,7 +790,7 @@ fn identity(
             std::mem::forget(held);
         }
         IdentityAction::Show => {
-            let identity = online_host(globals, trace, false)?
+            let identity = online_host(globals, trace)?
                 .identity()
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&identity, globals, trace)?;
@@ -803,7 +802,7 @@ fn identity(
         } => {
             let identifier = permguard_core::identifier::Identifier::parse(&identifier)
                 .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .verify_identity(&permguard_host::api::VerifyIdentity {
                     address: peer_address(&url)?,
                     identifier: identifier.to_string(),
@@ -822,7 +821,7 @@ fn identity(
             render_json(&answer, globals, trace)?;
         }
         IdentityAction::Rotate { expected_epoch } => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .rotate_identity(&permguard_host::api::RotateIdentity {
                     idempotency: idempotency(),
                     expected_epoch,
@@ -859,7 +858,6 @@ pub(super) fn idempotency_key() -> String {
 pub(super) fn online_host(
     globals: &Globals,
     trace: &Trace,
-    invitation_token: bool,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let url = crate::session::resolve_endpoint_url(
@@ -868,7 +866,7 @@ pub(super) fn online_host(
         &store,
         trace,
     )?;
-    online_host_with_store(globals, trace, &url, &store, invitation_token, None)
+    online_host_with_store(globals, trace, &url, &store, None)
 }
 
 /// The Host listener, its token asked for `resource`, the Host or a space a call is about
@@ -886,7 +884,7 @@ pub(super) fn online_host_toward(
         &store,
         trace,
     )?;
-    online_host_with_store(globals, trace, &url, &store, false, Some(resource))
+    online_host_with_store(globals, trace, &url, &store, Some(resource))
 }
 
 /// The Host listener, its token asked for `space` when one is named, else for the Host: a
@@ -898,7 +896,7 @@ fn online_host_about(
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
     match space {
         Some(space) => online_host_toward(globals, trace, space),
-        None => online_host(globals, trace, false),
+        None => online_host(globals, trace),
     }
 }
 
@@ -907,26 +905,11 @@ fn online_host_with_store(
     trace: &Trace,
     url: &str,
     store: &crate::settings::Store,
-    invitation_token: bool,
     resource: Option<&permguard_core::identifier::Identifier>,
 ) -> Result<Box<dyn permguard_client::host::Host>, Failure> {
-    let mut effective = globals.clone();
-    if invitation_token {
-        effective.token_file = None;
-    }
-    let tls = crate::target::host_tls(&effective, store, trace, resource)?;
+    let tls = crate::target::host_tls(globals, store, trace, resource)?;
     permguard_client::host::client(url, &tls, crate::narrator::for_run(globals.verbose))
         .map_err(Failure::usage)
-}
-
-fn require_verified_tls_endpoint(url: &str, skip_verification: bool) -> Result<(), Failure> {
-    let endpoint = permguard_client::Endpoint::parse(url).map_err(Failure::usage)?;
-    if !endpoint.is_tls() || skip_verification {
-        return Err(Failure::usage(
-            "a membership invitation is read and sent only over verified TLS",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -952,7 +935,7 @@ fn streams(
     use crate::args::StreamsAction;
     use permguard_client::host::StreamName;
 
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     let failed = |failure: permguard_client::catalog::Failure| Failure::from_client(&failure);
     let args = match &action {
         StreamsAction::List => {
@@ -1093,159 +1076,113 @@ fn space_identifier(space: &str) -> Result<permguard_core::identifier::Identifie
 fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<ExitCode, Failure> {
     use permguard_client::host::Change;
     use permguard_host::api::members::{
-        ApproveMember, AssuranceOffer, ChangeMemberRecord, CreateInvite, JoinMembership,
+        ApproveMember, AssuranceOffer, ChangeGrant, ChangeMemberRecord, CreateGrant,
         PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, TaskView, VerifyMember,
     };
 
     match action {
-        MembersAction::Invite { action } => match action {
-            InviteAction::Create {
-                selector,
-                tasks,
-                expires,
-                expect_fingerprint,
-                min_assurance,
-                name,
-                groups,
-            } => {
-                let tasks: Vec<TaskView> =
-                    read_json(&rooted_file(globals, &tasks), "membership tasks")?;
-                let created = online_host(globals, trace, false)?
-                    .create_invite(&CreateInvite {
-                        idempotency: idempotency(),
-                        selector: selector.clone(),
-                        tasks: tasks.clone(),
-                        expires,
-                        expected_fingerprint: expect_fingerprint,
-                        min_assurance,
-                        max_uses: 1,
-                        name,
-                        groups: (!groups.is_empty()).then_some(groups),
-                    })
-                    .map_err(|failure| Failure::from_client(&failure))?;
-                render_json(
-                    &InvitationHandoff {
-                        version: 1,
-                        // Where and who the coordinator is are the Control Plane the joining space
-                        // follows, `dataPlane.control`: the handoff names neither.
-                        coordinator: permguard_host::api::members::CoordinatorView {
-                            authority: created.authority.clone(),
+        MembersAction::Grants { space, action } => {
+            use permguard_client::host::GrantChangeKind;
+            let space = space_identifier(&space)?;
+            let host = || online_host_toward(globals, trace, &space);
+            let change = |id: String, expected_revision: Option<u64>, kind: GrantChangeKind| {
+                host()?
+                    .change_grant(
+                        &id,
+                        kind,
+                        &ChangeGrant {
+                            idempotency: idempotency(),
+                            expected_revision,
                         },
-                        invite_id: created.invite_id,
-                        token: created.token,
-                        requested: permguard_host::api::members::NarrowView { selector, tasks },
-                        expires: created.expires,
-                    },
-                    globals,
-                    trace,
-                )?;
+                    )
+                    .map_err(|failure| Failure::from_client(&failure))
+            };
+            match action {
+                GrantsAction::Create {
+                    prefix,
+                    selector,
+                    tasks,
+                    approval,
+                    auto_approve_limit,
+                    max_instances,
+                    max_depth,
+                    expires,
+                    min_assurance,
+                    parent,
+                } => {
+                    let tasks: Vec<TaskView> =
+                        read_json(&rooted_file(globals, &tasks), "membership tasks")?;
+                    let answer = host()?
+                        .create_grant(&CreateGrant {
+                            idempotency: idempotency(),
+                            parent,
+                            prefix,
+                            selector,
+                            tasks,
+                            approval,
+                            auto_approve_limit,
+                            max_instances,
+                            max_depth,
+                            expires,
+                            min_assurance,
+                        })
+                        .map_err(|failure| Failure::from_client(&failure))?;
+                    render_json(&answer, globals, trace)?;
+                }
+                GrantsAction::List {
+                    status,
+                    page_size,
+                    page_token,
+                } => {
+                    let answer = host()?
+                        .grants(status.as_deref(), page_size, page_token.as_deref())
+                        .map_err(|failure| Failure::from_client(&failure))?;
+                    render_json(&answer, globals, trace)?;
+                }
+                GrantsAction::Get { id } => {
+                    let answer = host()?
+                        .grant(&id)
+                        .map_err(|failure| Failure::from_client(&failure))?;
+                    render_json(&answer, globals, trace)?;
+                }
+                GrantsAction::Suspend(args) => {
+                    let answer = change(args.id, args.expected_revision, GrantChangeKind::Suspend)?;
+                    render_json(&answer, globals, trace)?;
+                }
+                GrantsAction::Resume(args) => {
+                    let answer = change(args.id, args.expected_revision, GrantChangeKind::Resume)?;
+                    render_json(&answer, globals, trace)?;
+                }
+                GrantsAction::Revoke(args) => {
+                    let answer = change(args.id, args.expected_revision, GrantChangeKind::Revoke)?;
+                    render_json(&answer, globals, trace)?;
+                }
             }
-            InviteAction::List => {
-                let answer = online_host(globals, trace, false)?
-                    .invites()
-                    .map_err(|failure| Failure::from_client(&failure))?;
-                render_json(&answer, globals, trace)?;
-            }
-            InviteAction::Revoke { id } => {
-                let answer = online_host(globals, trace, false)?
-                    .delete_invite(&id, &idempotency_key())
-                    .map_err(|failure| Failure::from_client(&failure))?;
-                render_json(&answer, globals, trace)?;
-            }
-        },
-        MembersAction::Join {
-            space,
-            name,
-            groups,
-        } => {
-            // Resolve and classify the channel before opening the secret handoff. In particular,
-            // a misspelled or clear-text target must not become an oracle for a token file's
-            // existence or contents.
-            let space = space.as_deref().map(space_identifier).transpose()?;
-            let store = crate::session::open_store(globals, trace)?;
-            let member_url = crate::session::resolve_endpoint_url(
-                "host.endpoint",
-                globals.host_endpoint.as_deref(),
-                &store,
-                trace,
-            )?;
-            let skipping = crate::target::skip_verify(globals)?;
-            require_verified_tls_endpoint(&member_url, skipping)?;
-            let token_file = globals.token_file.as_deref().ok_or_else(|| {
-                Failure::usage("host members join reads its invitation handoff from --token-file")
-            })?;
-            let handoff: InvitationHandoff =
-                read_json(&rooted_file(globals, token_file), "invitation handoff")?;
-            if handoff.version != 1 {
-                return Err(Failure::usage("the invitation handoff version is not 1"));
-            }
-            // The token is asked for the space that joins, which the Host reads the side from.
-            let answer =
-                online_host_with_store(globals, trace, &member_url, &store, true, space.as_ref())?
-                    .join(&JoinMembership {
-                        idempotency: idempotency(),
-                        coordinator: handoff.coordinator,
-                        invite_id: handoff.invite_id,
-                        token: handoff.token,
-                        requested: handoff.requested,
-                        name,
-                        groups: (!groups.is_empty()).then_some(groups),
-                    })
-                    .map_err(|failure| Failure::from_client(&failure))?;
-            render_json(&answer, globals, trace)?;
         }
         MembersAction::Control { action } => match action {
             MemberControlAction::Replace {
-                invitation,
                 space,
                 reason,
                 drain_timeout,
                 abandon_unshipped,
-                name,
-                groups,
             } => {
-                // The channel resolved and classified before the secret handoff is opened, as a
-                // join does.
                 let space = space.as_deref().map(space_identifier).transpose()?;
-                let store = crate::session::open_store(globals, trace)?;
-                let member_url = crate::session::resolve_endpoint_url(
-                    "host.endpoint",
-                    globals.host_endpoint.as_deref(),
-                    &store,
-                    trace,
-                )?;
-                let skipping = crate::target::skip_verify(globals)?;
-                require_verified_tls_endpoint(&member_url, skipping)?;
-                let handoff: InvitationHandoff =
-                    read_json(&rooted_file(globals, &invitation), "invitation handoff")?;
-                if handoff.version != 1 {
-                    return Err(Failure::usage("the invitation handoff version is not 1"));
-                }
-                let answer = online_host_with_store(
-                    globals,
-                    trace,
-                    &member_url,
-                    &store,
-                    true,
-                    space.as_ref(),
-                )?
-                .replace_control(&ReplaceControl {
-                    idempotency: idempotency(),
-                    reason,
-                    coordinator: handoff.coordinator,
-                    invite_id: handoff.invite_id,
-                    token: handoff.token,
-                    requested: handoff.requested,
-                    name,
-                    groups: (!groups.is_empty()).then_some(groups),
-                    drain_timeout_seconds: drain_timeout,
-                    abandon_unshipped,
-                })
-                .map_err(|failure| Failure::from_client(&failure))?;
+                let host = match &space {
+                    Some(space) => online_host_toward(globals, trace, space)?,
+                    None => online_host(globals, trace)?,
+                };
+                let answer = host
+                    .replace_control(&ReplaceControl {
+                        idempotency: idempotency(),
+                        reason,
+                        drain_timeout_seconds: drain_timeout,
+                        abandon_unshipped,
+                    })
+                    .map_err(|failure| Failure::from_client(&failure))?;
                 render_json(&answer, globals, trace)?;
             }
             MemberControlAction::Release { reason } => {
-                let answer = online_host(globals, trace, false)?
+                let answer = online_host(globals, trace)?
                     .release_control(&ReleaseControl {
                         idempotency: idempotency(),
                         reason,
@@ -1255,7 +1192,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             }
         },
         MembersAction::Pending => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .members(Some("pending"))
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
@@ -1281,7 +1218,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
                 .as_deref()
                 .map(|path| read_json(&rooted_file(globals, path), "assurance result"))
                 .transpose()?;
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .approve_member(
                     &id,
                     &ApproveMember {
@@ -1303,7 +1240,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             name,
             groups,
         } => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .change_member_record(
                     &id,
                     &ChangeMemberRecord {
@@ -1321,19 +1258,19 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
         MembersAction::Resume(args) => change_member(globals, trace, Change::Resume, args)?,
         MembersAction::Fence(args) => change_member(globals, trace, Change::Fence, args)?,
         MembersAction::List => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .members(None)
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Get { id } => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .member(&id)
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Sync { id } => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .sync_membership(
                     &id,
                     &permguard_host::api::members::SyncMembership {
@@ -1411,7 +1348,7 @@ fn members(globals: &Globals, action: MembersAction, trace: &Trace) -> Result<Ex
             }
         }
         MembersAction::Verify { id } => {
-            let answer = online_host(globals, trace, false)?
+            let answer = online_host(globals, trace)?
                 .verify_member(
                     &id,
                     &VerifyMember {
@@ -1431,7 +1368,7 @@ fn change_member(
     change: permguard_client::host::Change,
     args: MemberChangeArgs,
 ) -> Result<(), Failure> {
-    let answer = online_host(globals, trace, false)?
+    let answer = online_host(globals, trace)?
         .change_member(
             change,
             &args.id,
@@ -2324,9 +2261,6 @@ mod wp_4_8_tests {
             "/../../contracts/vectors/host-cli.json"
         )))
         .expect("the independent vector is JSON");
-        let handoff: InvitationHandoff =
-            serde_json::from_value(vector["invitation_handoff"].clone())
-                .expect("the invitation handoff has the closed versioned shape");
         let tasks: Vec<permguard_host::api::members::TaskView> =
             serde_json::from_value(vector["membership_tasks"].clone())
                 .expect("the independent tasks have the closed non-empty shape");
@@ -2337,13 +2271,10 @@ mod wp_4_8_tests {
             serde_json::from_value(vector["assurance_result"].clone())
                 .expect("the independent assurance result has approvals and evidence");
 
-        assert_eq!(handoff.version, 1);
         assert!(!tasks.is_empty());
         assert_eq!(narrow.tasks, tasks);
         assert!(!assurance.approvals.is_empty());
         assert!(!assurance.evidence.is_empty());
-        assert_eq!(handoff.requested, narrow);
-        assert_eq!(handoff.coordinator.authority, None);
         for (bytes, digest, shape) in [
             (
                 include_bytes!(concat!(
@@ -2400,10 +2331,6 @@ mod wp_4_8_tests {
             .expect("the independent malformed cases")
         {
             let refused = match name.as_str() {
-                // Where and who the coordinator is are never an invitation's to say.
-                "handoff_coordinator" => {
-                    serde_json::from_value::<InvitationHandoff>(malformed.clone()).is_err()
-                }
                 "tasks_limits" => serde_json::from_value::<
                     Vec<permguard_host::api::members::TaskView>,
                 >(malformed.clone())

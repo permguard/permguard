@@ -123,9 +123,12 @@ host,keys,GET,/host/v1/keys/{ring}/states,access token,keys.read,host
 host,lifecycle,GET,/host/v1/status,access token,lifecycle.read,host
 host,membership,POST,/host/v1/imports/gaps/accept,access token,membership.admin,host
 host,membership,GET,/host/v1/members,access token,membership.read,host
-host,membership,GET,/host/v1/members/invites,access token,membership.read,host
-host,membership,POST,/host/v1/members/invites,access token,membership.admin,host
-host,membership,DELETE,/host/v1/members/invites/{id},access token,membership.admin,host
+host,membership,GET,/host/v1/members/grants,access token,membership.read,host
+host,membership,POST,/host/v1/members/grants,access token,members.grant,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]
+host,membership,GET,/host/v1/members/grants/{id},access token,membership.read,host
+host,membership,POST,/host/v1/members/grants/{id}/resume,access token,members.revoke,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]
+host,membership,POST,/host/v1/members/grants/{id}/revoke,access token,members.revoke,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]
+host,membership,POST,/host/v1/members/grants/{id}/suspend,access token,members.revoke,plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]
 host,membership,GET,/host/v1/members/{id},access token,membership.read,host
 host,membership,POST,/host/v1/members/{id}/appraise,access token,membership.admin,host
 host,membership,POST,/host/v1/members/{id}/approve,access token,membership.admin,host
@@ -140,7 +143,6 @@ host,membership,POST,/host/v1/members/{id}/suspend,access token,membership.admin
 host,membership,POST,/host/v1/members/{id}/verify,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/control/release,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/control/replace,access token,membership.admin,host
-host,membership,POST,/host/v1/memberships/join,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/{id}/sync,access token,membership.admin,host
 host,peer,POST,/host/v1/members/enroll,peer session,peer session only,host
 host,peer,POST,/host/v1/registrations/challenge,access token,hosts.enroll | members.join,plane/control

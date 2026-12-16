@@ -68,8 +68,6 @@ const MINTED: &[&str] = &[
     "items",
     // A stream anchor's bytes: base64 over REST, bytes over gRPC.
     "anchor",
-    // The invitations each facade issued (WP-4.1).
-    "invite_id",
     "token",
     "created_at",
     // The identity each facade's reset retired and provisioned (WP-4.1).
@@ -1056,31 +1054,46 @@ impl Transport {
         )
     }
 
-    async fn create_invite(&self, who: Option<&str>, request_id: &str) -> Outcome {
+    async fn grants(
+        &self,
+    ) -> host_v1::grant_service_client::GrantServiceClient<tonic::transport::Channel> {
+        host_v1::grant_service_client::GrantServiceClient::connect(format!(
+            "http://{}",
+            self.grpc_url()
+        ))
+        .await
+        .expect("the gRPC endpoint answers")
+    }
+
+    async fn create_grant(&self, who: Option<&str>, request_id: &str) -> Outcome {
         let (rest, grpc) = Self::task();
         match self {
             Self::Rest(_) => {
                 self.rest_keyed(
                     "POST",
-                    "/host/v1/members/invites",
+                    "/host/v1/members/grants",
                     who,
                     request_id,
                     Some(json!({
+                        "prefix": "permguard://localhost/global/local/data-plane/",
                         "selector": "plane/data/*",
                         "tasks": [rest],
+                        "approval": "manual",
                         "min_assurance": "production" })),
                 )
                 .await
             }
             Self::Grpc(_) => reduced_grpc(
-                self.memberships()
+                self.grants()
                     .await
-                    .create_invite(Self::grpc_request(
+                    .create_grant(Self::grpc_request(
                         who,
-                        host_v1::CreateInviteRequest {
+                        host_v1::CreateGrantRequest {
                             idempotency_key: request_id.to_owned(),
+                            prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
                             selector: "plane/data/*".to_owned(),
                             tasks: vec![grpc],
+                            approval: "manual".to_owned(),
                             min_assurance: Some("production".to_owned()),
                             ..Default::default()
                         },
@@ -1090,44 +1103,42 @@ impl Transport {
         }
     }
 
-    async fn list_invites(&self, who: Option<&str>) -> Outcome {
+    async fn list_grants(&self, who: Option<&str>) -> Outcome {
         match self {
-            Self::Rest(_) => {
-                self.rest("GET", "/host/v1/members/invites", who, None)
-                    .await
-            }
+            Self::Rest(_) => self.rest("GET", "/host/v1/members/grants", who, None).await,
             Self::Grpc(_) => reduced_grpc(
-                self.memberships()
+                self.grants()
                     .await
-                    .list_invites(Self::grpc_request(
+                    .list_grants(Self::grpc_request(
                         who,
-                        host_v1::ListInvitesRequest::default(),
+                        host_v1::ListGrantsRequest::default(),
                     ))
                     .await,
             ),
         }
     }
 
-    async fn delete_invite(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
+    async fn revoke_grant(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
                 self.rest_keyed(
-                    "DELETE",
-                    &format!("/host/v1/members/invites/{id}"),
+                    "POST",
+                    &format!("/host/v1/members/grants/{id}/revoke"),
                     who,
                     request_id,
-                    None,
+                    Some(json!({})),
                 )
                 .await
             }
             Self::Grpc(_) => reduced_grpc(
-                self.memberships()
+                self.grants()
                     .await
-                    .delete_invite(Self::grpc_request(
+                    .revoke_grant(Self::grpc_request(
                         who,
-                        host_v1::DeleteInviteRequest {
-                            invite_id: id.to_owned(),
+                        host_v1::GrantChangeRequest {
+                            grant_id: id.to_owned(),
                             idempotency_key: request_id.to_owned(),
+                            expected_revision: None,
                         },
                     ))
                     .await,
@@ -1333,47 +1344,6 @@ impl Transport {
                             }],
                             evidence: Vec::new(),
                             revoke: None,
-                        },
-                    ))
-                    .await,
-            ),
-        }
-    }
-
-    async fn join_membership(&self, who: Option<&str>, request_id: &str) -> Outcome {
-        let (rest, grpc) = Self::task();
-        let invite_id = "0190a5c3-0000-7000-8000-000000000044";
-        match self {
-            Self::Rest(_) => {
-                self.rest_keyed(
-                    "POST",
-                    "/host/v1/memberships/join",
-                    who,
-                    request_id,
-                    Some(json!({
-                        "coordinator": {},
-                        "invite_id": invite_id,
-                        "token": "B".repeat(43),
-                        "requested": { "selector": "plane/data/*", "tasks": [rest] } })),
-                )
-                .await
-            }
-            Self::Grpc(_) => reduced_grpc(
-                self.memberships()
-                    .await
-                    .join_membership(Self::grpc_request(
-                        who,
-                        host_v1::JoinMembershipRequest {
-                            idempotency_key: request_id.to_owned(),
-                            coordinator: Some(host_v1::MembershipCoordinator { authority: None }),
-                            invite_id: invite_id.to_owned(),
-                            token: vec![0x04; 32],
-                            requested: Some(host_v1::MembershipScope {
-                                selector: "plane/data/*".to_owned(),
-                                tasks: vec![grpc],
-                            }),
-                            groups: None,
-                            name: None,
                         },
                     ))
                     .await,
@@ -2108,8 +2078,8 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.prepare_backup(admin).await,
     ));
     steps.push((
-        "invite under the barrier",
-        transport.create_invite(admin, "barrier").await,
+        "grant under the barrier",
+        transport.create_grant(admin, "barrier").await,
     ));
     steps.push((
         "finalize with another token",
@@ -2229,28 +2199,28 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.list_members(admin, Some("gone")).await,
     ));
     steps.push((
-        "list the invitations as a stranger",
-        transport.list_invites(Some(STRANGER)).await,
+        "list the grants as a stranger",
+        transport.list_grants(Some(STRANGER)).await,
     ));
-    let invited = transport.create_invite(admin, "i1").await;
-    steps.push(("invite a Host", invited.clone()));
+    let granted = transport.create_grant(admin, "g1").await;
+    steps.push(("make a grant", granted.clone()));
     steps.push((
-        "invite again under the same request id",
-        transport.create_invite(admin, "i1").await,
+        "make it again under the same request id",
+        transport.create_grant(admin, "g1").await,
     ));
-    steps.push(("list the invitations", transport.list_invites(admin).await));
-    let invite_id = member(&invited, &["invite_id"]).to_owned();
-    let deleted = transport.delete_invite(admin, &invite_id, "d1").await;
-    let retried = transport.delete_invite(admin, &invite_id, "d1").await;
+    steps.push(("list the grants", transport.list_grants(admin).await));
+    let grant_id = member(&granted, &["grant", "grant_id"]).to_owned();
+    let revoked = transport.revoke_grant(admin, &grant_id, "r1").await;
+    let retried = transport.revoke_grant(admin, &grant_id, "r1").await;
     assert_eq!(
-        retried, deleted,
-        "a retried delete returns the stored receipt"
+        retried, revoked,
+        "a retried revocation returns the stored answer"
     );
-    steps.push(("delete the invitation", deleted));
+    steps.push(("revoke the grant", revoked));
     steps.push((
-        "delete an unknown invitation",
+        "revoke an unknown grant",
         transport
-            .delete_invite(admin, "0190a5c3-0000-7000-8000-000000000011", "d2")
+            .revoke_grant(admin, "0190a5c3-0000-7000-8000-000000000011", "r2")
             .await,
     ));
     steps.push((
@@ -2308,10 +2278,6 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
                 "custody.magic",
             )
             .await,
-    ));
-    steps.push((
-        "join without an outbound peer client",
-        transport.join_membership(admin, "j1").await,
     ));
 
     // The identity rotation (WP-2.2, WP-2.10): refused to a stranger and on a stale epoch, then
@@ -2407,6 +2373,12 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
         ),
     );
     grpc.add_service(
+        served_v1::grant_service_server::GrantServiceServer::with_interceptor(
+            served.clone(),
+            bearer_interceptor,
+        ),
+    );
+    grpc.add_service(
         served_v1::evidence_service_server::EvidenceServiceServer::with_interceptor(
             served.clone(),
             bearer_interceptor,
@@ -2474,9 +2446,10 @@ fn schema_of(case: &str) -> &'static str {
         "plan a key revocation" => "KeyRevokePlan",
         "run the key revocation" => "KeyRevoked",
         "list the memberships" => "Members",
-        "invite a Host" => "InviteCreated",
-        "list the invitations" => "Invites",
-        "delete the invitation" => "InviteDeleted",
+        "make a grant" | "make it again under the same request id" | "revoke the grant" => {
+            "GrantChanged"
+        }
+        "list the grants" => "Grants",
         "plan an identity reset" => "IdentityResetPlan",
         "run the identity reset" => "IdentityReset",
         other => panic!("`{other}` answered and names no schema"),
@@ -2609,7 +2582,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
         ("conflict".to_owned(), common::CONFLICT.to_owned())
     );
     assert_eq!(
-        refused("invite under the barrier"),
+        refused("grant under the barrier"),
         ("unavailable".to_owned(), common::UNAVAILABLE.to_owned())
     );
     assert_eq!(
@@ -2714,16 +2687,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
             "validation",
             common::INVALID_ARGUMENT,
         ),
-        (
-            "invite again under the same request id",
-            "conflict",
-            host::INVITE_TOKEN_SHOWN,
-        ),
-        (
-            "delete an unknown invitation",
-            "not_found",
-            host::INVITE_UNKNOWN,
-        ),
+        ("revoke an unknown grant", "not_found", host::GRANT_UNKNOWN),
         (
             "read an unknown membership",
             "not_found",
@@ -2739,16 +2703,11 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
             "not_found",
             host::MEMBERSHIP_UNKNOWN,
         ),
-        (
-            "join without an outbound peer client",
-            "unavailable",
-            host::PEER_CLIENT_UNCONFIGURED,
-        ),
     ] {
         assert_eq!(refused(case), (class.to_owned(), code.to_owned()), "{case}");
     }
     assert_eq!(
-        refused("list the invitations as a stranger"),
+        refused("list the grants as a stranger"),
         (String::new(), common::FORBIDDEN.to_owned())
     );
     for (case, class, code) in [
@@ -3637,18 +3596,6 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             let nobody = walk_grpc(router, &rpc, &message, None).await;
             let stranger = walk_grpc(router, &rpc, &message, Some(STRANGER)).await;
             let admin = walk_grpc(router, &rpc, &message, Some(ADMIN)).await;
-            // A service the contract states ahead of its handlers answers nobody: UNIMPLEMENTED,
-            // 12, to every caller, the administrator included, until its package serves it.
-            if NOT_SERVED_YET.contains(&service.as_str()) {
-                for answer in [&nobody, &stranger, &admin] {
-                    if answer.0 != 12 {
-                        offences.push(format!(
-                            "{rpc}: answered {answer:?} before its handler is served"
-                        ));
-                    }
-                }
-                continue;
-            }
             if let Some(kind) = open(&rpc) {
                 offences.extend(open_offence(
                     &rpc,
@@ -3680,10 +3627,6 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     assert!(rpcs >= 48, "{rpcs} gRPC methods walked");
     assert!(offences.is_empty(), "{}", offences.join("\n"));
 }
-
-/// The services `host.proto` states ahead of their handlers: the grants (`req1-iam-community.md`,
-/// Grants and delegation), served by WP-24, which removes them from here.
-const NOT_SERVED_YET: [&str; 1] = ["GrantService"];
 
 /// `Bearer token:<principal>` is an access token's bearer acting as `<principal>`, its token
 /// holding `lifecycle.read` on the Host; any other bearer is [`Bearers`]'.

@@ -15,7 +15,7 @@
 //! | --------------------------------- | -------------------------------------------------------- |
 //! | `nothing_is_kept`                 | no entry, no document, no checkpoint, nothing listed     |
 //! | `entries_are_added_in_sequence`   | oldest first; one out of sequence is refused             |
-//! | `views_are_kept`                  | a summary, a manifest and an invitation are written      |
+//! | `views_are_kept`                  | a summary and a manifest are written                     |
 //! | `a_document_is_kept_whole`        | read as it was kept, replaced whole, each kind apart     |
 //! | `a_document_is_changed_in_place`  | given as it stands; what the change answers is kept      |
 //! | `a_document_is_removed`           | and none is kept after it                                |
@@ -283,7 +283,6 @@ fn views_are_kept<S: MemberStore + ?Sized>(store: &S) {
     store
         .keep_manifest(&M, 2, "bb22", b"the manifest of epoch 2")
         .expect("the same again");
-    store.keep_invitation(&M, b"an invitation").expect("kept");
     // A view is no document and no entry.
     assert!(entries(store).is_empty());
     for doc in every_kind(&M) {

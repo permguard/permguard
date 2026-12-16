@@ -51,7 +51,7 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
             &Pending {
                 capabilities: crate::membership::tests::member_capabilities(),
                 membership_id,
-                invite_id: [0x6c; 16],
+                grant_id: [0x6c; 16],
                 coordinator: coordinator.coordinator_ref(),
                 member: crate::membership::record::SpaceRef {
                     identifier: crate::membership::sides::testing::space()

@@ -15,8 +15,8 @@
 #   permguard-lab grant <profile>           the member rows of the Rights table the coordinator's
 #                                           Planes read the revocations under
 #   permguard-lab catalog <profile>         the zones, ledgers and policies a profile serves
-#   permguard-lab enroll <profile>          every data plane of a profile, enrolled with exact
-#                                           fingerprints over one-time invitations
+#   permguard-lab enroll <profile>          every data plane of a profile, granted by its exact
+#                                           identifier, joined by its Host at start, approved
 #   permguard-lab assert <profile> [phase]  what the profile must prove; the all-in-one's phases
 #                                           are `rotation`, `authority`, `freshness` and
 #                                           `tail-wait`, the multi-data-plane's `tokens`, `latency`,
@@ -29,7 +29,8 @@
 # approves through an operator or a workload attestation and never embeds an enrollment token.
 #
 # Every Host is reached by its Compose service name: no loopback alias, no host network, no fixed
-# host port. The invitation tokens live in a private temporary file for the length of one join.
+# host port. A data plane's Host joins by itself, with its space's token, the Control Plane its
+# `dataPlane.control` names, inside the grants the enroll step makes there.
 set -euo pipefail
 
 lab="${LAB_DIR:-/lab}"
@@ -340,16 +341,6 @@ cmd_serve() {
             log "${host}: the lab operator's certificate is this volume's bootstrap principal"
         fi
     fi
-    # TD-5: a member whose invitations the catalog step wrote joins its coordinator by itself, its
-    # coordinator pinned apart from them; the enroll step then approves the fingerprint it expects.
-    local invited="${state}/join/${host}"
-    if [ -f "${invited}/ready" ]; then
-        export "PERMGUARD_HOST_JOIN_INVITATION_FILE=${invited}/control.json,${invited}/data.json"
-        export "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT=$(cat "${invited}/pin")"
-        export "PERMGUARD_HOST_JOIN_NAME=${host}"
-        export "PERMGUARD_HOST_JOIN_GROUPS=$(cat "${invited}/group")"
-        log "${host}: joins its coordinator by itself from ${invited}"
-    fi
     # WP-28.7: the Control Plane's instances a member names besides its memberships' address, by
     # the Host they serve, which discovery states.
     if [ -n "${LAB_COORDINATOR_ENDPOINTS:-}" ]; then
@@ -544,82 +535,11 @@ cmd_catalog() {
     multi-group)
         once "ledger-acme-main" ledger_with "${coordinator}" acme main basics cedar,rego
         once "ledger-beta-main" ledger_with "${coordinator}" beta main basics cedar,rego
-        # TD-5: the two groups join by themselves, from the invitations written here, before
-        # they start.
-        once "invitations-data-plane-acme" invite_member "${coordinator}" data-plane-acme acme
-        once "invitations-data-plane-beta" invite_member "${coordinator}" data-plane-beta beta
         ;;
     *)
         once "ledger-acme-main" ledger_with "${coordinator}" acme main basics cedar,rego
         ;;
     esac
-}
-
-# TD-5: the invitations `member` joins `coordinator` with by itself, one per membership — its
-# Control Plane tree's for `policy.mirror`, its own for `decisions.ship` — written to the lab's
-# state, readable by the server's user only, with the coordinator's fingerprint beside them, stated
-# apart. A one-time invitation each, named for the member and its group.
-invite_member() {
-    local coordinator="$1" member="$2" zone="$3" zone_id dir
-    zone_id="$(zone_id "${coordinator}" "${zone}")"
-    dir="${state}/join/${member}"
-    rm -rf "${dir}"
-    mkdir -p "${dir}"
-    chmod 0700 "${dir}"
-    local control="plane/control/tenant/application/profile/native/zone/${zone_id}/*" data="plane/data/tenant/application/profile/native/zone/${zone_id}/*"
-    invitation "${coordinator}" "${member}" "${zone}" "${control}" \
-        "[$(task policy-mirror policy.mirror coordinator member "${control}" policy)]" "${dir}/control.json"
-    invitation "${coordinator}" "${member}" "${zone}" "${data}" \
-        "[$(task decisions-ship decisions.ship member coordinator "${data}" decision)]" "${dir}/data.json"
-    fingerprint "${coordinator}" >"${dir}/pin"
-    printf '%s' "${zone}" >"${dir}/group"
-    touch "${dir}/ready"
-    log "${member}: invited to ${coordinator} for ${zone} (${control}, ${data}); it joins by itself"
-}
-
-invitation() { # coordinator, member, group, selector, tasks, file
-    local tasks
-    tasks="$(mktemp)"
-    printf '%s\n' "$5" >"${tasks}"
-    (
-        umask 077
-        pg --host-endpoint "$(host_endpoint "$1")" host members invite create \
-            --selector "$4" --tasks "${tasks}" --name "$2" --group "$3" \
-            --min-assurance development >"$6"
-    ) || fail "$2: the coordinator created no invitation for $4"
-    rm -f "${tasks}"
-    chmod 0400 "$6"
-}
-
-# TD-5: approves the memberships `member` joined by itself, after checking each pending one names
-# the member's own fingerprint: the lab's isolated authority approves the exact Host it expects.
-approve_joined() {
-    local coordinator="$1" member="$2" deadline=$((SECONDS + 180)) fp pending count=0 id revision
-    fp="$(fingerprint "${member}")"
-    while :; do
-        pending="$(pg --host-endpoint "$(host_endpoint "${coordinator}")" host members pending |
-            jq -c --arg name "${member}" '[.members[] | select(.name == $name)]')"
-        count="$(jq 'length' <<<"${pending}")"
-        [ "${count}" -ge 2 ] && break
-        [ "${SECONDS}" -lt "${deadline}" ] ||
-            fail "${member}: ${count} of its 2 joins reached ${coordinator}"
-        sleep 2
-    done
-    for id in $(jq -r '.[].membership_id' <<<"${pending}"); do
-        [ "$(jq -r --arg id "${id}" '.[] | select(.membership_id == $id) | .member.fingerprint' <<<"${pending}")" = "${fp}" ] ||
-            fail "${member}: the pending membership ${id} names another Host than ${fp}"
-        revision="$(jq -r --arg id "${id}" '.[] | select(.membership_id == $id) | .revision' <<<"${pending}")"
-        pg --host-endpoint "$(host_endpoint "${coordinator}")" host members approve "${id}" \
-            --expected-revision "${revision}" >/dev/null
-    done
-    # The member reads its approval by itself, within a minute.
-    deadline=$((SECONDS + 150))
-    until [ "$(pg --host-endpoint "$(host_endpoint "${member}")" host members list |
-        jq '[.members[] | select(.role == "member" and .status == "active")] | length')" -ge 2 ]; do
-        [ "${SECONDS}" -lt "${deadline}" ] || fail "${member}: its approved memberships are not active"
-        sleep 3
-    done
-    log "${member}: joined by itself, ${fp} approved, both memberships active"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -630,7 +550,7 @@ fingerprint() {
     pg --host-endpoint "$(host_endpoint "$1")" host identity show | jq -er '.fingerprint'
 }
 
-# One membership task, as the invitation offers it.
+# One membership task, as a grant gives it.
 task() { # id, type, provider role, consumer role, selector, resource type
     jq -nc --arg id "$1" --arg type "$2" --arg provider "$3" --arg consumer "$4" \
         --arg selector "$5" --arg resource "$6" \
@@ -641,9 +561,16 @@ task() { # id, type, provider role, consumer role, selector, resource type
           assurance_requirements: []}'
 }
 
-# Enrolls `member` with the coordinator for `selector` and `tasks`: a one-time invitation that
-# expects the member's exact fingerprint, a join that pins the coordinator's exact fingerprint,
-# the approval of that revision, and the member's sync to the signed manifest.
+# The identifier of the space of `kind` (`control-plane`, `data-plane`) that `host` runs, as its
+# attestation names it.
+space_identifier() { # host, kind
+    pg --host-endpoint "$(host_endpoint "$1")" host attestation show |
+        jq -er --arg kind "/$2/" '[.attestations[] | select(.identifier | contains($kind))][0].identifier'
+}
+
+# Grants `member`, by its exact identifier, the coordinator's `selector` and `tasks`, approved by an
+# operator; the member's Host joins by itself, the lab approves the pending membership that names
+# the member's exact fingerprint, and the member reads the signed manifest at its next sync.
 membership() {
     local coordinator="$1" member="$2" selector="$3" tasks="$4"
     local active
@@ -654,42 +581,30 @@ membership() {
         log "${member}: already a member for ${selector}"
         return
     fi
-    local coordinator_fp member_fp private token tasks_file id revision status
-    coordinator_fp="$(fingerprint "${coordinator}")"
+    local space identifier member_fp tasks_file grant id revision status deadline
+    space="$(space_identifier "${coordinator}" control-plane)" || fail "${coordinator}: no Control Plane space"
+    identifier="$(space_identifier "${member}" data-plane)" || fail "${member}: no Data Plane space"
     member_fp="$(fingerprint "${member}")"
-    private="$(mktemp -d)"
-    chmod 0700 "${private}"
-    token="${private}/invitation.json"
-    tasks_file="${private}/tasks.json"
+    tasks_file="$(mktemp)"
     printf '%s\n' "${tasks}" >"${tasks_file}"
-    if ! (
-        umask 077
-        pg --host-endpoint "$(host_endpoint "${coordinator}")" host members invite create \
-            --selector "${selector}" --tasks "${tasks_file}" \
-            --expect-fingerprint "${member_fp}" --min-assurance development >"${token}"
-    ); then
-        rm -rf "${private}"
-        fail "${member}: the coordinator created no invitation"
-    fi
-    if ! id="$(pg --host-endpoint "$(host_endpoint "${member}")" --token-file "${token}" \
-        host members join |
-        jq -er '.membership_id')"; then
-        # An invitation no join spent is revoked rather than left valid until it expires.
-        pg --host-endpoint "$(host_endpoint "${coordinator}")" host members invite revoke \
-            "$(jq -r '.invite_id' "${token}")" >/dev/null || true
-        rm -rf "${private}"
-        fail "${member}: the join failed; its invitation is revoked"
-    fi
-    # One-time: the token goes with the join that spent it.
-    rm -rf "${private}"
+    grant="$(pg --host-endpoint "$(host_endpoint "${coordinator}")" host members grants \
+        --space "${space}" create --prefix "${identifier}" --selector "${selector}" \
+        --tasks "${tasks_file}" --approval manual --min-assurance development |
+        jq -er '.grant.grant_id')" || fail "${member}: the coordinator made no grant for ${selector}"
+    rm -f "${tasks_file}"
+    # The member's Host asks its join again within a minute of a grant.
+    deadline=$((SECONDS + 120))
+    until id="$(pg --host-endpoint "$(host_endpoint "${coordinator}")" host members pending |
+        jq -er --arg grant "${grant}" --arg fp "${member_fp}" \
+            '.members[] | select(.grant_id == $grant and .member.fingerprint == $fp) | .membership_id')"; do
+        [ "${SECONDS}" -lt "${deadline}" ] || fail "${member}: it joined nothing under the grant ${grant}"
+        sleep 3
+    done
     revision="$(pg --host-endpoint "$(host_endpoint "${coordinator}")" host members pending |
         jq -er --arg id "${id}" '.members[] | select(.membership_id == $id) | .revision')"
     pg --host-endpoint "$(host_endpoint "${coordinator}")" host members approve "${id}" \
         --expected-revision "${revision}" >/dev/null
-    # A member's session reads its coordinator's memberships within 5 s of a change, on any of
-    # its instances (WP-28.4): a sync that reaches another instance than the approval may read the
-    # membership pending a moment longer, and the next one reads it active.
-    local deadline=$((SECONDS + 15))
+    deadline=$((SECONDS + 15))
     while :; do
         status="$(pg --host-endpoint "$(host_endpoint "${member}")" host members sync "${id}" | jq -r '.status')"
         [ "${status}" = active ] && break
@@ -697,7 +612,7 @@ membership() {
             fail "${member}: the membership ${id} is ${status} after its sync"
         sleep 2
     done
-    log "${member}: member of ${coordinator} for ${selector} (${id}; ${member_fp} approved, ${coordinator_fp} proved)"
+    log "${member}: member of ${coordinator} for ${selector} (${id}, grant ${grant}; ${member_fp} approved)"
 }
 
 # A data plane's two memberships: the policy it mirrors is in the Control Plane's tree, the
@@ -729,12 +644,7 @@ cmd_enroll() {
     local temporal=none
     [ "${profile}" = temporal-replicas ] && temporal=temporal
     for entry in $(data_planes_of "${profile}"); do
-        if [ -f "${state}/join/${entry%%:*}/ready" ]; then
-            wait_up "${entry%%:*}"
-            once "joined-${entry%%:*}" approve_joined "${coordinator}" "${entry%%:*}"
-        else
-            enroll_data_plane "${coordinator}" "${entry%%:*}" "${entry##*:}" "${temporal}"
-        fi
+        enroll_data_plane "${coordinator}" "${entry%%:*}" "${entry##*:}" "${temporal}"
     done
 }
 
@@ -1240,13 +1150,14 @@ assert_enrolled() {
 assert_split_plane() {
     step "split-plane: exact identities, enrolled with nobody in the loop"
     assert_enrolled data-plane
-    # One-time invitations, each expecting the member's exact fingerprint, each spent by its join.
-    pg --host-endpoint "$(host_endpoint control-plane)" host members invite list |
-        jq -e --arg fp "$(fingerprint data-plane)" \
-            '.invites | length == 2 and
-             all(.max_uses == 1 and .status == "consumed" and .expected_fingerprint == $fp)' >/dev/null ||
-        fail "the invitations are not two one-time ones for the member's fingerprint, both spent"
-    log "two one-time invitations, each for the member's exact fingerprint, each spent by its join"
+    # Two grants, each for the member's exact identifier, each with one membership under it.
+    local space
+    space="$(space_identifier control-plane control-plane)" || fail "no Control Plane space"
+    pg --host-endpoint "$(host_endpoint control-plane)" host members grants --space "${space}" list |
+        jq -e --arg prefix "$(space_identifier data-plane data-plane)" \
+            '.grants | length == 2 and all(.prefix == $prefix and .status == "active")' >/dev/null ||
+        fail "the grants are not two for the member's exact identifier, both active"
+    log "two grants, each for the member's exact identifier, both active"
 
     step "split-plane: decisions answered from the mirror"
     wait_serving data-plane acme main

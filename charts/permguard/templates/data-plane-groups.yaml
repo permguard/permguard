@@ -64,10 +64,6 @@ spec:
 {{- end }}
 {{- /* The partition's Platform Plane, which names the Authority Plane the group's tokens come from. */ -}}
 {{- $config = mergeOverwrite $config (include "permguard.platformConfig" $ | fromYaml) }}
-{{- /* A group that joins by itself (TD-5) mirrors what its memberships grant, unless told not to. */ -}}
-{{- if $g.join }}
-{{- $_ := set $config.dataPlane "mirrors" (dict "enabled" "true" "interval" "30s") }}
-{{- end }}
 {{- $merged := mergeOverwrite $config (deepCopy $g.extraConfig) }}
 {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
 {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" $g.assurance | fromYaml) }}
@@ -100,9 +96,9 @@ data:
     {{- $configText | nindent 4 }}
 ---
 {{- /*
-The memberships its replicas are invited with: what `permguard host members invite create` takes
+The memberships its replicas join under: what `permguard host members grants create` takes
 (`--selector`, `--min-assurance`, `--tasks`), `control` for the Control Plane tree's tasks and
-`data` for the group's own (TD-5). The chart cannot approve a Host; it states exactly what each
+`data` for the group's own. The chart cannot approve a Host; it states exactly what each
 replica of this group may be granted, and nothing wider.
 */}}
 {{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
@@ -265,7 +261,7 @@ spec:
       targetPort: telemetry
       protocol: TCP
     {{- if $dp.hostListener.enabled }}
-    # Each replica's Host listener, where an operator runs its `host members join`.
+    # Each replica's Host listener, its Operations API.
     - name: host
       port: {{ $dp.hostListener.port }}
       targetPort: host

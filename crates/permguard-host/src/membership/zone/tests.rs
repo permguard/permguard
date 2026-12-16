@@ -9,12 +9,12 @@ use std::time::Duration;
 use permguard_core::authz::Selector;
 
 use super::*;
+use crate::membership::Capabilities;
 use crate::membership::member::Connector;
 use crate::membership::record::{Limits, Role, Status};
 use crate::membership::task::TaskHandlers;
-use crate::membership::tests::protocol::{Loopback, Side, join_of, move_to};
+use crate::membership::tests::protocol::{Loopback, Side, joined_under, move_to, target_of};
 use crate::membership::tests::{Host, offered_nothing};
-use crate::membership::{Capabilities, NewInvite};
 use crate::operations::mutation::Applying;
 use crate::secrets::{Coordinator, Root};
 
@@ -134,38 +134,19 @@ async fn zoned(c: &Side, m: &Side, task: Task) -> [u8; 16] {
 /// A membership of `m` with `c` granting `tasks`, approved and synced as [`zoned`]'s.
 async fn zoned_with(c: &Side, m: &Side, tasks: Vec<Task>) -> [u8; 16] {
     let now = permguard_core::time::unix_now();
-    let (invitation, token) = c
-        .host
-        .store
-        .invite(
-            &Applying::for_tests(1),
-            NewInvite {
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: tasks.clone(),
-                expires: None,
-                expected_fingerprint: Some(m.host.identity.first_fingerprint().to_owned()),
-                min_assurance: None,
-                groups: None,
-                name: None,
-            },
-            "operator",
-            now,
-        )
-        .expect("invited");
+    let grant = crate::membership::tests::grant_with(
+        &c.host,
+        crate::membership::grants::NewGrant {
+            min_assurance: None,
+            ..crate::membership::tests::new_grant(tasks)
+        },
+    );
     let connector = loopback(m, c);
     let joining = hosting(m, &connector);
-    let id = joining
-        .join(
-            who(),
-            crate::membership::member::Join {
-                tasks,
-                ..join_of(c, &invitation, &token)
-            },
-        )
-        .await
-        .expect("joined")
-        .request
-        .membership_id;
+    let id = joined_under(
+        &joining.join(who(), target_of(c)).await.expect("joined"),
+        &grant,
+    );
     let (manifest, _) = c
         .host
         .store

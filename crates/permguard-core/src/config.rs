@@ -147,17 +147,6 @@ pub const SETTING_ADMIN_ADDR: &str = "PERMGUARD_ADMIN_ADDR";
 /// registry's `jwks_uri` and the telemetry listener's redirect name (WP-2.5).
 pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 
-/// The invitation handoffs a Data Plane Host joins its coordinator with by itself, at start
-/// (iteration 02, TD-5): files mounted from a secret, comma or line separated, one per
-/// membership of the replica (its Control Plane tree's and its own).
-pub const SETTING_HOST_JOIN_INVITATION_FILE: &str = "PERMGUARD_HOST_JOIN_INVITATION_FILE";
-/// The member name a join asks for, when the invitation leaves it open.
-pub const SETTING_HOST_JOIN_NAME: &str = "PERMGUARD_HOST_JOIN_NAME";
-/// The groups a join asks for, comma or line separated, when the invitation leaves them open.
-pub const SETTING_HOST_JOIN_GROUPS: &str = "PERMGUARD_HOST_JOIN_GROUPS";
-/// The most groups a member belongs to, as a membership records them.
-pub const HOST_JOIN_MAX_GROUPS: usize = 16;
-
 /// Runtime setting keys for the TLS material of each surface.
 ///
 /// Three surfaces, three sets, because they answer different questions. The public one and the
@@ -1569,8 +1558,6 @@ pub struct Config {
     telemetry_addr: Option<String>,
     telemetry_public_url: Option<String>,
     admin_public_url: Option<String>,
-    host_join: Option<HostJoin>,
-    host_join_parts: HostJoinParts,
     host_identity_suite: Option<String>,
     host_identity_witness: Option<String>,
     host_identity_witness_file: Option<PathBuf>,
@@ -1821,8 +1808,6 @@ impl Default for Config {
             telemetry_addr: None,
             telemetry_public_url: None,
             admin_public_url: None,
-            host_join: None,
-            host_join_parts: HostJoinParts::default(),
             host_identity_suite: None,
             host_identity_witness: None,
             host_identity_witness_file: None,
@@ -2076,7 +2061,6 @@ impl Config {
         config.apply_pairs(merged)?;
         config.check_cache_bounds()?;
         config.check_target_bounds()?;
-        config.check_host_join()?;
 
         Ok(config)
     }
@@ -3847,11 +3831,6 @@ produce: use `EdDSA` or `ES256`"
         }
     }
 
-    /// The join a Data Plane Host makes by itself at start, when configured (TD-5).
-    pub fn host_join(&self) -> Option<&HostJoin> {
-        self.host_join.as_ref()
-    }
-
     /// Where the Host listener is reached from outside, trimmed of a trailing slash, when stated.
     pub fn admin_public_url(&self) -> Option<&str> {
         self.admin_public_url
@@ -5302,18 +5281,6 @@ produce: use `EdDSA` or `ES256`"
             SETTING_TELEMETRY_PUBLIC_URL => self.telemetry_public_url.clone(),
             SETTING_ADMIN_ADDR => self.admin_addr.clone(),
             SETTING_ADMIN_PUBLIC_URL => self.admin_public_url.clone(),
-            SETTING_HOST_JOIN_INVITATION_FILE => self.host_join.as_ref().and_then(|join| {
-                lines(
-                    join.invitation_files
-                        .iter()
-                        .map(|file| file.display().to_string()),
-                )
-            }),
-            SETTING_HOST_JOIN_NAME => self.host_join.as_ref().and_then(|join| join.name.clone()),
-            SETTING_HOST_JOIN_GROUPS => self
-                .host_join
-                .as_ref()
-                .and_then(|join| lines(join.groups.iter().cloned())),
             SETTING_HOST_IDENTITY_SUITE => self.host_identity_suite.clone(),
             SETTING_HOST_IDENTITY_WITNESS => self.host_identity_witness.clone(),
             SETTING_HOST_IDENTITY_WITNESS_FILE => self
@@ -5660,7 +5627,7 @@ produce: use `EdDSA` or `ES256`"
             .map(|(_, member)| member)
             .or((name == "PERMGUARD_ADMIN_ALLOW").then_some("allow"))
             .and_then(crate::tls::retired_listener_setting);
-            if let Some(replaced) = retired.or_else(|| retired_pin_setting(name)) {
+            if let Some(replaced) = retired.or_else(|| retired_member_setting(name)) {
                 bail!("the environment sets `{name}`, which is not a setting: {replaced}");
             }
             if let Some(listener) = name.strip_suffix("_ADVERTISED_URL") {
@@ -5722,89 +5689,6 @@ produce: use `EdDSA` or `ES256`"
         }
 
         Ok(addresses)
-    }
-
-    /// `host.join` (TD-5): what one layer states of it, each part over what an earlier layer said.
-    fn apply_host_join(&mut self, settings: &BTreeMap<String, String>) {
-        let text = |key: &str| {
-            settings
-                .get(key)
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        };
-        let parts = &mut self.host_join_parts;
-        if let Some(file) = text(SETTING_HOST_JOIN_INVITATION_FILE) {
-            parts.invitation_file = Some(file);
-        }
-        if let Some(name) = text(SETTING_HOST_JOIN_NAME) {
-            parts.name = Some(name);
-        }
-        if let Some(groups) = text(SETTING_HOST_JOIN_GROUPS) {
-            parts.groups = groups
-                .split([',', '\n'])
-                .map(str::trim)
-                .filter(|group| !group.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-    }
-
-    /// `host.join` once every layer applied: the invitation file, the name and groups only beside
-    /// it.
-    fn check_host_join(&mut self) -> Result<()> {
-        let parts = self.host_join_parts.clone();
-        match parts.invitation_file {
-            None if parts.name.is_none() && parts.groups.is_empty() => {}
-            None => bail!(
-                "{SETTING_HOST_JOIN_NAME} and {SETTING_HOST_JOIN_GROUPS} are a join's: name its \
-                 invitation file too"
-            ),
-            Some(file) => {
-                // A member's name and groups as a membership records them: each 1 to 63 of
-                // a-z, 0-9, `-`, `_`, `.`; the groups sorted, each once. Refused at start, never
-                // at the first join.
-                let valid = |name: &str| {
-                    (1..=63).contains(&name.len())
-                        && name.bytes().all(|byte| {
-                            byte.is_ascii_lowercase()
-                                || byte.is_ascii_digit()
-                                || matches!(byte, b'-' | b'_' | b'.')
-                        })
-                };
-                if let Some(name) = parts.name.as_deref().filter(|name| !valid(name)) {
-                    bail!(
-                        "{SETTING_HOST_JOIN_NAME} `{name}` is not a member name: 1 to 63 of a-z, \
-                         0-9, `-`, `_`, `.`"
-                    );
-                }
-                let mut groups = parts.groups;
-                if let Some(group) = groups.iter().find(|group| !valid(group)) {
-                    bail!(
-                        "{SETTING_HOST_JOIN_GROUPS} names `{group}`, not a group name: 1 to 63 of \
-                         a-z, 0-9, `-`, `_`, `.`"
-                    );
-                }
-                groups.sort();
-                groups.dedup();
-                if groups.len() > HOST_JOIN_MAX_GROUPS {
-                    bail!(
-                        "{SETTING_HOST_JOIN_GROUPS} names a member's groups: at most \
-                         {HOST_JOIN_MAX_GROUPS}"
-                    );
-                }
-                self.host_join = Some(HostJoin {
-                    invitation_files: file
-                        .split([',', '\n'])
-                        .map(str::trim)
-                        .filter(|file| !file.is_empty())
-                        .map(PathBuf::from)
-                        .collect(),
-                    name: parts.name,
-                    groups,
-                });
-            }
-        }
-        Ok(())
     }
 
     fn apply_build_settings(&mut self, build_settings: BuildSettings) {
@@ -5893,8 +5777,6 @@ produce: use `EdDSA` or `ES256`"
         if let Some(value) = settings.get(SETTING_ADMIN_PUBLIC_URL) {
             self.admin_public_url = Some(value.clone());
         }
-
-        self.apply_host_join(&settings);
 
         if let Some(value) = settings.get(SETTING_HOST_IDENTITY_SUITE) {
             self.host_identity_suite = Some(value.clone());
@@ -7542,31 +7424,12 @@ pub(crate) fn parse_bool(value: &str) -> Result<bool> {
     }
 }
 
-/// The join a Data Plane Host makes by itself at start, from an invitation mounted as a file
-/// (iteration 02, TD-5; `1-architecture/11` Join from an invitation file): the bridge until grants
-/// replace invitations, toward the Control Plane the Data Plane follows (`dataPlane.control`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostJoin {
-    /// The invitation handoffs, version 1, as `host members invite create` prints them: one per
-    /// membership, each joined once.
-    pub invitation_files: Vec<PathBuf>,
-    pub name: Option<String>,
-    pub groups: Vec<String>,
-}
-
-/// What the layers state of `host.join`, before it is checked whole.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct HostJoinParts {
-    invitation_file: Option<String>,
-    name: Option<String>,
-    groups: Vec<String>,
-}
-
-/// What replaces a Host pin setting the target removed, `host.peers` and `host.join.pin_fingerprint`
-/// (`PERMGUARD_HOST_PEERS`, `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT`), by the file's path or the
-/// environment's name (`req1-iam-community.md` What goes away, Host pins; CL Configuration): the
-/// configuration file and the environment refuse each at start with these words, never read it.
-pub fn retired_pin_setting(name: &str) -> Option<&'static str> {
+/// What replaces a Host setting the target removed, the pins (`host.peers`,
+/// `host.join.pin_fingerprint`) and the join from an invitation (`host.join`), by the file's path or
+/// the environment's name (`req1-iam-community.md` What goes away, Host pins; Memberships; CL
+/// Configuration): the configuration file and the environment refuse each at start with these
+/// words, never read it.
+pub fn retired_member_setting(name: &str) -> Option<&'static str> {
     match name {
         "host.peers" | "PERMGUARD_HOST_PEERS" => Some(
             "Hosts no longer pin each other: a session carries the access token of the space it \
@@ -7577,6 +7440,14 @@ pub fn retired_pin_setting(name: &str) -> Option<&'static str> {
             "a join pins no coordinator: it reaches the Control Plane `dataPlane.control` names, \
              proved by its attestation and first-contact proof for `dataPlane.control.identifier`",
         ),
+        "host.join"
+        | "PERMGUARD_HOST_JOIN_INVITATION_FILE"
+        | "PERMGUARD_HOST_JOIN_NAME"
+        | "PERMGUARD_HOST_JOIN_GROUPS" => Some(
+            "invitations are gone: a Data Plane's Host joins at start, with its space's token, the \
+             Control Plane `dataPlane.control` names, inside a grant there (`permguard host \
+             members grants create`); the member's name and groups are its approval's",
+        ),
         _ => None,
     }
 }
@@ -7586,9 +7457,6 @@ pub fn retired_pin_setting(name: &str) -> Option<&'static str> {
 /// recorded as a setting (WP-2.5). A build's extra settings are declared beside them.
 const CORE_SETTINGS: &[&str] = &[
     SETTING_HOST_COORDINATOR_ENDPOINTS,
-    SETTING_HOST_JOIN_INVITATION_FILE,
-    SETTING_HOST_JOIN_NAME,
-    SETTING_HOST_JOIN_GROUPS,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
     SETTING_HOST_IDENTITY_WITNESS,
@@ -7832,9 +7700,6 @@ impl SettingClass {
 /// The core settings of class [`SettingClass::Startup`].
 const STARTUP_SETTINGS: &[&str] = &[
     SETTING_WORKING_DIR,
-    SETTING_HOST_JOIN_INVITATION_FILE,
-    SETTING_HOST_JOIN_NAME,
-    SETTING_HOST_JOIN_GROUPS,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
     SETTING_HOST_IDENTITY_WITNESS,

@@ -963,8 +963,9 @@ fn every_attempt_ends_once_told_whether_it_was_kept() {
 /// showed the undone entry would write the next one past it, and every one after be refused.
 #[test]
 fn an_undone_membership_entry_is_never_shown() {
+    use permguard_host::membership::Store;
+    use permguard_host::membership::grants::NewGrant;
     use permguard_host::membership::record::{Limits, Task, TaskType};
-    use permguard_host::membership::{NewInvite, Store};
 
     let Some(server) = server("an_undone_membership_entry_is_never_shown") else {
         return;
@@ -980,7 +981,16 @@ fn an_undone_membership_entry_is_never_shown() {
         None,
     )
     .expect("opens");
-    let new = || NewInvite {
+    let new = || NewGrant {
+        parent: None,
+        admits: permguard_host::membership::record::Admits::parse(
+            "permguard://localhost/global/local/data-plane/",
+        )
+        .expect("a prefix"),
+        approval: permguard_host::membership::record::Approval::Manual,
+        auto_approve_limit: None,
+        max_instances: None,
+        max_depth: None,
         selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![Task {
             version: 1,
@@ -999,31 +1009,22 @@ fn an_undone_membership_entry_is_never_shown() {
             assurance_requirements: Vec::new(),
         }],
         expires: None,
-        expected_fingerprint: None,
         min_assurance: None,
-        groups: None,
-        name: None,
     };
-    let invite = |refuse: bool| {
+    let grant = |refuse: bool| {
         run_checked_on::<(), String>(
             &engine,
             Begin {
                 domain: permguard_host::membership::DOMAIN,
-                operation: permguard_host::membership::INVITE,
-                action: permguard_host::membership::AUDIT_INVITED,
+                operation: permguard_host::membership::GRANT,
+                action: permguard_host::membership::AUDIT_GRANTED,
                 initiator: Initiator::System("test".to_owned()),
                 request: None,
                 target: None,
             },
             || Ok(()),
             |applying| {
-                store
-                    .invite(
-                        applying,
-                        new(),
-                        "operator",
-                        permguard_core::time::unix_now(),
-                    )
+                granted(&store, applying, new())
                     .map_err(|error| Failure::Refused(error.to_string()))?;
                 if refuse {
                     // The entry is written; the operation is undone after it.
@@ -1037,11 +1038,11 @@ fn an_undone_membership_entry_is_never_shown() {
             },
         )
     };
-    invite(false).expect("the first invitation");
+    grant(false).expect("the first grant");
     assert_eq!(store.seq(), 1);
-    assert!(matches!(invite(true), Err(MutationError::Refused(_))));
+    assert!(matches!(grant(true), Err(MutationError::Refused(_))));
     assert_eq!(store.seq(), 1, "the undone entry is not shown");
-    invite(false).expect("the next invitation follows what is kept");
+    grant(false).expect("the next grant follows what is kept");
     assert_eq!(store.seq(), 2);
     assert_eq!(
         count(database, "SELECT COUNT(*) FROM permguard_member_entries"),
@@ -1053,8 +1054,9 @@ fn an_undone_membership_entry_is_never_shown() {
 /// read by the other, which makes its own change after it rather than over it.
 #[test]
 fn a_membership_changed_on_one_instance_is_read_on_another() {
+    use permguard_host::membership::Store;
+    use permguard_host::membership::grants::NewGrant;
     use permguard_host::membership::record::{Limits, Task, TaskType};
-    use permguard_host::membership::{NewInvite, Store};
 
     let Some(server) = server("a_membership_changed_on_one_instance_is_read_on_another") else {
         return;
@@ -1073,7 +1075,16 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
         .expect("opens")
     };
     let (one, other) = (instance(), instance());
-    let new = || NewInvite {
+    let new = || NewGrant {
+        parent: None,
+        admits: permguard_host::membership::record::Admits::parse(
+            "permguard://localhost/global/local/data-plane/",
+        )
+        .expect("a prefix"),
+        approval: permguard_host::membership::record::Approval::Manual,
+        auto_approve_limit: None,
+        max_instances: None,
+        max_depth: None,
         selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![Task {
             version: 1,
@@ -1092,31 +1103,22 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
             assurance_requirements: Vec::new(),
         }],
         expires: None,
-        expected_fingerprint: None,
         min_assurance: None,
-        groups: None,
-        name: None,
     };
-    let invite = |store: &Store| {
+    let grant = |store: &Store| {
         run_checked_on::<(), String>(
             &engine,
             Begin {
                 domain: permguard_host::membership::DOMAIN,
-                operation: permguard_host::membership::INVITE,
-                action: permguard_host::membership::AUDIT_INVITED,
+                operation: permguard_host::membership::GRANT,
+                action: permguard_host::membership::AUDIT_GRANTED,
                 initiator: Initiator::System("test".to_owned()),
                 request: None,
                 target: None,
             },
             || Ok(()),
             |applying| {
-                store
-                    .invite(
-                        applying,
-                        new(),
-                        "operator",
-                        permguard_core::time::unix_now(),
-                    )
+                granted(store, applying, new())
                     .map_err(|error| Failure::Refused(error.to_string()))?;
                 Ok(Applied {
                     revision: 1,
@@ -1126,25 +1128,20 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
             },
         )
     };
-    invite(&one).expect("invited on the first instance");
-    invite(&other).expect("invited on the other, after the first's entry");
+    grant(&one).expect("granted on the first instance");
+    grant(&other).expect("granted on the other, after the first's entry");
     assert_eq!(other.seq(), 2);
-    let now = permguard_core::time::unix_now();
-    assert_eq!(
-        other.invitations(now).len(),
-        2,
-        "the other reads the first's invitation"
-    );
+    assert_eq!(other.grants().len(), 2, "the other reads the first's grant");
     // The first reads the other's within the bound.
     std::thread::sleep(permguard_host::membership::FRESH_FOR);
     assert_eq!(one.seq(), 2);
-    assert_eq!(one.invitations(now).len(), 2);
+    assert_eq!(one.grants().len(), 2);
     // WP-28.6: an operator's request reads what the store holds at once, not within the bound.
-    invite(&other).expect("a third, on the other");
-    assert_eq!(one.invitations(now).len(), 2, "read within the bound");
+    grant(&other).expect("a third, on the other");
+    assert_eq!(one.grants().len(), 2, "read within the bound");
     one.catch_up();
     assert_eq!(one.seq(), 3, "caught up at once");
-    assert_eq!(one.invitations(now).len(), 3);
+    assert_eq!(one.grants().len(), 3);
 }
 
 /// WP-29.1: an operator's rotation of a ring on PostgreSQL, through the mutation engine as the
@@ -1252,8 +1249,9 @@ fn a_ring_rotates_through_the_engine_on_postgresql() {
 /// process that reset stays fenced.
 #[test]
 fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
+    use permguard_host::membership::Store;
+    use permguard_host::membership::grants::NewGrant;
     use permguard_host::membership::record::{Limits, Task, TaskType};
-    use permguard_host::membership::{NewInvite, Store};
 
     let Some(server) = server("a_reset_fences_the_memberships_of_every_instance_on_postgresql")
     else {
@@ -1293,7 +1291,16 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
             })
             .expect("counted")
     };
-    let new = || NewInvite {
+    let new = || NewGrant {
+        parent: None,
+        admits: permguard_host::membership::record::Admits::parse(
+            "permguard://localhost/global/local/data-plane/",
+        )
+        .expect("a prefix"),
+        approval: permguard_host::membership::record::Approval::Manual,
+        auto_approve_limit: None,
+        max_instances: None,
+        max_depth: None,
         selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![Task {
             version: 1,
@@ -1312,31 +1319,22 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
             assurance_requirements: Vec::new(),
         }],
         expires: None,
-        expected_fingerprint: None,
         min_assurance: None,
-        groups: None,
-        name: None,
     };
-    let invite = |store: &Store, before_commit: &dyn Fn()| {
+    let grant = |store: &Store, before_commit: &dyn Fn()| {
         run_checked_on::<(), String>(
             &*engine,
             Begin {
                 domain: permguard_host::membership::DOMAIN,
-                operation: permguard_host::membership::INVITE,
-                action: permguard_host::membership::AUDIT_INVITED,
+                operation: permguard_host::membership::GRANT,
+                action: permguard_host::membership::AUDIT_GRANTED,
                 initiator: Initiator::System("test".to_owned()),
                 request: None,
                 target: None,
             },
             || Ok(()),
             |applying| {
-                store
-                    .invite(
-                        applying,
-                        new(),
-                        "operator",
-                        permguard_core::time::unix_now(),
-                    )
+                granted(store, applying, new())
                     .map_err(|error| Failure::Refused(error.to_string()))?;
                 before_commit();
                 Ok(Applied {
@@ -1347,14 +1345,13 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
             },
         )
     };
-    let now = permguard_core::time::unix_now();
 
     // A change under way on the other instance when the reset fences: the fence waits for it,
     // and the reset reads it.
     let (started, go) = (Barrier::new(2), Barrier::new(2));
     let fenced_at = std::thread::scope(|scope| {
         let changing = scope.spawn(|| {
-            invite(&other, &|| {
+            grant(&other, &|| {
                 started.wait();
                 go.wait();
             })
@@ -1380,7 +1377,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
         "the fence waits for the change under way"
     );
     assert_eq!(
-        resetting.invitations(now).len(),
+        resetting.grants().len(),
         1,
         "the reset reads the change it waited for"
     );
@@ -1388,7 +1385,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     // While the fence is held, no instance takes a change that creates authority, and keeps
     // nothing of the one it refused; a task session is not opened either.
     let before = entries();
-    let refused = invite(&other, &|| {}).expect_err("fenced");
+    let refused = grant(&other, &|| {}).expect_err("fenced");
     assert!(
         format!("{refused:?}").contains("an identity reset is under way"),
         "{refused:?}"
@@ -1407,7 +1404,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
 
     // Lifted, the other instance takes it again.
     resetting.unfence();
-    invite(&other, &|| {}).expect("taken once the fence is lifted");
+    grant(&other, &|| {}).expect("taken once the fence is lifted");
 
     // A fence lost with its connection is told before anything irreversible, and lets the
     // other instances go.
@@ -1428,12 +1425,35 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
         })
         .expect("the fence's connection dropped");
     resetting.fence_holds().expect_err("the fence was lost");
-    invite(&other, &|| {}).expect("the other instance goes on");
+    grant(&other, &|| {}).expect("the other instance goes on");
     resetting.unfence();
 
     // A reset done lets the other instances go; the process that reset stays fenced.
     resetting.fence().expect("fenced for a reset");
     resetting.release_shared_fence();
-    invite(&other, &|| {}).expect("the other instance goes on under the next identity");
-    invite(&resetting, &|| {}).expect_err("the process that reset stays fenced");
+    grant(&other, &|| {}).expect("the other instance goes on under the next identity");
+    grant(&resetting, &|| {}).expect_err("the process that reset stays fenced");
+}
+
+/// Makes `new` at `store`, as an administrator of the test's partition, inside `applying`.
+fn granted(
+    store: &permguard_host::membership::Store,
+    applying: &permguard_host::operations::mutation::Applying<'_>,
+    new: permguard_host::membership::grants::NewGrant,
+) -> Result<(), permguard_host::membership::MembershipError> {
+    let now = permguard_core::time::unix_now();
+    let maker = permguard_core::authz::Principal::identified(
+        "permguard://localhost/global/local/authority-plane",
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+        )
+        .expect("an identifier"),
+    );
+    let grant = store.check_grant(
+        &permguard_host::membership::sides::testing::space(),
+        new,
+        &maker,
+        now,
+    )?;
+    store.record_grant(applying, &grant, now)
 }

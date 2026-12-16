@@ -9,10 +9,9 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_host::api::members::{
-    AppraisalView, AssuranceView, ClaimView, InviteView, LeasePolicyView, LimitsView,
-    MemberChanged, MemberReportedView, MemberView, NarrowView, ProgressResourceView,
-    RequirementView, SessionView, SpaceView, TaskObservedView, TaskView, ZoneReceiptView,
-    ZoneTupleView,
+    AppraisalView, AssuranceView, ClaimView, LeasePolicyView, LimitsView, MemberChanged,
+    MemberReportedView, MemberView, NarrowView, ProgressResourceView, RequirementView, SessionView,
+    SpaceView, TaskObservedView, TaskView, ZoneReceiptView, ZoneTupleView,
 };
 use permguard_host::api::{AuditReference, Planned, Receipt};
 
@@ -155,6 +154,7 @@ fn assurance_in(binding: proto::AssuranceBinding) -> AssuranceView {
 pub(crate) fn member_in(member: proto::Member) -> MemberView {
     MemberView {
         membership_id: member.membership_id,
+        grant_id: member.grant_id,
         role: member.role,
         status: member.status,
         epoch: member.epoch,
@@ -272,21 +272,6 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
                     .collect(),
             })
             .collect(),
-    }
-}
-
-pub(crate) fn invite_in(invite: proto::Invite) -> InviteView {
-    InviteView {
-        invite_id: invite.invite_id,
-        selector: invite.selector,
-        tasks: invite.tasks.into_iter().map(task_in).collect(),
-        expires: invite.expires,
-        expected_fingerprint: invite.expected_fingerprint,
-        min_assurance: invite.min_assurance,
-        max_uses: invite.max_uses,
-        status: invite.status,
-        created_at: invite.created_at,
-        created_by: invite.created_by,
     }
 }
 

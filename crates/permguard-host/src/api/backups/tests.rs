@@ -51,23 +51,25 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     )
 }
 
-/// A membership invitation: a mutation of the Host.
+/// A membership grant: a mutation of the Host.
 async fn mutate(
     api: &HostApi,
     request_id: &str,
-) -> Result<crate::api::members::InviteCreated, Refusal> {
-    api.create_invite(
+) -> Result<crate::api::members::GrantChanged, Refusal> {
+    api.create_grant(
         &admin(),
-        crate::api::members::CreateInvite {
+        crate::api::members::CreateGrant {
             idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
+            parent: None,
+            prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
             selector: "plane/data/*".to_owned(),
             tasks: vec![crate::api::members::tests::task_view()],
+            approval: "manual".to_owned(),
+            auto_approve_limit: None,
+            max_instances: None,
+            max_depth: None,
             expires: None,
-            expected_fingerprint: None,
             min_assurance: None,
-            max_uses: 1,
-            groups: None,
-            name: None,
         },
     )
     .await

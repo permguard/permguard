@@ -1102,7 +1102,7 @@ fn the_intent_record_of_an_operation_is_remembered_where_the_trail_wrote_it() {
     let mut ids = Vec::new();
     for request in ["r1", "r2"] {
         let begin = Begin {
-            action: "host.membership.invited",
+            action: "host.membership.granted",
             ..begin(Some(request), request)
         };
         engine

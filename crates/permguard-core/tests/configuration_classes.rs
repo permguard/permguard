@@ -116,10 +116,6 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_HOST_IDENTITY_SUITE,
             SETTING_HOST_IDENTITY_WITNESS,
             SETTING_HOST_IDENTITY_WITNESS_FILE,
-            // Unset: no join from an invitation unless configured (TD-5).
-            SETTING_HOST_JOIN_GROUPS,
-            SETTING_HOST_JOIN_INVITATION_FILE,
-            SETTING_HOST_JOIN_NAME,
             SETTING_ISSUER,
             SETTING_KEYS_KEK_REF,
             SETTING_KEYS_KMS_ADDRESS,
@@ -242,6 +238,13 @@ fn a_retired_listener_variable_fails_startup_naming_what_replaces_it() {
             "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT",
             "dataPlane.control.identifier",
         ),
+        // Memberships: a Host joins at start inside a grant, from no invitation.
+        (
+            "PERMGUARD_HOST_JOIN_INVITATION_FILE",
+            "host members grants create",
+        ),
+        ("PERMGUARD_HOST_JOIN_NAME", "dataPlane.control"),
+        ("PERMGUARD_HOST_JOIN_GROUPS", "dataPlane.control"),
     ] {
         let refused = config
             .check_environment([variable])

@@ -103,51 +103,6 @@ pub fn preflight(
     Ok(())
 }
 
-/// Revokes every invitation still issued: the identity that offered them leaves.
-pub fn revoke_invites(
-    store: &Store,
-    mutations: &dyn crate::operations::mutation::Engine,
-    initiator: &Initiator,
-    now: u64,
-) -> Result<usize, MembershipError> {
-    let issued: Vec<[u8; 16]> = store
-        .invitations(now)
-        .into_iter()
-        .filter(|(_, status)| *status == "issued")
-        .map(|(invitation, _)| invitation.invite_id)
-        .collect();
-    for invite_id in &issued {
-        let outcome = mutations
-            .run(
-                Begin {
-                    domain: DOMAIN,
-                    operation: super::INVITE_REVOKE,
-                    action: super::AUDIT_INVITE_REVOKED,
-                    initiator: initiator.clone(),
-                    request: None,
-                    target: Some(uuid_text(invite_id)),
-                },
-                |applying| {
-                    store
-                        .revoke_invite(applying, invite_id, now)
-                        .map_err(failure)?;
-                    Ok(Applied {
-                        revision: 0,
-                        target: Some(uuid_text(invite_id)),
-                        value: (),
-                    })
-                },
-            )
-            .map_err(engine)?;
-        if !matches!(outcome, Outcome::Applied(())) {
-            return Err(MembershipError::Storage(
-                "a revoked invitation answered without applying".to_owned(),
-            ));
-        }
-    }
-    Ok(issued.len())
-}
-
 /// Ends here every live membership this Host coordinates: a pending one rejected, any other
 /// revoked, each a manifest under the coordinator's operations key. Answers them as now held.
 pub fn end_coordinated(
@@ -318,7 +273,6 @@ pub fn emergency(
             .filter(|(_, _, step)| *step == Step::RevokeRemote)
             .map(|(id, _, _)| id)
             .collect();
-        revoke_invites(store, mutations, initiator, now).map_err(EmergencyError::Membership)?;
         ended.extend(
             end_coordinated(store, mutations, &coordinator, initiator, now)
                 .map_err(EmergencyError::Membership)?,

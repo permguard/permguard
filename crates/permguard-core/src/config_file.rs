@@ -33,7 +33,6 @@ use crate::config::{
     SETTING_BACKUP_RECOVERY_KEY_ID, SETTING_BACKUP_RETENTION, SETTING_DEVELOPMENT_MODE,
     SETTING_DUAL_CONTROL_APPROVAL_TTL, SETTING_HOST_COORDINATOR_ENDPOINTS,
     SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS, SETTING_HOST_IDENTITY_WITNESS_FILE,
-    SETTING_HOST_JOIN_GROUPS, SETTING_HOST_JOIN_INVITATION_FILE, SETTING_HOST_JOIN_NAME,
     SETTING_ISSUER, SETTING_KEYS_CUSTODY, SETTING_KEYS_DIRECTORY, SETTING_KEYS_ENABLED,
     SETTING_KEYS_IDENTITY_CUSTODY, SETTING_KEYS_KEK_PROVIDER, SETTING_KEYS_KEK_REF,
     SETTING_KEYS_KEK_VERSION, SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA,
@@ -1001,9 +1000,6 @@ struct TelemetrySection {
     /// Where each coordinator is reached besides its memberships' address (WP-28.7).
     #[serde(default)]
     coordinator_endpoints: Vec<CoordinatorEndpointsSection>,
-    /// The join a Data Plane Host makes by itself at start (TD-5).
-    #[serde(default)]
-    join: JoinSection,
     #[serde(default)]
     tls: TelemetryTlsSection,
     /// OTLP trace export: off unless the file says otherwise.
@@ -1013,18 +1009,6 @@ struct TelemetrySection {
     /// [`ConfigFile::host_auth`].
     #[serde(default)]
     authz: AuthzSection,
-}
-
-/// `host.join` (TD-5): what `PERMGUARD_HOST_JOIN_*` say, as the file says it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JoinSection {
-    #[serde(default)]
-    invitation_file: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    groups: Option<Vec<String>>,
 }
 
 /// The `host.authz` block: the public grants.
@@ -1385,13 +1369,14 @@ impl ConfigFile {
                  `authorityPlane.operations`"
             );
         }
-        // Hosts pin nothing any more (`req1-iam-community.md` What goes away, Host pins).
-        for path in ["host.peers", "host.join.pin_fingerprint"] {
+        // Hosts pin nothing any more (`req1-iam-community.md` What goes away, Host pins), and join
+        // from no invitation (Memberships).
+        for path in ["host.peers", "host.join.pin_fingerprint", "host.join"] {
             let held = path
                 .split('.')
                 .try_fold(&value, |value, member| value.get(member));
             if held.is_some()
-                && let Some(replaced) = crate::config::retired_pin_setting(path)
+                && let Some(replaced) = crate::config::retired_member_setting(path)
             {
                 anyhow::bail!("`{path}` is not a setting: {replaced}");
             }
@@ -1586,22 +1571,8 @@ impl ConfigFile {
             .filter(|entries| !entries.is_empty())
             .map(|entries| entries.join(","));
 
-        let join_groups = self
-            .host
-            .join
-            .groups
-            .as_ref()
-            .filter(|groups| !groups.is_empty())
-            .map(|groups| groups.join("\n"));
-
         let candidates = [
             (SETTING_WORKING_DIR, self.working_dir.as_ref()),
-            (
-                SETTING_HOST_JOIN_INVITATION_FILE,
-                self.host.join.invitation_file.as_ref(),
-            ),
-            (SETTING_HOST_JOIN_NAME, self.host.join.name.as_ref()),
-            (SETTING_HOST_JOIN_GROUPS, join_groups.as_ref()),
             (SETTING_AUTOGENERATE, self.autogenerate.as_ref()),
             (SETTING_DEVELOPMENT_MODE, self.development_mode.as_ref()),
             (SETTING_ISSUER, self.public.url.as_ref()),
@@ -2837,26 +2808,6 @@ mod tests {
     }
 
     #[test]
-    fn test_the_host_join_is_carried_from_the_file() {
-        let settings = settings_of(
-            "host:\n  join:\n    invitation_file: /var/run/permguard/join/invitation\n    name: dp-a\n    groups: [eu, payments]\n",
-        );
-        for (key, value) in [
-            (
-                SETTING_HOST_JOIN_INVITATION_FILE,
-                "/var/run/permguard/join/invitation",
-            ),
-            (SETTING_HOST_JOIN_NAME, "dp-a"),
-            (SETTING_HOST_JOIN_GROUPS, "eu\npayments"),
-        ] {
-            assert!(
-                settings.contains(&(key.to_owned(), value.to_owned())),
-                "{key}: {settings:?}"
-            );
-        }
-    }
-
-    #[test]
     fn test_the_admin_public_url_is_carried() {
         let settings = settings_of(
             "admin:\n  addr: 0.0.0.0:5444\n  public_url: https://ops.example.com:5444\n",
@@ -3019,6 +2970,15 @@ mod tests {
             );
             assert!(error.contains("dataPlane.control.identifier"), "{error}");
         }
+        // Memberships: a Host joins at start inside a grant, from no invitation file.
+        let error = ConfigFile::parse("host:\n  join:\n    invitation_file: /run/invitation\n")
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            error.contains("`host.join` is not a setting")
+                && error.contains("host members grants create"),
+            "{error}"
+        );
     }
 
     #[test]

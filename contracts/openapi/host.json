@@ -2291,315 +2291,6 @@
         }
       }
     },
-    "/host/v1/members/invites": {
-      "get": {
-        "operationId": "listInvites",
-        "summary": "The invitations, by hash",
-        "description": "Under `membership.read` on the Host (WP-4.1). A token never appears: each invitation is listed by the SHA-256 of its token.",
-        "responses": {
-          "200": {
-            "description": "Every invitation held.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invites"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A principal without the grant the route requires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.host.v1.MembershipService/ListInvites",
-        "x-permguard-endpoint": {
-          "plane": "host",
-          "category": "membership",
-          "credential": "access token",
-          "operation": "membership.read",
-          "target": "host"
-        }
-      },
-      "post": {
-        "operationId": "createInvite",
-        "summary": "Invite a Host",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The token is answered here, once; the store keeps its hash.",
-        "requestBody": {
-          "required": true,
-          "description": "The selector and tasks offered and, optionally, the expiry, the expected member and its least assurance.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateInviteBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The invitation and its token, this once.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InviteCreated"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); a selector, task or time is malformed, or `max_uses` is not 1 (`invalid_argument`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A principal without the grant the route requires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A retry of an invitation already answered (`invite_token_shown`): delete it and invite again; or the idempotency key was used for another request (`idempotency_conflict`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.host.v1.MembershipService/CreateInvite",
-        "x-permguard-endpoint": {
-          "plane": "host",
-          "category": "membership",
-          "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "x-grpc-field": "idempotency_key"
-          }
-        ]
-      }
-    },
-    "/host/v1/members/invites/{id}": {
-      "delete": {
-        "operationId": "deleteInvite",
-        "summary": "Delete an invitation",
-        "description": "Under `membership.admin` on the Host (WP-4.1). The invitation is revoked: its token enrols nobody.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The invitation's id.",
-            "x-grpc-field": "invite_id"
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "x-grpc-field": "idempotency_key"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The receipt, as `{receipt}`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InviteDeleted"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The idempotency key is out of bounds, or the id is malformed (`invalid_argument`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A principal without the grant the route requires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No invitation of that id (`invite_unknown`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The idempotency key was used for another request (`idempotency_conflict`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "No membership store or identity is open (`unavailable`, `identity_unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound. The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.host.v1.MembershipService/DeleteInvite",
-        "x-permguard-endpoint": {
-          "plane": "host",
-          "category": "membership",
-          "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
-        }
-      }
-    },
     "/host/v1/members/enroll": {
       "post": {
         "operationId": "enrollMember",
@@ -4229,125 +3920,6 @@
           "operation": "membership.admin",
           "target": "host"
         }
-      }
-    },
-    "/host/v1/memberships/join": {
-      "post": {
-        "operationId": "joinMembership",
-        "summary": "Join a coordinator",
-        "description": "Under `membership.admin` on the Host (WP-4.1). This Host, as a member, opens a peer session to the coordinator over its Host listener's TLS certificate, proves the token there and records the membership `pending`.",
-        "requestBody": {
-          "required": true,
-          "description": "The coordinator, the invitation and its token, and what this Host asks for.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JoinMembershipBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The membership, pending on this side.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Member"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body is not the request's shape (`invalid_argument`); the idempotency key is out of bounds (`invalid_argument`); the coordinator, invitation, token or scope is malformed (`invalid_argument`); a task no Plane of this Host acts in (`task_unserved`); a ship task whose `max_body_bytes` is below the 374643 bytes one batch may take, named with the value and the floor (`invalid_argument`, BUG-0441).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A principal without the grant the route requires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The idempotency key was used for another request (`idempotency_conflict`); a `control` membership this Host cannot hold beside its live ones, another coordinator or a task they grant over an overlapping selector, or any remote `control` coordinator of a Host that runs a Control Plane (`membership_conflict`, iteration 05); a `control` coordinator trusting another Authority Plane, its issuer or its audience, than this Host, refused before anything is sent or by the coordinator at enrollment (`authority_mismatch`, iteration 05).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The mutation was applied, or may have been, and could not be recorded (`mutation_unrecorded`): read the current state before retrying.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "This Host has no outbound peer client: its Host listener has no TLS certificate or client CA (`peer_client_unconfigured`); or the coordinator refused or could not be reached (`enrollment_refused`, `unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HostWireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.host.v1.MembershipService/JoinMembership",
-        "x-permguard-endpoint": {
-          "plane": "host",
-          "category": "membership",
-          "credential": "access token",
-          "operation": "membership.admin",
-          "target": "host"
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "x-grpc-field": "idempotency_key"
-          }
-        ]
       }
     },
     "/host/v1/memberships/{id}/sync": {
@@ -6877,6 +6449,714 @@
           "target": "plane/control"
         }
       }
+    },
+    "/host/v1/members/grants": {
+      "get": {
+        "operationId": "listGrants",
+        "summary": "The grants of a coordinating space",
+        "description": "Under `membership.read` (Grants and delegation), paginated by `page_size`, 100 when absent and at most 1 000, and `page_token`. Called with a token toward the coordinating space (`--space`), the token's `aud`.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only the grants in this status: `active`, `suspended`, `revoked` or `expired`.",
+            "x-grpc-field": "status"
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "description": "How many grants a page holds: 100 when absent or 0, at most 1 000.",
+            "x-grpc-field": "page_size"
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Where the page starts: the `next_page_token` of the page before.",
+            "x-grpc-field": "page_token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the grants, by id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Grants"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A status, a page size or a page token that is not one (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store or identity is open (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.GrantService/ListGrants",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "membership.read",
+          "target": "host"
+        }
+      },
+      "post": {
+        "operationId": "createGrant",
+        "summary": "Make a grant",
+        "description": "Under `members.grant` on the grant's whole selector (Grants and delegation): a grant with no parent inside the selector of the maker's own right, one under a parent inside it on every dimension and made by its maker. Called with a token toward the coordinating space (`--space`), the token's `aud`.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The grant asked for.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGrantBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The grant made, with the management answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, a task, a selector, a prefix or a time that does not read, a grant that is not bounded (`invalid_argument`, `invalid_selector`); a grant outside its parent (`grant_outside_lineage`); a task this Host cannot serve (`task_unserved`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No parent of that id (`grant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The idempotency key was used for another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store or identity is open (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.GrantService/CreateGrant",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "members.grant",
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
+        }
+      }
+    },
+    "/host/v1/members/grants/{id}": {
+      "get": {
+        "operationId": "getGrant",
+        "summary": "One grant",
+        "description": "Under `membership.read`. Called with a token toward the coordinating space (`--space`), the token's `aud`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The grant's id.",
+            "x-grpc-field": "grant_id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Grant"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not one (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No grant of that id (`grant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store or identity is open (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.GrantService/GetGrant",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "membership.read",
+          "target": "host"
+        }
+      }
+    },
+    "/host/v1/members/grants/{id}/suspend": {
+      "post": {
+        "operationId": "suspendGrant",
+        "summary": "Suspend a grant",
+        "description": "Under `members.revoke` on the grant's selector. The grant, every grant and every membership under it serve nothing until resumed; leases are not renewed beyond it. Called with a token toward the coordinating space (`--space`), the token's `aud`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The grant's id.",
+            "x-grpc-field": "grant_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The revision read.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantChangeBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The grant and what the change reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, or the grant's status does not take the change (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No grant of that id (`grant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The grant is revoked or expired (`grant_terminal`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store or identity is open (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.GrantService/SuspendGrant",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "members.revoke",
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
+        }
+      }
+    },
+    "/host/v1/members/grants/{id}/resume": {
+      "post": {
+        "operationId": "resumeGrant",
+        "summary": "Resume a grant",
+        "description": "Under `members.revoke` on the grant's selector. A suspended grant serves again. Called with a token toward the coordinating space (`--space`), the token's `aud`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The grant's id.",
+            "x-grpc-field": "grant_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The revision read.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantChangeBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The grant and what the change reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, or the grant's status does not take the change (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No grant of that id (`grant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The grant is revoked or expired (`grant_terminal`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store or identity is open (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.GrantService/ResumeGrant",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "members.revoke",
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
+        }
+      }
+    },
+    "/host/v1/members/grants/{id}/revoke": {
+      "post": {
+        "operationId": "revokeGrant",
+        "summary": "Revoke a grant",
+        "description": "Under `members.revoke` on the grant's selector. For good, with every grant and membership under it, their leases withdrawn and sessions closed. Called with a token toward the coordinating space (`--space`), the token's `aud`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The grant's id.",
+            "x-grpc-field": "grant_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The revision read.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantChangeBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The grant and what the change reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not the request's shape, or the grant's status does not take the change (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a credential no rule maps. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A principal without the grant the route requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No grant of that id (`grant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The grant is revoked or expired (`grant_terminal`), the revision moved (`revision_mismatch`), or the idempotency key was used for another request (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No membership store or identity is open (`unavailable`), the mutation journal or the audit trail cannot record (`audit_unavailable`), or the principal is over its bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.GrantService/RevokeGrant",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "membership",
+          "credential": "access token",
+          "operation": "members.revoke",
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
+        }
+      }
     }
   },
   "components": {
@@ -8750,255 +9030,6 @@
         "description": "A selector and its tasks: an approval's narrowing, or what a join asks for.",
         "x-grpc-message": "permguard.host.v1.MembershipScope"
       },
-      "CreateInviteBody": {
-        "type": "object",
-        "properties": {
-          "selector": {
-            "type": "string",
-            "description": "The widest selector the invitation offers.",
-            "x-grpc-field": "selector"
-          },
-          "tasks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MembershipTask"
-            },
-            "minItems": 1,
-            "maxItems": 32,
-            "description": "The tasks it offers.",
-            "x-grpc-field": "tasks"
-          },
-          "expires": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time",
-            "description": "When the invitation expires, RFC 3339: at most 7 days ahead, 24 hours when absent. Optional; `null` is absent.",
-            "x-grpc-field": "expires"
-          },
-          "expected_fingerprint": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The first fingerprint of the only Host that may enrol with it. Optional; `null` is absent.",
-            "x-grpc-field": "expected_fingerprint"
-          },
-          "min_assurance": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "development",
-              "production",
-              "regulated",
-              null
-            ],
-            "description": "The least assurance profile the member may declare. Optional; `null` is absent.",
-            "x-grpc-field": "min_assurance"
-          },
-          "max_uses": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1,
-            "description": "Always 1: an invitation is used once. 1 when absent.",
-            "x-grpc-field": "max_uses"
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The member name the invitation fixes (WP-10.1); an enrollment asking for another is refused. Optional; `null` is absent.",
-            "x-grpc-field": "name"
-          },
-          "groups": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 16,
-            "description": "The groups the invitation fixes (WP-10.1). Each 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`; sorted, each once, at most 16. Optional; `null` is absent.",
-            "x-grpc-field": "groups"
-          }
-        },
-        "required": [
-          "selector",
-          "tasks"
-        ],
-        "additionalProperties": false,
-        "description": "What `POST /host/v1/members/invites` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.CreateInviteRequest",
-        "x-grpc-only": [
-          "idempotency_key"
-        ]
-      },
-      "InviteCreated": {
-        "type": "object",
-        "properties": {
-          "receipt": {
-            "$ref": "#/components/schemas/Receipt",
-            "description": "The receipt.",
-            "x-grpc-field": "receipt"
-          },
-          "invite_id": {
-            "type": "string",
-            "minLength": 36,
-            "maxLength": 36,
-            "description": "The invitation's id.",
-            "x-grpc-field": "invite_id"
-          },
-          "token": {
-            "type": "string",
-            "minLength": 43,
-            "maxLength": 43,
-            "description": "256 random bits, base64url without padding: answered once, held by no file and no replay window.",
-            "x-grpc-field": "token"
-          },
-          "expires": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When the invitation expires, RFC 3339.",
-            "x-grpc-field": "expires"
-          },
-          "authority": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MembershipAuthority"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The Authority Plane this Host trusts (iteration 05): what the handoff carries to the member, compared when the membership is of the `control` kind; `null` when the Host holds no trust.",
-            "x-grpc-field": "authority"
-          }
-        },
-        "required": [
-          "receipt",
-          "invite_id",
-          "token",
-          "expires"
-        ],
-        "additionalProperties": false,
-        "description": "What creating an invitation answers: its token, this once.",
-        "x-grpc-message": "permguard.host.v1.CreateInviteResponse"
-      },
-      "Invite": {
-        "type": "object",
-        "properties": {
-          "invite_id": {
-            "type": "string",
-            "minLength": 36,
-            "maxLength": 36,
-            "description": "The invitation's id.",
-            "x-grpc-field": "invite_id"
-          },
-          "selector": {
-            "type": "string",
-            "description": "The selector offered.",
-            "x-grpc-field": "selector"
-          },
-          "tasks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MembershipTask"
-            },
-            "description": "The tasks offered.",
-            "x-grpc-field": "tasks"
-          },
-          "expires": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When it expires, RFC 3339.",
-            "x-grpc-field": "expires"
-          },
-          "expected_fingerprint": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The only Host that may enrol with it, or `null`.",
-            "x-grpc-field": "expected_fingerprint"
-          },
-          "min_assurance": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The least assurance the member may declare, or `null`.",
-            "x-grpc-field": "min_assurance"
-          },
-          "max_uses": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1,
-            "description": "Always 1.",
-            "x-grpc-field": "max_uses"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "issued",
-              "consumed",
-              "expired",
-              "revoked"
-            ],
-            "description": "Where the invitation stands.",
-            "x-grpc-field": "status"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When it was issued, RFC 3339.",
-            "x-grpc-field": "created_at"
-          },
-          "created_by": {
-            "type": "string",
-            "description": "The principal that issued it.",
-            "x-grpc-field": "created_by"
-          }
-        },
-        "required": [
-          "invite_id",
-          "selector",
-          "tasks",
-          "expires",
-          "expected_fingerprint",
-          "min_assurance",
-          "max_uses",
-          "status",
-          "created_at",
-          "created_by"
-        ],
-        "additionalProperties": false,
-        "description": "One invitation, as listed: never its token, nor anything that signs for it.",
-        "x-grpc-message": "permguard.host.v1.Invite"
-      },
-      "Invites": {
-        "type": "object",
-        "properties": {
-          "invites": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Invite"
-            },
-            "description": "Every invitation held.",
-            "x-grpc-field": "invites"
-          }
-        },
-        "required": [
-          "invites"
-        ],
-        "additionalProperties": false,
-        "description": "The invitations.",
-        "x-grpc-message": "permguard.host.v1.ListInvitesResponse"
-      },
       "MembershipSpace": {
         "type": "object",
         "properties": {
@@ -9103,6 +9134,11 @@
             "maxLength": 36,
             "description": "The membership's id.",
             "x-grpc-field": "membership_id"
+          },
+          "grant_id": {
+            "type": "string",
+            "description": "The grant the membership was made under.",
+            "x-grpc-field": "grant_id"
           },
           "role": {
             "type": "string",
@@ -9350,6 +9386,7 @@
         },
         "required": [
           "membership_id",
+          "grant_id",
           "role",
           "status",
           "epoch",
@@ -10315,19 +10352,6 @@
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
       },
-      "MembershipCoordinator": {
-        "type": "object",
-        "properties": {
-          "authority": {
-            "$ref": "#/components/schemas/MembershipAuthority",
-            "x-grpc-field": "authority",
-            "description": "The Authority Plane the coordinator trusts, as its invitation named it (iteration 05); absent from an older coordinator."
-          }
-        },
-        "additionalProperties": false,
-        "description": "What an invitation says of its coordinator: where and who it is are the Control Plane the joining space follows, `dataPlane.control`.",
-        "x-grpc-message": "permguard.host.v1.MembershipCoordinator"
-      },
       "MembershipAuthority": {
         "type": "object",
         "properties": {
@@ -10349,67 +10373,6 @@
         "description": "An Authority Plane a Host trusts: two Hosts of one `control` relationship trust one (iteration 05).",
         "x-grpc-message": "permguard.host.v1.MembershipAuthority"
       },
-      "JoinMembershipBody": {
-        "type": "object",
-        "properties": {
-          "coordinator": {
-            "$ref": "#/components/schemas/MembershipCoordinator",
-            "description": "The coordinator.",
-            "x-grpc-field": "coordinator"
-          },
-          "invite_id": {
-            "type": "string",
-            "minLength": 36,
-            "maxLength": 36,
-            "description": "The invitation's id.",
-            "x-grpc-field": "invite_id"
-          },
-          "token": {
-            "type": "string",
-            "minLength": 43,
-            "maxLength": 43,
-            "description": "The invitation's token, base64url without padding: proven on the session, never sent and never kept.",
-            "x-grpc-field": "token"
-          },
-          "requested": {
-            "$ref": "#/components/schemas/MembershipScope",
-            "description": "What this Host asks for, inside the invitation.",
-            "x-grpc-field": "requested"
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The member name asked for (WP-10.1); the coordinator's approval decides. Optional; `null` is absent.",
-            "x-grpc-field": "name"
-          },
-          "groups": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 16,
-            "description": "The groups asked for (WP-10.1); the coordinator's approval decides. Each 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`; sorted, each once, at most 16. Optional; `null` is absent.",
-            "x-grpc-field": "groups"
-          }
-        },
-        "required": [
-          "coordinator",
-          "invite_id",
-          "token",
-          "requested"
-        ],
-        "additionalProperties": false,
-        "description": "What `POST /host/v1/memberships/join` carries. A closed body.",
-        "x-grpc-message": "permguard.host.v1.JoinMembershipRequest",
-        "x-grpc-only": [
-          "idempotency_key"
-        ]
-      },
       "SyncMembershipBody": {
         "type": "object",
         "properties": {},
@@ -10421,22 +10384,6 @@
           "idempotency_key"
         ],
         "x-grpc-note": "`membership_id` travels in the path on REST."
-      },
-      "InviteDeleted": {
-        "type": "object",
-        "properties": {
-          "receipt": {
-            "$ref": "#/components/schemas/Receipt",
-            "description": "The receipt.",
-            "x-grpc-field": "receipt"
-          }
-        },
-        "required": [
-          "receipt"
-        ],
-        "additionalProperties": false,
-        "description": "What deleting an invitation answers.",
-        "x-grpc-message": "permguard.host.v1.DeleteInviteResponse"
       },
       "PlanIdentityResetBody": {
         "type": "object",
@@ -13067,50 +13014,6 @@
             "description": "Why, printable: recorded with each revocation.",
             "x-grpc-field": "reason"
           },
-          "coordinator": {
-            "$ref": "#/components/schemas/MembershipCoordinator",
-            "description": "The new coordinator.",
-            "x-grpc-field": "coordinator"
-          },
-          "invite_id": {
-            "type": "string",
-            "minLength": 36,
-            "maxLength": 36,
-            "description": "The invitation's id.",
-            "x-grpc-field": "invite_id"
-          },
-          "token": {
-            "type": "string",
-            "minLength": 43,
-            "maxLength": 43,
-            "description": "The invitation's token, base64url without padding: proven on the session, never sent and never kept.",
-            "x-grpc-field": "token"
-          },
-          "requested": {
-            "$ref": "#/components/schemas/MembershipScope",
-            "description": "What this Host asks for, inside the invitation.",
-            "x-grpc-field": "requested"
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The member name asked for (WP-10.1); the coordinator's approval decides. Optional; `null` is absent.",
-            "x-grpc-field": "name"
-          },
-          "groups": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 16,
-            "description": "The groups asked for (WP-10.1); the coordinator's approval decides. Each 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`; sorted, each once, at most 16. Optional; `null` is absent.",
-            "x-grpc-field": "groups"
-          },
           "drain_timeout_seconds": {
             "type": [
               "integer",
@@ -13128,14 +13031,10 @@
           }
         },
         "required": [
-          "reason",
-          "coordinator",
-          "invite_id",
-          "token",
-          "requested"
+          "reason"
         ],
         "additionalProperties": false,
-        "description": "What `POST /host/v1/memberships/control/replace` carries. A closed body.",
+        "description": "What `POST /host/v1/memberships/control/replace` carries: the coordinator is the Control Plane `dataPlane.control` names now. A closed body.",
         "x-grpc-message": "permguard.host.v1.ReplaceControlRequest",
         "x-grpc-only": [
           "idempotency_key"
@@ -13258,8 +13157,11 @@
             "x-grpc-field": "abandoned"
           },
           "joined": {
-            "$ref": "#/components/schemas/Member",
-            "description": "The membership joined with the new coordinator, pending its approval.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "description": "The memberships joined with the new coordinator, one under each grant there that admits the space.",
             "x-grpc-field": "joined"
           }
         },
@@ -13385,6 +13287,349 @@
         "additionalProperties": false,
         "description": "The registration held.",
         "x-grpc-message": "permguard.host.v1.RegisterKeysResponse"
+      },
+      "Grant": {
+        "type": "object",
+        "properties": {
+          "grant_id": {
+            "type": "string",
+            "description": "The grant's id.",
+            "x-grpc-field": "grant_id"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The grant it was made under. Optional; `null` is absent.",
+            "x-grpc-field": "parent"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Whom it admits: an identifier prefix ending with `/`, or one identifier.",
+            "x-grpc-field": "prefix"
+          },
+          "selector": {
+            "type": "string",
+            "description": "What its members may reach, in the native form.",
+            "x-grpc-field": "selector"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipTask"
+            },
+            "description": "The tasks its memberships run.",
+            "x-grpc-field": "tasks"
+          },
+          "approval": {
+            "type": "string",
+            "description": "`automatic` or `manual`.",
+            "x-grpc-field": "approval"
+          },
+          "auto_approve_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "With `automatic`: the joins approved at once, shared by every grant under it. Optional; `null` is absent.",
+            "x-grpc-field": "auto_approve_limit"
+          },
+          "max_instances": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "A join beyond it is refused outright. Optional; `null` is absent.",
+            "x-grpc-field": "max_instances"
+          },
+          "max_depth": {
+            "type": "integer",
+            "description": "How many levels of grants its lineage may hold from it down, itself included: 1, no grant of a grant.",
+            "x-grpc-field": "max_depth"
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339. Optional; `null` is absent.",
+            "x-grpc-field": "expires"
+          },
+          "min_assurance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The least assurance a member's Host declares, read again at every lease. Optional; `null` is absent.",
+            "x-grpc-field": "min_assurance"
+          },
+          "status": {
+            "type": "string",
+            "description": "`active`, `suspended`, `revoked` or `expired`.",
+            "x-grpc-field": "status"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "What `expected_revision` names.",
+            "x-grpc-field": "revision"
+          },
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339.",
+            "x-grpc-field": "created_at"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "Its maker's identifier.",
+            "x-grpc-field": "created_by"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Authority Plane that vouched for its maker. Optional; `null` is absent.",
+            "x-grpc-field": "issuer"
+          }
+        },
+        "required": [
+          "grant_id",
+          "prefix",
+          "selector",
+          "tasks",
+          "approval",
+          "max_depth",
+          "status",
+          "revision",
+          "created_at",
+          "created_by"
+        ],
+        "additionalProperties": false,
+        "description": "One grant of a coordinating space (Grants and delegation).",
+        "x-grpc-message": "permguard.host.v1.Grant"
+      },
+      "CreateGrantBody": {
+        "type": "object",
+        "properties": {
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The grant it was made under. Optional; `null` is absent.",
+            "x-grpc-field": "parent"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Whom it admits: an identifier prefix ending with `/`, or one identifier.",
+            "x-grpc-field": "prefix"
+          },
+          "selector": {
+            "type": "string",
+            "description": "What its members may reach, in the native form.",
+            "x-grpc-field": "selector"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipTask"
+            },
+            "description": "The tasks its memberships run.",
+            "x-grpc-field": "tasks"
+          },
+          "approval": {
+            "type": "string",
+            "description": "`automatic` or `manual`.",
+            "x-grpc-field": "approval"
+          },
+          "auto_approve_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "With `automatic`: the joins approved at once, shared by every grant under it. Optional; `null` is absent.",
+            "x-grpc-field": "auto_approve_limit"
+          },
+          "max_instances": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "A join beyond it is refused outright. Optional; `null` is absent.",
+            "x-grpc-field": "max_instances"
+          },
+          "max_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "1 when absent. Optional; `null` is absent.",
+            "x-grpc-field": "max_depth"
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339. Optional; `null` is absent.",
+            "x-grpc-field": "expires"
+          },
+          "min_assurance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The least assurance a member's Host declares, read again at every lease. Optional; `null` is absent.",
+            "x-grpc-field": "min_assurance"
+          }
+        },
+        "required": [
+          "prefix",
+          "selector",
+          "tasks",
+          "approval"
+        ],
+        "additionalProperties": false,
+        "description": "What `POST /host/v1/members/grants` carries. A closed body.",
+        "x-grpc-message": "permguard.host.v1.CreateGrantRequest",
+        "x-grpc-only": [
+          "idempotency_key"
+        ]
+      },
+      "GrantChangeBody": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The grant's revision the caller read. Optional; `null` is absent.",
+            "x-grpc-field": "expected_revision"
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "description": "What a suspension, a resumption or a revocation of a grant carries. A closed body.",
+        "x-grpc-message": "permguard.host.v1.GrantChangeRequest",
+        "x-grpc-only": [
+          "grant_id",
+          "idempotency_key"
+        ]
+      },
+      "Grants": {
+        "type": "object",
+        "properties": {
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "description": "A page of the grants, by id.",
+            "x-grpc-field": "grants"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "Where the next page starts; empty on the last.",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "grants",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "A page of the grants.",
+        "x-grpc-message": "permguard.host.v1.ListGrantsResponse"
+      },
+      "ManagementAnswer": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "description": "A UUID that correlates the answer with the audit and the logs.",
+            "x-grpc-field": "operation_id"
+          },
+          "state": {
+            "type": "string",
+            "description": "`committed` once the change is durable.",
+            "x-grpc-field": "state"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The revision the change raised.",
+            "x-grpc-field": "revision"
+          },
+          "tokens_revoked": {
+            "type": "integer",
+            "description": "The tokens the change revoked: none for a grant.",
+            "x-grpc-field": "tokens_revoked"
+          },
+          "propagation": {
+            "type": "string",
+            "description": "`complete` at commit: a grant takes effect where it is committed.",
+            "x-grpc-field": "propagation"
+          },
+          "bounded_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339, with a `bounded` propagation only. Optional; `null` is absent.",
+            "x-grpc-field": "bounded_at"
+          },
+          "witnessed": {
+            "type": "boolean",
+            "description": "Whether the Audit Plane acknowledged the change.",
+            "x-grpc-field": "witnessed"
+          }
+        },
+        "required": [
+          "operation_id",
+          "state",
+          "revision",
+          "tokens_revoked",
+          "propagation",
+          "witnessed"
+        ],
+        "additionalProperties": false,
+        "description": "What every change of a management API answers (Management APIs).",
+        "x-grpc-message": "permguard.host.v1.ManagementAnswer"
+      },
+      "GrantChanged": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ManagementAnswer",
+            "description": "How far the change went.",
+            "x-grpc-field": "answer"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/Grant",
+            "description": "The grant as the change left it.",
+            "x-grpc-field": "grant"
+          },
+          "grants_affected": {
+            "type": "integer",
+            "description": "The grants under it the change reached; none for a create.",
+            "x-grpc-field": "grants_affected"
+          },
+          "memberships_affected": {
+            "type": "integer",
+            "description": "The memberships under it the change reached; none for a create.",
+            "x-grpc-field": "memberships_affected"
+          }
+        },
+        "required": [
+          "answer",
+          "grant",
+          "grants_affected",
+          "memberships_affected"
+        ],
+        "additionalProperties": false,
+        "description": "What a grant's creation or change answers.",
+        "x-grpc-message": "permguard.host.v1.GrantResponse"
       }
     }
   },
@@ -13437,19 +13682,7 @@
       ]
     },
     {
-      "message": "permguard.host.v1.ListInvitesRequest",
-      "note": "an empty request: every invitation is listed",
-      "fields": []
-    },
-    {
       "message": "permguard.host.v1.GetMemberResponse",
-      "note": "wraps `Member`, which REST answers bare",
-      "fields": [
-        "member"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.JoinMembershipResponse",
       "note": "wraps `Member`, which REST answers bare",
       "fields": [
         "member"
@@ -13470,103 +13703,10 @@
       ]
     },
     {
-      "message": "permguard.host.v1.Grant",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "grant_id",
-        "parent",
-        "prefix",
-        "selector",
-        "tasks",
-        "approval",
-        "auto_approve_limit",
-        "max_instances",
-        "max_depth",
-        "expires",
-        "min_assurance",
-        "status",
-        "revision",
-        "created_at"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.CreateGrantRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "parent",
-        "prefix",
-        "selector",
-        "tasks",
-        "approval",
-        "auto_approve_limit",
-        "max_instances",
-        "max_depth",
-        "expires",
-        "min_assurance",
-        "idempotency_key"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.ListGrantsRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "status",
-        "page_size",
-        "page_token"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.ListGrantsResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "grants",
-        "next_page_token"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.GetGrantRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "grant_id"
-      ]
-    },
-    {
       "message": "permguard.host.v1.GetGrantResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
+      "note": "wraps `Grant`, which REST answers bare",
       "fields": [
         "grant"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.GrantChangeRequest",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "grant_id",
-        "expected_revision",
-        "idempotency_key"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.GrantResponse",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "answer",
-        "grant",
-        "grants_affected",
-        "memberships_affected"
-      ]
-    },
-    {
-      "message": "permguard.host.v1.ManagementAnswer",
-      "note": "its REST schema enters this document with the route that carries it (WP-24, Grants and delegation), member for field",
-      "fields": [
-        "operation_id",
-        "state",
-        "revision",
-        "tokens_revoked",
-        "propagation",
-        "bounded_at",
-        "witnessed"
       ]
     }
   ],
@@ -13574,30 +13714,6 @@
     {
       "rpc": "permguard.host.v1.IdentityService/PeerChannel",
       "note": "peer Host sessions (WP-2.3): one bidirectional stream bound to one TLS connection; REST refuses `sessions/hello` and `sessions/prove`, its frames are `contracts/cbor/session.json`"
-    },
-    {
-      "rpc": "permguard.host.v1.GrantService/CreateGrant",
-      "note": "`host members grants create`, under `members.grant` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.host.v1.GrantService/ListGrants",
-      "note": "`host members grants list`, under `membership.read` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.host.v1.GrantService/GetGrant",
-      "note": "`host members grants get`, under `membership.read` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.host.v1.GrantService/SuspendGrant",
-      "note": "`host members grants suspend`, under `members.revoke` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.host.v1.GrantService/ResumeGrant",
-      "note": "`host members grants resume`, under `members.revoke` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
-    },
-    {
-      "rpc": "permguard.host.v1.GrantService/RevokeGrant",
-      "note": "`host members grants revoke`, under `members.revoke` on the space's selector: its REST route enters this document with its handler (WP-24, which removes the invitations), the fields of its messages as the members of its body and answer"
     }
   ]
 }

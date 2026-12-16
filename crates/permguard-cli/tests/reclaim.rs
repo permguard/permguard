@@ -130,6 +130,7 @@ fn coordinator(status: &str) -> Router {
     let space = |identifier: &str, plane_id: &str, id: &str, fingerprint: &str| json!({ "identifier": identifier, "plane_id": plane_id, "host_id": id, "epoch": 1, "fingerprint": fingerprint });
     let members = json!({ "members": [{
         "membership_id": "0198f2aa-0000-7000-8000-000000000009",
+        "grant_id": "0198f2aa-0000-7000-8000-000000000033",
         "role": "coordinator",
         "status": status,
         "epoch": 1,

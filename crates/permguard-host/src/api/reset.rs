@@ -447,7 +447,6 @@ impl HostApi {
         }
         let mut orphaned = Vec::new();
         for side in &sides {
-            settle::revoke_invites(&side.store, mutations, &initiator, now).map_err(refusal_of)?;
             for held in
                 settle::end_coordinated(&side.store, mutations, &coordinator, &initiator, now)
                     .map_err(refusal_of)?

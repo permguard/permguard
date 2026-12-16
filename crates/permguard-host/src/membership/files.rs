@@ -10,7 +10,6 @@
 //! ├── FORMAT                             the layout version, 1
 //! ├── journal.cborseq                    authoritative, hash-chained transitions
 //! ├── snapshot.cbor                      rebuildable summary, replaced atomically
-//! ├── invites/<invite_id>.cbor           the invitation; never the token
 //! ├── manifests/<membership_id>/
 //! │   ├── current.cose
 //! │   └── history/<epoch>-<digest>.cose
@@ -51,7 +50,6 @@ pub const DIRECTORY: &str = super::registration::store::MEMBERS;
 pub const FORMAT: &str = "FORMAT";
 pub const JOURNAL: &str = "journal.cborseq";
 pub const SNAPSHOT: &str = "snapshot.cbor";
-pub const INVITES: &str = "invites";
 pub const MANIFESTS: &str = "manifests";
 pub const CURRENT: &str = "current.cose";
 pub const HISTORY: &str = "history";
@@ -218,7 +216,6 @@ impl FileMembers {
                 )));
             }
         }
-        dir.subdir(INVITES, true)?;
         dir.subdir(MANIFESTS, true)?;
         let held = sequence::recover(&dir, JOURNAL, record::MAX_RECORD_BYTES * 2)?
             .items
@@ -377,16 +374,6 @@ impl FileMembers {
                 }
             }
         }
-        if let Some(invites) = subdir(INVITES)? {
-            for name in names(&invites)? {
-                let invite = name
-                    .strip_suffix(".cbor")
-                    .and_then(id_of)
-                    .ok_or_else(|| unexpected(&name))?;
-                to.keep_invitation(&invite, &view(&invites, &name)?)?;
-                carried += 1;
-            }
-        }
 
         let mut documents: Vec<(Vec<u8>, DocOwned)> = Vec::new();
         if let Some(leases) = subdir(LEASES)? {
@@ -521,7 +508,6 @@ impl FileMembers {
         for sub in self.dir.subdirs()? {
             if ![
                 MANIFESTS,
-                INVITES,
                 LEASES,
                 PROGRESS,
                 REPLAY,
@@ -635,15 +621,6 @@ impl MemberStore for FileMembers {
             envelope,
         )?;
         Ok(replace_view(&dir, CURRENT, format::VIEW, envelope)?)
-    }
-
-    fn keep_invitation(&self, invite: &[u8; 16], invitation: &[u8]) -> Result<(), MembershipError> {
-        Ok(replace_view(
-            &self.dir.subdir(INVITES, true)?,
-            &format!("{}.cbor", hex(invite)),
-            format::VIEW,
-            invitation,
-        )?)
     }
 
     fn doc(&self, doc: &Doc<'_>) -> Result<Option<Vec<u8>>, MembershipError> {

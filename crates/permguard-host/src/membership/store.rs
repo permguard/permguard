@@ -173,9 +173,6 @@ pub trait MemberStore: Send + Sync {
         envelope: &[u8],
     ) -> Result<(), MembershipError>;
 
-    /// Keeps an invitation as issued: a view of the entry that records it.
-    fn keep_invitation(&self, invite: &[u8; 16], invitation: &[u8]) -> Result<(), MembershipError>;
-
     /// The document `doc`, whole; `None` when none is kept.
     fn doc(&self, doc: &Doc<'_>) -> Result<Option<Vec<u8>>, MembershipError>;
 

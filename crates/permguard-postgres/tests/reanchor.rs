@@ -22,7 +22,7 @@ use permguard_host::identity::{self, Identity, Suite};
 use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::membership::record::{EnrollRequest, Limits, Role, Status, Task, TaskType};
 use permguard_host::membership::{
-    self, Capabilities, Coordinator, Enrolling, NewInvite, Offered, REANCHOR_EPOCHS, Store,
+    self, Capabilities, Coordinator, Enrolling, Offered, REANCHOR_EPOCHS, Store,
 };
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
@@ -31,7 +31,6 @@ use permguard_host::storage::volume::Volume;
 use permguard_postgres::testing::{scratch, server};
 use permguard_postgres::{Database, members::PostgresMembers};
 
-const EXPORTER: [u8; 32] = [0xE1; 32];
 /// The member's Data Plane, and its space.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 const DATA_SPACE: [u8; 16] = [0xD1; 16];
@@ -222,25 +221,43 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
 
     // A coordinated membership, active at epoch 1, as the snapshot holds it.
     let store = side(&database);
-    let (invitation, token) = operate(
+    let coordinating = permguard_host::spaces::Space::new(
+        permguard_host::membership::sides::testing::SPACE,
+        identifier(CONTROL_PLANE),
+    )
+    .expect("a space");
+    let maker = permguard_core::authz::Principal::identified(
+        "permguard://localhost/global/local/authority-plane",
+        identifier(
+            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+        ),
+    );
+    let grant = store
+        .check_grant(
+            &coordinating,
+            membership::grants::NewGrant {
+                parent: None,
+                admits: membership::record::Admits::parse(
+                    "permguard://localhost/global/local/data-plane/",
+                )
+                .expect("a prefix"),
+                selector: Selector::parse("plane/data/*").expect("a selector"),
+                tasks: vec![decisions()],
+                approval: membership::record::Approval::Manual,
+                auto_approve_limit: None,
+                max_instances: None,
+                max_depth: None,
+                expires: None,
+                min_assurance: Some(AssuranceProfile::Production),
+            },
+            &maker,
+            now,
+        )
+        .expect("the grant checks");
+    operate(
         &engine,
-        (membership::INVITE, membership::AUDIT_INVITED),
-        |applying| {
-            store.invite(
-                applying,
-                NewInvite {
-                    selector: Selector::parse("plane/data/*").expect("a selector"),
-                    tasks: vec![decisions()],
-                    expires: None,
-                    expected_fingerprint: Some(m.identity.first_fingerprint().to_owned()),
-                    min_assurance: Some(AssuranceProfile::Production),
-                    groups: None,
-                    name: None,
-                },
-                "operator",
-                now,
-            )
-        },
+        (membership::GRANT, membership::AUDIT_GRANTED),
+        |applying| store.record_grant(applying, &grant, now),
     );
     let verified = identity::verify_published(
         &m.identity.document(),
@@ -263,45 +280,31 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
                 .declare(task, Role::Member)
         })
         .list();
-    let pending = store
-        .check_enroll(
+    let (pending, _) = store
+        .check_join(
             &c.coordinator(),
             &Enrolling {
                 member: &m.member(),
-                space: &permguard_host::spaces::Space::new(
-                    permguard_host::membership::sides::testing::SPACE,
-                    identifier(CONTROL_PLANE),
-                )
-                .expect("a space"),
+                space: &coordinating,
                 peer: &verified,
                 presentation: &presentation,
                 declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
             },
             &EnrollRequest {
                 endpoints: None,
                 capabilities: member_capabilities,
-                invite_id: invitation.invite_id,
-                token_proof: membership::token_proof(
-                    &token,
-                    &c.identity.host_id(),
-                    &m.identity.host_id(),
-                    &EXPORTER,
-                ),
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![decisions()],
                 member: m.space_ref(),
-                groups: None,
-                name: None,
                 authority: None,
             },
             now,
         )
-        .expect("the enrollment checks");
+        .expect("the join checks")
+        .new
+        .remove(0);
     operate(
         &engine,
         (membership::ENROLL, membership::AUDIT_ENROLLED),
-        |applying| store.enroll(applying, &pending, now),
+        |applying| store.enroll(applying, std::slice::from_ref(&pending), now),
     );
     let id = pending.membership_id;
     let appraisal = membership::appraisal::Appraisal::default();

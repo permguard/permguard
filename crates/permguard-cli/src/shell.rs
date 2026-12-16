@@ -214,9 +214,10 @@ fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -
         .then(|| format!("`PERMGUARD_AUTHORITY_ENDPOINT` is removed: {replaced}"))
 }
 
-/// A form the target removed with the pins between Hosts (`req1-iam-community.md` What goes away,
-/// CL CLI): `host identity pin`, `--pin-fingerprint`, a coordinator's address given to
-/// `host members join` or to `invite create`; the message that names what replaces it.
+/// A form the target removed with the pins between Hosts and the invitations
+/// (`req1-iam-community.md` What goes away, Memberships, CL CLI): `host identity pin`,
+/// `--pin-fingerprint`, `--coordinator-address`, `host members invite` and `host members join`;
+/// the message that names what replaces it.
 fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
     let words: Vec<&str> = args
         .iter()
@@ -245,22 +246,24 @@ fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
     {
         return Some(format!("`--pin-fingerprint` is removed: {proved}"));
     }
+    let granted = "invitations are gone: a Control Plane's operator grants an identifier prefix, \
+                   `permguard host members grants create --space <Control Plane> --prefix \
+                   <prefix> --selector <selector> --tasks <file> --approval automatic|manual`, \
+                   and each Data Plane's Host joins at start, with its space's token, the Control \
+                   Plane `dataPlane.control` names";
+    if follows(&["host", "members", "invite"]).is_some() {
+        return Some(format!("`host members invite` is removed: {granted}"));
+    }
+    if follows(&["host", "members", "join"]).is_some() {
+        return Some(format!("`host members join` is removed: {granted}"));
+    }
     if words
         .iter()
         .any(|arg| *arg == "--coordinator-address" || arg.starts_with("--coordinator-address="))
     {
-        return Some(format!(
-            "`--coordinator-address` is removed: an invitation names no address, {proved}"
-        ));
+        return Some(format!("`--coordinator-address` is removed: {proved}"));
     }
-    follows(&["host", "members", "join"])
-        .filter(|rest| rest.iter().any(|arg| arg.contains("://")))
-        .map(|_| {
-            format!(
-                "`host members join` takes no address: {proved}; `permguard --token-file \
-                 <handoff> host members join [--space <identifier>]`"
-            )
-        })
+    None
 }
 
 /// What clap says, where the binary would have said it: help and version on the output, a wrong

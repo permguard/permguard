@@ -733,7 +733,7 @@ pub fn run(
         args.kube_ca,
     )
     .map_err(Failure::usage)?;
-    let coordinator = HostCoordinator(super::host::online_host(globals, trace, false)?);
+    let coordinator = HostCoordinator(super::host::online_host(globals, trace)?);
     let outcomes =
         reclaim(&cluster, &coordinator, &args.selector, &template).map_err(Failure::usage)?;
     let mut kept = false;

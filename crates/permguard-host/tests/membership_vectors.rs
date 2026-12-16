@@ -9,12 +9,11 @@
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
-use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
 use permguard_host::membership::record::{
-    EnrollAnswer, EnrollRequest, Entry, Invitation, Kind, LeasePolicy, Limits, Manifest, Pending,
-    SpaceRef, Status, Task, TaskType, chain, manifest_digest,
+    Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, LeasePolicy, Limits,
+    Manifest, Pending, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
 };
-use permguard_host::membership::{token_proof, token_public};
+use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
 
 /// The member's one contract: the provider of `decisions.ship`, version 1 (WP-4.4).
 fn capability() -> Capability {
@@ -103,46 +102,34 @@ fn task() -> Task {
 fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let v = vectors();
     let (coordinator, member) = parties(&v);
-    let invite_id = id(&v["invite_id"]);
+    let grant_id = id(&v["grant_id"]);
     let membership_id = id(&v["membership_id"]);
-    let token = hex(&v["token"]);
-    let token_key = token_public(&token);
-    assert_eq!(token_key.to_vec(), hex(&v["token_key"]));
 
-    let invitation = Invitation {
-        invite_id,
-        token_key,
+    let authority = "permguard://acme.com/global/eu-west-1/authority-plane";
+    let grant = Grant {
+        grant_id,
+        parent: None,
+        admits: Admits::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+            .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task()],
-        expires: AT + 86_400,
-        expected_fingerprint: Some(member.fingerprint.clone()),
-        min_assurance: None,
-        max_uses: 1,
+        approval: Approval::Automatic,
+        auto_approve_limit: Some(4),
+        max_instances: None,
+        max_depth: 1,
+        expires: Some(AT + 365 * 86_400),
+        min_assurance: Some(AssuranceProfile::Production),
         created_at: AT,
-        created_by: "spiffe://acme/operators/root".to_owned(),
-        groups: None,
-        name: None,
+        created_by: format!("{authority}/tenants/administration/identity/mario"),
+        issuer: Some(authority.to_owned()),
     };
-    assert_eq!(invitation.encode().expect("encodes"), hex(&v["invitation"]));
-    assert_eq!(
-        Invitation::decode(&hex(&v["invitation"])).expect("decodes"),
-        invitation
-    );
-
-    let exporter: [u8; 32] = hex(&v["exporter"]).try_into().expect("32 bytes");
-    let proof = token_proof(&token, &coordinator.host_id, &member.host_id, &exporter);
-    assert_eq!(proof.to_vec(), hex(&v["token_proof"]));
+    assert_eq!(grant.encode().expect("encodes"), hex(&v["grant"]));
+    assert_eq!(Grant::decode(&hex(&v["grant"])).expect("decodes"), grant);
 
     let request = EnrollRequest {
         endpoints: None,
         capabilities: vec![capability()],
-        invite_id,
-        token_proof: proof,
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task()],
         member: member.clone(),
-        groups: Some(vec!["eu".to_owned()]),
-        name: Some("dp-eu-1".to_owned()),
         authority: None,
     };
     let request_bytes = request.encode().expect("encodes");
@@ -152,10 +139,16 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         request
     );
 
-    // The coordinator's answer names the party it records for itself.
+    // The coordinator's answer names each membership under a grant that admits the space, and the
+    // party it records for itself.
     let answer = EnrollAnswer {
-        membership_id,
-        status: Status::Pending,
+        joined: vec![Joined {
+            membership_id,
+            grant_id,
+            status: Status::Pending,
+            selector: Selector::parse("plane/data/*").expect("a selector"),
+            tasks: vec![task()],
+        }],
         coordinator: coordinator.clone(),
     };
     assert_eq!(answer.encode().expect("encodes"), hex(&v["enroll_answer"]));
@@ -219,7 +212,7 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let pending = Pending {
         capabilities: vec![capability()],
         membership_id,
-        invite_id,
+        grant_id,
         coordinator,
         member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -241,13 +234,13 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     );
     let first = Entry {
         seq: 1,
-        kind: Kind::Invited,
-        subject: invite_id,
+        kind: Kind::Granted,
+        subject: grant_id,
         epoch: None,
         at: AT,
         operation_id: None,
         previous: genesis_chain,
-        detail: Some(hex(&v["invitation"])),
+        detail: Some(hex(&v["grant"])),
         statements: Vec::new(),
     };
     let first_bytes = first.encode().expect("encodes");

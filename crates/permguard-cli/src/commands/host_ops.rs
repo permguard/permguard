@@ -70,7 +70,7 @@ pub(super) fn keys(
     action: KeysAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     match action {
         KeysAction::List => render_json(&host.rings().map_err(failed)?, globals, trace)?,
         KeysAction::Show { ring } => {
@@ -266,7 +266,7 @@ pub(super) fn audit(
     action: AuditAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     match action {
         AuditAction::Query {
             class,
@@ -437,7 +437,7 @@ pub(super) fn config(
     action: HostConfigAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     match action {
         HostConfigAction::Show { effective: _ } => {
             render_json(&host.effective_config().map_err(failed)?, globals, trace)?;
@@ -448,7 +448,7 @@ pub(super) fn config(
 
 /// `permguard host status`.
 pub(super) fn status(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     render_json(&host.status().map_err(failed)?, globals, trace)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -456,7 +456,7 @@ pub(super) fn status(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failu
 /// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its attestation):
 /// each space's attestation, the Host's first, as a table, or whole as JSON or YAML.
 pub(super) fn attestations(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     let listed = host.attestations().map_err(failed)?;
     crate::session::render(&AttestationsReport(listed), globals.output, trace)?;
     Ok(ExitCode::SUCCESS)
@@ -548,7 +548,7 @@ pub(super) fn plans(
     action: PlansAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     match action {
         PlansAction::List { status } => {
             render_json(
@@ -668,7 +668,7 @@ pub(super) fn imports(
     action: crate::args::HostImportsAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     match action {
         crate::args::HostImportsAction::Gaps {
             action:
@@ -732,7 +732,7 @@ pub(super) fn backup(
     use crate::args::HostBackupAction;
     use permguard_host::api::backups::{AbortBackup, FinalizeBackup};
 
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     match action {
         HostBackupAction::Prepare { token_out } => {
             // The token's file first: a prepared backup always has its token somewhere, and a
@@ -797,7 +797,7 @@ pub fn gc_command(
     use crate::args::{GcAction, GcObjectsAction, GcTenantAction};
     use permguard_host::api::gc::{GcPlanned, PlanGc, RunGc};
 
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     let action = match action {
         GcAction::Objects { action } => action,
         GcAction::Tenant { action } => {
@@ -983,7 +983,7 @@ pub fn evidence_command(
         &ledger,
     )
     .to_string();
-    let host = online_host(globals, trace, false)?;
+    let host = online_host(globals, trace)?;
     // Which streams list the ledger among their resources.
     let listed = host.streams().map_err(failed)?;
     let held = |stream_type: &str| {

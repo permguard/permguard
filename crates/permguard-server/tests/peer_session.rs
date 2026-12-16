@@ -210,7 +210,8 @@ impl permguard_host::membership::task::TaskHandler for Echo {
 
 const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
 
-/// The administrator: an access token holding every operation on the Host.
+/// The administrator: an access token holding every operation on the Host and on the Planes' trees,
+/// where a grant's selector lies.
 fn admin() -> permguard_core::authz::Actor {
     use permguard_core::authz::{AuthorizationDetail, Resource, Selector, TokenGrant, operations};
 
@@ -225,13 +226,20 @@ fn admin() -> permguard_core::authz::Actor {
                 "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                     .to_owned(),
             confirmation: permguard_core::authz::Confirmation::Bearer,
-            details: vec![AuthorizationDetail {
+            details: [
+                Resource::host(),
+                Resource::plane("control"),
+                Resource::plane("data"),
+            ]
+            .into_iter()
+            .map(|resource| AuthorizationDetail {
                 actions: operations::ALL
                     .iter()
                     .map(|operation| (*operation).to_owned())
                     .collect(),
-                selector: Selector::under(Resource::host()),
-            }],
+                selector: Selector::under(resource),
+            })
+            .collect(),
             jti: "0198f2aa-0000-7000-8000-0000000000ad".to_owned(),
             list_uri: "https://authority.example/authority/v1/status-lists/l".to_owned(),
             list_iat: 1,
@@ -680,27 +688,52 @@ fn decisions() -> permguard_host::api::members::TaskView {
     }
 }
 
-/// The join of `member` into `coordinator`'s Control Plane, which its Data Plane follows, from
-/// `invited`: its space registered there first, as a member space does before any session.
-fn join_of(
+/// A grant at `coordinator` of `tasks` under `selector` to every Data Plane of the partition,
+/// approved by an operator, for Hosts declaring `production` at least.
+async fn granted(
+    coordinator: &Side,
+    selector: &str,
+    tasks: Vec<permguard_host::api::members::TaskView>,
+) -> permguard_host::api::members::GrantView {
+    coordinator
+        .api
+        .create_grant(
+            &admin(),
+            permguard_host::api::members::CreateGrant {
+                idempotency: permguard_core::idempotency::Idempotency::none(),
+                parent: None,
+                prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+                selector: selector.to_owned(),
+                tasks,
+                approval: "manual".to_owned(),
+                auto_approve_limit: None,
+                max_instances: None,
+                max_depth: None,
+                expires: None,
+                min_assurance: Some("production".to_owned()),
+            },
+        )
+        .await
+        .expect("granted")
+        .grant
+}
+
+/// `member`'s join at `coordinator`'s Control Plane, which its Data Plane follows, as its Host
+/// makes it at start, its space registered there first: the membership made under `grant`.
+async fn join_under(
     coordinator: &Side,
     member: &Side,
-    invited: &permguard_host::api::members::InviteCreated,
-    request_id: &str,
-) -> permguard_host::api::members::JoinMembership {
+    grant: &permguard_host::api::members::GrantView,
+) -> permguard_host::api::members::MemberView {
     registered(member, coordinator);
-    permguard_host::api::members::JoinMembership {
-        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
-        coordinator: permguard_host::api::members::CoordinatorView { authority: None },
-        invite_id: invited.invite_id.clone(),
-        token: invited.token.clone(),
-        requested: permguard_host::api::members::NarrowView {
-            selector: "plane/data/*".to_owned(),
-            tasks: vec![decisions()],
-        },
-        groups: None,
-        name: None,
-    }
+    member
+        .api
+        .join_followed(member.data.plane_id())
+        .await
+        .expect("joined")
+        .into_iter()
+        .find(|view| view.grant_id == grant.grant_id)
+        .expect("a membership under the grant")
 }
 
 /// A membership session opened by hand from `member` to `coordinator`'s Control Plane, with
@@ -1396,14 +1429,13 @@ fn code(refusal: &permguard_host::api::Refusal) -> &str {
 }
 
 /// Two Hosts over loopback mutual TLS (WP-4.1): the member joins the Control Plane its Data
-/// Plane follows on a session carrying its space's token, its invitation's token proof bound to
-/// the connection's exporter; the coordinator approves, suspends and revokes, and every manifest
+/// Plane follows on a session carrying its space's token, inside the grant there; the
+/// coordinator approves, suspends and revokes, and every manifest
 /// reaches the member on a sync, verified against the coordinator its join proved.
 #[tokio::test]
 async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests() {
     use permguard_host::api::members::{
-        ApproveMember, ChangeMember, CreateInvite, PlanMemberRevoke, RunMemberRevoke,
-        SyncMembership,
+        ApproveMember, ChangeMember, PlanMemberRevoke, RunMemberRevoke, SyncMembership,
     };
     use permguard_host::membership::Capabilities;
     use permguard_host::membership::record::{Role, TaskType};
@@ -1429,29 +1461,8 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     )
     .await;
 
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: Some(member.host.identity.first_fingerprint().to_owned()),
-                min_assurance: Some("production".to_owned()),
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let joined = member
-        .api
-        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
-        .await
-        .expect("joined");
+    let grant = granted(&coordinator, "plane/data/*", vec![decisions()]).await;
+    let joined = join_under(&coordinator, &member, &grant).await;
     assert_eq!(
         (joined.status.as_str(), joined.role.as_str()),
         ("pending", "member")
@@ -1464,15 +1475,8 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     );
     assert_eq!(pending.member.host_id, member.host.identity.host_id_text());
 
-    // A retried join answers what it recorded; the spent token enrols nobody else.
-    let again = member
-        .api
-        .join_membership(
-            &admin(),
-            join_of(&coordinator, &member, &invited, "join-again"),
-        )
-        .await
-        .expect("answered locally");
+    // A join made again answers the membership held under the grant.
+    let again = join_under(&coordinator, &member, &grant).await;
     assert_eq!(again.membership_id, id);
     let stranger = side(
         &root.join("stranger"),
@@ -1483,15 +1487,11 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         Some(&coordinator),
     )
     .await;
-    let refused = stranger
-        .api
-        .join_membership(
-            &admin(),
-            join_of(&coordinator, &stranger, &invited, "steal"),
-        )
-        .await
-        .expect_err("the token was used, and named another Host");
-    assert_eq!(code(&refused), codes::host::ENROLLMENT_REFUSED);
+    // Another Data Plane under the grant's prefix joins with its own token: a membership of its
+    // own, never the first's.
+    let other = join_under(&coordinator, &stranger, &grant).await;
+    assert_ne!(other.membership_id, id);
+    assert_eq!(other.member.host_id, stranger.host.identity.host_id_text());
 
     // Pending on the member until the coordinator decides.
     let synced = member
@@ -1602,7 +1602,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
 /// revokes the membership and its revoked manifest is the member's receipt; nothing is orphaned.
 #[tokio::test]
 async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
-    use permguard_host::api::members::{ApproveMember, CreateInvite};
+    use permguard_host::api::members::ApproveMember;
     use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
     use permguard_host::membership::Capabilities;
     use permguard_host::membership::record::{Role, TaskType};
@@ -1627,29 +1627,8 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         Some(&coordinator),
     )
     .await;
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let joined = member
-        .api
-        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
-        .await
-        .expect("joined");
+    let grant = granted(&coordinator, "plane/data/*", vec![decisions()]).await;
+    let joined = join_under(&coordinator, &member, &grant).await;
     let id = joined.membership_id;
     let revision = coordinator
         .api
@@ -1796,45 +1775,8 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         member.tasks.live.of(&membership_id).is_empty() && held[0].last_session_at.is_none(),
         "no session under it"
     );
-    // The used invitation does not admit the new identity; a new one enrolls it from zero, pending.
-    let replayed = member
-        .api
-        .join_membership(
-            &admin(),
-            join_of(&coordinator, &member, &invited, "join-again"),
-        )
-        .await
-        .expect_err("an invitation is used once");
-    assert_eq!(
-        code(&replayed),
-        codes::host::ENROLLMENT_REFUSED,
-        "{replayed:?}"
-    );
-    let again = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed(
-                    "invite-again".to_owned(),
-                ),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let rejoined = member
-        .api
-        .join_membership(&admin(), join_of(&coordinator, &member, &again, "rejoin"))
-        .await
-        .expect("joined");
+    // The grant admits the new identity too: its join makes a new membership, pending.
+    let rejoined = join_under(&coordinator, &member, &grant).await;
     assert_ne!(rejoined.membership_id, id);
     let enrolled = coordinator
         .api
@@ -1951,32 +1893,10 @@ impl Acting<'_> {
 
 /// A coordinator and a member joined, approved and synced over mutual TLS: the membership id.
 async fn approved_pair(coordinator: &Side, member: &Side) -> String {
-    use permguard_host::api::members::{ApproveMember, CreateInvite, SyncMembership};
+    use permguard_host::api::members::{ApproveMember, SyncMembership};
 
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let id = member
-        .api
-        .join_membership(&admin(), join_of(coordinator, member, &invited, "join"))
-        .await
-        .expect("joined")
-        .membership_id;
+    let grant = granted(coordinator, "plane/data/*", vec![decisions()]).await;
+    let id = join_under(coordinator, member, &grant).await.membership_id;
     let pending = coordinator.api.member(&admin(), &id).expect("enrolled");
     coordinator
         .api
@@ -2009,26 +1929,28 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
     id
 }
 
-/// TD-5: a member joins by itself from a configured invitation: a handoff naming another
-/// coordinator than the pinned one, an expired one or a spent one is refused; the join it makes
-/// is pending, the approval the coordinator's; a Host that joined holds a membership and never
-/// joins again.
+/// Memberships, step 2 and the Example (`billing-dp-01` joins its Control Plane): a Data Plane's
+/// Host joins at start, with its space's token, the Control Plane `dataPlane.control` names, and
+/// gets one membership under each grant there that admits it: none before a grant, none at a
+/// Control Plane it does not follow; pending under a manual grant until approved, active at once
+/// under an automatic one within its limit; every instance under the prefix its own membership,
+/// and none past `max_instances`; a grant revoked revokes the memberships under it.
 #[tokio::test]
-async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval() {
-    use permguard_host::api::host_input::InvitationHandoff;
-    use permguard_host::api::members::CreateInvite;
+async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
+    use permguard_host::membership::Capabilities;
+    use permguard_host::membership::record::{Role, TaskType};
 
     let root = scratch("join-at-start");
     let trusted = Trusted::new();
+    let coordinating =
+        || Capabilities::default().declare(TaskType::DecisionsShip, Role::Coordinator);
+    let following = || Capabilities::default().declare(TaskType::DecisionsShip, Role::Member);
     let coordinator = side(
         &root.join("coordinator"),
         &trusted,
         "coordinator",
         "host.operations",
-        permguard_host::membership::Capabilities::default().declare(
-            permguard_host::membership::record::TaskType::DecisionsShip,
-            permguard_host::membership::record::Role::Coordinator,
-        ),
+        coordinating(),
         None,
     )
     .await;
@@ -2037,85 +1959,30 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        permguard_host::membership::Capabilities::default().declare(
-            permguard_host::membership::record::TaskType::DecisionsShip,
-            permguard_host::membership::record::Role::Member,
-        ),
+        following(),
         Some(&coordinator),
     )
     .await;
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let join = join_of(&coordinator, &member, &invited, "join");
-    let handoff = InvitationHandoff {
-        version: 1,
-        coordinator: join.coordinator.clone(),
-        invite_id: join.invite_id.clone(),
-        token: join.token.clone(),
-        requested: join.requested.clone(),
-        expires: invited.expires.clone(),
-    };
-    assert!(!member.api.holds_a_membership_as_member());
-
-    // An old version, an expired invitation: refused, and nothing is sent.
-    for (handoff, why) in [
-        (
-            InvitationHandoff {
-                version: 2,
-                ..handoff.clone()
-            },
-            "the version",
-        ),
-        (
-            InvitationHandoff {
-                expires: "2001-01-01T00:00:00Z".to_owned(),
-                ..handoff.clone()
-            },
-            "the expiry",
-        ),
-    ] {
-        assert!(
-            member
-                .api
-                .join_from_invitation(&handoff, None, Vec::new())
-                .await
-                .is_err(),
-            "{why}"
-        );
+    registered(&member, &coordinator);
+    async fn joins(
+        side: &Side,
+    ) -> Result<Vec<permguard_host::api::members::MemberView>, permguard_host::api::Refusal> {
+        side.api.join_followed(side.data.plane_id()).await
     }
-    // A Data Plane that follows no Control Plane joins none: the coordinator is the one
-    // `dataPlane.control` names, never one an invitation says.
+    // No grant yet: the join answers nothing, and nothing reaches the coordinator.
+    assert!(joins(&member).await.expect("answered").is_empty());
+    assert!(!member.api.holds_a_membership_as_member());
+    // A Data Plane that follows no Control Plane joins none.
     let unfollowing = side(
         &root.join("unfollowing"),
         &trusted,
         "unfollowing",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        permguard_host::membership::Capabilities::default().declare(
-            permguard_host::membership::record::TaskType::DecisionsShip,
-            permguard_host::membership::record::Role::Member,
-        ),
+        following(),
         None,
     )
     .await;
-    let refused = unfollowing
-        .api
-        .join_from_invitation(&handoff, None, Vec::new())
+    let refused = joins(&unfollowing)
         .await
         .expect_err("no Control Plane followed");
     assert_eq!(
@@ -2123,59 +1990,15 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         codes::common::INVALID_ARGUMENT,
         "{refused:?}"
     );
-    // Another Control Plane than the invitation's, the one this Data Plane follows: the invitation
-    // is not its own there, and nothing reaches the coordinator that issued it.
-    let other = side(
-        &root.join("other"),
-        &trusted,
-        "other",
-        "host.operations",
-        permguard_host::membership::Capabilities::default().declare(
-            permguard_host::membership::record::TaskType::DecisionsShip,
-            permguard_host::membership::record::Role::Coordinator,
-        ),
-        None,
-    )
-    .await;
-    let elsewhere = side(
-        &root.join("elsewhere"),
-        &trusted,
-        "elsewhere",
-        permguard_host::keys::ring::testing::DATA_ATTEST,
-        permguard_host::membership::Capabilities::default().declare(
-            permguard_host::membership::record::TaskType::DecisionsShip,
-            permguard_host::membership::record::Role::Member,
-        ),
-        Some(&other),
-    )
-    .await;
-    elsewhere
-        .api
-        .join_from_invitation(&handoff, None, Vec::new())
-        .await
-        .expect_err("an invitation of another Control Plane");
-    assert!(
-        !member.api.holds_a_membership_as_member(),
-        "nothing was made"
-    );
-    assert!(
-        coordinator
-            .api
-            .members(&admin(), Some("pending"))
-            .expect("listed")
-            .members
-            .is_empty(),
-        "nothing reached the coordinator"
-    );
+    assert!(unfollowing.api.following().is_empty());
 
-    // The invitation of the Control Plane the Data Plane follows joins: pending, the approval
-    // the coordinator's.
-    let joined = member
-        .api
-        .join_from_invitation(&handoff, None, Vec::new())
-        .await
-        .expect("joined");
-    assert_eq!(joined.status, "pending");
+    // A manual grant: the join is pending, the approval the coordinator's.
+    let grant = granted(&coordinator, "plane/data/*", vec![decisions()]).await;
+    let joined = joins(&member).await.expect("joined").remove(0);
+    assert_eq!(
+        (joined.status.as_str(), joined.grant_id.as_str()),
+        ("pending", grant.grant_id.as_str())
+    );
     assert!(member.api.holds_a_membership_as_member());
     let pending = coordinator
         .api
@@ -2185,16 +2008,10 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         pending.status, "pending",
         "the approval is the coordinator's"
     );
-    assert_eq!(
-        member
-            .api
-            .sync_joined(&joined.membership_id)
-            .await
-            .expect("synced")
-            .status,
-        "pending",
-        "nothing is decided until the coordinator approves"
-    );
+    // Joined again, the same membership.
+    let again = joins(&member).await.expect("joined again");
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].membership_id, joined.membership_id);
     coordinator
         .api
         .approve_member(
@@ -2223,30 +2040,114 @@ async fn a_member_joins_by_itself_from_an_invitation_and_waits_for_its_approval(
         "the member reads its approval by itself"
     );
 
-    // The invitation is spent: a second Host with the same file is refused.
-    let second = side(
-        &root.join("second"),
-        &trusted,
-        "second",
-        permguard_host::keys::ring::testing::DATA_ATTEST,
-        permguard_host::membership::Capabilities::default().declare(
-            permguard_host::membership::record::TaskType::DecisionsShip,
-            permguard_host::membership::record::Role::Member,
-        ),
-        Some(&coordinator),
-    )
-    .await;
-    let spent = second
+    // The manual grant revoked, its membership with it; then an automatic grant, its limit one
+    // join and its instances two: the first instance active at once, the second pending for an
+    // operator, a third refused.
+    let revoked = coordinator
         .api
-        .join_from_invitation(&handoff, None, Vec::new())
+        .change_grant(
+            &admin(),
+            &grant.grant_id,
+            permguard_host::membership::grants::GrantChange::Revoke,
+            permguard_host::api::members::ChangeGrant {
+                idempotency: permguard_core::idempotency::Idempotency::none(),
+                expected_revision: Some(grant.revision),
+            },
+        )
         .await
-        .expect_err("a spent invitation");
+        .expect("revoked");
+    assert_eq!(revoked.memberships_affected, 1);
     assert_eq!(
-        code(&spent),
-        permguard_core::codes::host::ENROLLMENT_REFUSED,
-        "refused for good, never `unavailable`, which the driver would retry"
+        coordinator
+            .api
+            .member(&admin(), &joined.membership_id)
+            .expect("held")
+            .status,
+        "revoked",
+        "its membership revoked with it"
     );
-    assert!(!second.api.holds_a_membership_as_member());
+    let automatic = coordinator
+        .api
+        .create_grant(
+            &admin(),
+            permguard_host::api::members::CreateGrant {
+                idempotency: permguard_core::idempotency::Idempotency::none(),
+                parent: None,
+                prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
+                selector: "plane/data/tenant/application/*".to_owned(),
+                tasks: vec![permguard_host::api::members::TaskView {
+                    task_id: "decisions-application".to_owned(),
+                    selector: "plane/data/tenant/application/*".to_owned(),
+                    ..decisions()
+                }],
+                approval: "automatic".to_owned(),
+                auto_approve_limit: Some(1),
+                max_instances: Some(2),
+                max_depth: None,
+                expires: Some("2099-01-01T00:00:00Z".to_owned()),
+                min_assurance: None,
+            },
+        )
+        .await
+        .expect("granted")
+        .grant;
+    let mut instances = Vec::new();
+    for stem in ["second", "third", "fourth"] {
+        let instance = side(
+            &root.join(stem),
+            &trusted,
+            stem,
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+            following(),
+            Some(&coordinator),
+        )
+        .await;
+        registered(&instance, &coordinator);
+        instances.push(instance);
+    }
+    let under = |views: Vec<permguard_host::api::members::MemberView>| {
+        views
+            .into_iter()
+            .find(|view| view.grant_id == automatic.grant_id)
+            .expect("a membership under the automatic grant")
+    };
+    let first = under(joins(&instances[0]).await.expect("joined"));
+    assert_eq!(
+        coordinator
+            .api
+            .member(&admin(), &first.membership_id)
+            .expect("held")
+            .status,
+        "active",
+        "approved at once inside the grant's limit"
+    );
+    assert_eq!(
+        instances[0]
+            .api
+            .sync_joined(&first.membership_id)
+            .await
+            .expect("synced")
+            .status,
+        "active"
+    );
+    let second = under(joins(&instances[1]).await.expect("joined"));
+    assert_eq!(
+        coordinator
+            .api
+            .member(&admin(), &second.membership_id)
+            .expect("held")
+            .status,
+        "pending",
+        "past the limit, an operator approves"
+    );
+    let third = joins(&instances[2])
+        .await
+        .expect_err("past `max_instances` no grant admits it");
+    assert_eq!(
+        code(&third),
+        permguard_core::codes::iam::GRANT_OUTSIDE_LINEAGE,
+        "{third:?}"
+    );
 }
 
 /// WP-4.9: while a reset is under way, the member opens no task session and the coordinator
@@ -2431,7 +2332,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
 /// member's boot id and drops it with the connection.
 #[tokio::test]
 async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it() {
-    use permguard_host::api::members::{ApproveMember, CreateInvite, SyncMembership};
+    use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::Capabilities;
     use permguard_host::membership::member::Member;
     use permguard_host::membership::record::{Role, TaskType};
@@ -2456,29 +2357,9 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         Some(&coordinator),
     )
     .await;
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: Some(member.host.identity.first_fingerprint().to_owned()),
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
+    let grant = granted(&coordinator, "plane/data/*", vec![decisions()]).await;
+    let id = join_under(&coordinator, &member, &grant)
         .await
-        .expect("invited");
-    let id = member
-        .api
-        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
-        .await
-        .expect("joined")
         .membership_id;
     let pending = coordinator.api.member(&admin(), &id).expect("enrolled");
     coordinator
@@ -2693,7 +2574,7 @@ async fn a_member_refuses_a_coordinator_its_published_authorities_no_longer_atte
 /// is the Authority Plane's, by the authority's CRL at `/token`: no listener holds a list.
 #[tokio::test]
 async fn an_expired_member_cannot_open_a_task_session() {
-    use permguard_host::api::members::{ApproveMember, CreateInvite, SyncMembership};
+    use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::member::Member;
     use permguard_host::membership::record::{Role, TaskType};
     use permguard_host::membership::{Capabilities, MembershipError};
@@ -2718,29 +2599,9 @@ async fn an_expired_member_cannot_open_a_task_session() {
         Some(&coordinator),
     )
     .await;
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: Some(member.host.identity.first_fingerprint().to_owned()),
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
+    let grant = granted(&coordinator, "plane/data/*", vec![decisions()]).await;
+    let id = join_under(&coordinator, &member, &grant)
         .await
-        .expect("invited");
-    let id = member
-        .api
-        .join_membership(&admin(), join_of(&coordinator, &member, &invited, "join"))
-        .await
-        .expect("joined")
         .membership_id;
     let pending = coordinator.api.member(&admin(), &id).expect("enrolled");
     coordinator
@@ -3510,53 +3371,22 @@ async fn moved(
     member
 }
 
-/// A `control` replace of `member`'s coordinator for `coordinator`'s invitation `invited`.
+/// A `control` replace of `member`'s coordinator for the Control Plane its configuration names
+/// now, `coordinator`, its space registered there first.
 fn replace_of(
     coordinator: &Side,
     member: &Side,
-    invited: &permguard_host::api::members::InviteCreated,
     request_id: &str,
     drain_timeout_seconds: Option<u64>,
     abandon_unshipped: bool,
 ) -> permguard_host::api::members::ReplaceControl {
-    let join = join_of(coordinator, member, invited, request_id);
+    registered(member, coordinator);
     permguard_host::api::members::ReplaceControl {
         idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         reason: "moved to another Control Plane".to_owned(),
-        coordinator: join.coordinator,
-        invite_id: join.invite_id,
-        token: join.token,
-        requested: join.requested,
-        name: None,
-        groups: None,
         drain_timeout_seconds,
         abandon_unshipped,
     }
-}
-
-/// An invitation of `coordinator` for the `decisions.ship` task.
-async fn decisions_invited(
-    coordinator: &Side,
-    request_id: &str,
-) -> permguard_host::api::members::InviteCreated {
-    coordinator
-        .api
-        .create_invite(
-            &admin(),
-            permguard_host::api::members::CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited")
 }
 
 /// The reasons `side` recorded with its membership revocations.
@@ -3573,12 +3403,12 @@ fn revocation_reasons(side: &Side) -> Vec<String> {
         .collect()
 }
 
-/// Iteration 05, decision C10: a replace changes nothing while its invitation fails the checks a
-/// join makes, or while a stream is still behind its subscriptions at the deadline; the operator
+/// Iteration 05, decision C10: a replace changes nothing while a stream is still behind its
+/// subscriptions at the deadline; the operator
 /// abandoning the unshipped records, the coordinator in force is ended, `orphaned` when it does
 /// not answer, the records stay in the trail, their count audited, and the new one is joined.
 #[tokio::test]
-async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_streams_drain() {
+async fn a_control_replace_changes_nothing_until_its_streams_drain() {
     use permguard_host::membership::Capabilities;
     use permguard_host::membership::record::{Role, TaskType};
 
@@ -3643,7 +3473,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
     drop(producer);
     let member = moved(member, &root.join("member"), &trusted, &new, &old).await;
     let producer = member.producer.clone().expect("a producer");
-    let invited = decisions_invited(&new, "invite-new").await;
+    granted(&new, "plane/data/*", vec![decisions()]).await;
     let unchanged = |member: &Side| {
         assert_eq!(
             member.api.member(&admin(), &id).expect("read").status,
@@ -3652,18 +3482,6 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         );
         assert!(new.members.memberships().is_empty(), "nobody joined");
     };
-
-    // An invitation granting no `control` task is refused before anything ends.
-    let mut no_control = replace_of(&new, &member, &invited, "replace-audit", None, false);
-    no_control.requested.selector = "host/*".to_owned();
-    no_control.requested.tasks = vec![audit_task()];
-    let refused = member
-        .api
-        .replace_control(&admin(), no_control)
-        .await
-        .expect_err("refused");
-    assert_eq!(code(&refused), "invalid_argument", "{refused:?}");
-    unchanged(&member);
 
     // The coordinator in force no longer answers: the stream cannot drain, so nothing ends.
     old.listener
@@ -3686,7 +3504,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &member, &invited, "replace-1", Some(5), false),
+            replace_of(&new, &member, "replace-1", Some(5), false),
         )
         .await
         .expect_err("refused");
@@ -3707,7 +3525,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &member, &invited, "replace-2", Some(1), true),
+            replace_of(&new, &member, "replace-2", Some(1), true),
         )
         .await
         .expect("replaced");
@@ -3721,7 +3539,8 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
     assert_eq!(replaced.abandoned.len(), 1);
     assert_eq!(replaced.abandoned[0].tail, 10);
     assert_eq!(replaced.abandoned[0].acknowledged_through, 0);
-    assert_eq!(replaced.joined.status, "pending");
+    assert_eq!(replaced.joined.len(), 1);
+    assert_eq!(replaced.joined[0].status, "pending");
     assert_eq!(new.members.memberships().len(), 1, "joined");
     assert_eq!(
         producer.truncate_safe(&resource, &run).expect("safe"),
@@ -3741,7 +3560,7 @@ async fn a_control_replace_changes_nothing_until_its_invitation_checks_and_its_s
         .api
         .replace_control(
             &admin(),
-            replace_of(&new, &member, &invited, "replace-2", Some(1), true),
+            replace_of(&new, &member, "replace-2", Some(1), true),
         )
         .await
         .expect_err("the new coordinator is in force already");
@@ -3836,13 +3655,10 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     let member = moved(member, &root.join("member"), &trusted, &new, &old).await;
     let producer = member.producer.clone().expect("a producer");
 
-    let invited = decisions_invited(&new, "invite-new").await;
+    granted(&new, "plane/data/*", vec![decisions()]).await;
     let replaced = member
         .api
-        .replace_control(
-            &admin(),
-            replace_of(&new, &member, &invited, "replace", None, false),
-        )
+        .replace_control(&admin(), replace_of(&new, &member, "replace", None, false))
         .await
         .expect("replaced");
     assert!(replaced.abandoned.is_empty());
@@ -3860,7 +3676,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     );
 
     // The new coordinator approves; the member then releases it.
-    let joined = replaced.joined.membership_id.clone();
+    let joined = replaced.joined[0].membership_id.clone();
     let pending = new.api.member(&admin(), &joined).expect("enrolled");
     new.api
         .approve_member(
@@ -3958,41 +3774,10 @@ async fn exporting_pair(coordinator: &Side, member: &Side) -> String {
 
 /// [`exporting_pair`], its request ids tagged `tag`: a member joining two coordinators.
 async fn exporting_pair_as(coordinator: &Side, member: &Side, tag: &str) -> String {
-    use permguard_host::api::members::{ApproveMember, CreateInvite, NarrowView, SyncMembership};
+    use permguard_host::api::members::{ApproveMember, SyncMembership};
 
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed(format!(
-                    "invite-{tag}"
-                )),
-                selector: "host/*".to_owned(),
-                tasks: vec![audit_task()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let join = permguard_host::api::members::JoinMembership {
-        requested: NarrowView {
-            selector: "host/*".to_owned(),
-            tasks: vec![audit_task()],
-        },
-        ..join_of(coordinator, member, &invited, &format!("join-{tag}"))
-    };
-    let id = member
-        .api
-        .join_membership(&admin(), join)
-        .await
-        .expect("joined")
-        .membership_id;
+    let grant = granted(coordinator, "host/*", vec![audit_task()]).await;
+    let id = join_under(coordinator, member, &grant).await.membership_id;
     let pending = coordinator.api.member(&admin(), &id).expect("enrolled");
     coordinator
         .api
@@ -4495,7 +4280,7 @@ async fn retention_waits_for_every_required_task_exporting_a_trail() {
 /// never dials, lists none.
 #[tokio::test]
 async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
-    use permguard_host::api::members::{ApproveMember, CreateInvite, SyncMembership, TaskView};
+    use permguard_host::api::members::{ApproveMember, SyncMembership, TaskView};
     use permguard_host::membership::Capabilities;
     use permguard_host::membership::record::{Role, TaskType};
 
@@ -4536,37 +4321,15 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         selector: "plane/control/*".to_owned(),
         ..decisions()
     };
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/control/*".to_owned(),
-                // A task of another type beside it: the member side of `policy.mirror` lists
-                // only its own.
-                tasks: vec![mirror_view.clone(), shipping.clone()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
+    let grant = granted(
+        &coordinator,
+        "plane/control/*",
+        vec![mirror_view.clone(), shipping.clone()],
+    )
+    .await;
+    // The member's membership is the grant's: the mirror task over the control plane.
+    let id = join_under(&coordinator, &member, &grant)
         .await
-        .expect("invited");
-    // The member asks for exactly what it was invited to: the mirror task over the control plane.
-    let mut joining = join_of(&coordinator, &member, &invited, "join");
-    joining.requested = permguard_host::api::members::NarrowView {
-        selector: "plane/control/*".to_owned(),
-        tasks: vec![mirror_view.clone(), shipping.clone()],
-    };
-    let id = member
-        .api
-        .join_membership(&admin(), joining)
-        .await
-        .expect("joined")
         .membership_id;
     let pending = coordinator.api.member(&admin(), &id).expect("enrolled");
     coordinator
@@ -4719,19 +4482,12 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
 }
 
 /// `1-architecture/3`, A member with no listener: a Host embedded in an application binds
-/// nothing, and is a member all the same. Composed by the headless runtime with `admin.tls` as
-/// the client identity it dials out with and no `admin.addr`, it joins the coordinator its
-/// invitation names over mutual TLS 1.3, pending until the coordinator approves; the same
-/// composition without that identity refuses the start, by name.
-// The invitation is a file only its owner reads, which is said in Unix permissions.
-#[cfg(unix)]
+/// nothing, and is a member all the same. Composed by the headless runtime with its spaces'
+/// attestations and no `admin.addr`, it joins at start, over mutual TLS 1.3, the Control Plane its
+/// Data Plane follows, inside the grant there, pending until the coordinator approves.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
-    use permguard_host::api::host_input::InvitationHandoff;
-    use permguard_host::api::members::CreateInvite;
     use permguard_host::composition::Declaration;
     use permguard_host::membership::record::{Role, TaskType};
     use permguard_runtime::Composition;
@@ -4773,43 +4529,8 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         None,
     )
     .await;
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let invitation = root.join("invitation.json");
-    std::fs::write(
-        &invitation,
-        serde_json::to_vec(&InvitationHandoff {
-            version: 1,
-            coordinator: permguard_host::api::members::CoordinatorView { authority: None },
-            invite_id: invited.invite_id.clone(),
-            token: invited.token.clone(),
-            requested: permguard_host::api::members::NarrowView {
-                selector: "plane/data/*".to_owned(),
-                tasks: vec![decisions()],
-            },
-            expires: invited.expires.clone(),
-        })
-        .expect("JSON"),
-    )
-    .expect("the invitation file");
-    std::fs::set_permissions(&invitation, std::fs::Permissions::from_mode(0o400))
-        .expect("owner-only");
+    // The grant the embedded Data Plane joins under, at start: no invitation, nothing to run.
+    granted(&coordinator, "plane/data/*", vec![decisions()]).await;
 
     // The embedded Host: a volume of its own, its attestations, and no listener anywhere.
     let anchor = root.join("anchor.pem");
@@ -4819,14 +4540,12 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         std::fs::write(
             &file,
             format!(
-                "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
-                 join:\n    invitation_file: {}\n\
+                "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n\
                  attestation:\n  cert: {}\n  key: {}\n\
                  platform:\n  url: https://localhost:1\n  \
                  identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n{extra}",
                 root.join(format!("embedded-volume-{}", extra.len()))
                     .display(),
-                invitation.display(),
                 root.join(format!("embedded-host-{}.pem", extra.len())).display(),
                 root.join(format!("embedded-host-{}.key", extra.len())).display(),
                 anchor.display(),
@@ -4945,23 +4664,6 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
             }
         })
     };
-
-    // With no Control Plane followed the member side is not composed, and the join refuses the
-    // start.
-    let file = configuration("");
-    let alone = composed(None, None);
-    let config = alone
-        .config_from(Some(&file), attested(false))
-        .expect("the configuration")
-        .embedded();
-    let refused = alone
-        .serve(&config, &file, &mut Vec::new())
-        .await
-        .expect_err("a join with no Control Plane to join");
-    assert!(
-        format!("{refused:#}").contains("`dataPlane.control.url`"),
-        "{refused:#}"
-    );
 
     // Following it, and still with no listener, the Host registers its Data Plane there, dials
     // out with its token and joins.
@@ -5112,21 +4814,17 @@ impl permguard_core::Service for Registers {
 mod examples;
 
 /// The whole of it, in one process and over one wire: an application embeds the Data Plane with
-/// no listener, joins a served coordinator from an invitation, is approved, receives the zone keys
+/// no listener, joins a served coordinator at start, inside a grant, is approved, receives the zone keys
 /// its coordinator mints per tenant over `zone.secrets` (D-617), decides the repository's example,
 /// records each decision on its Host's stream, and ships them to the
 /// coordinator over the `decisions.ship` task of its membership when it stops. Nothing is owed
 /// once it has stopped, and the stop is complete.
-// The invitation is a file only its owner reads, which is said in Unix permissions.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinator_it_joined() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_embedded::Embedded;
-    use permguard_host::api::host_input::InvitationHandoff;
-    use permguard_host::api::members::{ApproveMember, CreateInvite};
+    use permguard_host::api::members::ApproveMember;
     use permguard_host::membership::record::{Role, TaskType};
 
     const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
@@ -5191,43 +4889,8 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             permguard_core::domains::kdf::DECISION_COMMITMENT,
         ),
     ];
-    let invited = coordinator
-        .api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                idempotency: permguard_core::idempotency::Idempotency::keyed("invite".to_owned()),
-                selector: "plane/data/*".to_owned(),
-                tasks: tasks.clone(),
-                expires: None,
-                expected_fingerprint: None,
-                min_assurance: None,
-                max_uses: 1,
-                groups: None,
-                name: None,
-            },
-        )
-        .await
-        .expect("invited");
-    let invitation = root.join("invitation.json");
-    std::fs::write(
-        &invitation,
-        serde_json::to_vec(&InvitationHandoff {
-            version: 1,
-            coordinator: permguard_host::api::members::CoordinatorView { authority: None },
-            invite_id: invited.invite_id.clone(),
-            token: invited.token.clone(),
-            requested: permguard_host::api::members::NarrowView {
-                selector: "plane/data/*".to_owned(),
-                tasks,
-            },
-            expires: invited.expires.clone(),
-        })
-        .expect("JSON"),
-    )
-    .expect("the invitation file");
-    std::fs::set_permissions(&invitation, std::fs::Permissions::from_mode(0o400))
-        .expect("owner-only");
+    // The grant the application's Data Plane joins under, at start.
+    granted(&coordinator, "plane/data/*", tasks).await;
 
     // The application's Host: its volume, its attestations, its rings, a decision log, one public
     // grant, the Control Plane its Data Plane follows, and no listener anywhere.
@@ -5247,7 +4910,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         &file,
         format!(
             "assurance:\n  profile: development\nworking_dir: {volume}\nhost:\n  addr: \"off\"\n  \
-             join:\n    invitation_file: {invitation}\n  authz:\n    \
+             authz:\n    \
              public:\n      - operations: [decision.evaluate]\n        selector: \
              \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
              audit:\n  ship_interval: 1s\noperations:\n  keys:\n    enabled: true\n    \
@@ -5265,7 +4928,6 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
             plane_cert = root.join("embedded-data-plane.pem").display(),
             plane_key = root.join("embedded-data-plane.key").display(),
             volume = volume.display(),
-            invitation = invitation.display(),
             anchor = anchor.display(),
             control_url = coordinator.peer_url(),
             control = coordinator.control.identifier(),

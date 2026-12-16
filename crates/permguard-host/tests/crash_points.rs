@@ -2266,8 +2266,10 @@ mod membering {
     use super::*;
 
     use permguard_core::authz::Selector;
+    use permguard_host::membership::grants::NewGrant;
+    use permguard_host::membership::record::{Admits, Approval};
     use permguard_host::membership::record::{Limits, Task, TaskType};
-    use permguard_host::membership::{self, Memberships, NewInvite, Store};
+    use permguard_host::membership::{self, Memberships, Store};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
 
@@ -2287,21 +2289,41 @@ mod membering {
         let volume = claim_volume(&root());
         let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open");
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let space = permguard_host::spaces::Space::new(
+            MEMBERS_SPACE,
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/billing",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        let maker = permguard_core::authz::Principal::identified(
+            "permguard://localhost/global/local/authority-plane",
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+            )
+            .expect("an identifier"),
+        );
         mutations
             .run(
                 Begin {
                     domain: membership::DOMAIN,
-                    operation: "members.invite",
-                    action: "host.membership.invited",
+                    operation: membership::GRANT,
+                    action: membership::AUDIT_GRANTED,
                     initiator: Initiator::System("test".to_owned()),
                     request: None,
                     target: None,
                 },
                 |applying| {
-                    let (invitation, _) = store
-                        .invite(
-                            applying,
-                            NewInvite {
+                    let grant = store
+                        .check_grant(
+                            &space,
+                            NewGrant {
+                                parent: None,
+                                admits: Admits::parse(
+                                    "permguard://localhost/global/local/data-plane/",
+                                )
+                                .expect("a prefix"),
                                 selector: Selector::parse("plane/data/*").expect("a selector"),
                                 tasks: vec![Task {
                                     version: 1,
@@ -2319,26 +2341,28 @@ mod membering {
                                     },
                                     assurance_requirements: Vec::new(),
                                 }],
+                                approval: Approval::Manual,
+                                auto_approve_limit: None,
+                                max_instances: None,
+                                max_depth: None,
                                 expires: None,
-                                expected_fingerprint: None,
                                 min_assurance: None,
-                                name: None,
-                                groups: None,
                             },
-                            "operator",
+                            &maker,
                             NOW,
                         )
                         .map_err(|error| Failure::Refused(error.to_string()))?;
+                    store
+                        .record_grant(applying, &grant, NOW)
+                        .map_err(|error| Failure::Refused(error.to_string()))?;
                     Ok(Applied {
                         revision: 1,
-                        target: Some(permguard_host::identity::record::uuid_text(
-                            &invitation.invite_id,
-                        )),
+                        target: Some(permguard_host::identity::record::uuid_text(&grant.grant_id)),
                         value: (),
                     })
                 },
             )
-            .expect("invited");
+            .expect("granted");
     }
 
     /// A transition killed before its entry is added leaves nothing and a failed operation;
@@ -2363,9 +2387,9 @@ mod membering {
             let recovered = mutations.recover(&Memberships(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");
             assert_eq!(
-                store.invitations(NOW).len(),
+                store.grants().len(),
                 usize::from(added),
-                "{point}: the invitation is there, or it is not"
+                "{point}: the grant is there, or it is not"
             );
             assert_eq!(
                 (recovered.reconciled.len(), recovered.failed.len()),

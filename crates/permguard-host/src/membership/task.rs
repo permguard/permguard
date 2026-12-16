@@ -1012,12 +1012,17 @@ impl super::service::Coordinating {
             .find(|task| task.task_id == request.task_id)
             .cloned()
             .ok_or_else(|| refusal(codes::common::INVALID_ARGUMENT, "no such task"))?;
-        // A lease ends no later than the token it is issued under, nor the membership above it
-        // (SEC-005).
+        // What the grant's lineage allows, read again at every lease: none under a grant suspended,
+        // revoked or expired, or above the member's assurance (Grants and delegation, Lineage,
+        // Assurance).
+        let lineage = self.store.lineage_of(&held, now).map_err(of)?;
+        // A lease ends no later than the token it is issued under, the membership and every grant
+        // above it (SEC-005).
         let expires_at = now
             .saturating_add(manifest.lease_policy.max_session_seconds)
             .min(admitted.not_after.unwrap_or(u64::MAX))
             .min(manifest.not_after)
+            .min(lineage.expires.unwrap_or(u64::MAX))
             .min(session.expires_at());
         if expires_at <= now {
             return Err(refusal(
@@ -1509,6 +1514,14 @@ impl TaskSession for CoordinatorTask {
             return Err(ended(
                 codes::host::LEASE_EXPIRED,
                 "the lease expired: open a new session",
+            ));
+        }
+        // A grant above the membership suspended, revoked or expired since the lease closes the
+        // session at its next message (Grants and delegation, Lineage).
+        if let Err(error) = parts.store.lineage_of(&held, now) {
+            return Err(ended(
+                super::service::code_of(&error),
+                format!("{error}: the session ends"),
             ));
         }
         // The task's signed limits on a body and on the messages a minute (the task-limits

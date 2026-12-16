@@ -66,8 +66,8 @@ dataPlane:
     interval: "15s"
     timeout: "1m"
     parallelism: "4"
-    # The `policy.mirror` tasks of this Host's memberships: enroll it with its Control Plane's
-    # Host (`permguard host members invite` there, `permguard host members join` here) and every
+    # The `policy.mirror` tasks of this Host's memberships: grant it on its Control Plane
+    # (`permguard host members grants create` there), its Host joins at start, and every
     # task is followed. No URL, TLS root or key here: the membership binds them (WP-7.7). Narrow
     # them with `tasks: [{ membership: <id>, task: <id>, zones: [...], ledgers: [...] }]`.
 

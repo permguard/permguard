@@ -7,9 +7,8 @@
 // The contract names its operations and their REST paths, not their message fields, so a message
 // gets its fields when the package that serves its operation defines the shape from the
 // contract: no field number is assigned ahead of the contract. Every RPC here is served, and so is
-// its REST route, but `GrantService`'s, whose handlers and routes come with the grants that
-// replace the invitations (`req1-iam-community.md`, Grants and delegation); the REST side is
-// `contracts/openapi/host.json`, and the mapping between the two is written there.
+// its REST route; the REST side is `contracts/openapi/host.json`, and the mapping between the two
+// is written there.
 //
 // The peer exchange (`hello`, both proofs, enrolment and every task message) is not a set of
 // unary RPCs: the contract requires one long-lived framed channel bound to one TLS connection.
@@ -51,12 +50,6 @@ service IdentityService {
 
 // REST group: memberships and tasks.
 service MembershipService {
-  // `POST /host/v1/members/invites`.
-  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
-  // `GET /host/v1/members/invites`.
-  rpc ListInvites(ListInvitesRequest) returns (ListInvitesResponse);
-  // `DELETE /host/v1/members/invites/{id}`.
-  rpc DeleteInvite(DeleteInviteRequest) returns (DeleteInviteResponse);
   // `GET /host/v1/members`.
   rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
   // `GET /host/v1/members/{id}`.
@@ -86,12 +79,10 @@ service MembershipService {
   rpc RunMemberRevoke(RunMemberRevokeRequest) returns (RunMemberRevokeResponse);
   // `GET /host/v1/members/{id}/sessions`.
   rpc ListMemberSessions(ListMemberSessionsRequest) returns (ListMemberSessionsResponse);
-  // `POST /host/v1/memberships/join`: this Host, as a member, enrols with a coordinator (WP-4.1).
-  rpc JoinMembership(JoinMembershipRequest) returns (JoinMembershipResponse);
   // `POST /host/v1/memberships/{id}/sync`: this Host, as a member, fetches its manifests (WP-4.1).
   rpc SyncMembership(SyncMembershipRequest) returns (SyncMembershipResponse);
-  // `POST /host/v1/memberships/control/replace`: this Host, as a member, moves to another
-  // `control` coordinator (iteration 05, C10).
+  // `POST /host/v1/memberships/control/replace`: this Host, as a member, moves to the `control`
+  // coordinator its configuration names now, inside its grants (iteration 05, C10).
   rpc ReplaceControl(ReplaceControlRequest) returns (ReplaceControlResponse);
   // `POST /host/v1/memberships/control/release`: this Host, as a member, ends every `control`
   // membership (iteration 05, C10).
@@ -445,36 +436,9 @@ message SpaceAttestation {
   // For `svid`: the SPIFFE ID the space takes its SVID by.
   optional string spiffe_id = 8;
 }
-// `POST /host/v1/members/invites` (WP-4.1), under `membership.admin`.
-message CreateInviteRequest {
-  string idempotency_key = 1;
-  string selector = 2;
-  repeated MembershipTask tasks = 3;
-  // RFC 3339; 24 hours from now when absent, at most 7 days.
-  optional string expires = 4;
-  optional string expected_fingerprint = 5;
-  optional string min_assurance = 6;
-  // 1 when absent: an invitation is used once.
-  optional uint64 max_uses = 7;
-  // The member name the invitation fixes (WP-10.1).
-  optional string name = 8;
-  // The groups the invitation fixes, sorted, each once (WP-10.1); absent when not fixed.
-  optional MemberGroups groups = 9;
-}
 // A member's groups: present only when stated, so an empty list is distinct from none.
 message MemberGroups {
   repeated string names = 1;
-}
-message CreateInviteResponse {
-  Receipt receipt = 1;
-  string invite_id = 2;
-  // 256 random bits: answered once, held nowhere.
-  bytes token = 3;
-  // RFC 3339.
-  string expires = 4;
-  // The Authority Plane this Host trusts (iteration 05), compared when the membership is of the
-  // `control` kind; absent when the Host holds no trust.
-  MembershipAuthority authority = 5;
 }
 // An Authority Plane a Host trusts (iteration 05): its normalized issuer, absent when it trusts
 // none, and the audience.
@@ -507,36 +471,6 @@ message TaskLimits {
   uint64 max_rate_per_minute = 3;
   uint64 max_batch_records = 4;
   uint64 retention_seconds = 5;
-}
-// `GET /host/v1/members/invites` (WP-4.1), under `membership.read`.
-message ListInvitesRequest {}
-message ListInvitesResponse {
-  repeated Invite invites = 1;
-}
-// One invitation, never its token nor anything that signs for it.
-message Invite {
-  string invite_id = 1;
-  // Was the token's hash: it signed for the token (WP-4.1 review).
-  reserved 2;
-  reserved "token_hash";
-  string selector = 3;
-  repeated MembershipTask tasks = 4;
-  string expires = 5;
-  optional string expected_fingerprint = 6;
-  optional string min_assurance = 7;
-  uint64 max_uses = 8;
-  // `issued`, `consumed`, `expired` or `revoked`.
-  string status = 9;
-  string created_at = 10;
-  string created_by = 11;
-}
-// `DELETE /host/v1/members/invites/{id}` (WP-4.1), under `membership.admin`.
-message DeleteInviteRequest {
-  string invite_id = 1;
-  string idempotency_key = 2;
-}
-message DeleteInviteResponse {
-  Receipt receipt = 1;
 }
 // `GET /host/v1/members?status=` (WP-4.1), under `membership.read`: empty is every status.
 message ListMembersRequest {
@@ -604,6 +538,8 @@ message Member {
   // On a member, for a live membership, each task of its manifest as the last lease this
   // incarnation kept for it stands (BUG-0437); empty on a coordinator.
   repeated TaskLease task_leases = 29;
+  // The grant the membership was made under.
+  string grant_id = 30;
 }
 // Where one task of a member's membership stands, by the last lease this incarnation kept and the
 // offline grace the manifest signs (BUG-0437).
@@ -939,29 +875,6 @@ message MemberSession {
 }
 // `POST /host/v1/memberships/join` (WP-4.1), under `membership.admin`: the coordinator, the
 // invitation and its token, from the coordinator's operator out of band.
-message JoinMembershipRequest {
-  string idempotency_key = 1;
-  MembershipCoordinator coordinator = 2;
-  string invite_id = 3;
-  // Never kept.
-  bytes token = 4;
-  MembershipScope requested = 5;
-  // The member name asked for; the coordinator's approval decides (WP-10.1).
-  optional string name = 6;
-  // The groups asked for; the coordinator's approval decides (WP-10.1).
-  optional MemberGroups groups = 7;
-}
-// What an invitation says of its coordinator: where and who it is are the Control Plane the
-// joining space follows, `dataPlane.control`.
-message MembershipCoordinator {
-  reserved 1, 2, 3;
-  reserved "address", "host_id", "fingerprint";
-  // The Authority Plane the coordinator trusts, as its invitation named it (iteration 05).
-  MembershipAuthority authority = 4;
-}
-message JoinMembershipResponse {
-  Member member = 1;
-}
 // `POST /host/v1/memberships/{id}/sync` (WP-4.1), under `membership.admin`.
 message SyncMembershipRequest {
   string membership_id = 1;
@@ -975,13 +888,10 @@ message ReplaceControlRequest {
   string idempotency_key = 1;
   // Why, recorded with each revocation.
   string reason = 2;
-  MembershipCoordinator coordinator = 3;
-  string invite_id = 4;
-  // Never kept.
-  bytes token = 5;
-  MembershipScope requested = 6;
-  optional string name = 7;
-  optional MemberGroups groups = 8;
+  // The invitation that named the new coordinator, removed with the invitations: the coordinator
+  // is the Control Plane `dataPlane.control` names, and the memberships its grants make.
+  reserved 3, 4, 5, 6, 7, 8;
+  reserved "coordinator", "invite_id", "token", "requested", "name", "groups";
   // 60 unless given, at most 3600.
   optional uint64 drain_timeout_seconds = 9;
   bool abandon_unshipped = 10;
@@ -989,7 +899,9 @@ message ReplaceControlRequest {
 message ReplaceControlResponse {
   repeated ControlEnded ended = 1;
   repeated StreamAbandoned abandoned = 2;
-  Member joined = 3;
+  // The memberships joined with the new coordinator, one under each grant there that admits the
+  // space.
+  repeated Member joined = 3;
 }
 // `POST /host/v1/memberships/control/release` (iteration 05, C10), under `membership.admin`.
 message ReleaseControlRequest {
@@ -1790,6 +1702,9 @@ message Grant {
   uint64 revision = 13;
   // RFC 3339.
   string created_at = 14;
+  // Who made it: its identifier, and the Authority Plane that vouched for it.
+  string created_by = 15;
+  optional string issuer = 16;
 }
 
 // `host members grants create`.

@@ -647,10 +647,12 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: true,
     },
-    // The memberships (WP-4.1): every change of an invitation or a membership a mutation, on
-    // either side; no token, proof or key is ever a fact.
-    mutation("host.membership.invited", HOST),
-    mutation("host.membership.invite_revoked", HOST),
+    // The memberships (WP-4.1): every change of a grant or a membership a mutation, on either
+    // side; no token, proof or key is ever a fact.
+    mutation("host.membership.granted", HOST),
+    mutation("host.membership.grant_suspended", HOST),
+    mutation("host.membership.grant_resumed", HOST),
+    mutation("host.membership.grant_revoked", HOST),
     mutation("host.membership.enrolled", HOST),
     mutation("host.membership.approved", HOST),
     mutation_with_reason("host.membership.rejected", HOST),

@@ -302,6 +302,46 @@ impl Authorization {
         Err(actor.without_grant_for(operation))
     }
 
+    /// Whether `actor` may do `operation` on everything `selector` covers, whole: one element of
+    /// its token, or one public grant, whose selector covers it. What a membership grant asks of
+    /// its maker: a grant with no parent lies inside the selector of the maker's own
+    /// `members.grant` (`req1-iam-community.md` Grants and delegation).
+    pub fn authorize_selector(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        selector: &Selector,
+    ) -> Result<(), AccessDenial> {
+        actor.principal()?;
+        let scope = match selector {
+            Selector::Exactly(resource) | Selector::Under(resource) => resource.clone(),
+            Selector::Native { plane, tenant } => Resource::plane_tenant(plane, *tenant),
+            Selector::EveryTenant { plane } => Resource::plane(plane),
+        };
+        if Self::token_decides(actor, operation, |grant| {
+            grant.check_anywhere_under(operation, &scope)?;
+            grant
+                .details
+                .iter()
+                .any(|detail| {
+                    detail.actions.contains(operation) && detail.selector.covers(selector)
+                })
+                .then_some(())
+                .ok_or(TokenRefusal::NotGranted)
+        })?
+        .is_some()
+            || self.public.allows().iter().any(|allow| {
+                allow.principal == Principal::Anonymous
+                    && allow.operation == operation
+                    && allow.resource_type == permguard_core::authz::resource_types::ANY
+                    && allow.selector.covers(selector)
+            })
+        {
+            return Ok(());
+        }
+        Err(actor.without_grant_for(operation))
+    }
+
     /// The first stage of a lookup by name: whether `actor` holds anything for `operation` at or
     /// under `scope`. A caller with nothing there is refused before any resource is resolved.
     pub fn may_act_under(

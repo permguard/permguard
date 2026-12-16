@@ -2820,29 +2820,17 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
     },
 }
 
-/// `permguard host members …`: enrollment and membership lifecycle operations.
+/// `permguard host members …`: grants and the memberships' lifecycle.
 #[derive(Debug, Subcommand)]
 pub enum MembersAction {
-    /// Manage one-time invitations.
-    Invite {
+    /// The grants of a Control Plane's space: who may join it, inside what, and how a join is
+    /// approved.
+    Grants {
+        /// The Control Plane's space the grants are of, by its identifier: the token's resource.
+        #[arg(long)]
+        space: String,
         #[command(subcommand)]
-        action: InviteAction,
-    },
-    /// Join the Control Plane a Data Plane follows using the private invitation handoff file.
-    #[command(
-        after_help = "The coordinator is the Control Plane the space follows, `dataPlane.control`: the session shows the space's attestation and carries its token, and the Control Plane proves its identifier.\n\nExamples:\n  permguard --token-file invitation.json host members join\n  permguard --token-file invitation.json host members join --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
-    )]
-    Join {
-        /// The Data Plane that joins, by its identifier: required when the Host runs more than
-        /// one.
-        #[arg(long)]
-        space: Option<String>,
-        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
-        #[arg(long)]
-        name: Option<String>,
-        /// A group of the member; repeat for several.
-        #[arg(long = "group", value_name = "GROUP")]
-        groups: Vec<String>,
+        action: GrantsAction,
     },
     /// List pending enrollment requests.
     #[command(
@@ -2981,52 +2969,94 @@ pub struct MemberChangeArgs {
     pub reason: String,
 }
 
-/// One-time invitation operations.
+/// `permguard host members grants …` (`req1-iam-community.md` Grants and delegation).
 #[derive(Debug, Subcommand)]
-pub enum InviteAction {
-    /// Create a one-time invitation and print its private versioned handoff once.
+pub enum GrantsAction {
+    /// Make a grant: the instances under an identifier prefix may join, inside its selector.
     #[command(
-        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>` or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, or `plane/<p>/tenant/<tenant>/profile/native/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1\n  permguard host members invite create --selector \"plane/data/tenant/application/profile/native/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json"
+        after_help = "A grant with no parent lies inside the selector of your own `members.grant`; one under a parent (--parent) keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth. `automatic` approval needs --auto-approve-limit and --expires; a join beyond the limit waits for an operator, one beyond --max-instances is refused.\n\nExamples:\n  permguard --host-endpoint https://cp-host:5444 host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing create --prefix permguard://acme.com/global/eu-west-1/data-plane/ --selector \"plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\" --tasks mirror.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing create --prefix permguard://acme.com/global/eu-west-1/data-plane/ --selector \"plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\" --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing create --prefix permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --selector \"plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\" --tasks ship.json --approval manual -o json"
     )]
     Create {
-        /// The widest resource the member may receive, in one plane: `host`, `plane/<p>`,
-        /// `plane/<p>/tenant/<tenant>`, `plane/<p>/tenant/<tenant>/profile/native/zone/<zone id>`
-        /// or `…/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`; zones and ledgers
-        /// by id.
+        /// Whom it admits: an identifier prefix ending with `/`, or one identifier.
+        #[arg(long)]
+        prefix: String,
+        /// What its members may reach, in the native form below the tenant.
         #[arg(long)]
         selector: String,
         /// A closed JSON array of membership tasks.
         #[arg(long, value_name = "FILE")]
         tasks: PathBuf,
-        /// The invitation expiry as an RFC 3339 instant.
+        /// `automatic`: a join inside the grant approved at once, within its limit; or `manual`.
+        #[arg(long)]
+        approval: String,
+        /// With `automatic`: the joins approved at once, shared by every grant under it.
+        #[arg(long)]
+        auto_approve_limit: Option<u64>,
+        /// A join beyond it is refused outright.
+        #[arg(long)]
+        max_instances: Option<u64>,
+        /// The levels of grants its lineage may hold from it down: 1, no grant of a grant.
+        #[arg(long)]
+        max_depth: Option<u64>,
+        /// Its expiry, an RFC 3339 instant; required with `automatic`.
         #[arg(long)]
         expires: Option<String>,
-        /// The member epoch-1 fingerprint expected out of band.
-        #[arg(long)]
-        expect_fingerprint: Option<String>,
-        /// The minimum assurance profile the member must prove.
+        /// The least assurance a member's Host declares: `development`, `production` or
+        /// `regulated`.
         #[arg(long)]
         min_assurance: Option<String>,
-        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
+        /// The grant it is made under, one of yours.
         #[arg(long)]
-        name: Option<String>,
-        /// A group of the member; repeat for several.
-        #[arg(long = "group", value_name = "GROUP")]
-        groups: Vec<String>,
+        parent: Option<String>,
     },
-    /// List invitations without revealing their tokens.
+    /// List the space's grants, a page at a time.
     #[command(
-        after_help = "Examples:\n  permguard host members invite list\n  permguard host members invite list -o json"
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing list\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing list --status active -o json"
     )]
-    List,
-    /// Revoke one unused invitation.
+    List {
+        /// `active`, `suspended`, `revoked` or `expired`; every status when absent.
+        #[arg(long)]
+        status: Option<String>,
+        /// The grants a page holds: 100 when absent, at most 1 000.
+        #[arg(long)]
+        page_size: Option<u32>,
+        /// Where the page starts: the `next_page_token` of the page before.
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// Get one grant.
     #[command(
-        after_help = "Examples:\n  permguard host members invite revoke 0198f2aa-0000-7000-8000-000000000003\n  permguard host members invite revoke 0198f2aa-0000-7000-8000-000000000003 -o json"
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing get 0198f2aa-0000-7000-8000-000000000033\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing get 0198f2aa-0000-7000-8000-000000000033 -o json"
     )]
-    Revoke {
-        /// The invitation UUID.
+    Get {
+        /// The grant UUID.
         id: String,
     },
+    /// Suspend a grant: it, every grant and every membership under it serve nothing until resumed.
+    #[command(
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing suspend 0198f2aa-0000-7000-8000-000000000033 --expected-revision 1\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing suspend 0198f2aa-0000-7000-8000-000000000033 -o json"
+    )]
+    Suspend(GrantChangeArgs),
+    /// Resume a suspended grant.
+    #[command(
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing resume 0198f2aa-0000-7000-8000-000000000033 --expected-revision 2\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing resume 0198f2aa-0000-7000-8000-000000000033 -o json"
+    )]
+    Resume(GrantChangeArgs),
+    /// Revoke a grant for good, with every grant and membership under it.
+    #[command(
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing revoke 0198f2aa-0000-7000-8000-000000000033 --expected-revision 2\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing revoke 0198f2aa-0000-7000-8000-000000000033 -o json"
+    )]
+    Revoke(GrantChangeArgs),
+}
+
+/// Arguments shared by grants suspend, resume and revoke.
+#[derive(Debug, Args)]
+pub struct GrantChangeArgs {
+    /// The grant UUID.
+    pub id: String,
+    /// The grant revision read by the operator.
+    #[arg(long)]
+    pub expected_revision: Option<u64>,
 }
 
 /// Two-step membership revocation.
@@ -3074,17 +3104,15 @@ pub enum MemberRevokeAction {
 /// serves, whose zone keys it holds and to which it ships its evidence.
 #[derive(Debug, Subcommand)]
 pub enum MemberControlAction {
-    /// Move this Host to another `control` coordinator once its streams have drained.
+    /// Move this Host to the `control` coordinator its configuration names now, once its streams
+    /// have drained.
     ///
-    /// The new invitation is checked first, as a join would; every stream then ships until its
-    /// subscriptions acknowledged it, the coordinator in force is revoked and the new one joined.
+    /// Every stream ships until its subscriptions acknowledged it, the coordinator in force is
+    /// revoked and the new one joined, inside its grants.
     #[command(
-        after_help = "The new coordinator is the Control Plane the space follows, `dataPlane.control`, once its configuration names the new one.\n\nExamples:\n  permguard host members control replace --invitation invitation.json --reason \"moved to eu-2\"\n  permguard host members control replace --invitation invitation.json --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --reason \"moved to eu-2\" --drain-timeout 300 -o json"
+        after_help = "The new coordinator is the Control Plane the space follows, `dataPlane.control`, once its configuration names the new one.\n\nExamples:\n  permguard host members control replace --reason \"moved to eu-2\"\n  permguard host members control replace --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --reason \"moved to eu-2\" --drain-timeout 300 -o json"
     )]
     Replace {
-        /// The new coordinator's private invitation handoff file.
-        #[arg(long, value_name = "FILE")]
-        invitation: PathBuf,
         /// The Data Plane whose coordinator is replaced, by its identifier: required when the
         /// Host runs more than one.
         #[arg(long)]
@@ -3099,12 +3127,6 @@ pub enum MemberControlAction {
         /// Revoke even with a stream still behind, its records kept in the trail.
         #[arg(long)]
         abandon_unshipped: bool,
-        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
-        #[arg(long)]
-        name: Option<String>,
-        /// A group of the member; repeat for several.
-        #[arg(long = "group", value_name = "GROUP")]
-        groups: Vec<String>,
     },
     /// End every `control` membership this Host holds, its coordinator asked.
     ///

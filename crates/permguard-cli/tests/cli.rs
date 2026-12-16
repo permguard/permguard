@@ -2205,8 +2205,9 @@ fn the_host_identity_members_and_authority_command_families_are_complete() {
     let dir = scratch("host-command-families");
     for path in [
         &["host", "identity", "verify", "--help"][..],
-        &["host", "members", "invite", "create", "--help"],
-        &["host", "members", "join", "--help"],
+        &["host", "members", "grants", "create", "--help"],
+        &["host", "members", "grants", "list", "--help"],
+        &["host", "members", "grants", "revoke", "--help"],
         &["host", "members", "pending", "--help"],
         &["host", "members", "approve", "--help"],
         &["host", "members", "sync", "--help"],
@@ -2382,37 +2383,9 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
     }
 }
 
-/// WP-4.8: an invitation is a secret, so an insecure join target is rejected before the
-/// invitation path is inspected, let alone opened.
-#[test]
-fn host_members_join_rejects_insecure_transports_before_reading_the_invitation() {
-    let dir = scratch("join-insecure-before-token");
-    let missing = dir.join("secret-invitation-that-must-not-be-read.json");
-
-    for scheme in ["http", "grpc"] {
-        let endpoint = format!("{scheme}://127.0.0.1:1");
-        let output = run(
-            &dir,
-            &[
-                "--host-endpoint",
-                &endpoint,
-                "--token-file",
-                missing.to_str().expect("utf-8"),
-                "host",
-                "members",
-                "join",
-            ],
-        );
-        let why = stderr(&output);
-        assert_eq!(output.status.code(), Some(64), "{scheme}: {why}");
-        assert!(why.contains("only over verified TLS"), "{scheme}: {why}");
-        assert!(!why.contains("secret-invitation"), "{scheme}: {why}");
-    }
-}
-
-/// What goes away (Host pins), CL CLI: `host identity pin`, `--pin-fingerprint` and a
-/// coordinator's address given to `host members join` are refused before anything is read or
-/// sent, each with the form that replaces it; no pin store is written.
+/// What goes away (Host pins), Memberships, CL CLI: `host identity pin`, `--pin-fingerprint`,
+/// `host members join` and `host members invite` are refused before anything is read or sent,
+/// each with the form that replaces it; no pin store is written.
 #[test]
 fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_them() {
     const URL: &str = "https://127.0.0.1:1";
@@ -2463,7 +2436,7 @@ fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_t
                 "join",
                 URL,
             ],
-            "host members join [--space <identifier>]",
+            "`host members join` is removed",
         ),
         (
             vec![
@@ -2480,7 +2453,7 @@ fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_t
                 "--coordinator-address",
                 URL,
             ],
-            "`--coordinator-address` is removed",
+            "`host members invite` is removed",
         ),
     ] {
         let output = run(&dir, &args);
@@ -2498,32 +2471,34 @@ fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_t
 #[test]
 fn secret_bearing_json_errors_never_repeat_the_secret() {
     let dir = scratch("secret-json-error");
-    let handoff = dir.join("invitation.json");
+    let tasks = dir.join("tasks.json");
     let secret = "secret-field-op-token-never-print-this";
-    std::fs::write(&handoff, format!("{{\"{secret}\":true}}"))
-        .expect("the malformed handoff writes");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&handoff, std::fs::Permissions::from_mode(0o600))
-            .expect("the handoff is private");
-    }
+    std::fs::write(&tasks, format!("{{\"{secret}\":true}}")).expect("the malformed tasks write");
     let output = run(
         &dir,
         &[
             "--host-endpoint",
             "https://127.0.0.1:1",
-            "--token-file",
-            "invitation.json",
             "host",
             "members",
-            "join",
+            "grants",
+            "--space",
+            "permguard://localhost/global/local/control-plane/billing",
+            "create",
+            "--prefix",
+            "permguard://localhost/global/local/data-plane/",
+            "--selector",
+            "plane/data/*",
+            "--tasks",
+            "tasks.json",
+            "--approval",
+            "manual",
         ],
     );
     let why = stderr(&output);
     assert_eq!(output.status.code(), Some(64), "{why}");
     assert!(!why.contains(secret), "{why}");
-    assert!(why.contains("invalid invitation handoff JSON"), "{why}");
+    assert!(why.contains("invalid membership tasks JSON"), "{why}");
     assert!(why.contains("line") && why.contains("column"), "{why}");
 }
 

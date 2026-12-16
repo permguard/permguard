@@ -1,208 +1,226 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A Data Plane Host joining its coordinator by itself, at start, from an invitation mounted as a
-//! file (iteration 02, TD-5, `1-architecture/11` Join from an invitation file): the coordinator is
-//! the Control Plane its Data Plane's space follows, `dataPlane.control`, reached with that space's
-//! token. The join makes a pending membership the coordinator approves as any other: the
-//! enrollment is automated, never the approval. The token is never logged; the files are read only while the Host holds fewer
-//! memberships as a member than it names invitations, so a Host that joined never reads them again
-//! and an operator may remove or reissue them.
+//! A Data Plane's Host joining, by itself and at start, the Control Plane each of its Data Planes
+//! follows (`req1-iam-community.md` Memberships, step 2; Example: `billing-dp-01` joins its
+//! Control Plane, "nothing to run, their Hosts join at start"): the coordinator is the Control
+//! Plane `dataPlane.control` names, reached with that space's token, and the space gets one
+//! membership under each grant there that admits it. A join is asked again every minute, sooner
+//! while no grant admits the space, so a grant made after the start, or an approval, reaches the
+//! space without a restart; a membership approved at once, or by an operator since, is synced at
+//! each round. The Host reports `join` degraded while a space it runs follows a Control Plane and
+//! holds no membership there.
+//!
+//! A Control Plane opens no session to a space it holds no registration of (SEC-002; Key
+//! registration, step 3: `members.join` after the space registration), so the first join waits, at
+//! most [`REGISTRATION_WAIT`], for the registering pass to have registered at the Control Planes
+//! this Host follows.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_core::config::HostJoin;
-use permguard_core::{Health, codes};
+use permguard_core::Health;
 use permguard_host::api::HostApi;
-use permguard_host::api::host_input::InvitationHandoff;
+use permguard_host::spaces::PlaneId;
 
-/// What the Host reports while a configured join has made no membership.
+/// What the Host reports while a space that follows a Control Plane holds no membership there.
 const CAPABILITY: &str = "join";
-/// The most an invitation file may hold.
-const MAX_BYTES: u64 = 64 * 1024;
-/// The longest wait between two attempts while the coordinator does not answer.
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// The longest a join at start waits for its space's registration at the Control Plane it
+/// How often a joined space asks again: the grants made since, the decisions taken since.
+const ROUND: Duration = Duration::from_secs(60);
+/// The first wait while the coordinator does not answer, doubled up to [`ROUND`].
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+/// The longest the first join waits for its space's registration at the Control Plane it
 /// follows: past it, the join is made all the same, and refused by name if nothing registered.
 const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
 
 /// The running joins; dropping it stops them with the server.
-pub struct Joining(tokio::task::JoinHandle<()>);
+pub struct Joining(Vec<tokio::task::JoinHandle<()>>);
 
 impl Drop for Joining {
     fn drop(&mut self) {
-        self.0.abort();
+        for join in &self.0 {
+            join.abort();
+        }
     }
 }
 
-/// Starts the joins a configuration names, one per invitation file, each made once. A Host that
-/// already holds as many memberships as it names invitations never reads them again: an operator
-/// may remove or reissue them once the replica joined. A Host that cannot join at all, with no
-/// client to reach a coordinator, is refused at start rather than retried for ever.
-///
-/// A Control Plane opens no session to a space it holds no registration of (SEC-002), so the
-/// joins wait first, at most [`REGISTRATION_WAIT`], for the registering pass to have registered a
-/// space at the Control Plane it follows, when `registered` carries that pass's count.
+/// Starts the join of every Data Plane space of this Host that follows a Control Plane; `None`
+/// when none does. A Host that cannot reach a coordinator at all, with no client to dial with, is
+/// refused at start rather than retried for ever. `registered`, when this Host runs the registering
+/// pass, carries the count of spaces it last registered at the Control Planes this Host follows.
 pub fn drive(
     api: Arc<HostApi>,
-    join: HostJoin,
     health: Health,
     registered: Option<tokio::sync::watch::Receiver<usize>>,
-) -> anyhow::Result<Joining> {
+) -> anyhow::Result<Option<Joining>> {
+    let following = api.following();
+    if following.is_empty() {
+        return Ok(None);
+    }
     if let Err(refusal) = api.can_join() {
         anyhow::bail!(
-            "host.join: this Host cannot reach a coordinator: {}",
+            "dataPlane.control: this Host cannot reach the Control Plane its Data Plane follows: \
+             {}",
             refusal.error().map(ToString::to_string).unwrap_or_default()
         );
     }
-    Ok(Joining(tokio::spawn(async move {
-        if let Some(mut registered) = registered {
-            let waited =
-                tokio::time::timeout(REGISTRATION_WAIT, registered.wait_for(|count| *count > 0))
-                    .await;
-            if !matches!(waited, Ok(Ok(_))) {
-                tracing::warn!(
-                    event.name = "host.join_unregistered",
-                    component = "host",
-                    "no space of this Host registered at the Control Plane it follows in time:                      the join is made all the same"
+    let joined = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    Ok(Some(Joining(
+        following
+            .into_iter()
+            .map(|space| {
+                let (api, health, joined, registered) = (
+                    Arc::clone(&api),
+                    health.clone(),
+                    Arc::clone(&joined),
+                    registered.clone(),
                 );
-            }
-        }
-        let (held, pending) = api.joined_memberships();
-        let mut waiting = pending;
-        let mut refusal: Option<String> = None;
-        if held >= join.invitation_files.len() {
-            tracing::info!(
-                event.name = "host.join_done",
-                component = "host",
-                memberships = held,
-                "this Host joined with its invitations before: they are not read again"
-            );
-        } else {
-            for file in &join.invitation_files {
-                match join_one(&api, &join, file, &health, refusal.is_none()).await {
-                    Ok(Some(id)) if !waiting.contains(&id) => waiting.push(id),
-                    Ok(_) => {}
-                    Err(reason) => {
-                        refusal.get_or_insert(reason);
+                tokio::spawn(async move {
+                    if let Some(registered) = registered {
+                        await_registration(registered, space).await;
                     }
-                }
-            }
-        }
-        match &refusal {
-            // The first refusal is the one reported, whatever came after it.
-            Some(reason) => health.lifecycle().degrade(
-                permguard_core::lifecycle::HOST,
-                CAPABILITY,
-                format!("a join was refused: {reason}"),
-            ),
-            None => health
-                .lifecycle()
-                .restore(permguard_core::lifecycle::HOST, CAPABILITY),
-        }
-        await_decisions(&api, waiting).await;
-    })))
+                    join_for_ever(&api, space, &health, &joined).await;
+                })
+            })
+            .collect(),
+    )))
 }
 
-/// One invitation: the membership it made, when it still waits for its approval; `Err` with the
-/// reason when it was refused, which is reported and not tried again.
-async fn join_one(
-    api: &HostApi,
-    join: &HostJoin,
-    file: &Path,
-    health: &Health,
-    report: bool,
-) -> Result<Option<String>, String> {
-    let refuse = |reason: String| {
-        tracing::error!(
-            event.name = "host.join_refused",
+/// Waits, at most [`REGISTRATION_WAIT`], until the registering pass has registered at the Control
+/// Planes this Host follows; past it, says so and lets the join go on, refused by name if the space
+/// is still not registered.
+async fn await_registration(mut registered: tokio::sync::watch::Receiver<usize>, space: PlaneId) {
+    let waited =
+        tokio::time::timeout(REGISTRATION_WAIT, registered.wait_for(|count| *count > 0)).await;
+    if !matches!(waited, Ok(Ok(_))) {
+        tracing::warn!(
+            event.name = "host.join_unregistered",
             component = "host",
-            invitation = %file.display(),
-            reason = %reason,
-            "the join from a configured invitation was refused; it is not tried again"
+            space = %space,
+            "no space of this Host registered at the Control Plane it follows in time: the join \
+             is made all the same"
         );
-        reason
-    };
-    let path = file.to_path_buf();
-    let handoff = match tokio::task::spawn_blocking(move || read(&path)).await {
-        Ok(Ok(handoff)) => handoff,
-        Ok(Err(reason)) => return Err(refuse(reason)),
-        Err(error) => return Err(refuse(format!("reading the invitation: {error}"))),
-    };
-    if let Some((id, pending)) = api.joined_with(&handoff) {
-        return Ok(pending.then_some(id));
     }
-    if report {
+}
+
+/// Whether each space joined holds a membership now, by space: what `join` reports.
+type Joined = Arc<std::sync::Mutex<std::collections::BTreeMap<PlaneId, Result<(), String>>>>;
+
+/// Says on the Host's readiness which spaces hold no membership at the Control Plane they follow.
+fn report(health: &Health, joined: &Joined, space: PlaneId, outcome: Result<(), String>) {
+    let mut joined = joined
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined.insert(space, outcome);
+    let missing: Vec<String> = joined
+        .iter()
+        .filter_map(|(space, outcome)| outcome.as_ref().err().map(|why| format!("{space}: {why}")))
+        .collect();
+    if missing.is_empty() {
+        health
+            .lifecycle()
+            .restore(permguard_core::lifecycle::HOST, CAPABILITY);
+    } else {
         health.lifecycle().degrade(
             permguard_core::lifecycle::HOST,
             CAPABILITY,
-            "a join from an invitation is configured and has made no membership yet",
+            format!(
+                "a space holds no membership at the Control Plane it follows: {}",
+                missing.join("; ")
+            ),
         );
     }
-    tracing::info!(
-        event.name = "host.join_started",
-        component = "host",
-        invitation = %file.display(),
-        selector = %handoff.requested.selector,
-        "joining the Control Plane the Data Plane follows, with its space's token"
-    );
-    let mut backoff = Duration::from_secs(1);
-    let mut unanswered = false;
+}
+
+/// Joins `space`'s Control Plane, then asks again every [`ROUND`], and syncs every membership the
+/// join answered that this side still holds `pending`.
+async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &Joined) {
+    let mut wait = FIRST_RETRY;
     loop {
-        match api
-            .join_from_invitation(&handoff, join.name.clone(), join.groups.clone())
-            .await
-        {
-            Ok(view) => {
-                tracing::info!(
-                    event.name = "host.join_pending",
+        match api.join_followed(space).await {
+            Ok(views) => {
+                let live = views
+                    .iter()
+                    .filter(|view| {
+                        matches!(view.status.as_str(), "pending" | "active" | "suspended")
+                    })
+                    .count();
+                tracing::debug!(
+                    event.name = "host.join_answered",
                     component = "host",
-                    membership = %view.membership_id,
-                    status = %view.status,
-                    "joined: the membership waits for the coordinator's approval"
+                    space = %space,
+                    memberships = views.len(),
+                    "the Control Plane the space follows answered its join"
                 );
-                return Ok((view.status == "pending").then_some(view.membership_id));
+                // Admitted, the join is asked again at the round's pace; not yet, sooner, so a
+                // grant made just after the start is joined at once.
+                let outcome = if live == 0 {
+                    Err("no grant there admits it".to_owned())
+                } else {
+                    wait = ROUND;
+                    Ok(())
+                };
+                report(health, joined, space, outcome);
+                for view in views.iter().filter(|view| view.status == "pending") {
+                    match api.sync_joined(&view.membership_id).await {
+                        Ok(synced) if synced.status != "pending" => tracing::info!(
+                            event.name = "host.join_decided",
+                            component = "host",
+                            membership = %synced.membership_id,
+                            status = %synced.status,
+                            "the coordinator decided the membership this space joined"
+                        ),
+                        Ok(_) => {}
+                        Err(refusal) => tracing::warn!(
+                            event.name = "host.join_sync_failed",
+                            component = "host",
+                            membership = %view.membership_id,
+                            reason = %refusal.error().map(ToString::to_string).unwrap_or_default(),
+                            "the joined membership could not be synced: trying again"
+                        ),
+                    }
+                }
             }
-            Err(refusal) => match refusal.error() {
-                // Only a transport that did not reach the coordinator, or a coordinator that could
-                // not take it now, is asked again: a session refused, a Control Plane that does not
-                // prove its identifier, a task or an assurance the coordinator refused, is final.
-                Some(error) if permguard_host::api::members::retryable(&refusal) => {
-                    unanswered = true;
-                    let detail = error.internal_detail().unwrap_or_default();
-                    tracing::warn!(
-                        event.name = "host.join_retry",
-                        component = "host",
-                        invitation = %file.display(),
-                        reason = %error,
-                        // What the transport or the coordinator said: the operator's to diagnose
-                        // with, never a token or a secret.
-                        detail = detail,
-                        // Which side does not trust the other's authority, and what to change
-                        // (BUG-0337); empty for any other failure.
-                        hint = trust_hint(detail).unwrap_or_default(),
-                        after_seconds = backoff.as_secs(),
-                        "the coordinator did not take the join: trying again"
-                    );
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
+            Err(refusal) => {
+                let retryable = permguard_host::api::members::retryable(&refusal);
+                let (reason, detail) = refusal.error().map_or_else(
+                    || {
+                        (
+                            "refused by this Host's authorization".to_owned(),
+                            String::new(),
+                        )
+                    },
+                    |error| {
+                        (
+                            error.to_string(),
+                            error.internal_detail().unwrap_or_default().to_owned(),
+                        )
+                    },
+                );
+                tracing::warn!(
+                    event.name = if retryable { "host.join_retry" } else { "host.join_refused" },
+                    component = "host",
+                    space = %space,
+                    reason = %reason,
+                    // What the transport or the coordinator said: the operator's to diagnose
+                    // with, never a token or a secret.
+                    detail = %detail,
+                    // Which side does not trust the other's certificate, and what to change
+                    // (BUG-0337); empty for any other failure.
+                    hint = trust_hint(&detail).unwrap_or_default(),
+                    after_seconds = wait.as_secs(),
+                    "the Control Plane the space follows did not take its join: asking again"
+                );
+                report(health, joined, space, Err(reason));
+                // A refusal is asked again too, at the round's pace: rights and grants change at
+                // the Authority Plane and the Control Plane, never here.
+                if !retryable {
+                    wait = ROUND;
                 }
-                // An answer lost after the coordinator took the invitation leaves its pending
-                // membership there, and this retry refused as a spent invitation: said so, for
-                // the operator to approve it after checking its space, or to reject it.
-                Some(error) if unanswered && error.code() == codes::host::ENROLLMENT_REFUSED => {
-                    return Err(refuse(format!(
-                        "{error}; an earlier attempt went unanswered, so the coordinator may hold \
-                         this space's pending membership: approve it after checking its space, \
-                         or reject it and issue a new invitation"
-                    )));
-                }
-                Some(error) => return Err(refuse(error.to_string())),
-                None => return Err(refuse("refused by this Host's authorization".to_owned())),
-            },
+            }
         }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(ROUND);
     }
 }
 
@@ -280,190 +298,5 @@ mod trust {
             .is_some_and(|hint| hint.contains("admin.tls.cert"))
         );
         assert_eq!(trust_hint("connection refused"), None);
-    }
-}
-
-/// Syncs the memberships the joins made, all of them at each pass, until the coordinator decides
-/// each: approved, it is active and its tasks run; rejected, it says so; a membership this Host no
-/// longer knows is left. Every 15 seconds at first, then up to a minute apart.
-async fn await_decisions(api: &HostApi, mut waiting: Vec<String>) {
-    let mut every = Duration::from_secs(15);
-    while !waiting.is_empty() {
-        tokio::time::sleep(every).await;
-        let mut still = Vec::new();
-        for id in waiting {
-            match api.sync_joined(&id).await {
-                Ok(view) if view.status == "pending" => still.push(id),
-                Ok(view) => tracing::info!(
-                    event.name = "host.join_decided",
-                    component = "host",
-                    membership = %view.membership_id,
-                    status = %view.status,
-                    "the coordinator decided the membership this Host joined"
-                ),
-                Err(refusal)
-                    if refusal
-                        .error()
-                        .is_some_and(|error| error.code() == codes::host::MEMBERSHIP_UNKNOWN) =>
-                {
-                    tracing::error!(
-                        event.name = "host.join_sync_failed",
-                        component = "host",
-                        membership = %id,
-                        "the joined membership is unknown: it is no longer synced"
-                    );
-                }
-                Err(refusal) => {
-                    tracing::warn!(
-                        event.name = "host.join_sync_failed",
-                        component = "host",
-                        membership = %id,
-                        reason = %refusal.error().map(ToString::to_string).unwrap_or_default(),
-                        "the joined membership could not be synced: trying again"
-                    );
-                    still.push(id);
-                }
-            }
-        }
-        waiting = still;
-        every = (every * 2).min(MAX_BACKOFF);
-    }
-}
-
-/// The invitation handoff, from a regular file no other user can read, of a handoff's size.
-fn read(path: &Path) -> Result<InvitationHandoff, String> {
-    use std::io::Read as _;
-
-    let refused = |why: &str| format!("{}: {why}", path.display());
-    let named = std::fs::symlink_metadata(path).map_err(|error| refused(&error.to_string()))?;
-    // A Secret mounted by Kubernetes is a link to its current version: what it points to is read,
-    // and only once it is a regular file, so a pipe or a device at the path never blocks the read.
-    let target = std::fs::metadata(path).map_err(|error| refused(&error.to_string()))?;
-    if !target.is_file() {
-        return Err(refused("is not a regular file"));
-    }
-    let file = std::fs::File::open(path).map_err(|error| refused(&error.to_string()))?;
-    let opened = file
-        .metadata()
-        .map_err(|error| refused(&error.to_string()))?;
-    if !opened.is_file() || (!named.is_file() && !named.file_type().is_symlink()) {
-        return Err(refused("is not a regular file"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        // Readable by its owner and, where an orchestrator mounts it so, its group: never by
-        // every user of the machine.
-        if opened.permissions().mode() & 0o027 != 0 {
-            return Err(refused(
-                "is readable by every user or writable by its group: mount it 0400 or 0440",
-            ));
-        }
-    }
-    if opened.len() > MAX_BYTES {
-        return Err(refused("is larger than an invitation"));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| refused(&error.to_string()))?;
-    serde_json::from_slice(&bytes).map_err(|_| refused("is not an invitation handoff"))
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("pg-join-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a folder");
-        dir
-    }
-
-    fn write(path: &Path, text: &str, mode: u32) {
-        let _ = std::fs::remove_file(path);
-        std::fs::write(path, text).expect("written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-    }
-
-    const HANDOFF: &str = r#"{"version":1,"coordinator":{},"invite_id":"0198f2aa-0000-7000-8000-000000000002","token":"dG9rZW4","requested":{"selector":"plane/data/*","tasks":[]},"expires":"2099-01-01T00:00:00Z"}"#;
-
-    #[test]
-    fn an_invitation_file_is_read_only_when_no_other_user_can() {
-        let dir = scratch("read");
-        let file = dir.join("invitation-0");
-        write(&file, HANDOFF, 0o440);
-        let handoff = read(&file).expect("a handoff");
-        assert_eq!(handoff.invite_id, "0198f2aa-0000-7000-8000-000000000002");
-        #[cfg(unix)]
-        {
-            write(&file, HANDOFF, 0o444);
-            assert!(read(&file).is_err_and(|why| why.contains("every user")));
-            write(&file, HANDOFF, 0o460);
-            assert!(read(&file).is_err_and(|why| why.contains("writable by its group")));
-        }
-        write(&file, "{\"version\":1}", 0o400);
-        assert!(read(&file).is_err_and(|why| why.contains("not an invitation")));
-        write(
-            &file,
-            &"x".repeat(usize::try_from(MAX_BYTES).expect("small") + 1),
-            0o400,
-        );
-        assert!(read(&file).is_err_and(|why| why.contains("larger")));
-        assert!(read(&dir.join("absent")).is_err());
-        assert!(read(&dir).is_err_and(|why| why.contains("regular file")));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A handoff that names where or who its coordinator is, its address, Host id or fingerprint,
-    /// is refused at start: the coordinator is the Control Plane the joining space follows,
-    /// `dataPlane.control`, proved by its attestation, never what an invitation says.
-    #[test]
-    fn a_handoff_naming_its_coordinators_address_or_host_is_refused_at_start() {
-        let dir = scratch("address");
-        let file = dir.join("invitation-0");
-        for named in [
-            r#""address":"https://cp:5444""#,
-            r#""host_id":"0198f2aa-0000-7000-8000-000000000001""#,
-            r#""fingerprint":"sha256:aa""#,
-        ] {
-            write(
-                &file,
-                &HANDOFF.replace(
-                    r#""coordinator":{}"#,
-                    &format!(r#""coordinator":{{{named}}}"#),
-                ),
-                0o400,
-            );
-            let why = read(&file).expect_err("a coordinator named by the invitation");
-            assert!(why.contains("not an invitation handoff"), "{why}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_error_names_the_file_never_the_token() {
-        let dir = scratch("token");
-        let file = dir.join("invitation-0");
-        write(
-            &file,
-            &HANDOFF.replace("\"version\":1", "\"version\":1,\"extra\":true"),
-            0o400,
-        );
-        let why = read(&file).expect_err("an unknown field");
-        assert!(
-            why.contains("invitation-0") && !why.contains("dG9rZW4"),
-            "{why}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
