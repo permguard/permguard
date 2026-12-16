@@ -102,6 +102,19 @@ fn host(view: HostView) -> pb::AuditHost {
                 stated_at: behind.stated_at,
             })
             .collect(),
+        audit_rollback: view
+            .audit_rollback
+            .into_iter()
+            .map(|rolled| pb::TrailRollback {
+                trail: rolled.trail,
+                plane_id: rolled.plane_id,
+                class: rolled.class,
+                resource: rolled.resource,
+                acknowledged: rolled.acknowledged,
+                kept: rolled.kept,
+                stated_at: rolled.stated_at,
+            })
+            .collect(),
     }
 }
 

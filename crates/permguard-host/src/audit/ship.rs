@@ -75,7 +75,7 @@ pub enum Shipper {
 }
 
 impl Shipper {
-    fn plane_id(self) -> Option<[u8; 16]> {
+    pub fn plane_id(self) -> Option<[u8; 16]> {
         match self {
             Self::Host => None,
             Self::Space(plane_id) => Some(plane_id),
@@ -272,6 +272,55 @@ pub struct Heartbeat {
     pub generation: crate::membership::registration::record::Generation,
     /// Each trail of the Host, its own and its spaces', in order.
     pub trails: Vec<TrailHead>,
+    /// The trails this Audit Plane keeps less of than it acknowledged before, in order
+    /// (`req1-iam-community.md` Restore and clone, `audit_rollback`): empty while there is none.
+    pub audit_rollback: Vec<RolledBack>,
+    /// Sent by a Host that stops gracefully, its last: the Audit Plane ends every `audit.ship`
+    /// session of this boot, so the next boot registers at once, never refused as a clone.
+    pub stopping: bool,
+}
+
+/// A trail whose Audit Plane keeps less than it acknowledged to the Host (`audit_rollback`): an
+/// Audit Plane restored from an older backup. What only the Host's acknowledgement remembers is
+/// reported, never rebuilt (`req1-iam-community.md` Restore and clone).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolledBack {
+    /// `<class>:<resource>`.
+    pub trail: String,
+    /// The space that wrote it; absent for the Host's own.
+    pub plane_id: Option<[u8; 16]>,
+    /// The last record the Audit Plane acknowledged to the Host.
+    pub acknowledged: Option<u64>,
+    /// The last record it keeps now; absent when it keeps none, or did not say.
+    pub kept: Option<u64>,
+}
+
+impl RolledBack {
+    fn value(&self) -> Result<Value, RecordError> {
+        let mut entry = vec![(Value::Int(1), Value::Text(self.trail.clone()))];
+        if let Some(plane_id) = self.plane_id {
+            entry.push((Value::Int(2), Value::Bytes(plane_id.to_vec())));
+        }
+        if let Some(acknowledged) = self.acknowledged {
+            entry.push((Value::Int(3), uint(acknowledged)?));
+        }
+        if let Some(kept) = self.kept {
+            entry.push((Value::Int(4), uint(kept)?));
+        }
+        Ok(Value::Map(entry))
+    }
+
+    fn read(entry: Value) -> Result<Self, RecordError> {
+        let mut map = Labelled::from_value(entry, "an audit_rollback trail")?;
+        let rolled = Self {
+            trail: map.text(1)?,
+            plane_id: map.optional_id(2)?,
+            acknowledged: map.optional_uint(3)?,
+            kept: map.optional_uint(4)?,
+        };
+        map.finish()?;
+        Ok(rolled)
+    }
 }
 
 impl Heartbeat {
@@ -300,14 +349,34 @@ impl Heartbeat {
             Generation::Claim(value) => (Value::Int(5), uint(value)?),
             Generation::Lease(value) => (Value::Int(6), uint(value)?),
         };
-        let bytes = encode(vec![
+        let mut pairs = vec![
             (Value::Int(1), uint(VERSION)?),
             (Value::Int(2), Value::Text(self.audit_plane.clone())),
             (Value::Int(3), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(4), Value::Bytes(self.boot_id.to_vec())),
             generation,
             (Value::Int(7), Value::Array(trails)),
-        ])?;
+        ];
+        if !self.audit_rollback.is_empty() {
+            if self.audit_rollback.len() > MAX_HEARTBEAT_TRAILS {
+                return Err(RecordError(
+                    "an audit.ship heartbeat names too many trails rolled back".to_owned(),
+                ));
+            }
+            pairs.push((
+                Value::Int(8),
+                Value::Array(
+                    self.audit_rollback
+                        .iter()
+                        .map(RolledBack::value)
+                        .collect::<Result<_, _>>()?,
+                ),
+            ));
+        }
+        if self.stopping {
+            pairs.push((Value::Int(9), Value::Bool(true)));
+        }
+        let bytes = encode(pairs)?;
         bounded(&bytes, MAX_BATCH_BYTES, "an audit.ship heartbeat")?;
         Ok(bytes)
     }
@@ -337,11 +406,35 @@ impl Heartbeat {
             }
         };
         let entries = map.array(7)?;
+        let rolled = map.optional_array(8)?.unwrap_or_default();
+        // Present only as `true`: a Host that does not stop says nothing.
+        let stopping = match map.optional_boolean(9)? {
+            None => false,
+            Some(true) => true,
+            Some(false) => {
+                return Err(RecordError(
+                    "an audit.ship heartbeat says `stopping` only as true".to_owned(),
+                ));
+            }
+        };
         map.finish()?;
-        if entries.len() > MAX_HEARTBEAT_TRAILS {
+        if entries.len() > MAX_HEARTBEAT_TRAILS || rolled.len() > MAX_HEARTBEAT_TRAILS {
             return Err(RecordError(
                 "an audit.ship heartbeat names too many trails".to_owned(),
             ));
+        }
+        let mut audit_rollback: Vec<RolledBack> = Vec::with_capacity(rolled.len());
+        for entry in rolled {
+            let rolled = RolledBack::read(entry)?;
+            if audit_rollback.last().is_some_and(|before| {
+                (before.plane_id, &before.trail) >= (rolled.plane_id, &rolled.trail)
+            }) {
+                return Err(RecordError(
+                    "an audit.ship heartbeat names each trail rolled back once, in order"
+                        .to_owned(),
+                ));
+            }
+            audit_rollback.push(rolled);
         }
         let mut trails: Vec<TrailHead> = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -369,29 +462,69 @@ impl Heartbeat {
             boot_id,
             generation,
             trails,
+            audit_rollback,
+            stopping,
         })
     }
 }
 
-/// What the Audit Plane answers a heartbeat: that it heard the Host, by its clock.
+/// What the Audit Plane answers a heartbeat: that it heard the Host, by its clock, and what it
+/// keeps of each trail the heartbeat states, so the Host tells an Audit Plane that keeps less than
+/// it acknowledged (`audit_rollback`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatAck {
     pub audit_plane: String,
     pub host_id: [u8; 16],
     /// The Audit Plane's clock, seconds.
     pub received_at: u64,
+    /// Each trail the heartbeat states, in its order, with the last record kept here.
+    pub kept: Vec<TrailKept>,
 }
+
+/// One trail as the Audit Plane keeps it, answered to a heartbeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrailKept {
+    /// `<class>:<resource>`.
+    pub trail: String,
+    pub plane_id: Option<[u8; 16]>,
+    /// The sequence of the last record kept; absent while it keeps none.
+    pub through: Option<u64>,
+}
+
+/// The most bytes a heartbeat's acknowledgement takes: a heartbeat's, since it answers every
+/// trail the heartbeat states.
+pub const MAX_HEARTBEAT_ACK_BYTES: usize = MAX_BATCH_BYTES;
 
 impl HeartbeatAck {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let bytes = encode(vec![
+        if self.kept.len() > MAX_HEARTBEAT_TRAILS {
+            return Err(RecordError(
+                "an audit.ship heartbeat acknowledgement names too many trails".to_owned(),
+            ));
+        }
+        let mut pairs = vec![
             (Value::Int(1), Value::Text(self.audit_plane.clone())),
             (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(3), uint(self.received_at)?),
-        ])?;
+        ];
+        if !self.kept.is_empty() {
+            let mut kept = Vec::with_capacity(self.kept.len());
+            for trail in &self.kept {
+                let mut entry = vec![(Value::Int(1), Value::Text(trail.trail.clone()))];
+                if let Some(plane_id) = trail.plane_id {
+                    entry.push((Value::Int(2), Value::Bytes(plane_id.to_vec())));
+                }
+                if let Some(through) = trail.through {
+                    entry.push((Value::Int(3), uint(through)?));
+                }
+                kept.push(Value::Map(entry));
+            }
+            pairs.push((Value::Int(4), Value::Array(kept)));
+        }
+        let bytes = encode(pairs)?;
         bounded(
             &bytes,
-            MAX_ACK_BYTES,
+            MAX_HEARTBEAT_ACK_BYTES,
             "an audit.ship heartbeat acknowledgement",
         )?;
         Ok(bytes)
@@ -400,17 +533,36 @@ impl HeartbeatAck {
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         bounded(
             bytes,
-            MAX_ACK_BYTES,
+            MAX_HEARTBEAT_ACK_BYTES,
             "an audit.ship heartbeat acknowledgement",
         )?;
         let mut map = Labelled::read(bytes, "an audit.ship heartbeat acknowledgement")?;
-        let ack = Self {
-            audit_plane: map.text(1)?,
-            host_id: map.id(2)?,
-            received_at: map.uint(3)?,
-        };
+        let audit_plane = map.text(1)?;
+        let host_id = map.id(2)?;
+        let received_at = map.uint(3)?;
+        let entries = map.optional_array(4)?.unwrap_or_default();
         map.finish()?;
-        Ok(ack)
+        if entries.len() > MAX_HEARTBEAT_TRAILS {
+            return Err(RecordError(
+                "an audit.ship heartbeat acknowledgement names too many trails".to_owned(),
+            ));
+        }
+        let mut kept = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let mut map = Labelled::from_value(entry, "a trail kept")?;
+            kept.push(TrailKept {
+                trail: map.text(1)?,
+                plane_id: map.optional_id(2)?,
+                through: map.optional_uint(3)?,
+            });
+            map.finish()?;
+        }
+        Ok(Self {
+            audit_plane,
+            host_id,
+            received_at,
+            kept,
+        })
     }
 }
 
@@ -432,6 +584,30 @@ impl Shipped {
     /// The acknowledgement of `trail` shipped by `shipper`.
     pub fn of(&self, shipper: Shipper, trail: &str) -> Option<&Acked> {
         self.0.get(&(shipper, trail.to_owned()))
+    }
+
+    /// The trails `ack` shows its Audit Plane keeping less of than it acknowledged to this Host:
+    /// a last record kept below the one acknowledged, or none kept of a trail it acknowledged
+    /// records of (`req1-iam-community.md` Restore and clone, `audit_rollback`).
+    pub fn rolled_back(&self, ack: &HeartbeatAck) -> Vec<RolledBack> {
+        ack.kept
+            .iter()
+            .filter_map(|kept| {
+                let shipper = kept.plane_id.map_or(Shipper::Host, Shipper::Space);
+                let acked = self
+                    .of(shipper, &kept.trail)
+                    .filter(|acked| acked.audit_plane == ack.audit_plane)?;
+                let acknowledged = acked.through?;
+                kept.through
+                    .is_none_or(|through| through < acknowledged)
+                    .then(|| RolledBack {
+                        trail: kept.trail.clone(),
+                        plane_id: kept.plane_id,
+                        acknowledged: Some(acknowledged),
+                        kept: kept.through,
+                    })
+            })
+            .collect()
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
@@ -599,6 +775,11 @@ pub struct Pass {
     /// The refusals met, by trail: on `infrastructure_mismatch` the caller asks the Platform
     /// Plane's document again at once (Platform Plane, Refresh).
     pub refused: Vec<(String, Refusal)>,
+    /// The trails whose next batch, right after what the Audit Plane acknowledged, it refused as
+    /// a gap: it no longer keeps what it acknowledged (`audit_rollback`).
+    pub rolled_back: Vec<RolledBack>,
+    /// The trails a batch of which the Audit Plane acknowledged in this pass.
+    pub acknowledged: BTreeSet<(Option<[u8; 16]>, String)>,
 }
 
 /// One trail's records and seals not yet acknowledged.
@@ -659,6 +840,12 @@ impl Shipping {
             shipped,
             host_id,
         }
+    }
+
+    /// The trails `ack`, a heartbeat's answer, shows kept short of what its Audit Plane
+    /// acknowledged ([`Shipped::rolled_back`]).
+    pub fn rolled_back(&self, ack: &HeartbeatAck) -> Result<Vec<RolledBack>, String> {
+        Ok(self.shipped.load()?.rolled_back(ack))
     }
 
     /// One pass: every trail's records and seals not yet acknowledged, to the Audit Plane
@@ -798,10 +985,26 @@ impl Shipping {
                         let sent = batch.seals.len();
                         trail.seals.drain(..sent);
                         trail.first = false;
+                        pass.acknowledged
+                            .insert((trail.shipper.plane_id(), trail.trail.clone()));
                         pass.shipped += 1;
                         moved = true;
                     }
                     Err(refusal) => {
+                        // A gap refused right after what this very Audit Plane acknowledged: it
+                        // no longer keeps it (Restore and clone, `audit_rollback`).
+                        if refusal.code == permguard_core::codes::common::CONFLICT
+                            && !trail.first
+                            && trail.handover.is_none()
+                            && trail.through.is_some()
+                        {
+                            pass.rolled_back.push(RolledBack {
+                                trail: trail.trail.clone(),
+                                plane_id: trail.shipper.plane_id(),
+                                acknowledged: trail.through,
+                                kept: None,
+                            });
+                        }
                         pass.behind += 1;
                         pass.refused.push((trail.trail.clone(), refusal));
                         stopped[at] = true;

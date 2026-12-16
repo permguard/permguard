@@ -323,7 +323,18 @@
         { "label": 4, "name": "boot_id", "type": "bytes", "occurs": "required", "note": "16 bytes, drawn at each start; never ordered" },
         { "label": 5, "name": "claim_generation", "type": "uint", "occurs": "optional", "note": "on a volume; exactly one of labels 5 and 6" },
         { "label": 6, "name": "lease_generation", "type": "uint", "occurs": "optional", "note": "on a shared Host; exactly one of labels 5 and 6" },
-        { "label": 7, "name": "trails", "type": "array<map:audit_ship_heartbeat_trail>", "occurs": "required", "note": "every trail of the Host, its own and its spaces', by space then trail, at most 65536" }
+        { "label": 7, "name": "trails", "type": "array<map:audit_ship_heartbeat_trail>", "occurs": "required", "note": "every trail of the Host, its own and its spaces', by space then trail, at most 65536" },
+        { "label": 8, "name": "audit_rollback", "type": "array<map:audit_ship_rollback>", "occurs": "optional", "note": "the trails the Audit Plane it is sent to keeps less of than it acknowledged to the Host (`audit_rollback`, an Audit Plane restored from an older backup), by space then trail, at most 65536; absent while there is none" },
+        { "label": 9, "name": "stopping", "type": "bool", "occurs": "optional", "note": "only `true`: the Host's last heartbeat as it stops gracefully; the Audit Plane ends every `audit.ship` session of this boot, the Host's own and its spaces', so the next boot registers at once" }
+      ]
+    },
+    "audit_ship_rollback": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`" },
+        { "label": 2, "name": "plane_id", "type": "bytes", "occurs": "optional", "note": "16 bytes, the space that wrote the trail; absent for the Host's own" },
+        { "label": 3, "name": "acknowledged", "type": "uint", "occurs": "optional", "note": "the last record the Audit Plane acknowledged, as the Host keeps it" },
+        { "label": 4, "name": "kept", "type": "uint", "occurs": "optional", "note": "the last record the Audit Plane keeps now; absent when it keeps none, or did not say" }
       ]
     },
     "audit_ship_heartbeat_trail": {
@@ -340,7 +351,16 @@
       "fields": [
         { "label": 1, "name": "audit_plane", "type": "text", "occurs": "required", "note": "the Audit Plane that heard the Host" },
         { "label": 2, "name": "host_id", "type": "bytes", "occurs": "required", "note": "16 bytes" },
-        { "label": 3, "name": "received_at", "type": "uint", "occurs": "required", "note": "the Audit Plane's clock, seconds" }
+        { "label": 3, "name": "received_at", "type": "uint", "occurs": "required", "note": "the Audit Plane's clock, seconds" },
+        { "label": 4, "name": "kept", "type": "array<map:audit_ship_heartbeat_kept>", "occurs": "optional", "note": "each trail the heartbeat states, in its order, as this Audit Plane keeps it: what the Host compares with what it was acknowledged, reporting `audit_rollback` when it is less" }
+      ]
+    },
+    "audit_ship_heartbeat_kept": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`" },
+        { "label": 2, "name": "plane_id", "type": "bytes", "occurs": "optional", "note": "16 bytes; absent for the Host's own trail" },
+        { "label": 3, "name": "through", "type": "uint", "occurs": "optional", "note": "the sequence of the last record kept; absent while it keeps none" }
       ]
     },
     "audit_shipped": {

@@ -3209,15 +3209,20 @@ Examples:
     /// Each space the restore left awaiting takes its trails' records past the snapshot's
     /// `security_seq`, verified by their seals, and its Plane serves once reconciled.
     #[command(
-        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the others are still settled; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled. On `postgresql-s3` name the server's configuration with --server-config: the Host's lease is taken as the fence while it runs.
+        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the others are still settled; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled; under `regulated` --accept-risk records a plan, which another operator approves with `restore reconcile approve <plan> --operator <name>`. On `postgresql-s3` name the server's configuration with --server-config: the Host's lease is taken as the fence while it runs.
 
 Examples:
   permguard restore reconcile --volume /var/lib/permguard --server-config /etc/permguard/config.yml
   permguard restore reconcile --volume ./volume --keys host-operations.json -o json
   permguard restore reconcile --volume ./volume --accept-risk \"the Audit Plane was lost\" --operator mario
-  permguard restore reconcile --server-config /etc/permguard/config.yml"
+  permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --volume ./volume --operator lucia
+  permguard restore reconcile --server-config /etc/permguard/config.yml",
+        args_conflicts_with_subcommands = true
     )]
     Reconcile {
+        /// Approve a plan to accept a space's risk, under `regulated`.
+        #[command(subcommand)]
+        approve: Option<ReconcileAction>,
         /// A `host.operations` key document kept apart from the volume (`host keys export`),
         /// beside the volume's own keys, for seals signed after the snapshot: only the keys a
         /// binding of the Host's identity attests count. Repeated.
@@ -3230,6 +3235,29 @@ Examples:
         /// Who accepts the risk, recorded with it.
         #[arg(long, value_name = "NAME", requires = "accept_risk")]
         operator: Option<String>,
+    },
+}
+
+/// `permguard restore reconcile …`, offline.
+#[derive(Debug, Subcommand)]
+pub enum ReconcileAction {
+    /// Approve, as a second operator, a plan `--accept-risk` recorded under dual control.
+    ///
+    /// The space is settled as `risk_accepted`, both operators recorded, and its next epoch
+    /// opened.
+    #[command(
+        after_help = "Under `regulated` accepting the risk of a restore takes `operations.dual_control`: the operator who planned it cannot approve it.
+
+Examples:
+  permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --volume ./volume --operator lucia
+  permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --server-config /etc/permguard/config.yml --operator lucia -o json"
+    )]
+    Approve {
+        /// The plan `restore reconcile --accept-risk` answered.
+        plan: String,
+        /// Who approves it: never the operator who planned it.
+        #[arg(long, value_name = "NAME")]
+        operator: String,
     },
 }
 

@@ -11,6 +11,7 @@
 //!                         registration of this boot and generation, acknowledged there
 //! nothing shipped, nothing behind ─▶ a heartbeat: boot, generation, each trail's head
 //! infrastructure_mismatch         ─▶ the Platform Plane's document asked again at once
+//! less kept than acknowledged     ─▶ `audit_rollback`: recorded, in the heartbeat and degraded
 //! ```
 //!
 //! | Rule                 | Here                                                                 |
@@ -18,8 +19,10 @@
 //! | the record held      | the Platform Plane unreachable changes nothing: the held record serves |
 //! | the boot that ships  | a space ships, and the Host sends its heartbeat, only under a registration of this boot and generation the Audit Plane acknowledged, so the session it records names the boot that ships |
 //! | one holder           | the pass runs inside the Host's registering job ([`crate::registering`]), one instance of a shared Host at a time, under the generation it registered with |
+//! | `audit_rollback`     | an Audit Plane that refuses as a gap the batch right after what it acknowledged, or whose heartbeat answer keeps less than it acknowledged, restored from an older backup: each trail recorded once in the Host's trail, stated in every heartbeat, `degraded: audit_rollback` and counted, until it keeps it again; never rebuilt |
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::BoxFuture;
 use permguard_core::codes;
@@ -29,7 +32,8 @@ use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::platform::PlatformRecord;
 use permguard_host::audit::Engine;
 use permguard_host::audit::ship::{
-    Ack, AuditPlane, Batch, Destination, Heartbeat, HeartbeatAck, Shipper, Shipping, TrailHead,
+    Ack, AuditPlane, Batch, Destination, Heartbeat, HeartbeatAck, RolledBack, Shipper, Shipping,
+    TrailHead,
 };
 use permguard_host::membership::registration::host::Registered;
 use permguard_host::membership::registration::record::Generation;
@@ -57,6 +61,13 @@ pub const WAITING: Metric = Metric::gauge(
     "permguard_audit_ship_trails_waiting",
     "Trails waiting for their handover to the Audit Plane the record names.",
 );
+/// The trails the Audit Plane keeps less of than it acknowledged (`audit_rollback`).
+pub const ROLLED_BACK: Metric = Metric::gauge(
+    "permguard_audit_ship_trails_rolled_back",
+    "Trails the Audit Plane keeps less of than it acknowledged to this Host (audit_rollback).",
+);
+/// What the Host reports while its Audit Plane keeps less than it acknowledged.
+pub const AUDIT_ROLLBACK: &str = "audit_rollback";
 
 /// What the shipping pass runs with.
 pub struct Shipped {
@@ -68,6 +79,116 @@ pub struct Shipped {
     /// How far the trails stand behind the Audit Plane: told of every batch and heartbeat it
     /// acknowledged.
     pub lag: Arc<permguard_host::audit::lag::ShipLag>,
+    /// Where `audit_rollback` is reported: the Host's readiness, `host status`.
+    pub lifecycle: permguard_core::lifecycle::Lifecycle,
+    /// The trails the Audit Plane keeps less of than it acknowledged, by space and trail.
+    pub rollback: Rollback,
+}
+
+/// The trails the Host found its Audit Plane keeping less of than it acknowledged
+/// (`req1-iam-community.md` Restore and clone: "every Host keeps the last acknowledgement it got,
+/// and reports `audit_rollback` when the Audit Plane no longer holds it").
+#[derive(Debug, Default)]
+pub struct Rollback(Mutex<BTreeMap<TrailOf, RolledBack>>);
+
+/// A trail by the space that wrote it, the Host's own under `None`, and its name.
+type TrailOf = (Option<[u8; 16]>, String);
+
+impl Rollback {
+    /// The trails held, in a heartbeat's order.
+    pub fn current(&self) -> Vec<RolledBack> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Adds `found`, and forgets each trail of `kept_again`: answers the trails new to it.
+    fn update<'a>(
+        &self,
+        found: impl IntoIterator<Item = &'a RolledBack>,
+        kept_again: impl Fn(&TrailOf) -> bool,
+    ) -> Vec<RolledBack> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|trail, _| !kept_again(trail));
+        let mut new = Vec::new();
+        for rolled in found {
+            let key = (rolled.plane_id, rolled.trail.clone());
+            if !held.contains_key(&key) {
+                new.push(rolled.clone());
+            }
+            held.insert(key, rolled.clone());
+        }
+        new
+    }
+}
+
+/// Records each trail newly found rolled back in the Host's trail, and reports what is held now:
+/// `degraded: audit_rollback`, naming the trails, and the gauge.
+fn report_rollback(shipped: &Shipped, audit_plane: &Identifier, new: &[RolledBack]) {
+    let audit_plane_text = audit_plane.to_string();
+    for rolled in new {
+        let plane_id = rolled
+            .plane_id
+            .map(|plane_id| PlaneId::from_bytes(plane_id).to_string());
+        let mut facts = vec![
+            ("audit_plane", permguard_core::Fact::Text(&audit_plane_text)),
+            ("trail", permguard_core::Fact::Text(&rolled.trail)),
+        ];
+        if let Some(plane_id) = &plane_id {
+            facts.push(("plane_id", permguard_core::Fact::Text(plane_id)));
+        }
+        if let Some(acknowledged) = rolled.acknowledged {
+            facts.push(("acknowledged", permguard_core::Fact::Uint(acknowledged)));
+        }
+        if let Some(kept) = rolled.kept {
+            facts.push(("kept", permguard_core::Fact::Uint(kept)));
+        }
+        let event = permguard_core::AuditEvent::new(
+            permguard_host::audit::AUDIT_ROLLBACK,
+            permguard_core::Subject::System("audit-ship"),
+        )
+        .with_facts(&facts);
+        if let Err(error) = shipped.engine.append(&event, None) {
+            tracing::error!(
+                event.name = "host.audit_rollback_unrecorded",
+                component = "host",
+                error = %error,
+                "an audit_rollback could not be recorded in the Host's trail"
+            );
+        }
+        tracing::error!(
+            event.name = "host.audit_rollback",
+            component = "host",
+            audit_plane = %audit_plane,
+            trail = %rolled.trail,
+            acknowledged = rolled.acknowledged,
+            kept = rolled.kept,
+            "the Audit Plane keeps less of a trail than it acknowledged: restored from an older \
+             backup; the loss is reported, never rebuilt"
+        );
+    }
+    let held = shipped.rollback.current();
+    shipped.metrics.set(&ROLLED_BACK, &[], held.len() as f64);
+    if held.is_empty() {
+        shipped
+            .lifecycle
+            .restore(permguard_core::lifecycle::HOST, AUDIT_ROLLBACK);
+    } else {
+        shipped.lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            AUDIT_ROLLBACK,
+            format!(
+                "the Audit Plane `{audit_plane}` keeps less than it acknowledged of: {}",
+                held.iter()
+                    .map(|rolled| rolled.trail.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
 }
 
 /// A link that lets a shipper through only under its registration of this boot and generation,
@@ -212,20 +333,28 @@ pub async fn pass(
     if pass.shipped > 0 {
         shipped.lag.acknowledged(now);
     }
+    let new = shipped
+        .rollback
+        .update(&pass.rolled_back, |trail| pass.acknowledged.contains(trail));
+    report_rollback(shipped, &destination.audit_plane, &new);
     let mut passed = Passed {
         shipped: pass.shipped,
         behind: pass.behind,
         waiting: pass.waiting,
         heartbeat: false,
-        released: pass.released,
+        released: pass.released.clone(),
     };
-    if pass.shipped == 0 && pass.behind == 0 {
+    // A trail the Audit Plane refuses for what it lost never ships again: the Host is heard all
+    // the same, its heartbeat stating the loss.
+    if pass.shipped == 0 && pass.behind == pass.rolled_back.len() {
         let heartbeat = Heartbeat {
             audit_plane: destination.audit_plane.to_string(),
             host_id: shipped.host_id,
             boot_id,
             generation,
             trails: heads(&shipped.engine)?,
+            audit_rollback: shipped.rollback.current(),
+            stopping: false,
         };
         match gated.heartbeat(&destination, &heartbeat).await {
             Ok(ack)
@@ -234,6 +363,18 @@ pub async fn pass(
                 shipped.metrics.count(&HEARTBEATS, &[(OUTCOME, "ok")]);
                 shipped.lag.acknowledged(now);
                 passed.heartbeat = true;
+                // What the Audit Plane keeps of every trail stated, against what it acknowledged:
+                // the trails it keeps again are forgotten, those it keeps less of held.
+                let found = shipped.shipping.rolled_back(&ack)?;
+                let stated: std::collections::BTreeSet<_> = ack
+                    .kept
+                    .iter()
+                    .map(|kept| (kept.plane_id, kept.trail.clone()))
+                    .collect();
+                let new = shipped
+                    .rollback
+                    .update(&found, |trail| stated.contains(trail));
+                report_rollback(shipped, &destination.audit_plane, &new);
             }
             Ok(_) => {
                 shipped.metrics.count(&HEARTBEATS, &[(OUTCOME, "refused")]);
@@ -264,6 +405,82 @@ pub async fn pass(
         platform.want();
     }
     Ok(passed)
+}
+
+/// The generation the Host's own registration at `audit_plane` was made under, when it was made
+/// under the boot `boot_id`: what its heartbeat names.
+fn held_generation(
+    registered: &Registered,
+    audit_plane: &Identifier,
+    boot_id: &[u8; 16],
+) -> Option<Generation> {
+    let made = registered
+        .coordinators
+        .get(&audit_plane.to_string())?
+        .spaces
+        .get(&PlaneId::HOST.to_string())?
+        .made
+        .as_ref()?;
+    if made.boot_id != permguard_host::identity::record::uuid_text(boot_id) {
+        return None;
+    }
+    match made.generation_kind.as_str() {
+        "claim" => Some(Generation::Claim(made.generation)),
+        "lease" => Some(Generation::Lease(made.generation)),
+        _ => None,
+    }
+}
+
+/// The last heartbeat of a Host that stops gracefully, `stopping`: the Audit Plane `record` names
+/// ends every `audit.ship` session of the boot `boot_id`, the Host's own and its spaces', so the
+/// next boot registers at once (`req1-iam-community.md` Key registration). Recorded in the Host's
+/// trail first, so the record ships with the next boot. Sent only under the Host's registration of
+/// this boot there; without one there is no session of this boot to end.
+pub async fn stop(
+    shipped: &Shipped,
+    record: &PlatformRecord,
+    link: &dyn AuditPlane,
+    registered: &Registered,
+    boot_id: [u8; 16],
+) -> Result<(), String> {
+    let destination = Destination::of(record);
+    let Some(generation) = held_generation(registered, &destination.audit_plane, &boot_id) else {
+        return Ok(());
+    };
+    let audit_plane = destination.audit_plane.to_string();
+    let facts = [("audit_plane", permguard_core::Fact::Text(&audit_plane))];
+    let event = permguard_core::AuditEvent::new(
+        permguard_host::audit::AUDIT_SHIP_CLOSED,
+        permguard_core::Subject::System("audit-ship"),
+    )
+    .with_facts(&facts);
+    shipped
+        .engine
+        .append(&event, None)
+        .map_err(|error| format!("recording the close: {error}"))?;
+    let heartbeat = Heartbeat {
+        audit_plane: destination.audit_plane.to_string(),
+        host_id: shipped.host_id,
+        boot_id,
+        generation,
+        trails: heads(&shipped.engine)?,
+        audit_rollback: shipped.rollback.current(),
+        stopping: true,
+    };
+    let gated = Registering {
+        link,
+        registered,
+        boot_id,
+        generation,
+    };
+    let ack = gated
+        .heartbeat(&destination, &heartbeat)
+        .await
+        .map_err(|refusal| format!("{}: {}", refusal.code, refusal.reason))?;
+    if ack.audit_plane != heartbeat.audit_plane || ack.host_id != heartbeat.host_id {
+        return Err("the Audit Plane answered for another Host or another Plane".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -315,6 +532,7 @@ mod tests {
                     audit_plane: destination.audit_plane.to_string(),
                     host_id: heartbeat.host_id,
                     received_at: 0,
+                    kept: Vec::new(),
                 })
             })
         }
@@ -370,6 +588,8 @@ mod tests {
             boot_id,
             generation,
             trails: Vec::new(),
+            audit_rollback: Vec::new(),
+            stopping: false,
         };
         let gated = |boot_id, generation| Registering {
             link: &link,

@@ -2093,6 +2093,7 @@ async fn test_a_forensic_volume_is_never_served() {
                 plan_id: [8; 16],
                 awaiting: Vec::new(),
                 settled: Vec::new(),
+                plans: Vec::new(),
             },
             Initiator::System("test".to_owned()),
         )

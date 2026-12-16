@@ -36,6 +36,11 @@ authority-refresh = ["dep:permguard-client", "permguard-client/authority-refresh
 # attestation and token, to mirror its policies and ship its decisions and events. It binds no
 # listener.
 membership = ["dep:permguard-client", "permguard-client/peer"]
+# The partition's Audit and Inventory Plane when the platform record names them in another
+# process: the Host enrolls and registers there, ships its trails (`audit.ship`) and sends its
+# report (`inventory.report`) on their Peer API, as a server Host does, each server proved under
+# `platform.anchor`. Without it, a record naming one this process does not run refuses the start.
+shared-planes = ["dep:permguard-client", "permguard-client/authority", "permguard-client/http"]
 # The remote custodies of the Host's keys.
 kms = ["permguard-offline/kms"]
 pkcs11 = ["permguard-offline/pkcs11"]

@@ -348,6 +348,22 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
     assert_eq!(store.session(&SPACE, &boot_a).unwrap(), None);
     assert_eq!(store.session(&SPACE, &boot_b).unwrap(), Some(9_500));
 
+    // A boot that stops ends its sessions, the Host's own and its spaces', and no other boot's.
+    store
+        .open_session(&session(HOST, [0; 16], boot_b, 9_500), 5_100)
+        .unwrap();
+    assert_eq!(store.close_sessions(&HOST, &boot_b).unwrap(), 2);
+    assert_eq!(store.session(&SPACE, &boot_b).unwrap(), None);
+    assert_eq!(
+        store.session(&[0; 16], &boot_b).unwrap(),
+        Some(7_000),
+        "another Host's own space under that boot stays"
+    );
+    assert_eq!(store.close_sessions(&HOST, &boot_b).unwrap(), 0);
+    store
+        .open_session(&session(HOST, SPACE, boot_b, 9_500), 5_100)
+        .unwrap();
+
     // A heartbeat's statement is kept once its commit agrees, in place of the one before it.
     let stated = |at| Stated {
         host_id: HOST,
@@ -358,6 +374,13 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
             plane_id: None,
             last_seq: Some(at),
             checkpoint: Some(format!("sha256:{}", "0".repeat(64))),
+        }],
+        // What the Host reported this Audit Plane keeping less of than it acknowledged.
+        audit_rollback: vec![crate::store::StatedRollback {
+            trail: "security:host".to_owned(),
+            plane_id: None,
+            acknowledged: Some(at + 1),
+            kept: Some(at),
         }],
     };
     assert_eq!(store.stated(&HOST).unwrap(), None);

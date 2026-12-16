@@ -224,6 +224,12 @@ pub const AUDIT_AUTHORITY_TRUSTED: &str = "host.authority.trusted";
 pub const AUDIT_PLATFORM_FOLLOWED: &str = "host.platform.followed";
 /// A Platform Plane's document the Host does not follow, `platform_changed`, and why.
 pub const AUDIT_PLATFORM_CHANGED: &str = "host.platform.changed";
+/// A trail its Audit Plane keeps less of than it acknowledged to this Host, `audit_rollback`
+/// (`req1-iam-community.md` Restore and clone): an Audit Plane restored from an older backup.
+pub const AUDIT_ROLLBACK: &str = "host.audit.rollback";
+/// A Host stopping gracefully ended the `audit.ship` sessions of its boot at its Audit Plane, so
+/// the next boot registers at once (`req1-iam-community.md` Key registration).
+pub const AUDIT_SHIP_CLOSED: &str = "host.audit.ship_closed";
 
 /// never the token.
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
@@ -552,6 +558,31 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
+    // A Host stopping gracefully ends its boot's `audit.ship` sessions at its Audit Plane.
+    ActionSchema {
+        action: AUDIT_SHIP_CLOSED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[("audit_plane", FactType::Text(512))],
+        max_bytes: 4 * 1024,
+        phases: false,
+    },
+    // An Audit Plane that keeps less of a trail than it acknowledged to this Host: what it
+    // acknowledged and what it keeps now, the loss reported, never rebuilt.
+    ActionSchema {
+        action: AUDIT_ROLLBACK,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("audit_plane", FactType::Text(512)),
+            ("trail", FactType::Text(2048)),
+            ("plane_id", FactType::Text(36)),
+            ("acknowledged", FactType::Uint),
+            ("kept", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
     // A Host API call an access token allowed: its `jti` and operation.
     ActionSchema {
         action: AUTHZ_TOKEN,
@@ -599,6 +630,8 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("host.restore.planned", HOST),
     mutation("host.restore.completed", HOST),
     mutation(crate::restore::AUDIT_RECONCILED, HOST),
+    // Under `regulated`, a plan to accept a space's risk, which another operator approves.
+    mutation(crate::restore::AUDIT_RISK_PLANNED, HOST),
     ActionSchema {
         action: crate::restore::AUDIT_RISK_ACCEPTED,
         class: Class::Security,

@@ -1060,6 +1060,7 @@ fn restore_samples() -> Vec<Sample> {
                     plan_id: SCOPE_ID,
                     awaiting: awaiting(mode),
                     settled: Vec::new(),
+                    plans: Vec::new(),
                 }
                 .encode()
                 .expect("encodes"),
@@ -1084,6 +1085,7 @@ fn restore_samples() -> Vec<Sample> {
                 plan_id: SCOPE_ID,
                 awaiting: awaiting(Mode::Dr),
                 settled: Vec::new(),
+                plans: Vec::new(),
             }
             .settle(settled(
                 PlaneId::from_bytes(ZONE_ID),
@@ -1102,6 +1104,34 @@ fn restore_samples() -> Vec<Sample> {
                 "restore_marker",
                 marker.encode().expect("encodes"),
                 &[],
+                Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
+            )
+        }))
+        .chain(std::iter::once({
+            // Under dual control: a plan to accept a space's risk, awaiting its approval (D-890).
+            let marker = Marker {
+                mode: Mode::Dr,
+                at: 1_800_000_000,
+                generation: 3,
+                previous_boot_id: ZONE_ID,
+                plan_id: SCOPE_ID,
+                awaiting: awaiting(Mode::Dr),
+                settled: Vec::new(),
+                plans: Vec::new(),
+            }
+            .plan(permguard_host::restore::RiskPlan {
+                plan_id: SCOPE_ID,
+                plane_id: PlaneId::from_bytes(ZONE_ID),
+                last: SecuritySeq::new(0, 9),
+                reason: "the Audit Plane was lost".to_owned(),
+                operator: "mario".to_owned(),
+                at: 1_800_000_100,
+            })
+            .expect("planned");
+            sample(
+                "restore_marker",
+                marker.encode().expect("encodes"),
+                &["restore_marker.plans"],
                 Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
             )
         }))
@@ -3714,14 +3744,34 @@ fn audit_samples() -> Vec<Sample> {
                         checkpoint: None,
                     },
                 ],
+                audit_rollback: vec![
+                    ship::RolledBack {
+                        trail: "operations:host".to_owned(),
+                        plane_id: None,
+                        acknowledged: None,
+                        kept: None,
+                    },
+                    ship::RolledBack {
+                        trail: "security:plane/data".to_owned(),
+                        plane_id: Some([0x0A; 16]),
+                        acknowledged: Some(9),
+                        kept: Some(3),
+                    },
+                ],
+                stopping: true,
             }
             .encode()
             .expect("encodes"),
             &[
                 "audit_ship_heartbeat.claim_generation",
+                "audit_ship_heartbeat.audit_rollback",
+                "audit_ship_heartbeat.stopping",
                 "audit_ship_heartbeat_trail.plane_id",
                 "audit_ship_heartbeat_trail.last_seq",
                 "audit_ship_heartbeat_trail.checkpoint",
+                "audit_ship_rollback.plane_id",
+                "audit_ship_rollback.acknowledged",
+                "audit_ship_rollback.kept",
             ],
             Some(Box::new(|bytes: &[u8]| {
                 verdict(ship::Heartbeat::decode(bytes))
@@ -3735,6 +3785,8 @@ fn audit_samples() -> Vec<Sample> {
                 boot_id: [0xb1; 16],
                 generation: permguard_host::membership::registration::record::Generation::Lease(9),
                 trails: Vec::new(),
+                audit_rollback: Vec::new(),
+                stopping: false,
             }
             .encode()
             .expect("encodes"),
@@ -3749,10 +3801,41 @@ fn audit_samples() -> Vec<Sample> {
                 audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
                 host_id: HOST_ID,
                 received_at: 1_800_086_400,
+                kept: Vec::new(),
             }
             .encode()
             .expect("encodes"),
             &[],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::HeartbeatAck::decode(bytes))
+            })),
+        ),
+        sample(
+            "audit_ship_heartbeat_ack",
+            ship::HeartbeatAck {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                received_at: 1_800_086_400,
+                kept: vec![
+                    ship::TrailKept {
+                        trail: "operations:host".to_owned(),
+                        plane_id: None,
+                        through: Some(4),
+                    },
+                    ship::TrailKept {
+                        trail: "security:plane/data".to_owned(),
+                        plane_id: Some([0x0A; 16]),
+                        through: None,
+                    },
+                ],
+            }
+            .encode()
+            .expect("encodes"),
+            &[
+                "audit_ship_heartbeat_ack.kept",
+                "audit_ship_heartbeat_kept.plane_id",
+                "audit_ship_heartbeat_kept.through",
+            ],
             Some(Box::new(|bytes: &[u8]| {
                 verdict(ship::HeartbeatAck::decode(bytes))
             })),

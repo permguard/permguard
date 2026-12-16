@@ -3959,22 +3959,40 @@ impl Composition {
         // follows. At once each is reached, then every `audit.ship_interval` and
         // `inventory.report_interval`, with the record held while the Platform Plane is
         // unreachable. An embedded Host publishes no coordinator of its own, its Planes being
-        // facades its application calls (D-584): it runs the pass only when its Data Plane
-        // follows a Control Plane, as a member registers there before any session.
-        let peers = (!config.is_embedded())
-            .then(|| {
-                self.shared_peers
-                    .as_ref()
-                    .map(|reach| reach(config, &context))
-                    .transpose()
-            })
+        // facades its application calls (D-584): it runs the pass when its Data Plane follows a
+        // Control Plane, as a member registers there before any session, and when its record names
+        // an Audit or Inventory Plane in another process, which it reaches on its Peer API as a
+        // server Host does; one its application composes beside it is a facade, registered
+        // nowhere.
+        let peers = self
+            .shared_peers
+            .as_ref()
+            .map(|reach| reach(config, &context))
             .transpose()
-            .context("building how this Host reaches its Audit and Inventory Plane")?
-            .flatten();
+            .context("building how this Host reaches its Audit and Inventory Plane")?;
+        let local: Vec<permguard_core::identifier::Identifier> = if config.is_embedded() {
+            placed
+                .iter()
+                .map(|placed| placed.attested.identifier.clone())
+                .filter(|identifier| {
+                    matches!(
+                        identifier.kind(),
+                        permguard_core::identifier::Kind::AuditPlane
+                            | permguard_core::identifier::Kind::InventoryPlane
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if config.is_embedded() && peers.is_none() {
+            embedded_reaches_its_shared_planes(&platform, &local, context.health())?;
+        }
+        let ships = !config.is_embedded() || peers.is_some();
         // How many spaces the registering pass registered at the Control Plane each follows: what
         // a join at start waits for (SEC-002).
         let (at_control_planes, registered_at_control) = tokio::sync::watch::channel(0_usize);
-        let _registering = (!config.is_embedded() || dials_out)
+        let registering = (ships || dials_out)
         .then(|| -> Result<crate::registering::Driven> {
             use crate::registering::{Driving, Registers};
             use permguard_host::membership::registration::host::Registrant;
@@ -4038,7 +4056,8 @@ impl Composition {
                 // The acknowledgements the Host keeps, the one store retention and the audit watch
                 // read: `host/shipped.cbor` on a volume, a row of the shared state on
                 // `postgresql-s3`.
-                shipping: (!config.is_embedded()).then(|| crate::audit_ship::Shipped {
+                local: local.clone(),
+                shipping: ships.then(|| crate::audit_ship::Shipped {
                     shipping: permguard_host::audit::ship::Shipping::new(
                         Arc::clone(&audit_engine),
                         Arc::clone(&shipped_store),
@@ -4048,12 +4067,14 @@ impl Composition {
                     host_id: host_identity.host_id(),
                     metrics: context.metrics().clone(),
                     lag: Arc::clone(&ship_lag),
+                    lifecycle: context.health().lifecycle().clone(),
+                    rollback: crate::audit_ship::Rollback::default(),
                 }),
                 nudged: Arc::clone(&ship_nudged),
                 reporting: space_attestations
                     .iter()
                     .find(|attestation| attestation.space.is_none())
-                    .filter(|_| !config.is_embedded())
+                    .filter(|_| ships)
                     .map(|host| {
                         crate::reporting::Reporting::new(
                             host.identifier.clone(),
@@ -4074,7 +4095,11 @@ impl Composition {
                                                 &placed.attested.config,
                                                 plane,
                                             )
-                                        }),
+                                        })
+                                        // A listener without TLS is reached from nowhere but
+                                        // its own loopback: reported absent, as one not
+                                        // reachable from outside (Inventory Plane, Endpoints).
+                                        .filter(|url| url.starts_with("https://")),
                                     component: placed.key.to_owned(),
                                 })
                                 .collect(),
@@ -4089,6 +4114,8 @@ impl Composition {
                 report_every: config.inventory_report_interval(),
                 time: Arc::clone(&time),
                 at_control_planes,
+                lifecycle: context.health().lifecycle().clone(),
+                metrics: context.metrics().clone(),
             }))
         })
         .transpose()?;
@@ -4286,7 +4313,7 @@ impl Composition {
             Some(api) => crate::join::drive(
                 Arc::clone(api),
                 context.health().clone(),
-                _registering.as_ref().map(|_| registered_at_control),
+                registering.as_ref().map(|_| registered_at_control),
             )?,
             None => None,
         };
@@ -4602,6 +4629,15 @@ impl Composition {
             }
         }
 
+        // A graceful stop ends this boot's `audit.ship` sessions first, while the Planes still
+        // serve, an Audit Plane of this process among them, so the next boot registers at once; a
+        // crash says nothing and keeps the clone window (D-941).
+        let shutdown = Box::pin(async move {
+            shutdown.await;
+            if let Some(registering) = registering {
+                registering.close().await;
+            }
+        }) as permguard_core::BoxFuture<'_, ()>;
         let outcome = self.server.run(&context, shutdown).await;
 
         if let Some(hangup) = hangup {
@@ -5463,6 +5499,62 @@ impl Composition {
     }
 }
 
+/// What `permguard-embedded` must be built with to reach an Audit or Inventory Plane in another
+/// process.
+const SHARED_PLANES_FEATURE: &str = "`permguard-embedded`'s `shared-planes` feature";
+
+/// The Audit and Inventory Plane `record` names that this process does not run among `local`.
+fn remote_shared_planes(
+    record: &permguard_core::platform::PlatformRecord,
+    local: &[permguard_core::identifier::Identifier],
+) -> Vec<String> {
+    [&record.audit().identifier, &record.inventory().identifier]
+        .into_iter()
+        .filter(|named| !local.contains(named))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// An embedded Host composed with no way to reach a shared Plane in another process
+/// (`req1-iam-community.md` Audit Plane: "Every Host ships"; Key registration; D-889): refused at
+/// start when the record it holds names an Audit or Inventory Plane this process does not run,
+/// naming the feature; a record that comes later and names one is reported, `degraded:
+/// shared_planes`, so the gap is never silent.
+fn embedded_reaches_its_shared_planes(
+    platform: &Arc<permguard_host::platform::HeldPlatform>,
+    local: &[permguard_core::identifier::Identifier],
+    health: &permguard_core::Health,
+) -> Result<()> {
+    if let Some(record) = platform.current() {
+        let remote = remote_shared_planes(&record, local);
+        if !remote.is_empty() {
+            bail!(
+                "the platform record names {} in another process: this embedded Host ships and \
+                 reports there only when built with {SHARED_PLANES_FEATURE}",
+                remote.join(" and ")
+            );
+        }
+    }
+    let (lifecycle, local) = (health.lifecycle().clone(), local.to_vec());
+    platform.follow(Box::new(move |record| {
+        let remote = remote_shared_planes(record, &local);
+        if remote.is_empty() {
+            lifecycle.restore(permguard_core::lifecycle::HOST, "shared_planes");
+        } else {
+            lifecycle.degrade(
+                permguard_core::lifecycle::HOST,
+                "shared_planes",
+                format!(
+                    "the platform record names {} in another process: this embedded Host ships \
+                     and reports there only when built with {SHARED_PLANES_FEATURE}",
+                    remote.join(" and ")
+                ),
+            );
+        }
+    }));
+    Ok(())
+}
+
 /// A refusal that names settings the configuration file set, said by the file and the key the
 /// operator wrote, never only by an environment variable they did not set (BUG-0121, BUG-0177).
 /// Applied to every refusal that reads the settings: the layers' own and each plane's startup
@@ -5599,5 +5691,70 @@ mod tests {
         let one = placed(&attested[..1], &registry).expect("one Plane of a kind");
         assert_eq!(one[0].key, "control");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host composed with
+    /// no way to reach a shared Plane in another process is refused at start when the record it
+    /// holds names one this process does not run, naming the feature; one whose Planes it composes
+    /// beside it starts and registers nowhere; a record naming one that comes later is reported,
+    /// `degraded: shared_planes`, never silent.
+    #[test]
+    fn an_embedded_host_without_the_client_refuses_a_remote_shared_plane() {
+        use permguard_core::identifier::Identifier;
+        let platform = Identifier::parse("permguard://localhost/global/local/platform-plane")
+            .expect("an identifier");
+        let record =
+            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
+        let local = vec![record.audit().identifier.clone()];
+
+        let held = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+            platform.clone(),
+        ));
+        held.offer(record.clone());
+        let refused =
+            embedded_reaches_its_shared_planes(&held, &local, &permguard_core::Health::new())
+                .expect_err("the Inventory Plane runs in another process");
+        let said = refused.to_string();
+        assert!(said.contains("shared-planes"), "{said}");
+        assert!(
+            said.contains(&record.inventory().identifier.to_string())
+                && !said.contains(&record.audit().identifier.to_string()),
+            "{said}"
+        );
+
+        let both = vec![
+            record.audit().identifier.clone(),
+            record.inventory().identifier.clone(),
+        ];
+        embedded_reaches_its_shared_planes(&held, &both, &permguard_core::Health::new())
+            .expect("both run in this process: nothing to reach");
+
+        let later = Arc::new(permguard_host::platform::HeldPlatform::in_memory(platform));
+        let health = permguard_core::Health::new();
+        health.lifecycle().enter(
+            permguard_core::lifecycle::HOST,
+            permguard_core::lifecycle::Kind::Host,
+            true,
+            permguard_core::lifecycle::Phase::Serving,
+        );
+        let degraded = || {
+            health
+                .lifecycle()
+                .component(permguard_core::lifecycle::HOST)
+                .expect("the Host")
+                .degraded
+        };
+        embedded_reaches_its_shared_planes(&later, &local, &health)
+            .expect("no record held yet: nothing to refuse");
+        assert!(degraded().is_empty());
+        later.offer(record);
+        assert!(
+            degraded()
+                .iter()
+                .any(|held| held.capability == "shared_planes"
+                    && held.reason.contains("shared-planes")),
+            "{:?}",
+            degraded()
+        );
     }
 }

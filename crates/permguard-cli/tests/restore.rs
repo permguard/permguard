@@ -1394,6 +1394,103 @@ fn under_dual_control_a_restore_is_refused() {
     assert!(!plan.exists());
 }
 
+/// D-890 (Restore and clone: `recovery_uncertain` "serves only on the operator's confirmation …
+/// under `regulated`, `operations.dual_control`"): under dual control `--accept-risk` records a plan
+/// naming the space, the last number it holds, why and who, and settles nothing; the operator who
+/// planned it cannot approve it; another operator's `restore reconcile approve <plan>` settles the
+/// space as `risk_accepted`, both named, and opens its next epoch.
+#[test]
+fn under_dual_control_accepting_a_restores_risk_is_a_plan_another_operator_approves() {
+    let snapshot = Snapshot::new("risk-plan", "");
+    let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL]);
+    let control = spaces
+        .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+        .expect("held")
+        .plane_id();
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    json(&snapshot.plan("dr", &plan));
+    json(&snapshot.restore("dr", &plan));
+    // Dual control from here on; no Audit Plane answers: nothing is proved.
+    let config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    std::fs::write(
+        &snapshot.config,
+        format!("assurance:\n  added_controls: [operations.dual_control]\n{config}"),
+    )
+    .expect("the configuration writes");
+
+    let planned = snapshot.run(&[
+        "restore",
+        "reconcile",
+        "--accept-risk",
+        "the Audit Plane was lost",
+        "--operator",
+        "mario",
+    ]);
+    assert!(!planned.status.success(), "nothing settled yet");
+    let reports: serde_json::Value = serde_json::from_slice(&planned.stdout)
+        .unwrap_or_else(|error| panic!("the reports: {error}: {}", stderr(&planned)));
+    let reports = reports.as_array().expect("a report a space");
+    assert!(
+        reports.iter().all(|space| space["state"] == "risk_planned"),
+        "{reports:?}"
+    );
+    let marker = snapshot.marker().expect("recorded");
+    assert!(marker.awaits(control), "a plan settles nothing");
+    let held = marker
+        .plans
+        .iter()
+        .find(|held| held.plane_id == control)
+        .expect("the Control Plane's plan");
+    assert_eq!(
+        (held.reason.as_str(), held.operator.as_str()),
+        ("the Audit Plane was lost", "mario")
+    );
+    let plan_id = reports
+        .iter()
+        .find(|space| space["plane_id"] == control.to_string())
+        .and_then(|space| space["plan"].as_str())
+        .expect("the plan named")
+        .to_owned();
+
+    let same = snapshot.run(&[
+        "restore",
+        "reconcile",
+        "approve",
+        &plan_id,
+        "--operator",
+        "mario",
+    ]);
+    assert!(!same.status.success());
+    assert!(stderr(&same).contains("dual_control"), "{}", stderr(&same));
+    assert!(snapshot.marker().expect("recorded").awaits(control));
+
+    let approved = json(&snapshot.run(&[
+        "restore",
+        "reconcile",
+        "approve",
+        &plan_id,
+        "--operator",
+        "lucia",
+    ]));
+    assert_eq!(approved[0]["state"], "risk_accepted", "{approved}");
+    let marker = snapshot.marker().expect("recorded");
+    assert!(!marker.awaits(control));
+    let settled = marker.settled(control).expect("settled");
+    assert_eq!(settled.settlement.as_str(), "risk_accepted");
+    assert_eq!(settled.by, "lucia");
+    assert!(
+        matches!(&settled.settlement, permguard_host::restore::Settlement::RiskAccepted { reason } if reason.contains("mario")),
+        "{settled:?}"
+    );
+    assert_eq!(
+        settled.watermark.map(|seq| seq.epoch()),
+        Some(1),
+        "the next epoch opened"
+    );
+    assert!(marker.plans.iter().all(|held| held.plane_id != control));
+}
+
 /// Restore and clone on `postgresql-s3`: with the configuration of a server that keeps its state in
 /// its database and its bucket, a restore restores them, never the volume it is also given; the
 /// database does not answer here, so nothing is planned and the volume is as it was.

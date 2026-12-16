@@ -56,6 +56,14 @@ use permguard_host::time::TimeGuard;
 const JOB: &str = "host-registrations";
 /// How often the pass looks for a coordinator newly published, between two whole passes.
 const LOOK: Duration = Duration::from_secs(1);
+/// What the Host reports while a coordinator refuses a space as a clone of the boot before it.
+pub const REGISTRATION_CLONE: &str = permguard_core::codes::iam::REGISTRATION_CLONE;
+/// The spaces the last pass found refused as a clone: the window a crash leaves, until the last
+/// boot's session ends at its token's expiry.
+pub const CLONE_WINDOW: permguard_core::metrics::Metric = permguard_core::metrics::Metric::gauge(
+    "permguard_host_registration_clone_window",
+    "Spaces the last registering pass found refused as a clone of the boot before (registration_clone): their records wait in the spool until that boot's session ends.",
+);
 
 /// One space as it registers: who it calls as, its identifier, its attestation and its keys.
 pub struct Registers {
@@ -130,6 +138,9 @@ pub struct Driving {
     /// The Control Plane each space follows, once its Plane published it.
     pub followed: Arc<Followed>,
     pub spaces: Vec<Registers>,
+    /// The shared Planes an embedded Host's application composes beside it, facades it reaches in
+    /// process: registered nowhere, shipped and reported to never (D-584, D-889).
+    pub local: Vec<Identifier>,
     /// The Host's `audit.ship`, when its trails are composed.
     pub shipping: Option<crate::audit_ship::Shipped>,
     /// The Host's `inventory.report`.
@@ -145,6 +156,9 @@ pub struct Driving {
     /// what a join at start waits for, since a Control Plane opens no session to a space it holds
     /// no registration of (SEC-002).
     pub at_control_planes: tokio::sync::watch::Sender<usize>,
+    /// Where a clone window is reported: the Host's readiness, `host status`.
+    pub lifecycle: permguard_core::lifecycle::Lifecycle,
+    pub metrics: permguard_core::Metrics,
 }
 
 /// The coordinators reached: the Audit and the Inventory Plane, by identifier, and how many spaces
@@ -161,16 +175,16 @@ fn shared(driving: &Driving) -> SharedPlanes {
         return (None, None);
     };
     let peers = driving.peers.as_deref();
+    let reached = |named: Destination, in_process| {
+        (!driving.local.contains(&named.coordinator))
+            .then(|| shared_coordinator(&named, in_process, peers))
+            .flatten()
+    };
     (
-        shared_coordinator(
-            &Destination::audit(&record),
-            driving.coordinators.audit(),
-            peers,
-        ),
-        shared_coordinator(
-            &Destination::inventory(&record),
+        reached(Destination::audit(&record), driving.coordinators.audit()),
+        reached(
+            Destination::inventory(&record),
             driving.coordinators.inventory(),
-            peers,
         ),
     )
 }
@@ -288,6 +302,7 @@ fn register(
         .at_control_planes
         .send_replace(controls.len().saturating_sub(at_controls.len()));
     refused.extend(at_controls);
+    report_clones(driving, &refused);
     for (at, refusal) in &refused {
         tracing::warn!(
             event.name = "host.registration_refused",
@@ -299,6 +314,67 @@ fn register(
              pass makes it again"
         );
     }
+}
+
+/// Says, on the Host's readiness and its gauge, which coordinators refused a space as a clone of
+/// the boot before it: after a crash, the last boot's sessions stay live until their tokens
+/// expire (`req1-iam-community.md` Key registration), and the space's records wait in the spool
+/// meanwhile, never lost. A graceful stop ends them ([`Driven::close`]), so a planned restart
+/// shows none.
+fn report_clones(driving: &Driving, refused: &[(String, permguard_host::session::Refusal)]) {
+    let clones: Vec<String> = refused
+        .iter()
+        .filter(|(_, refusal)| refusal.code == permguard_core::codes::iam::REGISTRATION_CLONE)
+        .map(|(at, refusal)| format!("at {at}: {}", refusal.reason))
+        .collect();
+    driving.metrics.set(&CLONE_WINDOW, &[], clones.len() as f64);
+    if clones.is_empty() {
+        driving
+            .lifecycle
+            .restore(permguard_core::lifecycle::HOST, REGISTRATION_CLONE);
+    } else {
+        let reported = driving
+            .lifecycle
+            .component(permguard_core::lifecycle::HOST)
+            .is_some_and(|host| {
+                host.degraded
+                    .iter()
+                    .any(|held| held.capability == REGISTRATION_CLONE)
+            });
+        if !reported {
+            tracing::warn!(
+                event.name = "host.registration_clone_window",
+                component = "host",
+                spaces = clones.len(),
+                "the boot before this one still holds a live session, as after a crash: the \
+                 Host reports `degraded: registration_clone` until it ends"
+            );
+        }
+        driving.lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            REGISTRATION_CLONE,
+            format!(
+                "the boot before this one still holds a live session, as after a crash: its \
+                 spaces register once that session's token expires, their records spooled \
+                 meanwhile; {}",
+                clones.join("; ")
+            ),
+        );
+    }
+}
+
+/// The link to the Audit Plane `audit` names: this process's when it runs that very Plane, else
+/// its Peer API.
+fn audit_link(
+    driving: &Driving,
+    audit: &dyn Coordinator,
+) -> Option<Arc<dyn permguard_host::audit::ship::AuditPlane>> {
+    let in_process = driving
+        .coordinators
+        .audit()
+        .filter(|held| held.identifier() == audit.identifier())
+        .and_then(|_| driving.coordinators.audit_link());
+    in_process.or_else(|| driving.peers.as_ref().map(|peers| peers.audit()))
 }
 
 /// `audit.ship` toward the Audit Plane the record names, reached as `audit` is: through this
@@ -314,13 +390,7 @@ fn ship(
     else {
         return;
     };
-    let in_process = driving
-        .coordinators
-        .audit()
-        .filter(|held| held.identifier() == audit.identifier())
-        .and_then(|_| driving.coordinators.audit_link());
-    let Some(link) = in_process.or_else(|| driving.peers.as_ref().map(|peers| peers.audit()))
-    else {
+    let Some(link) = audit_link(driving, audit) else {
         return;
     };
     let registered = match driving.store.load() {
@@ -425,11 +495,81 @@ fn report(
 }
 
 /// The pass, stopped when dropped.
-pub struct Driven(tokio::task::JoinHandle<()>);
+pub struct Driven(
+    tokio::task::JoinHandle<()>,
+    Arc<Driving>,
+    /// Held by a pass while it runs: what the close waits for, so no batch of a pass under way
+    /// reopens a session after the last heartbeat.
+    Arc<tokio::sync::Mutex<()>>,
+);
 
 impl Drop for Driven {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+impl Driven {
+    /// Ends the pass, and with it this boot's `audit.ship` sessions at the Audit Plane the record
+    /// names: a graceful stop's last word, so the next boot under the same claim registers at
+    /// once, never refused as a clone (`req1-iam-community.md` Key registration, "once the last
+    /// holder's session has ended, closed or past its lease"). The membership sessions at the
+    /// Control Planes live as long as their connections, which the stop has closed. A crash says
+    /// nothing: its sessions stay live until their tokens expire.
+    pub async fn close(self) {
+        self.0.abort();
+        let driving = Arc::clone(&self.1);
+        let passing = Arc::clone(&self.2);
+        drop(self);
+        // A pass under way runs on to its end: nothing of it ships after the close.
+        let _passing = passing.lock().await;
+        let (Some(shipping), Some(record)) = (&driving.shipping, driving.platform.current()) else {
+            return;
+        };
+        let (Some(audit), _) = shared(&driving) else {
+            return;
+        };
+        let Some(link) = audit_link(&driving, audit.as_ref()) else {
+            return;
+        };
+        let registered = match driving.store.load() {
+            Ok(registered) => registered,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "host.audit_ship_close_failed",
+                    component = "host",
+                    error = %error,
+                    "the Host's registrations could not be read: its audit.ship sessions end at \
+                     their tokens' expiry"
+                );
+                return;
+            }
+        };
+        match crate::audit_ship::stop(
+            shipping,
+            &record,
+            link.as_ref(),
+            &registered,
+            driving.identity.boot_id(),
+        )
+        .await
+        {
+            Ok(()) => tracing::info!(
+                event.name = "host.audit_ship_closed",
+                component = "host",
+                audit_plane = %audit.identifier(),
+                "this boot's audit.ship sessions ended at the Audit Plane: the next boot registers \
+                 at once"
+            ),
+            Err(error) => tracing::warn!(
+                event.name = "host.audit_ship_close_failed",
+                component = "host",
+                audit_plane = %audit.identifier(),
+                error = %error,
+                "this boot's audit.ship sessions could not be ended: they end at their tokens' \
+                 expiry, the next boot refused as a clone until then"
+            ),
+        }
     }
 }
 
@@ -456,56 +596,69 @@ fn signing(driving: &Driving) -> Vec<Option<String>> {
 /// `audit.ship_interval` after; the report at once and every `inventory.report_interval` after.
 pub fn drive(driving: Driving) -> Driven {
     let driving = Arc::new(driving);
-    Driven(tokio::spawn(async move {
-        let mut looks = tokio::time::interval(LOOK);
-        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut reached: Reached = (None, None, 0);
-        let mut signed = Vec::new();
-        let mut last: Option<tokio::time::Instant> = None;
-        let mut reported: Option<tokio::time::Instant> = None;
-        loop {
-            looks.tick().await;
-            let published = published(&driving);
-            if published == (None, None, 0) {
-                continue;
+    let held = Arc::clone(&driving);
+    let passing = Arc::new(tokio::sync::Mutex::new(()));
+    let running = Arc::clone(&passing);
+    Driven(
+        tokio::spawn(async move {
+            let mut looks = tokio::time::interval(LOOK);
+            looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut reached: Reached = (None, None, 0);
+            let mut signed = Vec::new();
+            let mut last: Option<tokio::time::Instant> = None;
+            let mut reported: Option<tokio::time::Instant> = None;
+            loop {
+                looks.tick().await;
+                let published = published(&driving);
+                if published == (None, None, 0) {
+                    continue;
+                }
+                let nudged = driving
+                    .nudged
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
+                let signing = signing(&driving);
+                let due = Due {
+                    register: nudged
+                        || published != reached
+                        || signing != signed
+                        || last.is_none_or(|last| last.elapsed() >= driving.every),
+                    report: published.1.is_some()
+                        && (published.1 != reached.1
+                            || reported.is_none_or(|at| at.elapsed() >= driving.report_every)),
+                };
+                if !due.register && !due.report {
+                    continue;
+                }
+                if due.register {
+                    signed = signing;
+                }
+                let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
+                let running = Arc::clone(&running);
+                match tokio::task::spawn_blocking(move || {
+                    let _running = running.blocking_lock();
+                    pass(&held, &runtime, due)
+                })
+                .await
+                {
+                    Ok(passed) => reached = passed,
+                    Err(error) => tracing::error!(
+                        event.name = "host.registration_failed",
+                        component = "host",
+                        error = %error,
+                        "the Host's pass at its shared Planes stopped; it runs again at the next \
+                         interval"
+                    ),
+                }
+                let now = Some(tokio::time::Instant::now());
+                if due.register {
+                    last = now;
+                }
+                if due.report {
+                    reported = now;
+                }
             }
-            let nudged = driving
-                .nudged
-                .swap(false, std::sync::atomic::Ordering::SeqCst);
-            let signing = signing(&driving);
-            let due = Due {
-                register: nudged
-                    || published != reached
-                    || signing != signed
-                    || last.is_none_or(|last| last.elapsed() >= driving.every),
-                report: published.1.is_some()
-                    && (published.1 != reached.1
-                        || reported.is_none_or(|at| at.elapsed() >= driving.report_every)),
-            };
-            if !due.register && !due.report {
-                continue;
-            }
-            if due.register {
-                signed = signing;
-            }
-            let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
-            match tokio::task::spawn_blocking(move || pass(&held, &runtime, due)).await {
-                Ok(passed) => reached = passed,
-                Err(error) => tracing::error!(
-                    event.name = "host.registration_failed",
-                    component = "host",
-                    error = %error,
-                    "the Host's pass at its shared Planes stopped; it runs again at the next \
-                     interval"
-                ),
-            }
-            let now = Some(tokio::time::Instant::now());
-            if due.register {
-                last = now;
-            }
-            if due.report {
-                reported = now;
-            }
-        }
-    }))
+        }),
+        held,
+        passing,
+    )
 }

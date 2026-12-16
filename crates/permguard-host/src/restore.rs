@@ -18,7 +18,9 @@
 //! ```text
 //! host/RESTORE   view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id,
 //!                      7? awaiting: [{1 plane_id, 2 epoch, 3 number}],
-//!                      8? settled: [{1 plane_id, 2 state, 3 epoch, 4 number, 5 at, 6 by, 7? reason}]}
+//!                      8? settled: [{1 plane_id, 2 state, 3 epoch, 4 number, 5 at, 6 by, 7? reason}],
+//!                      9? plans: [{1 plan_id, 2 plane_id, 3 epoch, 4 number, 5 reason, 6 operator,
+//!                                  7 at}]}
 //! ```
 //!
 //! The marker is written last, once the transition is done, as an operation of the mutation
@@ -70,10 +72,16 @@ pub const AUDIT_RESTORED: &str = "host.restore.completed";
 pub const RECONCILE: &str = "restore.reconcile";
 /// Its registered `security` action.
 pub const AUDIT_RECONCILED: &str = "host.restore.reconciled";
+/// The operation of `restore reconcile` that records a plan to accept a space's risk.
+pub const RISK_PLAN: &str = "restore.risk_plan";
 /// The record a space settled as `risk_accepted` writes in its own trail: the first of the epoch it
 /// opens, naming the last number of the epoch before that the space holds
 /// (`req1-iam-community.md` Restore and clone).
 pub const AUDIT_RISK_ACCEPTED: &str = "host.restore.risk_accepted";
+/// Under `regulated`, an operator's plan to accept the risk of a space reconcile could not prove
+/// complete, which another operator approves (`req1-iam-community.md` Restore and clone:
+/// `operations.dual_control`; D-890).
+pub const AUDIT_RISK_PLANNED: &str = "host.restore.risk_planned";
 /// The record version this build writes and reads.
 const VERSION: i64 = 1;
 
@@ -127,6 +135,25 @@ pub struct Marker {
     pub awaiting: Vec<Awaiting>,
     /// The awaiting spaces `restore reconcile` settled, in plane id order: each serves again.
     pub settled: Vec<Settled>,
+    /// Under `regulated`, the plans to accept a space's risk awaiting another operator's
+    /// approval, in plane id order, one a space at most.
+    pub plans: Vec<RiskPlan>,
+}
+
+/// An operator's plan to settle as `risk_accepted` a space whose completeness reconcile could not
+/// prove: what a second operator approves under `regulated` (D-890).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiskPlan {
+    pub plan_id: [u8; 16],
+    pub plane_id: PlaneId,
+    /// The last number of the space's `security_seq` it holds, the one the next epoch names.
+    pub last: Option<SecuritySeq>,
+    /// Why completeness could not be proved, as the operator said.
+    pub reason: String,
+    /// Who planned it, by name: never the one who approves it.
+    pub operator: String,
+    /// When, seconds.
+    pub at: u64,
 }
 
 /// How `restore reconcile` settled a space (`req1-iam-community.md` Restore and clone, the states).
@@ -247,6 +274,30 @@ impl Marker {
             }
             pairs.push((Value::Int(8), Value::Array(settled)));
         }
+        if !self.plans.is_empty() {
+            let mut plans = Vec::with_capacity(self.plans.len());
+            for plan in &self.plans {
+                if !self.awaits(plan.plane_id) {
+                    return Err("only a space still awaiting reconcile is planned".to_owned());
+                }
+                let (epoch, number) = plan
+                    .last
+                    .map_or((0, 0), |last| (last.epoch(), last.number()));
+                plans.push(Value::Map(vec![
+                    (Value::Int(1), Value::Bytes(plan.plan_id.to_vec())),
+                    (
+                        Value::Int(2),
+                        Value::Bytes(plan.plane_id.as_bytes().to_vec()),
+                    ),
+                    (Value::Int(3), uint(epoch, "an epoch")?),
+                    (Value::Int(4), uint(number, "a number")?),
+                    (Value::Int(5), Value::Text(plan.reason.clone())),
+                    (Value::Int(6), Value::Text(plan.operator.clone())),
+                    (Value::Int(7), uint(plan.at, "the time it was planned")?),
+                ]));
+            }
+            pairs.push((Value::Int(9), Value::Array(plans)));
+        }
         cbor::encode(&Value::Map(pairs)).map_err(|error| error.to_string())
     }
 
@@ -262,7 +313,7 @@ impl Marker {
         let mut held = BTreeMap::new();
         for (key, value) in pairs {
             match key {
-                Value::Int(label) if (1..=8).contains(&label) => {
+                Value::Int(label) if (1..=9).contains(&label) => {
                     held.insert(label, value);
                 }
                 _ => return Err(format!("{WHAT} holds an unknown label")),
@@ -316,7 +367,24 @@ impl Marker {
                     .collect::<Result<_, _>>()?,
                 Some(_) => return Err(format!("{WHAT}'s settled spaces are a non-empty array")),
             },
+            plans: match held.remove(&9) {
+                None => Vec::new(),
+                Some(Value::Array(items)) if !items.is_empty() => {
+                    items.into_iter().map(plan_of).collect::<Result<_, _>>()?
+                }
+                Some(_) => return Err(format!("{WHAT}'s risk plans are a non-empty array")),
+            },
         };
+        if !marker.plans.iter().all(|plan| marker.awaits(plan.plane_id))
+            || !marker
+                .plans
+                .windows(2)
+                .all(|pair| pair[0].plane_id < pair[1].plane_id)
+        {
+            return Err(format!(
+                "{WHAT}'s risk plans are not each of a space still awaiting, once, in plane id order"
+            ));
+        }
         if !marker.settled.iter().all(|space| {
             marker
                 .awaiting
@@ -390,6 +458,7 @@ impl Marker {
             ));
         }
         let mut marker = self.clone();
+        marker.plans.retain(|plan| plan.plane_id != space.plane_id);
         marker
             .settled
             .retain(|held| held.plane_id != space.plane_id);
@@ -397,6 +466,56 @@ impl Marker {
         marker.settled.sort_by_key(|held| held.plane_id);
         Ok(marker)
     }
+
+    /// The marker with `plan` recorded, in place of an earlier plan of its space: refused for a
+    /// space that does not await reconcile.
+    pub fn plan(&self, plan: RiskPlan) -> Result<Self, String> {
+        if !self.awaits(plan.plane_id) {
+            return Err(format!(
+                "the space {} does not await reconcile",
+                plan.plane_id
+            ));
+        }
+        let mut marker = self.clone();
+        marker.plans.retain(|held| held.plane_id != plan.plane_id);
+        marker.plans.push(plan);
+        marker.plans.sort_by_key(|held| held.plane_id);
+        Ok(marker)
+    }
+
+    /// The plan `plan_id`, when it is recorded.
+    pub fn risk_plan(&self, plan_id: &[u8; 16]) -> Option<&RiskPlan> {
+        self.plans.iter().find(|plan| &plan.plan_id == plan_id)
+    }
+}
+
+/// One plan of a marker's plans array.
+fn plan_of(value: Value) -> Result<RiskPlan, String> {
+    const WHAT: &str = "a plan to accept a space's risk";
+    let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
+    let mut map = crate::identity::record::Labelled::from_value(value, WHAT).map_err(corrupt)?;
+    let plan_id = map.id(1).map_err(corrupt)?;
+    let plane_id = PlaneId::from_bytes(map.id(2).map_err(corrupt)?);
+    let epoch = map.uint(3).map_err(corrupt)?;
+    let number = map.uint(4).map_err(corrupt)?;
+    let reason = map.text(5).map_err(corrupt)?;
+    let operator = map.text(6).map_err(corrupt)?;
+    let at = map.uint(7).map_err(corrupt)?;
+    map.finish().map_err(corrupt)?;
+    if number == 0 && epoch != 0 {
+        return Err(format!("{WHAT} names epoch {epoch} and no number"));
+    }
+    if reason.trim().is_empty() || operator.trim().is_empty() {
+        return Err(format!("{WHAT} names why and who"));
+    }
+    Ok(RiskPlan {
+        plan_id,
+        plane_id,
+        last: SecuritySeq::new(epoch, number),
+        reason,
+        operator,
+        at,
+    })
 }
 
 /// One space of a marker's settled array.
@@ -502,6 +621,14 @@ fn run_target(plan_id: &[u8; 16]) -> String {
     format!("restore:{}", crate::identity::record::uuid_text(plan_id))
 }
 
+/// The target `restore reconcile` names for the plan `plan_id` it records.
+pub fn risk_plan_target(plan_id: &[u8; 16]) -> String {
+    format!(
+        "reconcile-plan:{}",
+        crate::identity::record::uuid_text(plan_id)
+    )
+}
+
 /// The target `restore reconcile` names for the space it settles.
 pub fn reconcile_target(plane_id: PlaneId) -> String {
     format!("reconcile:{plane_id}")
@@ -561,6 +688,17 @@ impl Domain for Restores<'_> {
         let Some(marker) = self.0.load()? else {
             return Ok(None);
         };
+        // A plan shows applied once the marker records it.
+        if let Some(plan) = marker
+            .plans
+            .iter()
+            .find(|plan| target == Some(risk_plan_target(&plan.plan_id).as_str()))
+        {
+            return Ok(Some(Observed {
+                revision: plan.at,
+                target: Some(risk_plan_target(&plan.plan_id)),
+            }));
+        }
         // A reconcile shows applied once the marker records the space settled.
         if let Some(settled) = marker
             .settled
@@ -826,7 +964,63 @@ mod tests {
             plan_id: [8; 16],
             awaiting: Vec::new(),
             settled: Vec::new(),
+            plans: Vec::new(),
         }
+    }
+
+    /// D-890: under `regulated` a plan to accept a space's risk is kept in the marker until a
+    /// second operator approves it: it round trips, names only a space still awaiting, is one a
+    /// space, and goes once the space is settled.
+    #[test]
+    fn a_risk_plan_is_kept_until_its_space_is_settled() {
+        let space = PlaneId::from_bytes([0x0c; 16]);
+        let awaiting = Marker {
+            awaiting: vec![Awaiting {
+                plane_id: space,
+                last: SecuritySeq::new(1, 7),
+            }],
+            ..marker(Mode::Dr)
+        };
+        let plan = |plan_id: [u8; 16]| RiskPlan {
+            plan_id,
+            plane_id: space,
+            last: SecuritySeq::new(1, 7),
+            reason: "the Audit Plane was lost".to_owned(),
+            operator: "mario".to_owned(),
+            at: 1_800_000_100,
+        };
+        let planned = awaiting.plan(plan([1; 16])).expect("planned");
+        let read = Marker::decode(&planned.encode().expect("encodes")).expect("reads");
+        assert_eq!(read, planned);
+        assert_eq!(read.risk_plan(&[1; 16]), Some(&plan([1; 16])));
+        assert!(read.awaits(space), "a plan settles nothing");
+        let again = planned.plan(plan([2; 16])).expect("planned again");
+        assert_eq!(again.plans.len(), 1, "one plan a space");
+        assert_eq!(again.risk_plan(&[1; 16]), None);
+        assert!(
+            awaiting
+                .plan(RiskPlan {
+                    plane_id: PlaneId::from_bytes([0x0d; 16]),
+                    ..plan([3; 16])
+                })
+                .is_err(),
+            "a space that awaits nothing"
+        );
+        let settled = again
+            .settle(Settled {
+                plane_id: space,
+                settlement: Settlement::RiskAccepted {
+                    reason: "the Audit Plane was lost (planned by mario)".to_owned(),
+                },
+                watermark: SecuritySeq::new(2, 1),
+                at: 1_800_000_200,
+                by: "lucia".to_owned(),
+            })
+            .expect("settled");
+        assert!(
+            settled.plans.is_empty(),
+            "the plan goes with the settlement"
+        );
     }
 
     /// WP-7.9: a marker round trips in every mode, and is closed: another version, a label more

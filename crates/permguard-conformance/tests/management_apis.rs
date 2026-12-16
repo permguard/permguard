@@ -879,6 +879,10 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
             "trail": "sha256:5b7e", "plane_id": null, "class": "security", "resource": "host",
             "host_last_seq": 9, "host_checkpoint": null, "kept_last_seq": 4,
             "stated_at": "2026-12-13T10:00:00Z"
+        }],
+        "audit_rollback": [{
+            "trail": "sha256:5b7e", "plane_id": null, "class": "security", "resource": "host",
+            "acknowledged": 9, "kept": 4, "stated_at": "2026-12-13T10:00:00Z"
         }]
     });
     doc.check_json("AuditHost", &host);

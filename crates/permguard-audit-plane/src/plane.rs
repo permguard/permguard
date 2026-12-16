@@ -481,7 +481,34 @@ impl AuditPlane {
                     }),
                 })
                 .collect(),
+            audit_rollback: heartbeat
+                .audit_rollback
+                .iter()
+                .map(|rolled| crate::store::StatedRollback {
+                    trail: rolled.trail.clone(),
+                    plane_id: rolled.plane_id,
+                    acknowledged: rolled.acknowledged,
+                    kept: rolled.kept,
+                })
+                .collect(),
         };
+        // What this Audit Plane keeps of each trail stated: the Host compares it with what it was
+        // acknowledged, and reports `audit_rollback` when it is less.
+        let mut kept = Vec::with_capacity(heartbeat.trails.len());
+        for head in &heartbeat.trails {
+            let digest = crate::trail::TrailKey {
+                host_id: heartbeat.host_id,
+                plane_id: head.plane_id,
+                name: head.trail.clone(),
+            }
+            .digest();
+            let held = self.store.trail(&digest).map_err(Refusal::unavailable)?;
+            kept.push(permguard_host::audit::ship::TrailKept {
+                trail: head.trail.clone(),
+                plane_id: head.plane_id,
+                through: held.map(|trail| trail.last_seq),
+            });
+        }
         self.beside(|| {
             let commit = || self.commits(actor, &call);
             match self.store.heard(&stated, &commit) {
@@ -489,17 +516,34 @@ impl AuditPlane {
                 Ok(Err(refusal)) => return Err(refusal),
                 Err(error) => return Err(Refusal::unavailable(error)),
             }
-            self.store
-                .open_session(
-                    &Session {
-                        host_id: heartbeat.host_id,
-                        space: *permguard_host::spaces::PlaneId::HOST.as_bytes(),
-                        boot_id: heartbeat.boot_id,
-                        expires_at: call.expires_at,
-                    },
-                    now,
-                )
-                .map_err(Refusal::unavailable)?;
+            // A Host that stops gracefully ends every session of its boot, its own and its
+            // spaces': the next boot registers at once, never refused as a clone (Key
+            // registration, "once the last holder's session has ended, closed or past its lease").
+            if heartbeat.stopping {
+                let ended = self
+                    .store
+                    .close_sessions(&heartbeat.host_id, &heartbeat.boot_id)
+                    .map_err(Refusal::unavailable)?;
+                tracing::info!(
+                    event.name = "audit_plane.sessions_closed",
+                    component = "audit-plane",
+                    host_id = %host_id,
+                    sessions = ended,
+                    "a Host stopping ended the audit.ship sessions of its boot"
+                );
+            } else {
+                self.store
+                    .open_session(
+                        &Session {
+                            host_id: heartbeat.host_id,
+                            space: *permguard_host::spaces::PlaneId::HOST.as_bytes(),
+                            boot_id: heartbeat.boot_id,
+                            expires_at: call.expires_at,
+                        },
+                        now,
+                    )
+                    .map_err(Refusal::unavailable)?;
+            }
             self.store
                 .contact(&heartbeat.host_id, now)
                 .map_err(Refusal::unavailable)
@@ -508,6 +552,7 @@ impl AuditPlane {
             audit_plane: self.own.to_string(),
             host_id: heartbeat.host_id,
             received_at: now,
+            kept,
         })
     }
 

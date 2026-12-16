@@ -657,6 +657,10 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
     wait_until(&dir, "the new boot refused as a clone", || {
         logged(&dir).contains("registration_clone")
     });
+    // The window a crash leaves is reported, `degraded: registration_clone` (D-941).
+    wait_until(&dir, "the clone window reported", || {
+        logged(&dir).contains("host.registration_clone_window")
+    });
     // A space whose trail the boot before shipped keeps that boot's registration; one it had not
     // shipped yet holds no live session, and its next registration continues its chain at once.
     let after = registry(&dir, Kind::AuditPlane).spaces;
@@ -693,6 +697,91 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
     assert!(
         !logged(&dir).contains("registration_stale"),
         "no registration refused stale:\n{}",
+        logged(&dir)
+    );
+}
+
+/// Key registration ("once the last holder's session has ended, closed or past its lease"),
+/// D-941: a Host stopped gracefully ends its boot's `audit.ship` sessions at its Audit Plane
+/// before it exits, recorded, so started again on its own volume its new boot registers at once,
+/// the Host's own space and every space whose trail shipped, never refused as a clone; a crash
+/// keeps the window (the test above).
+#[cfg(unix)]
+#[test]
+fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-shared-planes-graceful-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let _scratch = Scratch(dir.clone());
+    let ports = configure(&dir);
+    let mut running = start(&dir);
+    give_rights(&dir, ports);
+    let (_, registering) = registering(&dir);
+    wait_until(&dir, "every space registered at its first start", || {
+        acknowledged(&dir, &registering)
+    });
+    let own = held_key(&dir, &PlaneId::HOST);
+    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's attestation");
+    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
+        .expect("a host_id");
+    wait_until(&dir, "the Host's trails shipped", || {
+        use permguard_audit_plane::store::Store as _;
+        let Ok(Some(audit)) = permguard_host::spaces::space_at(&dir, Kind::AuditPlane) else {
+            return false;
+        };
+        permguard_host::spaces::state_dir(&dir, &audit)
+            .ok()
+            .and_then(|data| {
+                permguard_audit_plane::store::files::FileStore::open(
+                    data,
+                    permguard_host::storage::journal::Options::default(),
+                )
+                .ok()
+            })
+            .is_some_and(|store| {
+                store
+                    .host_trails(&host_id)
+                    .is_ok_and(|trails| !trails.is_empty())
+            })
+    });
+    let before = registry(&dir, Kind::AuditPlane).spaces;
+
+    // A graceful stop: the process is asked to stop, and does.
+    let stopped = std::process::Command::new("kill")
+        .args(["-TERM", &running.0.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(stopped.success());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while running.0.try_wait().expect("waits").is_none() {
+        assert!(Instant::now() < deadline, "the Host did not stop");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        logged(&dir).contains("host.audit_ship_closed"),
+        "the sessions ended at the stop:\n{}",
+        logged(&dir)
+    );
+    drop(running);
+
+    let _running = start(&dir);
+    wait_until(
+        &dir,
+        "the Host's own space registered under its new boot",
+        || {
+            registry(&dir, Kind::AuditPlane)
+                .spaces
+                .get(&own)
+                .is_some_and(|again| again.boot_id != before[&own].boot_id)
+        },
+    );
+    assert!(
+        !logged(&dir).contains("registration_clone"),
+        "no space refused as a clone:\n{}",
         logged(&dir)
     );
 }

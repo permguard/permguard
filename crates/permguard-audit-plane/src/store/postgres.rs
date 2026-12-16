@@ -586,6 +586,17 @@ impl Store for PostgresStore {
         Ok(row.get::<_, Option<i64>>(0).map(unsigned))
     }
 
+    fn close_sessions(&self, host_id: &[u8; 16], boot_id: &[u8; 16]) -> Result<usize, StoreError> {
+        let ended = self.database.write(|unit| {
+            unit.execute(
+                "DELETE FROM permguard_audit_plane_sessions WHERE plane_id = $1 AND host_id = $2 \
+                 AND boot_id = $3",
+                &[&self.plane(), &host_id.as_slice(), &boot_id.as_slice()],
+            )
+        })?;
+        Ok(usize::try_from(ended).unwrap_or(usize::MAX))
+    }
+
     fn heard(
         &self,
         stated: &Stated,

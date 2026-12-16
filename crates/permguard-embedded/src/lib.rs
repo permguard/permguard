@@ -36,6 +36,7 @@
 //! | synchronization | a verified local mirror; with `membership`, the tasks of a coordinator it joins |
 //! | the network     | nothing by default; each adapter is a feature the application selects          |
 //! | shared Planes   | with `audit-plane`, `inventory-plane`: each in its own space when its section names its attestation, dormant otherwise |
+//! | shipping        | with `shared-planes`: the Host registers, ships its trails and reports to the Audit and Inventory Plane the platform record names in another process; without it, a record naming one refuses the start, naming the feature; a Plane composed beside it is a facade, registered nowhere |
 //!
 //! The partition's Audit and Inventory Planes are composed as the all-in-one composes them
 //! (`req1-iam-community.md` New Planes): each in a space of its own, under the identifier its
@@ -185,6 +186,10 @@ impl Builder {
         // The Host's own service, so it starts before the Plane and stops after it.
         .with_service(Box::new(permguard_std::keys::KeyService::new()))
         .with_service(Box::new(hosted));
+        // The Audit and Inventory Plane the platform record names in another process, reached on
+        // their Peer API as a server Host reaches them (D-889).
+        #[cfg(feature = "shared-planes")]
+        let composition = composition.with_shared_peers(permguard_client::shared_planes::peers);
 
         Ok((
             Embedded {

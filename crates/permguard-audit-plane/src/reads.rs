@@ -181,6 +181,23 @@ pub struct BehindView {
     pub stated_at: String,
 }
 
+/// A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged
+/// to it (`audit_rollback`): this Audit Plane restored from an older backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RollbackView {
+    /// The trail's digest, as the trail list names it.
+    pub trail: String,
+    pub plane_id: Option<String>,
+    pub class: String,
+    pub resource: String,
+    /// The last record this Audit Plane acknowledged to the Host, as the Host kept it.
+    pub acknowledged: Option<u64>,
+    /// The last record the Host found kept here; absent when none, or not said.
+    pub kept: Option<u64>,
+    /// RFC 3339: when the heartbeat that reported it was heard.
+    pub stated_at: String,
+}
+
 /// A Host that ships here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HostView {
@@ -192,6 +209,9 @@ pub struct HostView {
     pub forks: Vec<ForkView>,
     /// The trails its last heartbeat states beyond what this Audit Plane keeps.
     pub behind: Vec<BehindView>,
+    /// The trails its last heartbeat reported this Audit Plane keeping less of than it
+    /// acknowledged.
+    pub audit_rollback: Vec<RollbackView>,
 }
 
 /// One page of the Hosts that ship here.
@@ -540,6 +560,7 @@ impl AuditPlane {
             }
         }
         let behind = self.behind(host_id, &trails)?;
+        let audit_rollback = self.rolled_back(host_id)?;
         Ok(HostView {
             host_id: uuid_text(host_id),
             state: liveness(self.settings(), last_contact, now).to_owned(),
@@ -548,7 +569,37 @@ impl AuditPlane {
             gaps,
             forks,
             behind,
+            audit_rollback,
         })
+    }
+
+    /// The trails `host_id`'s last heartbeat reported this Audit Plane keeping less of than it
+    /// acknowledged.
+    fn rolled_back(&self, host_id: &[u8; 16]) -> Result<Vec<RollbackView>, Refusal> {
+        let Some(stated) = self.store().stated(host_id).map_err(Refusal::unavailable)? else {
+            return Ok(Vec::new());
+        };
+        let stated_at = to_rfc3339(i64::try_from(stated.at).unwrap_or(i64::MAX));
+        Ok(stated
+            .audit_rollback
+            .into_iter()
+            .map(|rolled| {
+                let key = crate::trail::TrailKey {
+                    host_id: *host_id,
+                    plane_id: rolled.plane_id,
+                    name: rolled.trail,
+                };
+                RollbackView {
+                    trail: key.digest(),
+                    plane_id: rolled.plane_id.as_ref().map(uuid_text),
+                    class: key.class().to_owned(),
+                    resource: key.resource().to_owned(),
+                    acknowledged: rolled.acknowledged,
+                    kept: rolled.kept,
+                    stated_at: stated_at.clone(),
+                }
+            })
+            .collect())
     }
 
     /// The trails of `host_id` its last heartbeat states beyond `trails`, what this Audit Plane

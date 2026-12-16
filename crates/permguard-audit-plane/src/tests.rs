@@ -45,7 +45,7 @@ use permguard_host::membership::registration::testing::{
 use crate::plane::{AuditPlane, Settings, liveness};
 use crate::reads::{QueryArgs, RecordsArgs};
 use crate::store::files::FileStore;
-use crate::store::{Quota, Store};
+use crate::store::{Quota, Session, Store};
 use crate::{Refusal, Standing};
 
 const START: i64 = 1_800_000_000;
@@ -588,6 +588,8 @@ impl World {
             boot_id: self.host.identity.boot_id(),
             generation: Generation::Claim(1),
             trails,
+            audit_rollback: Vec::new(),
+            stopping: false,
         }
     }
 
@@ -1082,6 +1084,13 @@ impl Store for Slow {
         boot_id: &[u8; 16],
     ) -> Result<Option<u64>, crate::store::StoreError> {
         self.inner.session(space, boot_id)
+    }
+    fn close_sessions(
+        &self,
+        host_id: &[u8; 16],
+        boot_id: &[u8; 16],
+    ) -> Result<usize, crate::store::StoreError> {
+        self.inner.close_sessions(host_id, boot_id)
     }
     fn heard(
         &self,
@@ -3353,4 +3362,163 @@ fn sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one() {
         crate::trail::Start::Handover { audit_plane, .. } if audit_plane == AUDIT
     ));
     assert_eq!(proved(w.reconciled(&[&active, &w.plane])), (0, 4));
+}
+
+/// SEC-048 on shipping (Resource profile; Audit Plane, Tenant: "a trail's resource names one
+/// tenant"): a batch's tenant and zone are its trail's, read from the trail's resource in its one
+/// canonical form. A batch naming another tenant or another zone than its trail's resource, or a
+/// trail whose resource names another profile, none or `profile/*`, is refused before anything is
+/// read, and nothing of it is kept or quarantined.
+#[test]
+fn sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("sec-048", AUDIT, record);
+    w.register();
+    let call = w.call(&w.host_subject(), &["audit.ship"]);
+    let refused = |batch: &Batch, why: &str| {
+        let refusal = shipped_on(&w, &call, &call, &w.own.key, batch).expect_err(why);
+        assert_eq!(
+            refusal.code(),
+            codes::common::INVALID_ARGUMENT,
+            "{why}: {refusal:?}"
+        );
+    };
+
+    let mut other_tenant = first_record(&w, true);
+    other_tenant.tenant = "application".to_owned();
+    refused(
+        &other_tenant,
+        "another tenant than the trail's resource names",
+    );
+
+    let mut other_zone = first_record(&w, true);
+    other_zone.zone = Some("01a1a166-5743-7014-b7bf-197ed0437363".to_owned());
+    refused(&other_zone, "a zone the trail's resource does not name");
+
+    let zone = "plane/control/tenant/application/profile/native/zone/z1";
+    for resource in [
+        zone.replace("profile/native", "profile/other"),
+        zone.replace("profile/native/", ""),
+        zone.replace("profile/native", "profile/*"),
+    ] {
+        let mut batch = first_record(&w, true);
+        batch.trail = format!("security:{resource}");
+        batch.tenant = "application".to_owned();
+        batch.zone = Some("z1".to_owned());
+        refused(&batch, &resource);
+    }
+
+    assert!(w.plane.store().host_trails(&w.host_id).unwrap().is_empty());
+    assert!(w.plane.store().quarantined(&w.host_id).unwrap().is_empty());
+}
+
+/// Restore and clone (`audit_rollback`, D-943): a heartbeat's answer says what this Audit Plane
+/// keeps of every trail stated, which the Host compares with what it was acknowledged; the trails
+/// the Host reports rolled back show on its `audit hosts` view, with what was acknowledged and what
+/// is kept.
+#[test]
+fn a_heartbeats_answer_says_what_is_kept_and_a_reported_rollback_shows_on_the_host() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("heartbeat-rollback", AUDIT, record.clone());
+    w.register();
+    w.write();
+    w.pass(&record);
+    let host_id = uuid_text(&w.host_id);
+    let kept = w.plane.host(&auditor(), &host_id).unwrap();
+    let mut heads: Vec<TrailHead> = kept
+        .trails
+        .iter()
+        .map(|trail| TrailHead {
+            trail: format!("{}:{}", trail.class, trail.resource),
+            plane_id: trail.plane_id.as_ref().map(|_| w.space),
+            last_seq: Some(trail.last_seq),
+            checkpoint: None,
+        })
+        .collect();
+    heads.push(TrailHead {
+        trail: "operations:plane/control/tenant/application".to_owned(),
+        plane_id: Some(w.space),
+        last_seq: Some(3),
+        checkpoint: None,
+    });
+    let heads = caught_up_sorted(heads);
+    let ack = w
+        .heartbeat_as(&w.heartbeat_of(AUDIT, heads.clone()))
+        .expect("heard");
+    assert_eq!(ack.kept.len(), heads.len(), "every trail stated: {ack:?}");
+    for (head, kept) in heads.iter().zip(&ack.kept) {
+        assert_eq!((&kept.trail, kept.plane_id), (&head.trail, head.plane_id));
+        let expected = (head.last_seq != Some(3))
+            .then_some(head.last_seq)
+            .flatten();
+        assert_eq!(kept.through, expected, "{}", head.trail);
+    }
+    assert!(
+        w.plane
+            .host(&auditor(), &host_id)
+            .unwrap()
+            .audit_rollback
+            .is_empty()
+    );
+
+    let rolled = permguard_host::audit::ship::RolledBack {
+        trail: heads[0].trail.clone(),
+        plane_id: heads[0].plane_id,
+        acknowledged: Some(9),
+        kept: heads[0].last_seq,
+    };
+    w.heartbeat_as(&Heartbeat {
+        audit_rollback: vec![rolled.clone()],
+        ..w.heartbeat_of(AUDIT, heads.clone())
+    })
+    .expect("heard");
+    let shown = w.plane.host(&auditor(), &host_id).unwrap().audit_rollback;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(
+        (shown[0].acknowledged, shown[0].kept),
+        (Some(9), rolled.kept)
+    );
+    assert_eq!(
+        format!("{}:{}", shown[0].class, shown[0].resource),
+        rolled.trail
+    );
+}
+
+/// Key registration ("once the last holder's session has ended, closed or past its lease"),
+/// D-941: a Host stopping gracefully sends its last heartbeat `stopping`, which ends every
+/// `audit.ship` session of its boot here, its own and its spaces', so the next boot's registration
+/// is no clone; another Host's sessions stay.
+#[test]
+fn a_host_stopping_gracefully_ends_the_sessions_of_its_boot() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("heartbeat-stopping", AUDIT, record.clone());
+    w.register();
+    w.write();
+    let pass = w.pass(&record);
+    assert!(pass.shipped > 0, "{pass:?}");
+    let boot = w.host.identity.boot_id();
+    let host_space = *permguard_host::spaces::PlaneId::HOST.as_bytes();
+    let store = w.plane.store();
+    assert!(store.session(&w.space, &boot).unwrap().is_some());
+    assert!(store.session(&host_space, &boot).unwrap().is_some());
+    let other = Session {
+        host_id: [0x77; 16],
+        space: host_space,
+        boot_id: [0x78; 16],
+        expires_at: w.now() + 600,
+    };
+    store.open_session(&other, w.now()).unwrap();
+
+    w.heartbeat_as(&Heartbeat {
+        stopping: true,
+        ..w.heartbeat_of(AUDIT, Vec::new())
+    })
+    .expect("heard");
+    assert_eq!(store.session(&w.space, &boot).unwrap(), None);
+    assert_eq!(store.session(&host_space, &boot).unwrap(), None);
+    assert_eq!(
+        store.session(&host_space, &other.boot_id).unwrap(),
+        Some(other.expires_at),
+        "another Host's session stays"
+    );
 }

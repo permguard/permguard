@@ -353,6 +353,7 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
         plan_id: [0xA1; 16],
         awaiting: Vec::new(),
         settled: Vec::new(),
+        plans: Vec::new(),
     };
     permguard_postgres::host_state::SharedRestore::new(database.clone(), "restore")
         .store(&marker)

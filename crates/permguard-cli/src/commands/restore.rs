@@ -248,9 +248,13 @@ pub fn restore_command(
     action: RestoreAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    // Read before the volume is held: a configuration that requires dual control is refused with
-    // nothing touched; one on `postgresql-s3` restores its database and its bucket.
-    let config = offline_config(server_config)?;
+    // Read before the volume is held: a configuration that requires dual control refuses a plan
+    // and a run with nothing touched, while reconcile proves under it and asks a second operator
+    // only to accept a risk (D-890); one on `postgresql-s3` restores its database and its bucket.
+    let config = match &action {
+        RestoreAction::Reconcile { .. } => super::offline_ops::server_config_of(server_config)?,
+        _ => offline_config(server_config)?,
+    };
     if !config.storage_backend().has_volume() {
         #[cfg(feature = "shared-backend")]
         match action {
@@ -258,18 +262,13 @@ pub fn restore_command(
                 plan_shared(globals, server_config, mode_of(&mode)?, reason, &out, trace)?;
             }
             RestoreAction::Reconcile {
+                approve,
                 keys,
                 accept_risk,
                 operator,
             } => {
-                super::reconcile::reconcile_shared(
-                    globals,
-                    server_config,
-                    &keys,
-                    accept_risk,
-                    operator,
-                    trace,
-                )?;
+                let settling = reconcile_settling(&config, approve, accept_risk, operator)?;
+                super::reconcile::reconcile_shared(globals, server_config, &keys, settling, trace)?;
             }
             RestoreAction::Run { mode, confirm_file } => {
                 run_shared(
@@ -291,18 +290,13 @@ pub fn restore_command(
             plan(globals, server_config, mode_of(&mode)?, reason, &out, trace)?;
         }
         RestoreAction::Reconcile {
+            approve,
             keys,
             accept_risk,
             operator,
         } => {
-            super::reconcile::reconcile_command(
-                globals,
-                server_config,
-                &keys,
-                accept_risk,
-                operator,
-                trace,
-            )?;
+            let settling = reconcile_settling(&config, approve, accept_risk, operator)?;
+            super::reconcile::reconcile_command(globals, server_config, &keys, settling, trace)?;
         }
         RestoreAction::Run { mode, confirm_file } => {
             run(
@@ -818,6 +812,7 @@ fn run(
         plan_id,
         awaiting,
         settled: Vec::new(),
+        plans: Vec::new(),
     };
     // For `clone` the audit engine is the snapshot identity's: the marker's record names the Host
     // the volume was restored from.
@@ -1539,6 +1534,7 @@ fn ran_shared(
         plan_id,
         awaiting,
         settled: Vec::new(),
+        plans: Vec::new(),
     };
     let store = fence.marker();
     let record = || {
@@ -1674,6 +1670,22 @@ fn retire_shared_status_lists(
             as u64;
     }
     Ok(retired)
+}
+
+/// What `restore reconcile` does of a space it cannot prove complete: `approve` a plan, or
+/// `--accept-risk` with `--operator` (D-890).
+fn reconcile_settling(
+    config: &permguard_core::Config,
+    approve: Option<crate::args::ReconcileAction>,
+    accept_risk: Option<String>,
+    operator: Option<String>,
+) -> Result<Option<super::reconcile::Settling>, Failure> {
+    match approve {
+        Some(crate::args::ReconcileAction::Approve { plan, operator }) => {
+            super::reconcile::approving(&plan, operator).map(Some)
+        }
+        None => super::reconcile::settling(config, accept_risk, operator),
+    }
 }
 
 #[cfg(test)]

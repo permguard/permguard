@@ -246,6 +246,7 @@ fn the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease
             Vec::new()
         },
         settled: Vec::new(),
+        plans: Vec::new(),
     };
     let dr = marker(Mode::Dr, 3);
     one.store(&dr).expect("written");

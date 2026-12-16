@@ -13,7 +13,20 @@
         { "label": 5, "name": "previous_boot_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the boot id of the snapshot's last start" },
         { "label": 6, "name": "plan_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the plan the run consumed" },
         { "label": 7, "name": "awaiting", "type": "array<map:awaiting_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the spaces of the Authority and Control Planes awaiting restore reconcile, each once, in plane id order" },
-        { "label": 8, "name": "settled", "type": "array<map:settled_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the awaiting spaces restore reconcile settled, each once, in plane id order; a settled space serves again" }
+        { "label": 8, "name": "settled", "type": "array<map:settled_space>", "occurs": "optional", "note": "a dr restore only, non-empty: the awaiting spaces restore reconcile settled, each once, in plane id order; a settled space serves again" },
+        { "label": 9, "name": "plans", "type": "array<map:risk_plan>", "occurs": "optional", "note": "a dr restore only, non-empty: under operations.dual_control, the plans to accept the risk of a space reconcile could not prove complete, each of a space still awaiting, once, in plane id order, until another operator approves it" }
+      ]
+    },
+    "risk_plan": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "plan_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, what restore reconcile approve names" },
+        { "label": 2, "name": "plane_id", "type": "bytes", "occurs": "required", "note": "exactly 16 bytes, the space" },
+        { "label": 3, "name": "epoch", "type": "uint", "occurs": "required", "note": "the epoch of the last security_seq the space holds; 0 with number 0 when it holds none" },
+        { "label": 4, "name": "number", "type": "uint", "occurs": "required", "note": "the last number it holds, which the next epoch's first record names" },
+        { "label": 5, "name": "reason", "type": "text", "occurs": "required", "note": "why completeness could not be proved, as the operator said" },
+        { "label": 6, "name": "operator", "type": "text", "occurs": "required", "note": "who planned it; never the operator who approves it" },
+        { "label": 7, "name": "at", "type": "uint", "occurs": "required", "note": "seconds since the epoch, UTC" }
       ]
     },
     "awaiting_space": {

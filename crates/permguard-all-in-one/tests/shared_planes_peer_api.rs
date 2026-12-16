@@ -461,6 +461,8 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
         boot_id,
         generation,
         trails: Vec::new(),
+        audit_rollback: Vec::new(),
+        stopping: false,
     };
     let audit = Rest::new(&dir, ports, &tokens, AUDIT_PLANE, "audit-plane.localhost");
     let (status, answer) = audit.post(

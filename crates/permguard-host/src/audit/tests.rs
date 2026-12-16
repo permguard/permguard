@@ -2761,6 +2761,13 @@ mod shipping {
                 if record.seq < next {
                     continue;
                 }
+                // A batch past what it keeps is a gap, as the Audit Plane answers one.
+                if record.seq > next && trail.handover.is_none() {
+                    return Err(refused(
+                        permguard_core::codes::common::CONFLICT,
+                        format!("the records {next} to {} are not kept", record.seq - 1),
+                    ));
+                }
                 let continues = match &trail.head {
                     Some(head) => record.previous == *head,
                     None => record.seq == 0 && record.previous == record::genesis(),
@@ -2826,6 +2833,7 @@ mod shipping {
                     audit_plane: self.identifier.clone(),
                     host_id: heartbeat.host_id,
                     received_at: 0,
+                    kept: Vec::new(),
                 })
             })
         }
@@ -2944,6 +2952,79 @@ mod shipping {
                 None,
             )
             .expect("a record");
+    }
+
+    /// Restore and clone (`audit_rollback`): an Audit Plane restored from an older backup refuses
+    /// as a gap the batch right after what it acknowledged, and answers a heartbeat keeping less
+    /// than it acknowledged; the Host finds the trail rolled back, with what was acknowledged, and
+    /// keeps that acknowledgement: the loss is reported, never rebuilt.
+    #[test]
+    fn an_audit_plane_that_keeps_less_than_it_acknowledged_is_found_rolled_back() {
+        const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+        let f = fixture("ship-rollback");
+        let record = record_naming("audit-plane", &[]);
+        let trail = format!("security:{ZONE_ONE}");
+        plain(&f.engine, ZONE_ONE);
+        let first = StandIn::new(AUDIT, keys_of(&f.volume));
+        let pass = block_on(f.shipping.pass(&record, &first)).expect("a pass");
+        assert!(pass.rolled_back.is_empty(), "{pass:?}");
+        assert!(
+            pass.acknowledged.contains(&(Some(f.space), trail.clone())),
+            "{pass:?}"
+        );
+
+        // The same Audit Plane, restored from a backup taken before it kept anything.
+        let restored = StandIn::new(AUDIT, keys_of(&f.volume));
+        plain(&f.engine, ZONE_ONE);
+        let pass = block_on(f.shipping.pass(&record, &restored)).expect("a pass");
+        let rolled = pass
+            .rolled_back
+            .iter()
+            .find(|rolled| rolled.trail == trail)
+            .expect("the zone's trail found rolled back");
+        assert_eq!(rolled.plane_id, Some(f.space));
+        assert_eq!(rolled.acknowledged, Some(0), "what it acknowledged before");
+        let kept = |through| crate::audit::ship::HeartbeatAck {
+            audit_plane: AUDIT.to_owned(),
+            host_id: stamp().host_id,
+            received_at: 0,
+            kept: vec![crate::audit::ship::TrailKept {
+                trail: trail.clone(),
+                plane_id: Some(f.space),
+                through,
+            }],
+        };
+        let found = f.shipping.rolled_back(&kept(None)).expect("read");
+        assert_eq!(
+            found.len(),
+            1,
+            "a heartbeat's answer keeping none: {found:?}"
+        );
+        assert_eq!((found[0].acknowledged, found[0].kept), (Some(0), None));
+        assert!(
+            f.shipping
+                .rolled_back(&kept(Some(0)))
+                .expect("read")
+                .is_empty(),
+            "kept as acknowledged"
+        );
+        assert!(
+            f.shipping
+                .rolled_back(&crate::audit::ship::HeartbeatAck {
+                    audit_plane: "permguard://localhost/global/local/audit-plane/2027".to_owned(),
+                    ..kept(None)
+                })
+                .expect("read")
+                .is_empty(),
+            "another Audit Plane acknowledged nothing of it"
+        );
+        // Never rebuilt: the acknowledgement stays what the Audit Plane said before.
+        let held = f.shipped.load().expect("kept");
+        assert_eq!(
+            held.of(Shipper::Space(f.space), &trail)
+                .and_then(|acked| acked.through),
+            Some(0)
+        );
     }
 
     /// Audit Plane (One per Host, One trail, Kept first, Message): every trail, the Host's own

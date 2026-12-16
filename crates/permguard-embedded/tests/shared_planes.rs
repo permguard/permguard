@@ -191,3 +191,66 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
     assert_ne!(inventory.plane_id(), data.plane_id());
     assert_ne!(audit.plane_id(), inventory.plane_id());
 }
+
+/// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host whose platform
+/// record names an Audit and an Inventory Plane this process does not run reaches them on their
+/// Peer API, as a server Host does, with `shared-planes`; built without it, the start is refused,
+/// naming the feature, rather than leaving its trails silently unshipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_embedded_host_whose_record_names_remote_shared_planes_needs_the_client() {
+    let (file, _volume) = fixture();
+    // The Data Plane alone: the shared Planes' sections go.
+    let text = std::fs::read_to_string(&file).expect("the configuration");
+    let alone = text
+        .split_once("auditPlane:")
+        .map_or(text.as_str(), |(head, _)| head)
+        .to_owned();
+    std::fs::write(&file, alone).expect("the configuration rewritten");
+    let (embedded, started) = Embedded::builder(
+        ProductIdentity::new("an-application", "An Application", "", "", ""),
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+    )
+    .build()
+    .expect("the build's languages are registered once");
+    // Neither shared Plane composed beside it: both run in another process.
+    let embedded = embedded.with_authority_refresh().compose(|composition| {
+        composition.with_host_attestation_provisioner(|config, host_id| {
+            permguard_host::attestation::testing::provision_host(config, host_id)
+                .map_err(anyhow::Error::msg)
+        })
+    });
+    let config = embedded.config(&file).expect("the server's configuration");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let application = async {
+        let handle = started.handle().await?;
+        let health = handle.health();
+        let _ = stop.send(());
+        Some(health)
+    };
+    let (served, health) = tokio::join!(
+        embedded.serve(&config, &file, async {
+            let _ = stopped.await;
+        }),
+        application
+    );
+    if cfg!(feature = "shared-planes") {
+        served.expect("the Host started and stopped");
+        let health = health.expect("the Plane started");
+        let host = health
+            .lifecycle()
+            .component(permguard_core::lifecycle::HOST)
+            .expect("the Host");
+        assert!(
+            !host
+                .degraded
+                .iter()
+                .any(|held| held.capability == "shared_planes"),
+            "{:?}",
+            host.degraded
+        );
+    } else {
+        let refused = served.expect_err("refused at start").to_string();
+        assert!(refused.contains("shared-planes"), "{refused}");
+        assert!(refused.contains(AUDIT_PLANE), "{refused}");
+    }
+}

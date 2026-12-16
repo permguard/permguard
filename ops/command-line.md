@@ -276,25 +276,26 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 
 ## Backup, restore and migration
 
-| Command                | Grant             | State   | Why |
-| ---------------------- | ----------------- | ------- | --- |
-| `host backup prepare`  | `backup.manage`   | present |     |
-| `host backup finalize` | `backup.manage`   | present |     |
-| `host backup abort`    | `backup.manage`   | present |     |
-| `host backup list`     | `backup.read`     | present |     |
-| `backup verify`        | offline           | present |     |
-| `restore plan`         | recovery operator | present |     |
-| `restore run`          | recovery operator | present |     |
-| `restore reconcile`    | recovery operator | present |     |
-| `migrate plan`         | recovery operator | present |     |
-| `migrate run`          | recovery operator | present |     |
-| `migrate status`       | recovery operator | present |     |
-| `migrate rollback`     | recovery operator | present |     |
-| `migrate import`       | recovery operator | present |     |
-| `ledgers export`       | `catalog.read`    | present |     |
-| `ledgers import`       | `policy.push`     | present |     |
-| `zones export`         | `catalog.read`    | present |     |
-| `zones import`         | `policy.push`     | present |     |
+| Command                     | Grant             | State   | Why |
+| --------------------------- | ----------------- | ------- | --- |
+| `host backup prepare`       | `backup.manage`   | present |     |
+| `host backup finalize`      | `backup.manage`   | present |     |
+| `host backup abort`         | `backup.manage`   | present |     |
+| `host backup list`          | `backup.read`     | present |     |
+| `backup verify`             | offline           | present |     |
+| `restore plan`              | recovery operator | present |     |
+| `restore run`               | recovery operator | present |     |
+| `restore reconcile`         | recovery operator | present |     |
+| `restore reconcile approve` | recovery operator | present |     |
+| `migrate plan`              | recovery operator | present |     |
+| `migrate run`               | recovery operator | present |     |
+| `migrate status`            | recovery operator | present |     |
+| `migrate rollback`          | recovery operator | present |     |
+| `migrate import`            | recovery operator | present |     |
+| `ledgers export`            | `catalog.read`    | present |     |
+| `ledgers import`            | `policy.push`     | present |     |
+| `zones export`              | `catalog.read`    | present |     |
+| `zones import`              | `policy.push`     | present |     |
 
 ## Garbage collection and pressure
 

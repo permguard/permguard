@@ -180,6 +180,21 @@ pub struct Stated {
     /// When the Audit Plane heard it, seconds.
     pub at: u64,
     pub heads: Vec<StatedHead>,
+    /// The trails the Host reported this Audit Plane keeping less of than it acknowledged
+    /// (`audit_rollback`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_rollback: Vec<StatedRollback>,
+}
+
+/// One trail a Host's heartbeat reported rolled back: what this Audit Plane acknowledged of it, and
+/// what the Host found kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatedRollback {
+    /// `<class>:<resource>`.
+    pub trail: String,
+    pub plane_id: Option<[u8; 16]>,
+    pub acknowledged: Option<u64>,
+    pub kept: Option<u64>,
 }
 
 /// Which records the query across a tenant's trails answers: each filter narrows.
@@ -332,6 +347,12 @@ pub trait Store: Send + Sync {
     /// When the latest session of the space `space` under the boot `boot_id` expires, whichever
     /// Host it is of and whichever instance accepted it: `None` when none is kept.
     fn session(&self, space: &[u8; 16], boot_id: &[u8; 16]) -> Result<Option<u64>, StoreError>;
+
+    /// Ends every session of `host_id` under the boot `boot_id`, the Host's own and its spaces':
+    /// that boot stopped, so a registration of the next is no clone (`req1-iam-community.md` Key
+    /// registration, "once the last holder's session has ended, closed or past its lease").
+    /// Answers how many it ended.
+    fn close_sessions(&self, host_id: &[u8; 16], boot_id: &[u8; 16]) -> Result<usize, StoreError>;
 
     /// Keeps `stated` in place of the Host's heartbeat before it, once `commit` agrees inside the
     /// write.

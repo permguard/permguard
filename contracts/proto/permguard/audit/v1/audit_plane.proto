@@ -190,6 +190,25 @@ message AuditHost {
   repeated TrailFork forks = 6;
   // The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.
   repeated TrailBehind behind = 7;
+  // The trails its last heartbeat reported this Audit Plane keeping less of than it acknowledged
+  // (`audit_rollback`): this Audit Plane restored from an older backup.
+  repeated TrailRollback audit_rollback = 8;
+}
+
+// A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged to
+// it (`audit_rollback`).
+message TrailRollback {
+  // The trail's digest, as the trail list names it.
+  string trail = 1;
+  optional string plane_id = 2;
+  string class = 3;
+  string resource = 4;
+  // The last record this Audit Plane acknowledged to the Host, as the Host kept it.
+  optional uint64 acknowledged = 5;
+  // The last record the Host found kept here; absent when none, or not said.
+  optional uint64 kept = 6;
+  // RFC 3339: when the heartbeat that reported it was heard.
+  string stated_at = 7;
 }
 
 // A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or

@@ -1124,6 +1124,14 @@
             },
             "description": "The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.",
             "x-grpc-field": "behind"
+          },
+          "audit_rollback": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailRollback"
+            },
+            "description": "The trails its last heartbeat reported this Audit Plane keeping less of than it acknowledged (`audit_rollback`): this Audit Plane restored from an older backup.",
+            "x-grpc-field": "audit_rollback"
           }
         },
         "required": [
@@ -1133,7 +1141,8 @@
           "trails",
           "gaps",
           "forks",
-          "behind"
+          "behind",
+          "audit_rollback"
         ],
         "additionalProperties": false,
         "description": "A Host that ships here, by its last contact: a batch or a heartbeat.",
@@ -1262,6 +1271,67 @@
         "additionalProperties": false,
         "description": "A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or a checkpoint the Host holds and has not shipped.",
         "x-grpc-message": "permguard.audit.v1.TrailBehind"
+      },
+      "TrailRollback": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "type": "string",
+            "description": "The trail's digest, as the trail list names it.",
+            "x-grpc-field": "trail"
+          },
+          "plane_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The space that wrote it; absent for the Host's own trail.",
+            "x-grpc-field": "plane_id"
+          },
+          "class": {
+            "type": "string",
+            "x-grpc-field": "class"
+          },
+          "resource": {
+            "type": "string",
+            "x-grpc-field": "resource"
+          },
+          "acknowledged": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The last record this Audit Plane acknowledged to the Host, as the Host kept it.",
+            "x-grpc-field": "acknowledged"
+          },
+          "kept": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The last record the Host found kept here; absent when none, or not said.",
+            "x-grpc-field": "kept"
+          },
+          "stated_at": {
+            "type": "string",
+            "description": "RFC 3339: when the heartbeat that reported it was heard.",
+            "x-grpc-field": "stated_at"
+          }
+        },
+        "required": [
+          "trail",
+          "plane_id",
+          "class",
+          "resource",
+          "acknowledged",
+          "kept",
+          "stated_at"
+        ],
+        "additionalProperties": false,
+        "description": "A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged to it (`audit_rollback`).",
+        "x-grpc-message": "permguard.audit.v1.TrailRollback"
       }
     }
   }

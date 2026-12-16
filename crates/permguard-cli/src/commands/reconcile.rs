@@ -39,12 +39,14 @@ use permguard_host::membership::registration::registrar::{Change, RegistrationSt
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure as Refused};
 use permguard_host::restore::reconcile::{self, Exported, Known, Numbered, Outcome, Segment};
-use permguard_host::restore::{self, Awaiting, RestoreStore, Settled, Settlement, VolumeRestore};
+use permguard_host::restore::{
+    self, Awaiting, RestoreStore, RiskPlan, Settled, Settlement, VolumeRestore,
+};
 use permguard_host::spaces::{PlaneId, Space, SpaceStore as _, Spaces, VolumeSpaces};
 use permguard_host::storage::volume::Volume;
 
 use super::host::{audit_offline, hold, open_identity, render_json, volume_of};
-use super::offline_ops::offline_config;
+use super::offline_ops::server_config_of;
 use crate::args::Globals;
 use crate::failure::Failure;
 use crate::trace::Trace;
@@ -68,27 +70,41 @@ struct SpaceReport {
     unreplayable: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// Under `regulated`, the plan another operator approves: `restore reconcile approve <plan>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
 }
 
 /// The trails of the Host at the Audit Planes, by the space that wrote them and their name.
 type Fetched = BTreeMap<(String, String), Vec<Segment>>;
 
-/// The operator's confirmation of a space whose completeness cannot be proved: why, and who.
-type Accepting = Option<(String, String)>;
+/// What reconcile does with a space whose completeness cannot be proved, besides reporting it
+/// `recovery_uncertain` (`req1-iam-community.md` Restore and clone; D-890).
+pub enum Settling {
+    /// `--accept-risk` and `--operator`: settled `risk_accepted` at once, recorded with who and
+    /// why, outside `regulated`.
+    Accept { reason: String, operator: String },
+    /// The same under `regulated`, whose `operations.dual_control` asks a second operator: a plan
+    /// naming the space, the last number it holds, why and who, which another operator approves.
+    Plan { reason: String, operator: String },
+    /// `restore reconcile approve <plan> --operator`: the plan settled as `risk_accepted`, by an
+    /// operator other than the one who planned it.
+    Approve { plan: [u8; 16], operator: String },
+}
 
-/// `--accept-risk` and `--operator`, both or neither; refused under `regulated`, whose
-/// `operations.dual_control` no offline command gives (D-638).
-fn accepting(
+/// `--accept-risk` and `--operator`, both or neither: a plan under `operations.dual_control`,
+/// which `regulated` requires, that a second operator approves; accepted at once without it.
+pub fn settling(
     config: &permguard_core::Config,
     accept_risk: Option<String>,
     operator: Option<String>,
-) -> Result<Accepting, Failure> {
-    let accepting = match (accept_risk, operator) {
-        (None, None) => None,
+) -> Result<Option<Settling>, Failure> {
+    let (reason, operator) = match (accept_risk, operator) {
+        (None, None) => return Ok(None),
         (Some(reason), Some(operator))
             if !reason.trim().is_empty() && !operator.trim().is_empty() =>
         {
-            Some((reason, operator))
+            (reason, operator)
         }
         _ => {
             return Err(Failure::usage(
@@ -97,15 +113,29 @@ fn accepting(
             ));
         }
     };
-    if accepting.is_some()
-        && config.assurance().profile() == permguard_core::assurance::AssuranceProfile::Regulated
-    {
-        return Err(Failure::usage(
-            "under `regulated` accepting the risk of a restore takes `operations.dual_control`, \
-             which no offline command gives: it is refused",
-        ));
+    Ok(Some(
+        if config
+            .assurance()
+            .requires(permguard_core::assurance::Control::OperationsDualControl)
+        {
+            Settling::Plan { reason, operator }
+        } else {
+            Settling::Accept { reason, operator }
+        },
+    ))
+}
+
+/// `restore reconcile approve <plan> --operator <name>`: the plan `plan` names, approved.
+pub fn approving(plan: &str, operator: String) -> Result<Settling, Failure> {
+    let plan = permguard_host::secrets::parse_uuid(plan).ok_or_else(|| {
+        Failure::usage(format!(
+            "`{plan}` is not a plan: the UUID `restore reconcile --accept-risk` answered"
+        ))
+    })?;
+    if operator.trim().is_empty() {
+        return Err(Failure::usage("--operator names who approves the plan"));
     }
-    Ok(accepting)
+    Ok(Settling::Approve { plan, operator })
 }
 
 /// A Host restored as `dr`, opened offline on its backend: what reconcile judges and settles each
@@ -129,12 +159,12 @@ pub fn reconcile_command(
     globals: &Globals,
     server_config: Option<&Path>,
     keys: &[PathBuf],
-    accept_risk: Option<String>,
-    operator: Option<String>,
+    settling: Option<Settling>,
     trace: &Trace,
 ) -> Result<(), Failure> {
-    let config = offline_config(server_config)?;
-    let accepting = accepting(&config, accept_risk, operator)?;
+    // Reconcile is no operator's plan: under dual control it proves what the Audit Plane holds as
+    // anywhere else, and only accepting a risk asks a second operator (D-890).
+    let config = server_config_of(server_config)?;
     let volume = volume_of(globals)?;
     let held = hold(&volume, trace)?;
     let store = VolumeRestore(&held);
@@ -207,7 +237,7 @@ pub fn reconcile_command(
             known: &known,
             stores: &stores,
         },
-        accepting.as_ref(),
+        settling.as_ref(),
         trace,
     );
     drop(mutations);
@@ -226,12 +256,9 @@ pub fn reconcile_shared(
     globals: &Globals,
     server_config: Option<&Path>,
     keys: &[PathBuf],
-    accept_risk: Option<String>,
-    operator: Option<String>,
+    settling: Option<Settling>,
     trace: &Trace,
 ) -> Result<(), Failure> {
-    let config = offline_config(server_config)?;
-    let accepting = accepting(&config, accept_risk, operator)?;
     let backend = super::shared::SharedBackend::connect(server_config, trace)?;
     let holder = format!(
         "reconcile/{}",
@@ -247,7 +274,7 @@ pub fn reconcile_shared(
             ))
         })?;
     let guard = fence.guard();
-    let reconciled = reconciled_shared(globals, backend, &fence, keys, accepting.as_ref(), trace);
+    let reconciled = reconciled_shared(globals, backend, &fence, keys, settling.as_ref(), trace);
     drop(guard);
     let released = fence.release();
     let reports = reconciled?;
@@ -278,7 +305,7 @@ fn reconciled_shared(
     backend: super::shared::SharedBackend,
     fence: &permguard_s3::restore::Fence,
     keys: &[PathBuf],
-    accepting: Option<&(String, String)>,
+    settling: Option<&Settling>,
     trace: &Trace,
 ) -> Result<Option<Vec<SpaceReport>>, Failure> {
     let marker_store = fence.marker();
@@ -329,7 +356,7 @@ fn reconciled_shared(
             known: &known,
             stores: &stores,
         },
-        accepting,
+        settling,
         trace,
     )
     .map(Some)
@@ -394,7 +421,7 @@ fn kept_apart(
 fn settle_all(
     globals: &Globals,
     host: Restored<'_>,
-    accepting: Option<&(String, String)>,
+    settling: Option<&Settling>,
     trace: &Trace,
 ) -> Result<Vec<SpaceReport>, Failure> {
     let Restored {
@@ -407,6 +434,9 @@ fn settle_all(
         known,
         stores,
     } = host;
+    if let Some(Settling::Approve { plan, operator }) = settling {
+        return approve(engine, marker_store, &marker, plan, operator).map(|report| vec![report]);
+    }
     let waiting: Vec<Awaiting> = marker
         .awaiting
         .iter()
@@ -472,6 +502,7 @@ fn settle_all(
                 replayed,
                 unreplayable: Vec::new(),
                 why,
+                plan: None,
             };
         let now = permguard_core::time::unix_now();
         match outcome {
@@ -548,38 +579,42 @@ fn settle_all(
                     Some(why),
                 ));
             }
-            Outcome::Uncertain(why) => match accepting {
-                None => reports.push(report("recovery_uncertain", awaiting.last, 0, Some(why))),
-                Some((reason, operator)) => {
-                    // The next epoch opens at 1, its first record naming the last number held.
-                    let opened = awaiting
-                        .last
-                        .unwrap_or(SecuritySeq::FIRST)
-                        .next_epoch()
-                        .ok_or_else(|| Failure::unavailable("the space's epochs are spent"))?;
-                    let crossed = awaiting.last.map_or(0, SecuritySeq::number);
-                    let settled = Settled {
-                        plane_id: awaiting.plane_id,
-                        settlement: Settlement::RiskAccepted {
-                            reason: reason.clone(),
-                        },
-                        watermark: Some(opened),
-                        at: now,
-                        by: operator.clone(),
-                    };
-                    marker = settle(
+            Outcome::Uncertain(why) => match settling {
+                None | Some(Settling::Approve { .. }) => {
+                    reports.push(report("recovery_uncertain", awaiting.last, 0, Some(why)));
+                }
+                Some(Settling::Accept { reason, operator }) => {
+                    let (next, opened) = accept_risk(
                         engine,
                         marker_store,
                         &marker,
-                        settled,
-                        Initiator::Principal {
-                            name: operator.clone(),
-                            issuer: None,
-                        },
-                        |_| Ok(()),
-                        Some((opened, crossed, reason.as_str())),
+                        awaiting,
+                        reason,
+                        operator,
+                        now,
                     )?;
+                    marker = next;
                     reports.push(report("risk_accepted", Some(opened), 0, Some(why)));
+                }
+                Some(Settling::Plan { reason, operator }) => {
+                    let plan = RiskPlan {
+                        plan_id: random_id()?,
+                        plane_id: awaiting.plane_id,
+                        last: awaiting.last,
+                        reason: reason.clone(),
+                        operator: operator.clone(),
+                        at: now,
+                    };
+                    marker = plan_risk(engine, marker_store, &marker, plan.clone())?;
+                    trace.say(format!(
+                        "{identifier}: under `regulated` another operator approves: permguard \
+                         restore reconcile approve {} --operator <name>",
+                        permguard_host::identity::record::uuid_text(&plan.plan_id)
+                    ));
+                    reports.push(SpaceReport {
+                        plan: Some(permguard_host::identity::record::uuid_text(&plan.plan_id)),
+                        ..report("risk_planned", awaiting.last, 0, Some(why))
+                    });
                 }
             },
         }
@@ -587,12 +622,152 @@ fn settle_all(
     Ok(reports)
 }
 
+/// A fresh id for a plan.
+fn random_id() -> Result<[u8; 16], Failure> {
+    use ring::rand::SecureRandom as _;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| Failure::internal("no randomness for the plan's id"))?;
+    Ok(bytes)
+}
+
+/// Settles `awaiting` as `risk_accepted`, on `operator`'s word for `reason`: the next epoch opens
+/// at 1, its first record naming the last number the space holds. Answers the marker and the
+/// epoch opened.
+fn accept_risk(
+    engine: &dyn Engine,
+    store: &dyn RestoreStore,
+    marker: &restore::Marker,
+    awaiting: Awaiting,
+    reason: &str,
+    operator: &str,
+    now: u64,
+) -> Result<(restore::Marker, SecuritySeq), Failure> {
+    let opened = awaiting
+        .last
+        .unwrap_or(SecuritySeq::FIRST)
+        .next_epoch()
+        .ok_or_else(|| Failure::unavailable("the space's epochs are spent"))?;
+    let crossed = awaiting.last.map_or(0, SecuritySeq::number);
+    let settled = Settled {
+        plane_id: awaiting.plane_id,
+        settlement: Settlement::RiskAccepted {
+            reason: reason.to_owned(),
+        },
+        watermark: Some(opened),
+        at: now,
+        by: operator.to_owned(),
+    };
+    let next = settle(
+        engine,
+        store,
+        marker,
+        settled,
+        Initiator::Principal {
+            name: operator.to_owned(),
+            issuer: None,
+        },
+        |_| Ok(()),
+        Some((opened, crossed, reason)),
+    )?;
+    Ok((next, opened))
+}
+
+/// Records `plan` in the marker, one operation of the mutation transaction, audited
+/// `host.restore.risk_planned` with who planned it: the space stays awaiting until another
+/// operator approves it (D-890).
+fn plan_risk(
+    engine: &dyn Engine,
+    store: &dyn RestoreStore,
+    marker: &restore::Marker,
+    plan: RiskPlan,
+) -> Result<restore::Marker, Failure> {
+    let next = marker.plan(plan.clone()).map_err(Failure::internal)?;
+    let target = Some(restore::risk_plan_target(&plan.plan_id));
+    engine
+        .run(
+            Begin {
+                domain: restore::DOMAIN,
+                operation: restore::RISK_PLAN,
+                action: restore::AUDIT_RISK_PLANNED,
+                initiator: Initiator::Principal {
+                    name: plan.operator.clone(),
+                    issuer: None,
+                },
+                request: None,
+                target: target.clone(),
+            },
+            |_: &Applying<'_>| {
+                store.store(&next).map_err(Refused::Indeterminate)?;
+                Ok(Applied {
+                    revision: plan.at,
+                    target: target.clone(),
+                    value: (),
+                })
+            },
+        )
+        .map_err(|error| Failure::unavailable(format!("recording the plan: {error:?}")))?;
+    Ok(next)
+}
+
+/// `restore reconcile approve`: the plan `plan_id` settled as `risk_accepted` by `operator`, who
+/// is not the operator who planned it (`operations.dual_control`, D-890); both are recorded.
+fn approve(
+    engine: &dyn Engine,
+    store: &dyn RestoreStore,
+    marker: &restore::Marker,
+    plan_id: &[u8; 16],
+    operator: &str,
+) -> Result<SpaceReport, Failure> {
+    let plan = marker.risk_plan(plan_id).cloned().ok_or_else(|| {
+        Failure::usage(format!(
+            "no plan `{}` awaits approval: `restore reconcile --accept-risk` under `regulated` \
+             records one",
+            permguard_host::identity::record::uuid_text(plan_id)
+        ))
+    })?;
+    if plan.operator == operator {
+        return Err(Failure::usage(format!(
+            "under `regulated` accepting the risk of a restore takes `operations.dual_control`: \
+             `{operator}` planned it, and another operator approves it"
+        ))
+        .named("authorization", codes::common::FORBIDDEN));
+    }
+    let awaiting = Awaiting {
+        plane_id: plan.plane_id,
+        last: plan.last,
+    };
+    let reason = format!("{} (planned by {})", plan.reason, plan.operator);
+    let (_, opened) = accept_risk(
+        engine,
+        store,
+        marker,
+        awaiting,
+        &reason,
+        operator,
+        permguard_core::time::unix_now(),
+    )?;
+    Ok(SpaceReport {
+        plane_id: plan.plane_id.to_string(),
+        identifier: plan.plane_id.to_string(),
+        state: "risk_accepted",
+        watermark: Some(opened.to_string()),
+        replayed: 0,
+        unreplayable: Vec::new(),
+        why: Some(reason),
+        plan: Some(permguard_host::identity::record::uuid_text(plan_id)),
+    })
+}
+
 /// Renders `reports`, and refuses `restore_not_reconciled` when a space is left awaiting.
 fn answer(reports: Vec<SpaceReport>, globals: &Globals, trace: &Trace) -> Result<(), Failure> {
     let unsettled: Vec<String> = reports
         .iter()
         .filter(|report| {
-            report.state == codes::client::NOT_READY || report.state == "recovery_uncertain"
+            report.state == codes::client::NOT_READY
+                || report.state == "recovery_uncertain"
+                || report.state == "risk_planned"
         })
         .map(|report| {
             format!(

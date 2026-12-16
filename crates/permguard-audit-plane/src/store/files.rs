@@ -709,6 +709,22 @@ impl Store for FileStore {
             .max())
     }
 
+    fn close_sessions(&self, host_id: &[u8; 16], boot_id: &[u8; 16]) -> Result<usize, StoreError> {
+        let mut state = self.state();
+        let sessions: Vec<Session> = state
+            .sessions
+            .iter()
+            .filter(|held| !(&held.host_id == host_id && &held.boot_id == boot_id))
+            .copied()
+            .collect();
+        let ended = state.sessions.len() - sessions.len();
+        if ended > 0 {
+            keep_view(&self.root, SESSIONS, &sessions)?;
+            state.sessions = sessions;
+        }
+        Ok(ended)
+    }
+
     fn heard(
         &self,
         stated: &Stated,
