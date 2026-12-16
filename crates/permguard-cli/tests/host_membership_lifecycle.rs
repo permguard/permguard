@@ -132,12 +132,14 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                         scope(operations::ALL, "host"),
                         scope(&[operations::STREAMS_READ], "plane/data"),
                         scope(&[operations::GC_MANAGE], "plane/control"),
-                        // A membership-manager's grants (Grants and delegation).
+                        // A membership-manager's grants, and their reading on the space's
+                        // selector (Grants and delegation).
                         scope(
                             &[
                                 operations::MEMBERS_GRANT,
                                 operations::MEMBERS_APPROVE,
                                 operations::MEMBERS_REVOKE,
+                                operations::MEMBERSHIP_READ,
                             ],
                             "plane/data",
                         ),

@@ -6554,7 +6554,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.read",
-          "target": "host"
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       },
       "post": {
@@ -6767,7 +6767,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.read",
-          "target": "host"
+          "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
         }
       }
     },

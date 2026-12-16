@@ -222,15 +222,25 @@ pub fn plane_of(destination: Kind) -> Option<Option<&'static str>> {
 
 /// Whether `operation` on `selector` fits a token for `destination` (Rights, Effective details):
 /// the selector names the destination's Plane, or, toward a Control Plane, it is the selector of a
-/// membership task the Control Plane coordinates, a member operation on the Data Plane's tree.
+/// membership task the Control Plane coordinates, on the Data Plane's tree: a member's operation,
+/// or the grant, the approval, the revocation and the reading of the grants and memberships that
+/// carry such a task (Grants and delegation; Example: `billing-dp-01` joins its Control Plane,
+/// `membership-manager` on `plane/data/…` toward the Control Plane).
 pub fn fits(destination: Kind, selector: &Selector, operation: &str) -> bool {
     let Some(plane) = plane_of(destination) else {
         return false;
     };
+    let manages_memberships = matches!(
+        operation,
+        operations::MEMBERS_GRANT
+            | operations::MEMBERS_APPROVE
+            | operations::MEMBERS_REVOKE
+            | operations::MEMBERSHIP_READ
+    );
     selector.plane() == plane
         || (destination == Kind::ControlPlane
             && selector.plane() == Some("data")
-            && operations::reach(operation) == Some(Reach::Member))
+            && (operations::reach(operation) == Some(Reach::Member) || manages_memberships))
 }
 
 /// What a token for `destination` carries of `scopes` (Rights, Effective details): each role
@@ -443,12 +453,27 @@ mod tests {
             Kind::ControlPlane,
             |_, _| true,
         );
-        assert_eq!(details.len(), 1);
+        assert_eq!(details.len(), 2);
         assert_eq!(details[0].selector.to_string(), "plane/control/*");
         assert!(details[0].actions.contains(operations::ZONES_WRITE));
         assert!(
             !details[0].actions.contains(operations::POLICY_PUSH),
             "no zone role"
+        );
+        // The Data Plane's tree, where a Control Plane's `decisions.ship` and `events.ship`
+        // memberships select: their grant, approval, revocation and reading, and nothing else.
+        assert_eq!(details[1].selector.to_string(), "plane/data/*");
+        assert_eq!(
+            details[1].actions,
+            [
+                operations::MEMBERS_APPROVE,
+                operations::MEMBERS_GRANT,
+                operations::MEMBERS_REVOKE,
+                operations::MEMBERSHIP_READ
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
         );
         assert!(rights.seed(admin_entry(&own), "test", 1).is_err());
         let other = identifier("permguard://pluto.com/global/eu-west-1/control-plane/billing");
@@ -481,6 +506,22 @@ mod tests {
             Kind::ControlPlane,
             &selector(&data_zone),
             operations::DECISION_EVALUATE
+        ));
+        // A grant of `decisions.ship` selects on the Data Plane's tree: who grants, approves,
+        // revokes and reads its memberships holds those operations there, toward the Control Plane.
+        for operation in [
+            operations::MEMBERS_GRANT,
+            operations::MEMBERS_APPROVE,
+            operations::MEMBERS_REVOKE,
+            operations::MEMBERSHIP_READ,
+        ] {
+            assert!(fits(Kind::ControlPlane, &selector(&data_zone), operation));
+            assert!(!fits(Kind::DataPlane, &selector(ZONE), operation));
+        }
+        assert!(!fits(
+            Kind::ControlPlane,
+            &selector(&data_zone),
+            operations::CATALOG_WRITE
         ));
         assert!(fits(Kind::Host, &selector("host"), operations::KEYS_ADMIN));
         assert!(!fits(

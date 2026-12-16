@@ -494,9 +494,10 @@ impl Member<'_> {
 
     /// What this space checks before it joins `coordinator` (Memberships, Uniqueness): a
     /// Control Plane's space follows none, and a space follows one Control Plane, the one its
-    /// configuration names.
+    /// configuration names. Another space of a Host that runs a Control Plane follows the one it
+    /// names, that one included (CL Memberships, D-606).
     pub fn may_join(&self, coordinator: &Identifier) -> Result<(), MembershipError> {
-        if self.capabilities.runs_a_control_plane() {
+        if self.space.kind() == permguard_core::identifier::Kind::ControlPlane {
             return Err(MembershipError::MembershipConflict(
                 "this space runs a Control Plane: a Control Plane's space follows no Control Plane"
                     .to_owned(),

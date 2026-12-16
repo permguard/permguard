@@ -1496,7 +1496,7 @@ mod tests {
 
     /// BUG-0431: a checkpoint that does not parse beside no journal state names nothing to continue
     /// from: the mirror is pulled as one never verified, still bound to the authority and the set
-    /// the membership pins. Until a round switches it, it is reported damaged, never served, and
+    /// the session presented. Until a round switches it, it is reported damaged, never served, and
     /// the damaged file is left as it is; the switch replaces it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_checkpoint_that_does_not_parse_with_no_journal_is_pulled_bound_to_the_pin() {

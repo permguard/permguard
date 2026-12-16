@@ -3742,40 +3742,6 @@ impl HostApi {
         })
     }
 
-    /// The memberships this Host's identity holds as a member and that have not ended, and those
-    /// still waiting for their approval (TD-5).
-    pub fn joined_memberships(&self) -> (usize, Vec<String>) {
-        self.sides()
-            .map(|memberships| self.joined_memberships_in(memberships))
-            .fold((0, Vec::new()), |(count, mut pending), (more, waiting)| {
-                pending.extend(waiting);
-                (count + more, pending)
-            })
-    }
-
-    fn joined_memberships_in(&self, memberships: &MembershipService) -> (usize, Vec<String>) {
-        let Ok(me) = self.host_identity().map(|identity| identity.host_id()) else {
-            return (0, Vec::new());
-        };
-        // A membership that ended, rejected, revoked or expired, holds no place.
-        let mine: Vec<_> = memberships
-            .store
-            .memberships()
-            .into_iter()
-            .filter(|(_, held)| {
-                held.role == Role::Member
-                    && held.request.member.host_id == me
-                    && !held.status.is_terminal()
-            })
-            .collect();
-        let pending = mine
-            .iter()
-            .filter(|(_, held)| held.status == Status::Pending)
-            .map(|(id, _)| uuid_text(id))
-            .collect();
-        (mine.len(), pending)
-    }
-
     /// Whether every space of this Host that follows a Control Plane can reach it: a client to
     /// dial with; a refusal here is the configuration's, never the coordinator's.
     pub fn can_join(&self) -> Result<(), Refusal> {

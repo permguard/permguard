@@ -389,15 +389,6 @@ impl Capabilities {
         })
     }
 
-    /// Whether a Plane of this Host provides `policy.mirror`: it runs a Control Plane, which is
-    /// its own `control` coordinator (iteration 05, decision C5).
-    pub fn runs_a_control_plane(&self) -> bool {
-        self.0.iter().any(|held| {
-            held.task_type == TaskType::PolicyMirror
-                && held.role == record::ContractRole::of(TaskType::PolicyMirror, Role::Coordinator)
-        })
-    }
-
     /// Every contract registered, in order.
     pub fn list(&self) -> Vec<record::Capability> {
         self.0.iter().copied().collect()
@@ -852,7 +843,7 @@ pub fn verify_statement(
 ) -> Result<Binding, MembershipError> {
     if !crate::keys::ring::has_keys(&statement.ring) {
         return Err(MembershipError::Unverified(format!(
-            "`{}` is not a ring a membership pins",
+            "`{}` is not a ring a membership verifies under",
             statement.ring
         )));
     }
@@ -2096,15 +2087,6 @@ impl Store {
             membership: id,
             task: task_id,
         })
-    }
-
-    /// The coordinator's ring statements journaled with `id`'s manifest of `epoch`.
-    pub fn statements_held(&self, id: &[u8; 16], epoch: u64) -> Vec<RingStatement> {
-        self.read()
-            .statements
-            .get(&(*id, epoch))
-            .cloned()
-            .unwrap_or_default()
     }
 
     // ---- reads ----

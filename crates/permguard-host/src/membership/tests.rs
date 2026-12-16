@@ -2625,22 +2625,25 @@ pub(crate) mod protocol {
         );
     }
 
-    /// C5: a Host that runs a Control Plane is its own `control` coordinator and joins no
-    /// other; nothing is sent (iteration 05, WP-38.1).
+    /// CL Memberships, D-606: a Control Plane's space follows none, refused before anything is
+    /// sent; another space of a Host whose Planes coordinate `policy.mirror` follows the Control
+    /// Plane it names all the same.
     #[tokio::test]
-    async fn a_host_running_a_control_plane_joins_no_remote_coordinator() {
+    async fn a_control_planes_space_joins_none_and_the_data_plane_beside_it_joins() {
         let (c, m) = (
             Side::new("all-in-one-c", true),
             Side::new("all-in-one-m", false),
         );
-        grant_of(&c.host);
+        let grant = grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
             coordinator: &c,
             tamper: false,
         };
         let capabilities = harness(Role::Member).declare(TaskType::PolicyMirror, Role::Coordinator);
+        let control_space = m.host.control_space();
         let refused = Member {
+            space: &control_space,
             capabilities: &capabilities,
             ..member(&m, &loopback)
         }
@@ -2649,13 +2652,26 @@ pub(crate) mod protocol {
             target_of(&c),
         )
         .await
-        .expect_err("a remote coordinator");
+        .expect_err("a Control Plane's space");
         assert!(
             matches!(&refused, MembershipError::MembershipConflict(why)
                 if why.contains("runs a Control Plane")),
             "{refused}"
         );
         assert!(c.host.store.memberships().is_empty());
+
+        let joined = Member {
+            capabilities: &capabilities,
+            ..member(&m, &loopback)
+        }
+        .join(
+            Who::named("spiffe://acme/operators/member".to_owned()),
+            target_of(&c),
+        )
+        .await
+        .expect("the Data Plane's space joins beside a Control Plane");
+        joined_under(&joined, &grant);
+        assert_eq!(c.host.store.memberships().len(), 1);
     }
 
     #[tokio::test]

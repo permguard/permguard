@@ -1433,7 +1433,8 @@ pub(crate) mod testing {
                 .map(|operation| (*operation).to_owned())
                 .collect()
         };
-        // The Host's own operations, and those a membership grant asks on the Planes' trees.
+        // The Host's own operations, and those a membership grant asks, and its reading, on the
+        // Planes' trees.
         let mut scopes = vec![permguard_core::authz::AuthorizationDetail {
             actions: every(),
             selector: Selector::under(Resource::host()),
@@ -1444,6 +1445,7 @@ pub(crate) mod testing {
                     operations::MEMBERS_GRANT,
                     operations::MEMBERS_APPROVE,
                     operations::MEMBERS_REVOKE,
+                    operations::MEMBERSHIP_READ,
                 ]
                 .map(str::to_owned)
                 .into(),

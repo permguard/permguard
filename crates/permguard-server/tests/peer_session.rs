@@ -4668,7 +4668,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     // Following it, and still with no listener, the Host registers its Data Plane there, dials
     // out with its token and joins.
     let file = configuration(
-        // Its rings are on, as on any Host that is a member: a membership pins `data.attest`; it
+        // Its rings are on, as on any Host that is a member: its space registers `data.attest`; it
         // registers again every second until its Control Plane holds it.
         "operations:\n  keys:\n    enabled: true\n    publish_ahead: 1h\n    rotate_every: 30d\n    \
          retain: 365d\naudit:\n  ship_interval: 1s\n",

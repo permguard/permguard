@@ -325,7 +325,10 @@ impl HostApi {
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<Grants, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
+        // `membership.read` on the space's selector (Grants and delegation): held somewhere in
+        // its trees, and each grant listed only where its holder reads its whole selector.
+        self.holds_anywhere(actor, operations::MEMBERSHIP_READ)?;
+        let _permit = self.bounds.admit(&actor.principal()?)?;
         let side = self.memberships_now_of(actor)?;
         if let Some(status) = status
             && !["active", "suspended", "revoked", "expired"].contains(&status)
@@ -350,6 +353,11 @@ impl HostApi {
             .iter()
             .filter(|held| after.is_none_or(|after| held.grant.grant_id > after))
             .filter(|held| status.is_none_or(|status| held.shown(now) == status))
+            .filter(|held| {
+                self.authorization
+                    .authorize_selector(actor, operations::MEMBERSHIP_READ, &held.grant.selector)
+                    .is_ok()
+            })
             .take(size + 1)
             .map(|held| GrantView::of(held, now))
             .collect();
@@ -370,12 +378,12 @@ impl HostApi {
 
     /// `GET /host/v1/members/grants/{id}`.
     pub fn grant(&self, actor: &Actor, id: &str) -> Result<GrantView, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
+        self.holds_anywhere(actor, operations::MEMBERSHIP_READ)?;
         let side = self.memberships_now_of(actor)?;
-        Ok(GrantView::of(
-            &Self::held_grant(side, &id_of(id)?)?,
-            self.time.now_secs(),
-        ))
+        let held = Self::held_grant(side, &id_of(id)?)?;
+        let _admitted =
+            self.admit_selector(actor, operations::MEMBERSHIP_READ, &held.grant.selector)?;
+        Ok(GrantView::of(&held, self.time.now_secs()))
     }
 
     /// `POST /host/v1/members/grants/{id}/suspend`, `resume` or `revoke`, under `members.revoke` on

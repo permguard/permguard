@@ -14,7 +14,9 @@
 //!
 //! 1. the Host proves the Control Plane's attestation under the published authorities, enrolls
 //!    there with its own token, and registers each Data Plane's keys there with that space's own
-//!    token, read back from what the Control Plane keeps and from what the Host keeps;
+//!    token, read back from what the Control Plane keeps and from what the Host keeps; each Data
+//!    Plane then joins, at start, the Control Plane its own entry names, which answers no
+//!    membership, no grant admitting it;
 //! 2. the administrator revokes the Host at the Authority Plane;
 //! 3. the Control Plane learns it from the Authority Plane's revocations, refuses the Host, and
 //!    reports the keys its Data Planes registered, which the Authority Plane lists as reported;
@@ -454,6 +456,23 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
             .map(String::as_str)
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([BILLING])
+    );
+
+    // Each Data Plane of the list joins, at start, the Control Plane its own entry names: with no
+    // grant there, its Host says the space holds no membership (Memberships, step 2).
+    wait_until(
+        &dir,
+        "each Data Plane's join at start answered by its Control Plane",
+        || {
+            let log = logged(&dir);
+            held.spaces.keys().all(|plane_id| {
+                log.lines().any(|line| {
+                    line.contains("\"host.join_state\"")
+                        && line.contains(plane_id.as_str())
+                        && line.contains("\"holds\":false")
+                })
+            })
+        },
     );
 
     // The Host is revoked at the Authority Plane.

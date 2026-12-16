@@ -20,10 +20,10 @@ is cut.
 ### Changed
 
 - **A member's keys are the keys its registration registered: ring pins and re-pins are gone.**
-  A Control Plane verifies a member's shipped batches, its audit checkpoints and the origins it signs into an `events.import` checkpoint with the keys the member space's key registrations registered there: a rotation is the space's next registration in the chain, sent within a second of the ring activating its key, and a batch its new key signs verifies once that registration is acknowledged, while one the replaced key sealed still verifies.
+  A Control Plane verifies a member's shipped batches and the origins it signs into an `events.import` checkpoint with the keys the member space's key registrations registered there: a rotation is the space's next registration in the chain, sent within a second of the ring activating its key, and a batch its new key signs verifies once that registration is acknowledged, while one the replaced key sealed still verifies.
   A batch under a key no registration of the space holds, a revoked attestation key's or a revoked Host's, is answered `unverifiable`, and the member ships it again after a backoff rather than pausing until the membership moves.
   A member verifies what its Control Plane signs, manifests, leases, head statements and import checkpoints, under the `host.operations` and `control.attest` sets the session's first-contact proof presents, each bound to the Host identity the proof proves.
-  A join from an invitation file at start waits, at most a minute, for its space's registration at the Control Plane it follows, which opens no session before it (`host.join_unregistered` at WARN when it joins without one).
+  A Data Plane's join at start waits, at most a minute, for its space's registration at the Control Plane it follows, which opens no session before it (`host.join_unregistered` at WARN when it joins without one).
   A manifest pins no ring, an enrollment presents no ring statement, and the `repin` and `cutover` task messages, the stream's pending cutover, a ring's held activation and `host status`'s `keys.<ring>.activation` are removed: a prepublished key takes over when it falls due.
 
 - **A backup's finalize receipt on PostgreSQL and S3 names its audit record.**
@@ -73,6 +73,12 @@ is cut.
 
 ### Fixed
 
+- **A Data Plane joins its Control Plane at start beside a Control Plane of its own Host, and its grants can be read.**
+  A Data Plane of a `dataPlane` list never joined: the Control Plane each entry follows was read from the process's configuration, which names none; it is read from the entry's own, and the Host logs `host.join_state` when a space comes to hold a membership at the Control Plane it follows, or holds none any more.
+  A Data Plane's space on a Host that also runs a Control Plane was refused `membership_conflict`; only a Control Plane's space follows none now, as `control replace` checks too.
+  A session on a member's registration was refused `unavailable`, its `host.session.established` record naming facts the action did not declare; it declares the member's `host_id` and `plane_id`.
+  `membership-manager` and `membership.read` on `plane/data/…` toward a Control Plane are accepted, where the grants of `decisions.ship` and `events.ship` select, and are carried in its tokens; `grants list` and `get` ask `membership.read` on the grant's selector, not on the Host, and `GET /host/v1/members/grants` is no longer admitted as `GET /host/v1/members/{id}`: a literal route wins over a template.
+
 - **A ledger the Data Plane has not mirrored yet is refused `ledger_not_mirrored`, not `ledger_empty`.**
   A ledger a coordinator lists and no round had mirrored, its pulls refused or abandoned, was refused `ledger_empty` ("the ledger has no history yet") while it had history on its coordinator.
   It is now refused `ledger_not_mirrored`, `unavailable` and retryable like `ledger_empty`, until a round verifies a head of it.
@@ -80,7 +86,7 @@ is cut.
 - **A mirror whose checkpoint does not parse is repaired at the next round.**
   A mirror's `refs/main` overwritten with garbage, truncated or emptied kept its ledger refused `ledger_damaged` for good, new commits included: every round failed reading it before it pulled anything.
   The next round now writes it again from the mirror's journal, the state last verified, and goes on from there, so a head below it is still refused as a rollback and another head at its counter as equivocation (`sync.checkpoint_repaired` at WARN).
-  A mirror whose journal holds no state is pulled as one never verified, bound to the authority and the `control.attest` set its membership pins, and stays refused `ledger_damaged` until that pull replaces the file (`sync.checkpoint_unreadable` at WARN).
+  A mirror whose journal holds no state is pulled as one never verified, bound to the authority and the `control.attest` set its task session's first-contact proof presents, and stays refused `ledger_damaged` until that pull replaces the file (`sync.checkpoint_unreadable` at WARN).
   A round that could not repair a damaged mirror, its pull failed or past its deadline, now reports it damaged and names it in the plane's readiness, instead of logging that what it holds is still served, and a checkpoint that does not parse is read as damaged, never as an empty ledger (BUG-0431).
 - **A Windows pull of a ledger holding a file named after a device exits 65, not 64.**
   `clone`, `checkout` and `pull` on Windows refused a ledger that holds a file such as `lpt9.cedar`, applied by a release that still accepted such an alias, with exit `64` (usage), although the command line was right and the operator could not fix it from there.

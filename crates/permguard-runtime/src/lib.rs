@@ -22,7 +22,7 @@
 //! | [`memberships`] | the member side's pass: sync, shipping, import and checkpoint export          |
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
 //! | [`zone`]        | the zone keys a member receives and confirms                                  |
-//! | [`join`]        | a member joining the coordinator its configured invitation names              |
+//! | [`join`]        | each Data Plane joining its Control Plane at start, inside its grants         |
 //! | [`witness`]     | the external witness a silent key change is checked against                   |
 //!
 //! Nothing here listens, connects or exports: each service takes the Host's handles it works on,

@@ -216,6 +216,39 @@ fn an_altered_record_breaks_the_chain() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A member's session is recorded with the registration it resolved, its Host and its space:
+/// the facts `session::Context::establish` writes are the ones the action declares, so no session
+/// on a registration is refused for its own record.
+#[test]
+fn a_session_established_on_a_registration_is_recorded() {
+    let root = scratch("session-established");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let engine = open_engine(&volume, time);
+    let plane_id = "01a27c94-52a8-78c2-b006-f676433aa7d0";
+    engine
+        .append(
+            &AuditEvent::new(
+                crate::session::AUDIT_ESTABLISHED,
+                Subject::System("host:01a27c94-52a8-7c04-98e9-d0007758c813"),
+            )
+            .with_outcome(AuditOutcome::Ok)
+            .with_facts(&[
+                ("operation", Fact::Text("enroll")),
+                ("declared_assurance", Fact::Text("production")),
+                (
+                    "host_id",
+                    Fact::Text("01a27c94-52a8-7c04-98e9-d0007758c813"),
+                ),
+                ("plane_id", Fact::Text(plane_id)),
+            ])
+            .on(plane_id),
+            None,
+        )
+        .expect("the session is recorded");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn an_unregistered_action_an_undeclared_fact_or_a_wrong_resource_appends_nothing() {
     let root = scratch("refused");

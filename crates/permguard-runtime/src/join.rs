@@ -106,11 +106,24 @@ async fn await_registration(mut registered: tokio::sync::watch::Receiver<usize>,
 /// Whether each space joined holds a membership now, by space: what `join` reports.
 type Joined = Arc<std::sync::Mutex<std::collections::BTreeMap<PlaneId, Result<(), String>>>>;
 
-/// Says on the Host's readiness which spaces hold no membership at the Control Plane they follow.
+/// Says on the Host's readiness which spaces hold no membership at the Control Plane they follow,
+/// and logs a space's change between holding one and holding none.
 fn report(health: &Health, joined: &Joined, space: PlaneId, outcome: Result<(), String>) {
     let mut joined = joined
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let holds = outcome.is_ok();
+    if joined.get(&space).map(Result::is_ok) != Some(holds) {
+        tracing::info!(
+            event.name = "host.join_state",
+            component = "host",
+            space = %space,
+            holds,
+            reason = outcome.as_ref().err().map_or("", String::as_str),
+            "a space this Host runs holds a membership at the Control Plane it follows, or holds \
+             none any more"
+        );
+    }
     joined.insert(space, outcome);
     let missing: Vec<String> = joined
         .iter()

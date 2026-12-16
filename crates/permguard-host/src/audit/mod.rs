@@ -826,6 +826,10 @@ pub const REGISTRY: &[ActionSchema] = &[
             ("epoch", FactType::Uint),
             ("operation", FactType::Text(16)),
             ("declared_assurance", FactType::Text(16)),
+            // The member's registration the session resolved (Key registration): its Host and
+            // its space.
+            ("host_id", FactType::Text(36)),
+            ("plane_id", FactType::Text(36)),
         ],
         max_bytes: 8 * 1024,
         phases: false,

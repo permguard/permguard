@@ -245,8 +245,8 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                 event.name = "sync.no_task",
                 component = COMPONENT,
                 "this Host holds no active `policy.mirror` task: it mirrors nothing, and serves only \
-                 the mirrors it already holds, until it is enrolled with a Control Plane's Host \
-                 (`permguard host members join`) or its membership is resumed"
+                 the mirrors it already holds, until its join at start is admitted by a grant at \
+                 the Control Plane `dataPlane.control` names, or its membership is resumed"
             );
         }
         context.selections.report_unmatched(&held);
@@ -602,8 +602,8 @@ pub struct Served {
 }
 
 /// How a mirror's reads travel: a `policy.mirror` task session (WP-7.2a), the task's bound on a
-/// message, the `control.attest` set its membership pins (or, for the local task, this Host's
-/// own) and the coordinator the statements must name (WP-7.2b).
+/// message, the `control.attest` set its session's first-contact proof presented (or, for the
+/// local task, this Host's own) and the coordinator the statements must name (WP-7.2b).
 #[derive(Clone)]
 pub struct Via {
     pub session: super::task::Shared,
@@ -707,7 +707,7 @@ async fn listed(
                  none of the task's ledgers is mirrored"
             );
             return Err(super::task::Unlisted::from(format!(
-                "task `{}`: its membership pins no verifiable coordinator `control.attest` set",
+                "task `{}`: its session presented no verifiable coordinator `control.attest` set",
                 task.task_id
             )));
         };
@@ -956,8 +956,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         });
         // A checkpoint that did not parse, and no journal state to write it again from: nothing on
         // the volume names a state to continue from. The mirror is pulled as one never verified,
-        // bound to the authority and the `control.attest` set its membership pins, and the switch
-        // replaces the damaged view.
+        // bound to the authority and the `control.attest` set its session presented, and the
+        // switch replaces the damaged view.
         let unanchored = unparseable.is_some() && held.is_none();
         if let Some(error) = unparseable {
             if unanchored {
@@ -967,7 +967,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                     ledger = label.as_str(),
                     error = error.as_str(),
                     "the mirror's checkpoint did not parse and its journal holds no state: it is \
-                     pulled as a mirror never verified, bound to what its membership pins, and \
+                     pulled as a mirror never verified, bound to the set its session presented, and \
                      refused `ledger_damaged` until then"
                 );
             } else {

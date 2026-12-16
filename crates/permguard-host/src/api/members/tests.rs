@@ -350,6 +350,54 @@ async fn enrolled_asking(
     (uuid_text(&pending.membership_id), pending)
 }
 
+/// Grants and delegation (`grants list`, `get`: `membership.read` on the space's selector): a
+/// grant is read only under `membership.read` on its whole selector, never on the Host's own.
+#[tokio::test]
+async fn a_grant_is_read_under_membership_read_on_its_selector() {
+    use crate::api::testing::{HOST, bearer_toward};
+    use permguard_core::authz::{AuthorizationDetail, Resource, Selector, operations};
+
+    let root = scratch("members-grants-read");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let created = api
+        .create_grant(&admin(), create("grant-read"))
+        .await
+        .expect("granted");
+    let id = created.grant.grant_id;
+    let reading = |name: &str, selector: Selector| {
+        bearer_toward(
+            name,
+            vec![AuthorizationDetail {
+                actions: [operations::MEMBERSHIP_READ.to_owned()].into(),
+                selector,
+            }],
+            HOST,
+        )
+    };
+    let on_host = reading("host-reader", Selector::under(Resource::host()));
+    assert!(api.grants(&on_host, None, None, None).is_err());
+    assert!(api.grant(&on_host, &id).is_err());
+    let other_tree = reading(
+        "control-reader",
+        Selector::parse("plane/control/*").expect("a selector"),
+    );
+    assert!(
+        api.grants(&other_tree, None, None, None)
+            .expect("a list")
+            .grants
+            .is_empty(),
+        "a grant on `plane/data/*` is not listed under `plane/control/*`"
+    );
+    assert!(api.grant(&other_tree, &id).is_err());
+    let reader = reading(
+        "data-reader",
+        Selector::parse("plane/data/*").expect("a selector"),
+    );
+    let listed = api.grants(&reader, None, None, None).expect("a list");
+    assert_eq!(listed.grants.len(), 1);
+    assert_eq!(api.grant(&reader, &id).expect("read").grant_id, id);
+}
+
 /// ARCH-006 (Management APIs): the grants keep the contract of every management API: a create
 /// answers `committed`, its propagation `complete` at commit, and a retry with its key the same
 /// answer; a list is paginated; a change names the revision it read and is refused another;
@@ -1168,6 +1216,12 @@ async fn every_admin_route_is_denied_without_its_right() {
         READER,
         &[permguard_core::authz::operations::MEMBERSHIP_READ],
         "host",
+    );
+    // The grants are read on the space's selector (Grants and delegation).
+    crate::api::testing::grant_to(
+        READER,
+        &[permguard_core::authz::operations::MEMBERSHIP_READ],
+        "plane/data/*",
     );
     let reader = actor(READER);
     // The reader reads.

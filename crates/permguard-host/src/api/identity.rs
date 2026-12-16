@@ -29,9 +29,8 @@ pub struct IdentityView {
     pub epoch: u64,
     /// The current identity key's fingerprint.
     pub fingerprint: String,
-    /// The epoch-1 key's fingerprint, the chain's pin: what `host members join
-    /// --pin-fingerprint`, `host identity verify --fingerprint` and an invitation handoff name,
-    /// after a rotation as before it (BUG-0224).
+    /// The epoch-1 key's fingerprint, the chain's pin: what `host identity verify --fingerprint`
+    /// names, after a rotation as before it (BUG-0224).
     pub first_fingerprint: String,
     /// The signed identity document of the current epoch, COSE_Sign1.
     pub document: String,

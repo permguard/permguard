@@ -2138,7 +2138,7 @@ mod tests {
         .expect_err("the server list is retired")
         .to_string();
         assert!(
-            refused.contains("is retired") && refused.contains("members join"),
+            refused.contains("is retired") && refused.contains("dataPlane.control"),
             "{refused}"
         );
 

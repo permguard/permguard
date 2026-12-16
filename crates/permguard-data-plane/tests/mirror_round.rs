@@ -876,7 +876,7 @@ async fn a_cut_coordinator_leaves_its_mirrors_alarmed_stale_at_the_bound() {
     assert!(unbounded.stale.is_empty());
 }
 
-/// WP-7.2b: a task whose membership pins no `control.attest` set has nothing its statements could
+/// WP-7.2b: a task whose session presents no `control.attest` set has nothing its statements could
 /// verify under: its coordinator fails the round, and none of its ledgers is mirrored.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_whose_membership_pins_no_ring_is_not_mirrored() {

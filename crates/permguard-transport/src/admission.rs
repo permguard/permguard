@@ -172,13 +172,19 @@ where
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let grpc = crate::gate::speaks_grpc(&request);
         let path = request.uri().path();
-        let route = self.routes.iter().find(|route| {
-            if grpc {
-                route.method.is_none() && route.path == path
-            } else {
-                route.method.is_some() && route.matches(request.method(), path)
-            }
-        });
+        // A literal segment wins over a template where both match, as the router itself routes:
+        // `GET /host/v1/members/grants` is that route, never `GET /host/v1/members/{id}`.
+        let route = self
+            .routes
+            .iter()
+            .filter(|route| {
+                if grpc {
+                    route.method.is_none() && route.path == path
+                } else {
+                    route.method.is_some() && route.matches(request.method(), path)
+                }
+            })
+            .min_by_key(|route| route.path.matches('{').count());
         if let Some(route) = route {
             let actor = crate::actor::actor_of(request.extensions());
             let bearer = matches!(
@@ -407,6 +413,52 @@ mod tests {
             .await,
             200,
             "a gRPC refusal is a 200 with a grpc-status"
+        );
+    }
+
+    /// A literal route beside a templated one that also matches its path is admitted under its own
+    /// requirement, whichever the table lists first, as the router routes it.
+    #[tokio::test]
+    async fn a_literal_route_is_admitted_under_its_own_requirement_beside_a_template() {
+        let route = |path: &str, operation: &str, plane: &str| AdmittedRoute {
+            method: Some(Method::GET),
+            path: path.to_owned(),
+            requires: Requirement::of(operation),
+            scopes: vec![Resource::plane(plane)],
+            own_token: false,
+        };
+        let router = Router::new()
+            .route("/catalog/v1/zones/{zone}", get(|| async { "read" }))
+            .route("/catalog/v1/zones/mine", get(|| async { "mine" }))
+            .route_layer(AdmissionLayer::new(
+                Arc::new(ByToken),
+                vec![
+                    route("/catalog/v1/zones/{zone}", "catalog.read", "control"),
+                    route("/catalog/v1/zones/mine", "decision.evaluate", "data"),
+                ],
+            ));
+        let evaluator = || Some(bearer("decision.evaluate", "plane/data/*"));
+        assert_eq!(
+            ask(
+                &router,
+                Method::GET,
+                "/catalog/v1/zones/mine",
+                evaluator(),
+                false
+            )
+            .await,
+            200
+        );
+        assert_eq!(
+            ask(
+                &router,
+                Method::GET,
+                "/catalog/v1/zones/z",
+                evaluator(),
+                false
+            )
+            .await,
+            403
         );
     }
 

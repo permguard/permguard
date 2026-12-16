@@ -194,7 +194,7 @@ impl HostApi {
             ));
         }
         // Checked first, so nothing ends for a join this space could never make.
-        if memberships.capabilities.runs_a_control_plane() {
+        if memberships.space.kind() == permguard_core::identifier::Kind::ControlPlane {
             return Err(refusal_of(
                 crate::membership::MembershipError::MembershipConflict(
                     "a Control Plane's space follows no Control Plane".to_owned(),

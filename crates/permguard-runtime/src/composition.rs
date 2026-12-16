@@ -3360,7 +3360,8 @@ impl Composition {
         // The open task sessions of each Control Plane's space: what its registrar reads to tell
         // another boot beside a live session (Key registration, SEC-007).
         let mut live_sessions = std::collections::BTreeMap::new();
-        // The Control Plane each Data Plane's space follows, `dataPlane.control` of its own entry.
+        // The Control Plane each Data Plane's space follows, `dataPlane.control` of its own entry:
+        // the entry's configuration, one of a list as well as the only one.
         let followed_of = |space: &permguard_host::spaces::Space| -> Result<
             Option<permguard_core::planes::settings::FollowedControl>,
         > {
@@ -3369,11 +3370,7 @@ impl Composition {
                 .find(|placed| placed.space.plane_id() == space.plane_id())
             {
                 Some(placed) if space.kind() == permguard_core::identifier::Kind::DataPlane => {
-                    permguard_core::planes::settings::followed_control(
-                        context
-                            .plane_instance(placed.key)
-                            .map_or(config, |instance| &*instance.config),
-                    )
+                    permguard_core::planes::settings::followed_control(&placed.attested.config)
                 }
                 _ => Ok(None),
             }

@@ -1124,7 +1124,6 @@ pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
         op::IDENTITY_READ
         | op::IDENTITY_ADMIN
         | op::KEYS_ADMIN
-        | op::MEMBERSHIP_READ
         | op::MEMBERSHIP_ADMIN
         | op::CONFIG_READ
         | op::LIFECYCLE_READ
@@ -1148,6 +1147,9 @@ pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
             plane(&["data"])
         }
         op::MEMBERS_GRANT | op::MEMBERS_APPROVE | op::MEMBERS_REVOKE => plane(&["control", "data"]),
+        // The Host's memberships, and a space's grants and memberships on the space's selector
+        // (Grants and delegation: `grants list`, `get` under `membership.read`).
+        op::MEMBERSHIP_READ => host || plane(&["control", "data"]),
         op::MEMBERS_JOIN => plane(&["control", "data", "audit", "inventory"]),
         op::HOSTS_ENROLL => plane(&["control", "audit", "inventory"]),
         op::AUDIT_SHIP => plane(&["audit"]),
@@ -2213,6 +2215,11 @@ mod tests {
                 vec![],
             ),
             (operations::GC_MANAGE, vec!["plane/control/*"], vec!["host"]),
+            (
+                operations::MEMBERSHIP_READ,
+                vec!["host", "plane/control/tenant/application/*", "plane/data/*"],
+                vec!["plane/authority", "plane/audit/*"],
+            ),
             (
                 operations::CATALOG_READ,
                 vec![
