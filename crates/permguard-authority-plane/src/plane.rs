@@ -620,10 +620,18 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
             .assurance()
             .requires(permguard_core::assurance::Control::OperationsDualControl),
     }) {
-        Ok(authority) => Arc::new(match &backend {
-            Some(stores) => authority.with_outage(stores.outage.clone()),
-            None => authority,
-        }),
+        Ok(authority) => {
+            let mut authority = match &backend {
+                Some(stores) => authority.with_outage(stores.outage.clone()),
+                None => authority,
+            };
+            if let Some(witness) =
+                permguard_host::audit::witness::SpaceWitness::of_plane(context, &registration)
+            {
+                authority.witness_with(witness);
+            }
+            Arc::new(authority)
+        }
         Err(error) => {
             fail("its status lists do not read", &error);
             return None;

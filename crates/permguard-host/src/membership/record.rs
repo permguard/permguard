@@ -118,17 +118,15 @@ pub enum TaskType {
     DecisionsShip,
     EventsShip,
     EventsImport,
-    AuditCheckpoints,
     ZoneSecrets,
 }
 
 impl TaskType {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::PolicyMirror,
         Self::DecisionsShip,
         Self::EventsShip,
         Self::EventsImport,
-        Self::AuditCheckpoints,
         Self::ZoneSecrets,
     ];
 
@@ -138,7 +136,6 @@ impl TaskType {
             Self::DecisionsShip => "decisions.ship",
             Self::EventsShip => "events.ship",
             Self::EventsImport => "events.import",
-            Self::AuditCheckpoints => "audit.checkpoints",
             Self::ZoneSecrets => "zone.secrets",
         }
     }
@@ -147,7 +144,7 @@ impl TaskType {
     pub fn provider(self) -> Role {
         match self {
             Self::PolicyMirror | Self::EventsImport | Self::ZoneSecrets => Role::Coordinator,
-            Self::DecisionsShip | Self::EventsShip | Self::AuditCheckpoints => Role::Member,
+            Self::DecisionsShip | Self::EventsShip => Role::Member,
         }
     }
 
@@ -159,8 +156,7 @@ impl TaskType {
         }
     }
 
-    /// The kind of membership a grant of the task makes (iteration 05, decision C1):
-    /// `audit.checkpoints` makes none, so it may ride along in any membership.
+    /// The kind of membership a grant of the task makes (iteration 05, decision C1).
     pub fn kind(self) -> Option<MembershipKind> {
         match self {
             Self::PolicyMirror
@@ -168,7 +164,6 @@ impl TaskType {
             | Self::EventsShip
             | Self::EventsImport
             | Self::ZoneSecrets => Some(MembershipKind::Control),
-            Self::AuditCheckpoints => None,
         }
     }
 }

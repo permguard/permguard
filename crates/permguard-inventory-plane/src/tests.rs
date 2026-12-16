@@ -301,6 +301,11 @@ fn report(generation: u64, boot: [u8; 16], sequence: u64, spaces: Vec<SpaceRepor
         issued_at: 1_797_096_425,
         peer: Some("https://h-01a26437.acme.internal:5445".to_owned()),
         spaces,
+        platform: permguard_host::inventory::PlatformStanding {
+            digest: "sha256:5b7e".to_owned(),
+            changed: None,
+            unreachable: None,
+        },
     }
 }
 

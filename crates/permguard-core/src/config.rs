@@ -420,10 +420,14 @@ pub const SETTING_AUDIT_RETENTION: &str = "PERMGUARD_AUDIT_RETENTION";
 /// Runtime setting key for how long a sealed day of `security` audit records is kept; unset, for
 /// ever (WP-3.7, owner decision of 2026-10-11).
 pub const SETTING_AUDIT_RETENTION_SECURITY: &str = "PERMGUARD_AUDIT_RETENTION_SECURITY";
-/// Runtime setting key for how long a checkpoint may wait for a coordinator's acknowledgement
-/// before the Host is `degraded: audit_egress` from `production` up (WP-5.9, owner decision of
-/// 2026-10-16).
+/// Removed with the task `audit.checkpoints`: recognised only so a configuration that still names
+/// it is refused at start, naming [`SETTING_AUDIT_SHIP_MAX_LAG`] that replaces it.
 pub const SETTING_AUDIT_CHECKPOINTS_MAX_LAG: &str = "PERMGUARD_AUDIT_CHECKPOINTS_MAX_LAG";
+/// Runtime setting key for how far the Host's trails may stand behind its Audit Plane before the
+/// Host is `degraded: audit_shipping` from `production` up: the oldest record or seal no Audit
+/// Plane acknowledged, and the silence since the last acknowledgement of a batch or a heartbeat
+/// (`req1-iam-community.md` Audit Plane; CL Memberships).
+pub const SETTING_AUDIT_SHIP_MAX_LAG: &str = "PERMGUARD_AUDIT_SHIP_MAX_LAG";
 /// Runtime setting key for how long a read cursor is valid after it is issued (WP-5.5, owner
 /// decision of 2026-10-16).
 pub const SETTING_STREAM_CURSOR_TTL: &str = "PERMGUARD_STREAM_CURSOR_TTL";
@@ -1136,8 +1140,8 @@ const DEFAULT_KEYS_RETAIN: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How long a day of audit records is kept when nothing says otherwise.
 const DEFAULT_AUDIT_RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
-/// How long a checkpoint may wait for its acknowledgement: two sweeps (WP-5.9).
-const DEFAULT_AUDIT_CHECKPOINTS_MAX_LAG: Duration = Duration::from_secs(2 * 60 * 60);
+/// How far the trails may stand behind the Audit Plane: two `audit.checkpoint_interval` sweeps.
+const DEFAULT_AUDIT_SHIP_MAX_LAG: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a read cursor is valid after it is issued (WP-5.5).
 const DEFAULT_STREAM_CURSOR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The longest a read cursor may be valid: a year, so its expiry stays an interoperable JSON
@@ -1710,7 +1714,7 @@ pub struct Config {
     audit_directory: Option<String>,
     audit_retention: Duration,
     audit_retention_security: Option<Duration>,
-    audit_checkpoints_max_lag: Duration,
+    audit_ship_max_lag: Duration,
     stream_cursor_ttl: Duration,
     stream_acknowledged_retention: Duration,
     dual_control_approval_ttl: Duration,
@@ -1944,7 +1948,7 @@ impl Default for Config {
             audit_directory: None,
             audit_retention: DEFAULT_AUDIT_RETENTION,
             audit_retention_security: None,
-            audit_checkpoints_max_lag: DEFAULT_AUDIT_CHECKPOINTS_MAX_LAG,
+            audit_ship_max_lag: DEFAULT_AUDIT_SHIP_MAX_LAG,
             stream_cursor_ttl: DEFAULT_STREAM_CURSOR_TTL,
             dual_control_approval_ttl: DEFAULT_DUAL_CONTROL_APPROVAL_TTL,
             stream_acknowledged_retention: Duration::ZERO,
@@ -4306,10 +4310,11 @@ produce: use `EdDSA` or `ES256`"
         self.audit_retention_security
     }
 
-    /// Returns how long a checkpoint may wait for a coordinator's acknowledgement before the Host
-    /// is `degraded: audit_egress`, from `production` up (WP-5.9).
-    pub fn audit_checkpoints_max_lag(&self) -> Duration {
-        self.audit_checkpoints_max_lag
+    /// Returns how far the Host's trails may stand behind its Audit Plane, the oldest record or
+    /// seal not acknowledged and the silence since the last acknowledgement, before the Host is
+    /// `degraded: audit_shipping`, from `production` up.
+    pub fn audit_ship_max_lag(&self) -> Duration {
+        self.audit_ship_max_lag
     }
 
     /// Returns how long a read cursor is valid after it is issued (WP-5.5).
@@ -5424,7 +5429,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_AUDIT_DIRECTORY => Some(self.audit_directory().display().to_string()),
             SETTING_AUDIT_RETENTION => d(self.audit_retention),
             SETTING_AUDIT_RETENTION_SECURITY => self.audit_retention_security.and_then(d),
-            SETTING_AUDIT_CHECKPOINTS_MAX_LAG => d(self.audit_checkpoints_max_lag),
+            SETTING_AUDIT_SHIP_MAX_LAG => d(self.audit_ship_max_lag),
             SETTING_STREAM_CURSOR_TTL => d(self.stream_cursor_ttl),
             SETTING_DUAL_CONTROL_APPROVAL_TTL => d(self.dual_control_approval_ttl),
             SETTING_STREAM_ACKNOWLEDGED_RETENTION => d(self.stream_acknowledged_retention),
@@ -7026,9 +7031,21 @@ produce: use `EdDSA` or `ES256`"
                 .with_context(|| format!("reading {SETTING_STREAM_ACKNOWLEDGED_RETENTION}"))?;
         }
 
-        if let Some(value) = settings.get(SETTING_AUDIT_CHECKPOINTS_MAX_LAG) {
-            self.audit_checkpoints_max_lag = parse_duration(value)
-                .with_context(|| format!("reading {SETTING_AUDIT_CHECKPOINTS_MAX_LAG}"))?;
+        // The task `audit.checkpoints` is gone, `audit.ship` to the Audit Plane in its place
+        // (`req1-iam-community.md` CL Memberships): no alias, no fallback (S-001).
+        if settings.contains_key(SETTING_AUDIT_CHECKPOINTS_MAX_LAG) {
+            bail!(
+                "{SETTING_AUDIT_CHECKPOINTS_MAX_LAG} (`operations.audit.checkpoints.max_lag`) is \
+                 removed with the task `audit.checkpoints`: the Host ships its trails to its Audit \
+                 Plane (`audit.ship`), and {SETTING_AUDIT_SHIP_MAX_LAG} \
+                 (`operations.audit.ship.max_lag`) bounds how far they may stand behind it; \
+                 replace the setting"
+            );
+        }
+
+        if let Some(value) = settings.get(SETTING_AUDIT_SHIP_MAX_LAG) {
+            self.audit_ship_max_lag = parse_duration(value)
+                .with_context(|| format!("reading {SETTING_AUDIT_SHIP_MAX_LAG}"))?;
         }
 
         if let Some(value) = settings.get(SETTING_CONTROL_KEYS_ENABLED) {
@@ -7477,6 +7494,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_AUDIT_REFUSALS,
     SETTING_AUDIT_RETENTION,
     SETTING_AUDIT_RETENTION_SECURITY,
+    SETTING_AUDIT_SHIP_MAX_LAG,
     SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
     SETTING_STREAM_CURSOR_TTL,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION,

@@ -217,7 +217,8 @@ fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -
 /// A form the target removed with the pins between Hosts and the invitations
 /// (`req1-iam-community.md` What goes away, Memberships, CL CLI): `host identity pin`,
 /// `--pin-fingerprint`, `--coordinator-address`, `host members invite` and `host members join`;
-/// the message that names what replaces it.
+/// and with the task `audit.checkpoints`, `host audit checkpoints --membership`: the message that
+/// names what replaces it.
 fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
     let words: Vec<&str> = args
         .iter()
@@ -231,6 +232,18 @@ fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
             .position(|window| window == command)
             .map(|at| &words[at + command.len()..])
     };
+    if follows(&["host", "audit", "checkpoints"]).is_some_and(|rest| {
+        rest.iter()
+            .any(|arg| *arg == "--membership" || arg.starts_with("--membership="))
+    }) {
+        return Some(
+            "`host audit checkpoints --membership` is removed with the task `audit.checkpoints`: \
+             every Host ships its trails to the Audit Plane the Platform Plane names \
+             (`audit.ship`); `permguard audit trails --tenant <tenant>` and `permguard audit \
+             export` read them there"
+                .to_owned(),
+        );
+    }
     let proved = "the Control Plane a space follows is the one `dataPlane.control` names, proved by \
                   its attestation under the authorities the Authority Plane publishes, and each \
                   session carries the space's token";

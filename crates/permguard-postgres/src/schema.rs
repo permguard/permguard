@@ -1612,6 +1612,40 @@ pub const MIGRATIONS: &[Migration] = &[
             ON permguard_task_sessions (plane_id, member_plane_id, member_boot_id);
     ",
     },
+    Migration {
+        version: 43,
+        name: "the Audit Plane's live sessions, and the Host's audit.ship acknowledgements",
+        // The live `audit.ship` sessions every instance of a shared Audit Plane reads, so a
+        // registration of another boot beside one is refused as a clone whichever instance served
+        // its stream (`req1-iam-community.md` Key registration; Audit Plane, Heartbeat), and each
+        // Host's trails as its last heartbeat stated them, so a trail that stopped shows. What the
+        // Audit Plane acknowledged of a shared Host's trails, one row as a volume's
+        // `host/shipped.cbor` (Audit Plane, Kept first), and the member checkpoints of the task
+        // `audit.checkpoints`, which `audit.ship` replaces, dropped.
+        statements: "
+        CREATE TABLE permguard_audit_plane_sessions (
+            plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+            host_id bytea NOT NULL CHECK (octet_length(host_id) = 16),
+            space bytea NOT NULL CHECK (octet_length(space) = 16),
+            boot_id bytea NOT NULL CHECK (octet_length(boot_id) = 16),
+            expires_at bigint NOT NULL CHECK (expires_at >= 0),
+            PRIMARY KEY (plane_id, host_id, space, boot_id)
+        );
+        CREATE INDEX permguard_audit_plane_sessions_boot
+            ON permguard_audit_plane_sessions (plane_id, space, boot_id);
+        CREATE TABLE permguard_audit_plane_stated (
+            plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+            host_id bytea NOT NULL CHECK (octet_length(host_id) = 16),
+            stated text NOT NULL,
+            PRIMARY KEY (plane_id, host_id)
+        );
+        CREATE TABLE permguard_shipped (
+            only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+            shipped bytea NOT NULL
+        );
+        DROP TABLE permguard_member_checkpoints;
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

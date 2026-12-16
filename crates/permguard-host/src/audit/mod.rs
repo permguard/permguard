@@ -39,6 +39,7 @@
 pub mod checkpoint;
 pub mod index;
 pub mod jsonl;
+pub mod lag;
 pub mod order;
 pub mod pseudonym;
 pub mod query;
@@ -49,6 +50,7 @@ pub mod store;
 pub mod suite;
 pub mod trail;
 pub mod verify;
+pub mod witness;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,6 +98,14 @@ pub const HOST: &str = "host";
 pub const CONTROL: &str = "plane/control";
 pub const DATA: &str = "plane/data";
 pub const AUTHORITY: &str = "plane/authority";
+
+/// The action of a trail's handover record (`req1-iam-community.md` Changing the Audit Plane).
+pub const HANDOVER: &str = "audit.handover";
+/// The fact of a handover record naming the Audit Plane the trail was shipped to before.
+pub const HANDOVER_AUDIT_PLANE: &str = "audit_plane";
+/// The fact of a handover record naming the digest of the last checkpoint that Audit Plane
+/// acknowledged.
+pub const HANDOVER_CHECKPOINT: &str = "checkpoint";
 
 /// An audit class and its failure policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -746,19 +756,6 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
-    ActionSchema {
-        action: "host.audit_checkpoint_forked",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("task", FactType::Text(128)),
-            ("trail", FactType::Text(256)),
-            ("kept", FactType::Text(71)),
-            ("offered", FactType::Text(71)),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
     // A run its coordinator refused `ledger_not_held`, dropped and never sent again (Tenants on
     // the volume, Refused, dropped).
     ActionSchema {
@@ -1165,11 +1162,12 @@ type SpacedTrail = (Option<[u8; 16]>, Listed);
 /// A trail the Host holds: the space it is kept apart in, when it is, its class and its resource.
 pub type HeldTrail = (Option<[u8; 16]>, Class, String);
 
-/// What the export of a trail allows retention to delete (WP-5.9, owner decision of 2026-10-16).
+/// What the shipping of a trail allows retention to delete (`req1-iam-community.md` Audit Plane,
+/// Retention: "The Host deletes a trail's day only once the seal that closes it is acknowledged").
 pub trait EgressFloor: Send + Sync {
-    /// `None` when no required task exports the trail of `(class, resource)`, kept apart in the
-    /// space `apart` beside another Plane of its kind or with the Host's when `None`: retention as
-    /// configured. Otherwise the last checkpoint a coordinator acknowledged, by its file name, and
+    /// `None` when nothing gates the trail of `(class, resource)`, kept apart in the space `apart`
+    /// beside another Plane of its kind or with the Host's when `None`: retention as configured.
+    /// Otherwise the last checkpoint the Audit Plane acknowledged, by its file name, and
     /// `Some(None)` while none is.
     fn acknowledged(
         &self,
@@ -1880,6 +1878,45 @@ impl Engine {
         }
     }
 
+    /// Writes, in the trail of `(class, resource)` the space `apart` keeps apart, or the Host's
+    /// when `None`, its handover record (`req1-iam-community.md` Changing the Audit Plane, the
+    /// Host's step 2): `audit_plane` the Audit Plane that acknowledged the trail before, and
+    /// `checkpoint` the digest of the last checkpoint it acknowledged. Chained and sealed as every
+    /// record of the trail, it binds the records past that checkpoint to the Audit Plane the
+    /// trail is shipped to next.
+    pub fn hand_over(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        audit_plane: &str,
+        checkpoint: &str,
+    ) -> Result<Recorded, Refused> {
+        let schema = ActionSchema {
+            action: HANDOVER,
+            class,
+            root: HOST,
+            facts: &[
+                (HANDOVER_AUDIT_PLANE, FactType::Text(2048)),
+                (HANDOVER_CHECKPOINT, FactType::Text(80)),
+            ],
+            max_bytes: 8 * 1024,
+            phases: false,
+        };
+        let facts = [
+            (HANDOVER_AUDIT_PLANE, Fact::Text(audit_plane)),
+            (HANDOVER_CHECKPOINT, Fact::Text(checkpoint)),
+        ];
+        let mut event = AuditEvent::new(HANDOVER, Subject::System("audit")).with_facts(&facts);
+        if let Some(space) = &apart {
+            event = event.in_space(*space);
+        }
+        let record = self
+            .inner
+            .assemble(&schema, &event, resource.to_owned(), None)?;
+        self.inner.write(record).map_err(Refused::Storage)
+    }
+
     /// Waits for every queued `access` record and stops the writer.
     pub fn close(&self) {
         drop(
@@ -1986,6 +2023,17 @@ impl Inner {
                 )));
             }
         };
+        self.assemble(schema, event, resource, policy)
+    }
+
+    /// The record of `event` under `schema`, in the trail of `resource`, checked already.
+    fn assemble(
+        &self,
+        schema: &ActionSchema,
+        event: &AuditEvent<'_>,
+        resource: String,
+        policy: Option<&dyn Pseudonymizer>,
+    ) -> Result<AuditRecord, Refused> {
         let facts = facts_of(schema, event.facts())?;
         let (operation_id, phase) = match (event.operation(), schema.phases) {
             (Some((id, phase)), true) => (Some(*id), Some(phase.as_str().to_owned())),

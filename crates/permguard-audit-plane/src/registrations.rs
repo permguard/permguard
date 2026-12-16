@@ -16,10 +16,7 @@
 //!
 //! Each step is checked against the token of its call at acceptance and again in the commit. A
 //! registration's live session is an `audit.ship` stream of its space still open under an unexpired
-//! token: another boot beside it is a clone (`registration_clone`).
-
-use std::collections::BTreeMap;
-use std::sync::PoisonError;
+//! token, whichever instance served it: another boot beside it is a clone (`registration_clone`).
 
 use permguard_core::authz::{Actor, Resource};
 use permguard_core::keys::{Jwk, JwkSet};
@@ -28,7 +25,7 @@ use permguard_host::keys::PublicKey;
 use permguard_host::keys::ring::{HOST_OPERATIONS, jwk_of};
 use permguard_host::membership::registration::keys::AttestationKey;
 use permguard_host::membership::registration::record::{Body, Registration as KeyRegistration};
-use permguard_host::membership::registration::registrar::{Caller, Sessions};
+use permguard_host::membership::registration::registrar::{Caller, Registered, Sessions};
 use permguard_host::session;
 use permguard_host::spaces::PlaneId;
 use permguard_objects::crypto::thumbprint;
@@ -40,39 +37,21 @@ use crate::plane::{AuditPlane, JOIN};
 /// The operation a Host enrolls under: `hosts.enroll`, on `plane/audit/*`.
 pub const ENROLL: &str = "hosts.enroll";
 
-/// A stream open: the boot of the registration it ships under, and its token's `exp`.
-type Open = ([u8; 16], u64);
-
-/// The `audit.ship` streams open in this process, by the space that ships (the Host's own under
-/// the nil plane id).
-#[derive(Debug, Default)]
-pub(crate) struct Streams(std::sync::Mutex<BTreeMap<[u8; 16], Open>>);
-
-impl Streams {
-    /// A stream of `space`, under the registration of `boot`, open until `expires_at`.
-    pub(crate) fn opened(&self, space: [u8; 16], boot: [u8; 16], expires_at: u64) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(space, (boot, expires_at));
-    }
-}
-
-/// A registration's live session at the Audit Plane, as the registrar asks it at `now`.
+/// A registration's live session at the Audit Plane, as the registrar asks it at `now`: an
+/// `audit.ship` session of the space under that boot whose token still stands, read from the
+/// store every instance shares. A store that does not answer counts the session live: the
+/// registration is refused, and sent again, rather than a clone taken.
 pub(crate) struct Live<'a> {
-    streams: &'a Streams,
+    store: &'a dyn crate::store::Store,
     now: u64,
 }
 
 impl Sessions for Live<'_> {
     fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool {
-        self.streams
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(plane_id)
-            .is_some_and(|(boot, expires_at)| {
-                boot == boot_id && !Call::expired_at(*expires_at, self.now)
+        self.store
+            .session(plane_id, boot_id)
+            .map_or(true, |expires_at| {
+                expires_at.is_some_and(|expires_at| !Call::expired_at(expires_at, self.now))
             })
     }
 }
@@ -171,8 +150,9 @@ impl AuditPlane {
     }
 
     /// Step 1: the Host's identity key bound to its `host_id`, by the Host itself with its own
-    /// token (`hosts.enroll`), checked at acceptance and in the commit.
-    pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<(), Refusal> {
+    /// token (`hosts.enroll`), checked at acceptance and in the commit: answers the registry's
+    /// revision.
+    pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal> {
         self.authorize(actor, ENROLL, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
         self.commits(actor, &call)?;
@@ -191,7 +171,6 @@ impl AuditPlane {
                 enrollment,
                 self.now(),
             )
-            .map(|_| ())
             .map_err(Refusal::of_registration)
     }
 
@@ -199,13 +178,13 @@ impl AuditPlane {
     /// with its own token (`members.join`) on a call proving `attestation`. The Audit Plane's own
     /// checks run first on the body, then the registrar verifies every signature, the chain, the
     /// challenge and the generation and records it, and only then is it kept here: answers the
-    /// digest the next registration names as its `previous`.
+    /// registration held, its digest what the next one names as its `previous`.
     pub fn register_keys(
         &self,
         actor: &Actor,
         attestation: &AttestationKey,
         registration: &[u8],
-    ) -> Result<String, Refusal> {
+    ) -> Result<Registered, Refusal> {
         self.authorize(actor, JOIN, &Resource::plane(crate::PLANE))?;
         let call = Call::of(actor)?;
         self.commits(actor, &call)?;
@@ -239,14 +218,14 @@ impl AuditPlane {
                 },
                 registration,
                 &Live {
-                    streams: self.streams(),
+                    store: self.store(),
                     now: self.now(),
                 },
                 self.now(),
             )
             .map_err(Refusal::of_registration)?;
         self.keep(actor, &call, &prepared)?;
-        Ok(registered.digest)
+        Ok(registered)
     }
 
     /// Refuses a call once this Audit Plane is no longer the active one, the token of `actor`'s

@@ -18,8 +18,10 @@
 //! | [`objectives`]  | readiness held while a measured lag or headroom is past its objective         |
 //! | [`stream_gc`]   | the streams' garbage collection                                               |
 //! | [`shipping`]    | the streams an incomplete drain left, and the local ship tasks                |
-//! | [`registering`] | the Host enrolled and its spaces' keys registered at the shared Planes in process |
-//! | [`memberships`] | the member side's pass: sync, shipping, import and checkpoint export          |
+//! | [`registering`] | the Host's registrations, its shipping and its reports, under one job         |
+//! | [`audit_ship`]  | the Host's trails shipped to its Audit Plane, else a heartbeat                |
+//! | [`reporting`]   | the Host's report to its Inventory Plane, else a heartbeat                    |
+//! | [`memberships`] | the member side's pass: sync, shipping and import                             |
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
 //! | [`zone`]        | the zone keys a member receives and confirms                                  |
 //! | [`join`]        | each Data Plane joining its Control Plane at start, inside its grants         |
@@ -30,6 +32,7 @@
 //! a KMS and the Authority Plane, is an adapter the build composes: the server's, in a server.
 
 pub mod attestation;
+pub mod audit_ship;
 pub mod backend_ready;
 pub mod banner;
 pub mod checkpoints;
@@ -42,6 +45,7 @@ pub mod memberships;
 pub mod objectives;
 pub mod planes;
 pub mod registering;
+pub mod reporting;
 pub mod shipping;
 pub mod storage_quota;
 pub mod stream_gc;

@@ -186,6 +186,12 @@ struct GetFenceAnswer {
     fence: FenceView,
 }
 
+/// `changed` with its `witnessed`, as the facade's witness tells once the change committed.
+async fn witnessed(facade: &CatalogFacade, mut changed: Changed) -> Changed {
+    changed.witnessed = facade.witnessed().await;
+    changed
+}
+
 fn answered(changed: &Changed) -> FenceAnswer {
     FenceAnswer {
         answer: changed.answer(),
@@ -298,10 +304,11 @@ async fn set_fence(
         let tenant = tenant(&named)?;
         let body: SetFenceBody = closed(request, "a fence change").await?;
         let state = state(&body.state)?;
-        facade
-            .fences
-            .set(&actor, tenant, state, body.expected_revision, &idempotency)
-            .map(|changed| answered(&changed))
+        let changed =
+            facade
+                .fences
+                .set(&actor, tenant, state, body.expected_revision, &idempotency)?;
+        Ok(answered(&witnessed(&facade, changed).await))
     }
     .await;
     answer(&facade, outcome)
@@ -318,18 +325,16 @@ async fn exclude(
         let tenant = tenant(&named)?;
         let body: ExclusionBody = closed(request, "an exclusion").await?;
         let barrier = barrier(&body.barrier)?;
-        facade
-            .fences
-            .exclude(
-                &actor,
-                tenant,
-                &body.data_plane,
-                body.host_id.as_deref(),
-                barrier,
-                body.plan.as_deref(),
-                &idempotency,
-            )
-            .map(|changed| answered(&changed))
+        let changed = facade.fences.exclude(
+            &actor,
+            tenant,
+            &body.data_plane,
+            body.host_id.as_deref(),
+            barrier,
+            body.plan.as_deref(),
+            &idempotency,
+        )?;
+        Ok(answered(&witnessed(&facade, changed).await))
     }
     .await;
     answer(&facade, outcome)
@@ -342,16 +347,15 @@ async fn approve(
     Path((named, plan)): Path<(String, String)>,
     Idempotent(idempotency): Idempotent,
 ) -> Response {
-    let outcome = (|| {
+    let outcome = async {
         let tenant = tenant(&named)?;
         let plan = plan
             .strip_suffix(":approve")
             .ok_or_else(|| invalid("POST `{plan}:approve`"))?;
-        facade
-            .fences
-            .approve(&actor, tenant, plan, &idempotency)
-            .map(|changed| answered(&changed))
-    })();
+        let changed = facade.fences.approve(&actor, tenant, plan, &idempotency)?;
+        Ok(answered(&witnessed(&facade, changed).await))
+    }
+    .await;
     answer(&facade, outcome)
 }
 
@@ -427,6 +431,7 @@ pub(crate) fn wire_samples() -> Vec<(&'static str, serde_json::Value)> {
     let changed = Changed {
         operation_id: "0198f2b0-0000-7000-8000-000000000042".to_owned(),
         record: record.clone(),
+        witnessed: false,
     };
     let json = |value: &dyn erased::Json| value.json();
     vec![
@@ -579,6 +584,7 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
                 )
             })
             .map_err(|refusal| refused(&self.0, refusal))?;
+        let changed = witnessed(&self.0, changed).await;
         Ok(tonic::Response::new(wire_answer(&changed)))
     }
 
@@ -623,6 +629,7 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
             )
         })();
         let changed = excluded.map_err(|refusal| refused(&self.0, refusal))?;
+        let changed = witnessed(&self.0, changed).await;
         Ok(tonic::Response::new(wire_answer(&changed)))
     }
 
@@ -643,6 +650,7 @@ impl v1::tenant_fence_service_server::TenantFenceService for crate::served::Serv
                     .approve(&actor, tenant, &request.plan_id, &idempotency)
             })
             .map_err(|refusal| refused(&self.0, refusal))?;
+        let changed = witnessed(&self.0, changed).await;
         Ok(tonic::Response::new(wire_answer(&changed)))
     }
 }
@@ -699,6 +707,7 @@ mod tests {
             metrics: Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         }
     }
 

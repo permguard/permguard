@@ -733,6 +733,7 @@ mod tests {
                 metrics: permguard_core::metrics::Metrics::none(),
                 exports: None,
                 ledgers: None,
+                witness: None,
             },
             body_bytes,
         )
@@ -1033,6 +1034,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         });
 
         // A success, then the same name again: the success is the transaction's record, not this
@@ -1133,6 +1135,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         })
     }
 
@@ -1175,6 +1178,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         });
         engine
             .quiesce(
@@ -1624,6 +1628,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports,
             ledgers: None,
+            witness: None,
         };
         let base = format!(
             "/catalog/v1/zones/{}/ledgers/{}",
@@ -1701,6 +1706,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: Some(Arc::clone(&shared)),
             ledgers: None,
+            witness: None,
         };
         let status = |refused: wire::Refusal| match refused {
             wire::Refusal::Api(error) => error.http_status(),
@@ -1763,6 +1769,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports,
             ledgers: None,
+            witness: None,
         };
         let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
         let body = |mode: &str, archive: &str| {
@@ -1804,6 +1811,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: Some(Arc::new(fixture.exports)),
             ledgers: None,
+            witness: None,
         });
         let path = format!("/catalog/v1/zones/{}/import", fixture.zone.id);
         for mode in ["archive", "re-home"] {
@@ -1860,6 +1868,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         });
         let (status, body) = send(
             &routes,
@@ -2754,6 +2763,7 @@ mod tests {
             metrics: permguard_core::metrics::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         });
         let (_, created) = send(
             &routes,

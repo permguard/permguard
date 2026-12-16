@@ -228,7 +228,6 @@ const SHAPED: &[&str] = &[
     "CheckpointAuditRequest",
     "CheckpointAuditResponse",
     // A member's audit trail refused as a fork, in its member view (BUG-0154).
-    "AuditFork",
     // An operator's acceptance of a gap in imported history (BUG-0128).
     "AcceptImportGapsRequest",
     "AcceptImportGapsResponse",
@@ -256,6 +255,12 @@ const SHAPED: &[&str] = &[
     "EnrollHostResponse",
     "RegisterKeysRequest",
     "RegisterKeysResponse",
+    // `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host, on the
+    // Peer API (`req1-iam-community.md` Audit Plane; Inventory Plane).
+    "ShipRequest",
+    "ReportRequest",
+    "HeartbeatRequest",
+    "DeliveryAck",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

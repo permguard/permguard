@@ -24,6 +24,7 @@ use permguard_host::api::members::{
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
     VerifyMember,
 };
+use permguard_host::api::peer_planes::{SendHeartbeat, SendReport, ShipBatch};
 use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
 use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
 use permguard_host::api::streams::StreamQuery;
@@ -54,8 +55,9 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
 }
 
 /// The Peer API's REST routes: the Host identity's document, which a peer reads to know whom the
-/// PeerChannel at the same address proves, and Key registration at a Control Plane of this Host
-/// (`req1-iam-community.md` Memberships, step 3).
+/// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
+/// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
+/// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
 pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     Router::new()
         .route("/host/v1/identity", get(identity))
@@ -65,6 +67,13 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
         )
         .route("/host/v1/registrations/enroll", post(enroll_host))
         .route("/host/v1/registrations/register", post(register_keys))
+        .route("/host/v1/audit-ship", post(ship_audit))
+        .route("/host/v1/audit-ship/heartbeat", post(ship_audit_heartbeat))
+        .route("/host/v1/inventory-report", post(send_inventory_report))
+        .route(
+            "/host/v1/inventory-report/heartbeat",
+            post(send_inventory_heartbeat),
+        )
         .with_state(Served { api, disclosure })
 }
 
@@ -96,6 +105,63 @@ async fn register_keys(
     let peer = shown.map(|axum::Extension(peer)| peer);
     blocking(&served, move |api| {
         api.register_keys(&actor, peer.as_deref(), register)
+    })
+    .await
+}
+
+/// `POST /host/v1/audit-ship`, on the Peer API: each batch is kept durably before it is
+/// acknowledged, so it runs off the async workers.
+async fn ship_audit(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<ShipBatch>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.ship_audit(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
+/// `POST /host/v1/audit-ship/heartbeat`, on the Peer API.
+async fn ship_audit_heartbeat(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<SendHeartbeat>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.ship_audit_heartbeat(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
+/// `POST /host/v1/inventory-report`, on the Peer API.
+async fn send_inventory_report(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<SendReport>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.send_inventory_report(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
+/// `POST /host/v1/inventory-report/heartbeat`, on the Peer API.
+async fn send_inventory_heartbeat(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<SendHeartbeat>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.send_inventory_heartbeat(&actor, peer.as_deref(), body)
     })
     .await
 }
@@ -562,8 +628,7 @@ async fn audit_checkpoints(
     Path(class): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let ([resource, period, membership], malformed) =
-        read_query(query.as_deref(), ["resource", "period", "membership"]);
+    let ([resource, period], malformed) = read_query(query.as_deref(), ["resource", "period"]);
     if let Some(malformed) = malformed {
         return refuse_query(
             &served,
@@ -576,7 +641,6 @@ async fn audit_checkpoints(
     let query = AuditCheckpointQuery {
         resource: resource.unwrap_or_default(),
         period,
-        membership,
     };
     answer(
         &served,

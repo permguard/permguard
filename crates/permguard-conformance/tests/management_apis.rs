@@ -874,7 +874,12 @@ fn an_audit_record_carries_its_security_seq_and_the_handover_that_starts_its_tra
     );
     let host = json!({
         "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf", "state": "stale",
-        "last_contact": "2026-12-13T10:00:00Z", "trails": [], "gaps": [], "forks": []
+        "last_contact": "2026-12-13T10:00:00Z", "trails": [], "gaps": [], "forks": [],
+        "behind": [{
+            "trail": "sha256:5b7e", "plane_id": null, "class": "security", "resource": "host",
+            "host_last_seq": 9, "host_checkpoint": null, "kept_last_seq": 4,
+            "stated_at": "2026-12-13T10:00:00Z"
+        }]
     });
     doc.check_json("AuditHost", &host);
     let mut unknown = host;
@@ -904,10 +909,16 @@ fn an_inventory_report_carries_the_endpoints_of_the_host_and_of_each_space() {
             "boot_id": "0198f2aa-0000-7000-8000-0000000000b1",
             "claim_generation": 4, "lease_generation": null, "sequence": 118,
             "issued_at": 1797096425, "peer": "https://h-01a26437.acme.internal:5445",
-            "spaces": [space]
+            "spaces": [space],
+            "platform": { "digest": "sha256:5b7e", "changed": null, "unreachable": null }
         }
     });
     doc.check_json("HostView", &view);
+    // How the Host stands toward its Platform Plane: `platform_changed` and unreachable shown.
+    let mut standing = view.clone();
+    standing["report"]["platform"]["changed"] = json!("a new Authority Plane is never followed");
+    standing["report"]["platform"]["unreachable"] = json!("connection refused");
+    doc.check_json("HostView", &standing);
     // A listener not reachable from outside is absent, never guessed.
     let mut private = view.clone();
     private["report"]["peer"] = Value::Null;

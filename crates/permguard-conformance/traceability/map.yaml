@@ -902,14 +902,15 @@ sections:
       - crates/permguard-host/src/audit/checkpoint.rs
       - crates/permguard-host/src/audit/verify.rs
       - crates/permguard-host/src/audit/mod.rs
-      - crates/permguard-host/src/membership/egress.rs
+      - crates/permguard-host/src/audit/ship.rs
+      - crates/permguard-host/src/audit/lag.rs
     tests:
       - crates/permguard-host/src/audit/checkpoint.rs::a_checkpoint_round_trips_and_refuses_what_it_does_not_name
       - crates/permguard-host/src/audit/tests.rs::a_rewritten_prefix_is_detected_from_an_older_checkpoint_alone
       - crates/permguard-host/src/audit/tests.rs::a_witness_cosigns_each_checkpoint
       - crates/permguard-host/src/audit/tests.rs::an_unanswered_witness_degrades_and_never_skips_the_checkpoint
       - crates/permguard-server/tests/audit_verify.rs::verify_with_independent_keys_reports_every_trail
-      - crates/permguard-server/tests/peer_session.rs::a_members_checkpoints_stay_on_its_volume_no_token_holding_audit_checkpoints
+      - crates/permguard-host/src/audit/tests.rs::the_trails_are_measured_against_what_the_audit_plane_acknowledged
   "1-architecture/5-architecture-server-host-audit.md#retention-and-query":
     paths:
       - crates/permguard-host/src/audit/query.rs
@@ -956,7 +957,7 @@ sections:
       - crates/permguard-host/src/audit/tests.rs::a_principal_is_pseudonymised_per_resource
       - crates/permguard-host/src/operations/mutation/tests.rs::recovery_commits_what_the_domain_shows_and_fails_what_it_does_not
       - crates/permguard-host/src/audit/tests.rs::a_rewritten_prefix_is_detected_from_an_older_checkpoint_alone
-      - crates/permguard-server/tests/peer_session.rs::a_members_checkpoints_stay_on_its_volume_no_token_holding_audit_checkpoints
+      - crates/permguard-host/src/audit/tests.rs::every_trail_goes_to_the_audit_plane_the_record_names_by_whoever_wrote_it
   "1-architecture/6-architecture-server-host-streams.md#vocabulary":
     paths:
       - crates/permguard-stream/src/descriptor.rs
@@ -5113,12 +5114,9 @@ sections:
       - crates/permguard-host/src/membership/progress.rs
       - crates/permguard-host/src/membership/replay.rs
       - crates/permguard-host/src/membership/zone.rs
-      - crates/permguard-host/src/membership/egress.rs
     tests:
       - crates/permguard-host/src/membership/tests.rs::the_file_backend_keeps_the_contract
       - crates/permguard-host/src/membership/tests.rs::the_file_backend_keeps_each_document_in_the_file_it_always_was
-      - crates/permguard-host/src/membership/egress.rs::a_checkpoint_published_before_its_count_is_kept_when_it_is_shipped_again
-      - crates/permguard-host/src/membership/egress.rs::a_coordinator_keeps_a_trail_in_its_order_and_refuses_a_fork
       - crates/permguard-host/tests/crash_points.rs::a_transition_killed_around_its_entry_is_whole_or_absent
   "3-control-plane/3-control-plane-evidence-stores.md#what-a-decision-store-accepts-in-clear":
     paths:

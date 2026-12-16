@@ -9,7 +9,6 @@
 //! | `decisions.ship`    | member      | coordinator | Data Plane    | Control Plane | WP-5.x               |
 //! | `events.ship`       | member      | coordinator | Data Plane    | Control Plane | WP-5.x               |
 //! | `events.import`     | coordinator | member      | Control Plane | Host          | [`super::import`]    |
-//! | `audit.checkpoints` | member      | coordinator | Host          | Host          | the audit export     |
 //! | `zone.secrets`      | coordinator | member      | Host          | Host          | [`super::zone`]      |
 //! | `token.status`      | coordinator | member      | Host          | Host          | [`super::token_status`] |
 //!
@@ -47,7 +46,7 @@ pub struct Contract {
 }
 
 /// The contracts this build speaks: one per task type, version 1.
-pub const CONTRACTS: [Contract; 6] = [
+pub const CONTRACTS: [Contract; 5] = [
     Contract {
         task_type: TaskType::PolicyMirror,
         version: 1,
@@ -86,16 +85,6 @@ pub const CONTRACTS: [Contract; 6] = [
         provided_by: Server::Plane("control"),
         consumed_by: Server::Host,
         messages: "permguard_host::membership::import: origins with their checkpoint, and batches as the origins shipped them",
-        served: true,
-    },
-    Contract {
-        task_type: TaskType::AuditCheckpoints,
-        version: 1,
-        provider: Role::Member,
-        consumer: Role::Coordinator,
-        provided_by: Server::Host,
-        consumed_by: Server::Host,
-        messages: "permguard_host::membership::egress: checkpoint shipment and acknowledgement; a fork of the trail refused as `fork`",
         served: true,
     },
     Contract {

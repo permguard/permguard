@@ -167,7 +167,7 @@ pub struct Registry {
     /// By `host_id`.
     #[serde(default)]
     pub hosts: BTreeMap<String, EnrolledHost>,
-    /// By `plane_id`.
+    /// By `plane_id`, a Host's own space by [`space_key`].
     #[serde(default)]
     pub spaces: BTreeMap<String, HeldRegistration>,
     /// Every key ever registered, by the digest of its public bytes: never another Host's, never
@@ -322,6 +322,17 @@ pub enum Change {
     },
 }
 
+/// The key a space's registration is held under in a registry: its plane id; a Host's own space,
+/// which every Host registers under the nil plane id, under that Host's id and `/host`, so two
+/// Hosts' own spaces never take each other's place.
+pub fn space_key(host_id: &str, plane_id: &str) -> String {
+    if plane_id == uuid_text(PlaneId::HOST.as_bytes()) {
+        format!("{host_id}/host")
+    } else {
+        plane_id.to_owned()
+    }
+}
+
 impl Change {
     fn kind(&self) -> &'static str {
         match self {
@@ -362,7 +373,9 @@ impl Change {
                         attestation: held.attestation.clone(),
                     },
                 );
-                registry.spaces.insert(plane_id, held);
+                registry
+                    .spaces
+                    .insert(space_key(&held.host_id, &plane_id), held);
             }
             Self::HostRevoked { host_id, at } => {
                 let host = registry
@@ -675,6 +688,7 @@ impl Registrar {
         let body = registration.body().clone();
         let plane_id = uuid_text(&body.plane_id);
         let host_id = uuid_text(&body.host_id);
+        let key = space_key(&host_id, &plane_id);
         let digest = registration.digest().to_string();
         if body.identifier != subject {
             return Err(forbidden(
@@ -695,7 +709,7 @@ impl Registrar {
                 .get(&host_id)
                 .is_none_or(|host| host.revoked_at.is_some())
                 || registry.revoked_keys.contains_key(&body.attestation);
-            if let Some(held) = registry.spaces.get(&plane_id)
+            if let Some(held) = registry.spaces.get(&key)
                 && held.digest == digest
                 && !revoked
             {
@@ -766,7 +780,7 @@ impl Registrar {
                     }
                 }
             }
-            let held = registry.spaces.get(&plane_id);
+            let held = registry.spaces.get(&key);
             if let Some(held) = held
                 && held.host_id != host_id
             {

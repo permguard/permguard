@@ -17,6 +17,8 @@ mod revocations;
 mod rights_api;
 #[cfg(test)]
 mod spiffe;
+#[cfg(test)]
+mod witnessed;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};

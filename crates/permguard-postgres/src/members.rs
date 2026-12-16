@@ -10,7 +10,6 @@
 //! | entry      | `permguard_member_entries`, a row a space and sequence                     |
 //! | view       | `permguard_member_views`: the summary and the manifests                    |
 //! | document   | `permguard_member_documents`, a row a document, keyed by what names it     |
-//! | checkpoint | `permguard_member_checkpoints`, a row a place of a trail                   |
 //!
 //! Every row names the space it is of first, `plane_id`: two spaces of one Host keep their sides
 //! apart, and one never reads, lists or changes the other's.
@@ -89,11 +88,6 @@ fn key<'a>(doc: &Doc<'a>) -> Key<'a> {
         },
         Doc::Verification { membership } => plain("verification", membership, ""),
         Doc::VerificationResult { operation } => plain("verification_result", operation, ""),
-        Doc::Acks { membership, task } => plain("acks", membership, task),
-        Doc::TrailName { membership, trail } => plain("trail_name", membership, trail),
-        Doc::TrailLast { membership, trail } => plain("trail_last", membership, trail),
-        Doc::TrailAnchor { membership, trail } => plain("trail_anchor", membership, trail),
-        Doc::TrailFork { membership, trail } => plain(TRAIL_FORK, membership, trail),
     }
 }
 
@@ -102,7 +96,6 @@ const CHANGES: usize = 16;
 
 const ZONE_RECEIPT: &str = "zone_receipt";
 const REPLAY_SLOT: &str = "replay_slot";
-const TRAIL_FORK: &str = "trail_fork";
 
 fn number(value: u64) -> Step<i64> {
     i64::try_from(value).map_err(|_| {
@@ -438,8 +431,7 @@ impl MemberStore for PostgresMembers {
     }
 
     fn list(&self, listing: &Listing<'_>) -> Result<Vec<Listed>, MembershipError> {
-        // A receipt is named by its resource and a slot by its number, within their task; a
-        // fork is named by its trail, within its membership.
+        // A receipt is named by its resource and a slot by its number, within their task.
         let (kind, owner, scope, named) = match *listing {
             Listing::ZoneReceipts { membership, task } => {
                 (ZONE_RECEIPT, membership, Some(task), "name")
@@ -447,7 +439,6 @@ impl MemberStore for PostgresMembers {
             Listing::ReplaySlots { membership, task } => {
                 (REPLAY_SLOT, membership, Some(task), "name")
             }
-            Listing::TrailForks { membership } => (TRAIL_FORK, membership, None, "scope"),
         };
         let space = self.space();
         self.unit(|unit| {
@@ -467,61 +458,6 @@ impl MemberStore for PostgresMembers {
                     bytes: Ok(row.get(1)),
                 })
                 .collect())
-        })
-    }
-
-    fn checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-    ) -> Result<Option<Vec<u8>>, MembershipError> {
-        let space = self.space();
-        self.unit(|unit| {
-            Ok(unit
-                .query_opt(
-                    "SELECT envelope FROM permguard_member_checkpoints
-                     WHERE plane_id = $1 AND membership = $2 AND trail = $3 AND count = $4",
-                    &[&space, &membership.as_slice(), &trail, &number(count)?],
-                )?
-                .map(|row| row.get(0)))
-        })
-    }
-
-    fn publish_checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-        envelope: &[u8],
-    ) -> Result<(), MembershipError> {
-        let space = self.space();
-        self.unit(|unit| {
-            let count = number(count)?;
-            // Published once: of the checkpoints that arrive together at a place one is kept,
-            // and every other caller is judged against it.
-            unit.execute(
-                "INSERT INTO permguard_member_checkpoints
-                     (plane_id, membership, trail, count, envelope)
-                 VALUES ($1, $2, $3, $4, $5)
-                 ON CONFLICT (plane_id, membership, trail, count) DO NOTHING",
-                &[&space, &membership.as_slice(), &trail, &count, &envelope],
-            )?;
-            let held: Vec<u8> = unit
-                .query_one(
-                    "SELECT envelope FROM permguard_member_checkpoints
-                     WHERE plane_id = $1 AND membership = $2 AND trail = $3 AND count = $4",
-                    &[&space, &membership.as_slice(), &trail, &count],
-                )?
-                .get(0);
-            if held == envelope {
-                Ok(())
-            } else {
-                Err(Failure::Refused(MembershipError::Storage(
-                    "another checkpoint is kept at that place of the trail; it is left as it was"
-                        .to_owned(),
-                )))
-            }
         })
     }
 }

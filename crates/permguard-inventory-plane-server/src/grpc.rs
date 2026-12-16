@@ -163,6 +163,11 @@ fn report_out(report: views::ReportView) -> v1::Report {
                     .collect(),
             })
             .collect(),
+        platform: Some(v1::PlatformStanding {
+            digest: report.platform.digest,
+            changed: report.platform.changed,
+            unreachable: report.platform.unreachable,
+        }),
     }
 }
 

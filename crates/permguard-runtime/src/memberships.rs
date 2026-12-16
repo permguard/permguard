@@ -3,8 +3,8 @@
 
 //! The membership pass of a Host's member side: every minute, what the coordinators decided is
 //! synced, the `control` memberships and the Authority Planes of each relationship checked, the
-//! streams' shipping reconciled, the origins' history imported and the audit checkpoints
-//! exported (`req1-iam-community.md` Memberships, step 4).
+//! streams' shipping reconciled and the origins' history imported (`req1-iam-community.md`
+//! Memberships, step 4).
 //!
 //! Shipping itself is continuous, woken by every append (iteration 04, `1-architecture/6`
 //! Reconciliation): the pass only makes sure a wake lost leaves nothing behind for longer than one
@@ -28,18 +28,9 @@ impl Drop for Passing {
     }
 }
 
-/// What the pass checks of the audit checkpoints' egress (WP-5.9).
-#[derive(Debug, Clone, Copy)]
-pub struct Egress {
-    /// Whether the assurance profile requires the checkpoints to leave the volume.
-    pub enforce: bool,
-    /// How long a checkpoint may wait for its acknowledgement.
-    pub max_lag: Duration,
-}
-
 /// Runs the pass now and every [`PASS`] until the handle is dropped. With `imports`, the pass
 /// also imports the origins' history.
-pub fn drive(api: Arc<HostApi>, egress: Egress, imports: bool) -> Passing {
+pub fn drive(api: Arc<HostApi>, imports: bool) -> Passing {
     Passing(tokio::spawn(async move {
         let mut interval = tokio::time::interval(PASS);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -74,24 +65,6 @@ pub fn drive(api: Arc<HostApi>, egress: Egress, imports: bool) -> Passing {
             }
             // The Authority Plane's status lists are fetched on their own cadence
             // (`authority_refresh`).
-            // The audit checkpoints after the streams, then whether they left in time (WP-5.9).
-            let exported = api.export_checkpoints_due().await;
-            if exported > 0 {
-                tracing::debug!(
-                    event.name = "host.audit_exported",
-                    component = "host",
-                    checkpoints = exported,
-                    "audit checkpoints were acknowledged by their coordinators"
-                );
-            }
-            if let Err(error) = api.check_audit_egress(egress.enforce, egress.max_lag) {
-                tracing::warn!(
-                    event.name = "host.audit_egress_check_failed",
-                    component = "host",
-                    error = %error,
-                    "the audit checkpoints' egress could not be checked; the next pass tries again"
-                );
-            }
             // A drain's marks go once their streams are shipped, and the Host's readiness with
             // them (WP-5.8).
             if let Err(error) = api.settle_unshipped() {

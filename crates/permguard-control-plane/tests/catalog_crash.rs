@@ -105,6 +105,7 @@ impl Plane {
                 mutations: Some(mutations),
                 exports: None,
                 ledgers: None,
+                witness: None,
             },
             engine,
         }

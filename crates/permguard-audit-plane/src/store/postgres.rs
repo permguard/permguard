@@ -15,6 +15,8 @@
 //! | `permguard_audit_plane_quarantine`   | `plane_id`, `host_id`, `arrived_at`, `digest` |
 //! | `permguard_audit_plane_contacts`     | `plane_id`, `host_id`                     |
 //! | `permguard_audit_plane_registrations`| `plane_id`, `host_id`, `space`            |
+//! | `permguard_audit_plane_sessions`     | `plane_id`, `host_id`, `space`, `boot_id` |
+//! | `permguard_audit_plane_stated`       | `plane_id`, `host_id`                     |
 //!
 //! A record's bytes are kept in its row, committed with the trail's head it moves: no object of
 //! the bucket is named, so no row ever names bytes the bucket lacks.
@@ -23,7 +25,9 @@ use permguard_core::identifier::Tenant;
 use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Row, ToSql, Unit};
 
-use super::{Keep, Position, Quarantined, Query, Quota, Registered, Store, StoreError};
+use super::{
+    Keep, Position, Quarantined, Query, Quota, Registered, Session, Stated, Store, StoreError,
+};
 use crate::Refusal;
 use crate::trail::{KeptRecord, KeptSeal, Trail};
 
@@ -533,5 +537,86 @@ impl Store for PostgresStore {
             Err(Halt::Refused(refusal)) => Ok(Err(refusal)),
             Err(Halt::Moved) => Err(StoreError::Moved),
         }
+    }
+
+    fn open_session(&self, session: &Session, now: u64) -> Result<(), StoreError> {
+        let expires_at = signed(session.expires_at)?;
+        // A token stands until `exp` and the tolerance every Plane gives it: a session is
+        // forgotten only past both.
+        let expired_by =
+            signed(now.saturating_sub(permguard_host::authz::access_tokens::CLOCK_SKEW))?;
+        self.database.write(|unit| {
+            unit.execute(
+                "DELETE FROM permguard_audit_plane_sessions WHERE plane_id = $1 AND host_id = $2 \
+                 AND space = $3 AND boot_id <> $4 AND expires_at <= $5",
+                &[
+                    &self.plane(),
+                    &session.host_id.as_slice(),
+                    &session.space.as_slice(),
+                    &session.boot_id.as_slice(),
+                    &expired_by,
+                ],
+            )?;
+            unit.execute(
+                "INSERT INTO permguard_audit_plane_sessions (plane_id, host_id, space, boot_id, \
+                 expires_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (plane_id, host_id, space, \
+                 boot_id) DO UPDATE SET expires_at = \
+                 GREATEST(permguard_audit_plane_sessions.expires_at, $5)",
+                &[
+                    &self.plane(),
+                    &session.host_id.as_slice(),
+                    &session.space.as_slice(),
+                    &session.boot_id.as_slice(),
+                    &expires_at,
+                ],
+            )
+            .map(|_| ())
+        })?;
+        Ok(())
+    }
+
+    fn session(&self, space: &[u8; 16], boot_id: &[u8; 16]) -> Result<Option<u64>, StoreError> {
+        let row = self.read(|unit| {
+            Ok(unit.query_one(
+                "SELECT MAX(expires_at) FROM permguard_audit_plane_sessions WHERE plane_id = $1 \
+                 AND space = $2 AND boot_id = $3",
+                &[&self.plane(), &space.as_slice(), &boot_id.as_slice()],
+            )?)
+        })?;
+        Ok(row.get::<_, Option<i64>>(0).map(unsigned))
+    }
+
+    fn heard(
+        &self,
+        stated: &Stated,
+        commit: &dyn Fn() -> Result<(), Refusal>,
+    ) -> Result<Result<(), Refusal>, StoreError> {
+        let text = json(stated)?;
+        let answer = self.database.transaction(|unit| {
+            commit().map_err(|refusal| Failure::Refused(Halt::Refused(refusal)))?;
+            unit.execute(
+                "INSERT INTO permguard_audit_plane_stated (plane_id, host_id, stated) VALUES ($1, \
+                 $2, $3) ON CONFLICT (plane_id, host_id) DO UPDATE SET stated = $3",
+                &[&self.plane(), &stated.host_id.as_slice(), &text],
+            )?;
+            Ok(())
+        })?;
+        match answer {
+            Ok(()) => Ok(Ok(())),
+            Err(Halt::Refused(refusal)) => Ok(Err(refusal)),
+            Err(Halt::Moved) => Err(StoreError::Moved),
+        }
+    }
+
+    fn stated(&self, host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError> {
+        let row = self.read(|unit| {
+            Ok(unit.query_opt(
+                "SELECT stated FROM permguard_audit_plane_stated WHERE plane_id = $1 AND \
+                 host_id = $2",
+                &[&self.plane(), &host_id.as_slice()],
+            )?)
+        })?;
+        row.map(|row| from_json(&row.get::<_, String>(0)))
+            .transpose()
     }
 }

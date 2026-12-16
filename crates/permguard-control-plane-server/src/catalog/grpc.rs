@@ -603,6 +603,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         };
         fn request<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -697,6 +698,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: Some(Arc::new(fixture.exports)),
             ledgers: None,
+            witness: None,
         };
         for mode in ["archive", "re-home"] {
             for request_id in ["", "a\u{7}b"] {
@@ -748,6 +750,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         };
         fn anonymous<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -810,6 +813,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         };
         let create = |principal: &str, name: &str| {
             let mut request = Request::new(v1::CreateZoneRequest {
@@ -881,6 +885,7 @@ mod tests {
             authorization: Arc::new(Authorization::closed()),
             exports: None,
             ledgers: None,
+            witness: None,
         };
 
         // Nobody: UNAUTHENTICATED, with the code as metadata and no class.

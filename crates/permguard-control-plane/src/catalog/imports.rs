@@ -863,6 +863,7 @@ mod tests {
                 [9; 16],
                 1 << 20,
             ))),
+            witness: None,
         };
         Fixture {
             archive: exported.archive,

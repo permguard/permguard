@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Host API, `permguard.host.v1`: the five services of the Host API contract, one RPC per
-// operation it names, and `RegistrationService`, which the Peer API alone serves.
+// operation it names, and `RegistrationService` and `SharedPlaneService`, which the Peer API
+// alone serves.
 //
 // The contract names its operations and their REST paths, not their message fields, so a message
 // gets its fields when the package that serves its operation defines the shape from the
@@ -122,11 +123,11 @@ service GrantService {
   rpc RevokeGrant(GrantChangeRequest) returns (GrantResponse);
 }
 
-// Key registration at a Control Plane of this Host (`req1-iam-community.md` Memberships, step 3;
-// Key registration), served on the Peer API alone, `peer.addr`: the Host enrolls with its own
-// token, then each of its spaces that follows the Control Plane registers its keys there with its
-// own, every call under a token whose `aud` is that Control Plane, on a connection showing the
-// caller's attestation. The refusals are those of every coordinator of Key registration:
+// Key registration at a Control, Audit or Inventory Plane of this Host (`req1-iam-community.md`
+// Memberships, step 3; Key registration; Audit Plane, 2. keys), served on the Peer API alone,
+// `peer.addr`: the Host enrolls with its own token, then each of its spaces registers its keys
+// there with its own, every call under a token whose `aud` is that Plane, on a connection showing
+// the caller's attestation. The refusals are those of every coordinator of Key registration:
 // `forbidden`, `registration_stale`, `registration_clone`, `invalid_argument`, `unavailable`.
 service RegistrationService {
   // `POST /host/v1/registrations/challenge`, under `hosts.enroll` or `members.join`.
@@ -135,6 +136,22 @@ service RegistrationService {
   rpc Enroll(EnrollHostRequest) returns (EnrollHostResponse);
   // `POST /host/v1/registrations/register`, under `members.join`, with the space's own token.
   rpc Register(RegisterKeysRequest) returns (RegisterKeysResponse);
+}
+
+// The Audit and Inventory Plane of this Host as every Host ships and reports to them
+// (`req1-iam-community.md` Audit Plane, `audit.ship`; Inventory Plane, `inventory.report`), served
+// on the Peer API alone, `peer.addr`: each call under the token of its own caller, whose `aud` is
+// that Plane, on a connection showing its attestation, the bytes of the contract's CBOR.
+service SharedPlaneService {
+  // `POST /host/v1/audit-ship`, under `audit.ship`, with the token of the space or of the Host.
+  rpc Ship(ShipRequest) returns (DeliveryAck);
+  // `POST /host/v1/audit-ship/heartbeat`, under `audit.ship`, with the Host's own token.
+  rpc ShipHeartbeat(HeartbeatRequest) returns (DeliveryAck);
+  // `POST /host/v1/inventory-report`, under `inventory.report`, with the Host's own token.
+  rpc Report(ReportRequest) returns (DeliveryAck);
+  // `POST /host/v1/inventory-report/heartbeat`, under `inventory.report`, with the Host's own
+  // token.
+  rpc ReportHeartbeat(HeartbeatRequest) returns (DeliveryAck);
 }
 
 // REST group: keys and secrets.
@@ -256,6 +273,23 @@ message RegisterKeysResponse {
   string plane_id = 1;
   string digest = 2;
   uint64 revision = 3;
+}
+// One `audit.ship` batch: an `audit_ship` (`contracts/cbor/audit.json`).
+message ShipRequest {
+  bytes batch = 1;
+}
+// An `inventory.report`, whole: an `inventory_report` (`contracts/cbor/inventory.json`).
+message ReportRequest {
+  bytes report = 1;
+}
+// A heartbeat: an `audit_ship_heartbeat` or an `inventory_heartbeat`.
+message HeartbeatRequest {
+  bytes heartbeat = 1;
+}
+// What the shared Plane acknowledged: an `audit_ship_ack`, an `audit_ship_heartbeat_ack` or an
+// `inventory_ack`.
+message DeliveryAck {
+  bytes ack = 1;
 }
 message GetIdentityRequest {}
 // `GET /host/v1/identity` (WP-2.2): the signed document of the current epoch and every
@@ -449,8 +483,8 @@ message MembershipAuthority {
 // One task a membership grants.
 message MembershipTask {
   string task_id = 1;
-  // `policy.mirror`, `decisions.ship`, `events.ship`, `events.import`, `audit.checkpoints`,
-  // `zone.secrets`, `token.status`.
+  // `policy.mirror`, `decisions.ship`, `events.ship`, `events.import`, `zone.secrets`,
+  // `token.status`.
   string type = 2;
   // The roles the type fixes: answered; on a request, empty or the type's own.
   string provider_role = 3;
@@ -521,8 +555,9 @@ message Member {
   // The manifest's member name, or while pending the one requested.
   optional string name = 20;
   repeated string groups = 21;
-  // The member's audit trails whose checkpoint the coordinator refused as a fork (BUG-0154).
-  repeated AuditFork audit_forks = 22;
+  // The forks of `audit.checkpoints`, removed with the task: `audit.ship` goes to the Audit Plane.
+  reserved 22;
+  reserved "audit_forks";
   // `control`; absent for a membership of no kind (iteration 05).
   optional string kind = 23;
   // On a member, for a live `control` membership: `in_force` or `ignored` (iteration 05).
@@ -558,16 +593,6 @@ message MemberEndpoints {
   optional string telemetry = 2;
   // When the coordinator received them, RFC 3339.
   string reported_at = 3;
-}
-// One audit trail of a member whose checkpoint the coordinator refused as a fork (BUG-0154).
-message AuditFork {
-  string trail = 1;
-  // `sha256:` hex of the last checkpoint the coordinator keeps of it.
-  string kept_checkpoint = 2;
-  // `sha256:` hex of the checkpoint refused.
-  string offered_checkpoint = 3;
-  // RFC 3339.
-  string detected_at = 4;
 }
 // What a coordinator observed of one task (WP-4.4).
 message TaskObserved {
@@ -1183,9 +1208,9 @@ message ListAuditCheckpointsRequest {
   string resource = 2;
   // One UTC day, `YYYY-MM-DD`; empty is every day.
   string period = 3;
-  // A membership this Host coordinates: the checkpoints its member shipped of the trail (BUG-0155);
-  // empty is this Host's own.
-  string membership = 4;
+  // The checkpoints a member shipped by `audit.checkpoints`, removed with the task.
+  reserved 4;
+  reserved "membership";
 }
 message ListAuditCheckpointsResponse {
   string class = 1;

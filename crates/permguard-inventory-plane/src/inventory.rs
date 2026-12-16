@@ -123,6 +123,16 @@ impl From<AccessDenial> for Refusal {
     }
 }
 
+/// The Inventory Plane's refusal as the Host's Peer API answers it.
+impl From<Refusal> for permguard_host::api::Refusal {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Api(error) => Self::Api(error),
+            Refusal::Denied(denial) => Self::Denied(denial),
+        }
+    }
+}
+
 /// How this Inventory Plane stands in the platform record its Host holds (`req1-iam-community.md`
 /// Platform Plane, One partition, one set).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,8 +287,8 @@ impl Inventory {
 
     /// A Host's enrollment, its identity key bound to its `host_id`, by the Host itself with its
     /// own token (`hosts.enroll`): what a report is bound to from then on. Checked against the
-    /// token of this call at acceptance and in the commit.
-    pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<(), Refusal> {
+    /// token of this call at acceptance and in the commit; answers the registry's revision.
+    pub fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal> {
         self.authorization.authorize(
             actor,
             operations::HOSTS_ENROLL,
@@ -307,7 +317,6 @@ impl Inventory {
                 enrollment,
                 self.time.now_secs(),
             )
-            .map(|_| ())
             .map_err(Refusal::of_registration)
     }
 
@@ -467,14 +476,23 @@ impl Inventory {
 
     /// Refused unless the record names this Plane: one in `history` takes no report.
     fn writable(&self) -> Result<(), Refusal> {
-        match self.standing() {
-            Standing::Active => Ok(()),
-            Standing::History => Err(Refusal::mismatch(format!(
+        let refused = match self.standing() {
+            Standing::Active => return Ok(()),
+            Standing::History => Refusal::mismatch(format!(
                 "{} is in the platform record's history: it serves reads only, and takes no report",
                 self.own
-            ))),
-            standing => self.readable_in(standing),
+            )),
+            standing => match self.readable_in(standing) {
+                Ok(()) => return Ok(()),
+                Err(refused) => refused,
+            },
+        };
+        // A Host that reports here holds a record naming this Plane: this Host's may lag, so it
+        // is read again at once (Platform Plane, Refresh).
+        if refused.code() == codes::iam::INFRASTRUCTURE_MISMATCH {
+            self.platform.want();
         }
+        Err(refused)
     }
 
     /// Refused unless the record names this Plane or lists it in its `history`.

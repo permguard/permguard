@@ -288,37 +288,6 @@
         }
       ]
     },
-    "checkpoint_ship": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "class", "type": "text", "occurs": "required", "note": "WP-5.9: `security`, `operations` or `access`; the trail's resource is the task session's" },
-        { "label": 2, "name": "checkpoint", "type": "bytes", "occurs": "required", "note": "the COSE_Sign1 permguard.audit.checkpoint.v1 the member sealed, at most 16 KiB" },
-        { "label": 3, "name": "statement", "type": "bytes", "occurs": "required", "note": "the member's host.operations ring statement, matching the membership's pin" },
-        { "label": 4, "name": "anchor", "type": "bytes", "occurs": "optional", "note": "the trail's ANCHOR.cbor, when retention deleted a prefix" }
-      ]
-    },
-    "checkpoint_ack": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`" },
-        { "label": 2, "name": "checkpoint", "type": "bytes", "occurs": "required", "note": "32 bytes: SHA-256 under `permguard.audit.checkpoint.v1\\n` of the envelope kept" },
-        { "label": 3, "name": "received_at", "type": "uint", "occurs": "required", "note": "the coordinator's clock, seconds" }
-      ]
-    },
-    "egress_acks": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "trails", "type": "array<map:egress_ack>", "occurs": "required", "note": "the member's, per membership and task, at most 4096, by trail" }
-      ]
-    },
-    "egress_ack": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "trail", "type": "text", "occurs": "required" },
-        { "label": 2, "name": "name", "type": "text", "occurs": "required", "note": "the acknowledged checkpoint's file name in the member's trail" },
-        { "label": 3, "name": "digest", "type": "bytes", "occurs": "required", "note": "32 bytes: its envelope's digest" }
-      ]
-    },
     "audit_ship": {
       "keys": "int",
       "fields": [
@@ -331,7 +300,8 @@
         { "label": 7, "name": "zone", "type": "text", "occurs": "optional", "note": "the zone the trail's resource names, only when it names one" },
         { "label": 8, "name": "records", "type": "array<bytes>", "occurs": "required", "note": "each an `audit_record` as the Host chained it, consecutive, the first continuing the last the Audit Plane keeps; at most 1000, the task's `limits.max_batch_records`" },
         { "label": 9, "name": "seals", "type": "array<bytes>", "occurs": "required", "note": "the trail's checkpoints not yet acknowledged, COSE_Sign1 `permguard.audit.checkpoint.v1` in the trail's order, each after every record it covers; its kid names the `host.operations` key and its payload `key_set_epoch` the key's epoch" },
-        { "label": 10, "name": "anchor", "type": "bytes", "occurs": "optional", "note": "the trail's `anchor`, in the first batch of a trail retention deleted a prefix of" }
+        { "label": 10, "name": "anchor", "type": "bytes", "occurs": "optional", "note": "the trail's `anchor`, in the first batch of a trail retention deleted a prefix of" },
+        { "label": 11, "name": "handover", "type": "bytes", "occurs": "optional", "note": "the trail's handover record, an `audit_record` of action `audit.handover`, in the first batch a trail ships to an Audit Plane after another acknowledged it: the records from the one after the checkpoint it names are bound to the Audit Plane it is shipped to, the handover among them" }
       ]
     },
     "audit_ship_ack": {
@@ -342,6 +312,35 @@
         { "label": 3, "name": "through", "type": "uint", "occurs": "optional", "note": "the sequence of the last record kept; absent while it keeps none" },
         { "label": 4, "name": "seal", "type": "bytes", "occurs": "optional", "note": "32 bytes: SHA-256 under `permguard.audit.checkpoint.v1\\n` of the last seal kept; absent while it keeps none" },
         { "label": 5, "name": "received_at", "type": "uint", "occurs": "required", "note": "the Audit Plane's clock, seconds" }
+      ]
+    },
+    "audit_ship_heartbeat": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "version", "type": "const:1", "occurs": "required", "note": "the contract version of `audit.ship`" },
+        { "label": 2, "name": "audit_plane", "type": "text", "occurs": "required", "note": "the Audit Plane it is sent to, the active one of the Host's platform record; an Audit Plane refuses one naming another (`infrastructure_mismatch`)" },
+        { "label": 3, "name": "host_id", "type": "bytes", "occurs": "required", "note": "16 bytes: the name of the token's `sub`, the Host's own" },
+        { "label": 4, "name": "boot_id", "type": "bytes", "occurs": "required", "note": "16 bytes, drawn at each start; never ordered" },
+        { "label": 5, "name": "claim_generation", "type": "uint", "occurs": "optional", "note": "on a volume; exactly one of labels 5 and 6" },
+        { "label": 6, "name": "lease_generation", "type": "uint", "occurs": "optional", "note": "on a shared Host; exactly one of labels 5 and 6" },
+        { "label": 7, "name": "trails", "type": "array<map:audit_ship_heartbeat_trail>", "occurs": "required", "note": "every trail of the Host, its own and its spaces', by space then trail, at most 65536" }
+      ]
+    },
+    "audit_ship_heartbeat_trail": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "trail", "type": "text", "occurs": "required", "note": "`<class>:<resource>`" },
+        { "label": 2, "name": "plane_id", "type": "bytes", "occurs": "optional", "note": "16 bytes, the space that wrote the trail; absent for the Host's own" },
+        { "label": 3, "name": "last_seq", "type": "uint", "occurs": "optional", "note": "the sequence of its last record on the Host; absent while it holds none" },
+        { "label": 4, "name": "checkpoint", "type": "bytes", "occurs": "optional", "note": "32 bytes: SHA-256 under `permguard.audit.checkpoint.v1\\n` of its last checkpoint on the Host; absent while it holds none" }
+      ]
+    },
+    "audit_ship_heartbeat_ack": {
+      "keys": "int",
+      "fields": [
+        { "label": 1, "name": "audit_plane", "type": "text", "occurs": "required", "note": "the Audit Plane that heard the Host" },
+        { "label": 2, "name": "host_id", "type": "bytes", "occurs": "required", "note": "16 bytes" },
+        { "label": 3, "name": "received_at", "type": "uint", "occurs": "required", "note": "the Audit Plane's clock, seconds" }
       ]
     },
     "audit_shipped": {
@@ -361,13 +360,6 @@
         { "label": 5, "name": "seal", "type": "text", "occurs": "optional", "note": "the file name, in the trail, of the last seal it keeps; with label 6" },
         { "label": 6, "name": "seal_digest", "type": "bytes", "occurs": "optional", "note": "32 bytes: that seal's envelope digest; with label 5" }
       ]
-    },
-    "kept_checkpoint": {
-      "keys": "int",
-      "fields": [
-        { "label": 1, "name": "count", "type": "uint", "occurs": "required", "note": "the coordinator's LAST: how many checkpoints of the trail it keeps" },
-        { "label": 2, "name": "digest", "type": "bytes", "occurs": "required", "note": "32 bytes: the last one's envelope digest" }
-      ]
     }
   },
   "arrays": {},
@@ -376,12 +368,10 @@
     "trail_meta",
     "checkpoint",
     "anchor",
-    "checkpoint_ship",
-    "checkpoint_ack",
-    "egress_acks",
-    "kept_checkpoint",
     "audit_ship",
     "audit_ship_ack",
+    "audit_ship_heartbeat",
+    "audit_ship_heartbeat_ack",
     "audit_shipped"
   ]
 }

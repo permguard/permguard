@@ -225,7 +225,6 @@ fn a_task_type_carries_its_roles_and_an_unknown_one_is_refused() {
     assert_eq!(TaskType::DecisionsShip.provider(), Role::Member);
     assert_eq!(TaskType::EventsShip.provider(), Role::Member);
     assert_eq!(TaskType::EventsImport.provider(), Role::Coordinator);
-    assert_eq!(TaskType::AuditCheckpoints.provider(), Role::Member);
     assert_eq!(TaskType::ZoneSecrets.provider(), Role::Coordinator);
     for task in TaskType::ALL {
         assert_ne!(task.provider(), task.consumer());

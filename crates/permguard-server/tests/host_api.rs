@@ -938,7 +938,6 @@ impl Transport {
                             class: class.to_owned(),
                             resource: "host".to_owned(),
                             period: String::new(),
-                            membership: String::new(),
                         },
                     ))
                     .await,
@@ -3365,7 +3364,39 @@ const OUTSIDE_THE_ADMINISTRATOR: &[(&str, &str)] = &[
         "permguard.host.v1.RegistrationService/Register",
         REGISTRATION_IS_NO_OPERATORS,
     ),
+    ("POST /host/v1/audit-ship", SHIPPING_IS_NO_OPERATORS),
+    (
+        "POST /host/v1/audit-ship/heartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    ("POST /host/v1/inventory-report", SHIPPING_IS_NO_OPERATORS),
+    (
+        "POST /host/v1/inventory-report/heartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/Ship",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/ShipHeartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/Report",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/ReportHeartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
 ];
+
+/// Why the administrator is refused `audit.ship` and `inventory.report`: they are a Host's own, to
+/// an Audit or Inventory Plane its token's `aud` names, and an operator's token toward the Host
+/// names none.
+const SHIPPING_IS_NO_OPERATORS: &str =
+    "shipping and reports are made with a token toward an Audit or Inventory Plane, never the Host";
 
 /// Why the administrator is refused Key registration: it is the Host's and its spaces' own, at a
 /// Control Plane its token's `aud` names, and an operator's token toward the Host names none.
@@ -3374,7 +3405,7 @@ const REGISTRATION_IS_NO_OPERATORS: &str =
 
 /// The services `host.proto` states that the Peer API alone serves (`req1-iam-community.md`
 /// APIs): walked on its router, not the Operations API's.
-const PEER_API_SERVICES: [&str; 1] = ["RegistrationService"];
+const PEER_API_SERVICES: [&str; 2] = ["RegistrationService", "SharedPlaneService"];
 
 /// The offence, if any, of an open route's three answers. `refused` are the codes that turn a
 /// caller away for who it is.
@@ -4003,9 +4034,70 @@ async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_wi
     }
 }
 
-/// The Peer API listener: none without `peer.addr`; with it, refused at start when no space of
-/// the Host coordinates memberships, or when a space's certificate names no DNS name, since a
-/// caller picks a space's attestation by its server name.
+/// SEC-047 (`req1-iam-community.md` APIs; Audit Plane; Inventory Plane): `audit.ship` and
+/// `inventory.report` to the Audit and Inventory Plane of this Host are served on the Peer API
+/// alone, over REST and gRPC, and only to a caller with a token; the Operations API serves none of
+/// it.
+#[tokio::test]
+async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_caller_with_a_token() {
+    let api = facade("shared-planes");
+    let operations = || {
+        host_api::routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    let peer = || {
+        host_api::peer_routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    for method in ["Ship", "ShipHeartbeat", "Report", "ReportHeartbeat"] {
+        let path = format!("/permguard.host.v1.SharedPlaneService/{method}");
+        assert_eq!(
+            grpc_status_at(operations(), &path).await.as_deref(),
+            Some("12"),
+            "{method} is no operator's"
+        );
+        // UNAUTHENTICATED: served, to no caller without a token.
+        assert_eq!(
+            grpc_status_at(peer(), &path).await.as_deref(),
+            Some("16"),
+            "{method}"
+        );
+    }
+    for (route, body) in [
+        ("/host/v1/audit-ship", r#"{"batch":"AA"}"#),
+        ("/host/v1/audit-ship/heartbeat", r#"{"heartbeat":"AA"}"#),
+        ("/host/v1/inventory-report", r#"{"report":"AA"}"#),
+        (
+            "/host/v1/inventory-report/heartbeat",
+            r#"{"heartbeat":"AA"}"#,
+        ),
+    ] {
+        let request = |router: axum::Router| async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(route)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .expect("a request"),
+                )
+                .await
+                .expect("answered")
+                .status()
+        };
+        assert_eq!(
+            request(operations()).await,
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+        assert_eq!(request(peer()).await, StatusCode::UNAUTHORIZED, "{route}");
+    }
+}
+
+/// The Peer API listener: none without `peer.addr`; with it, refused at start when no Control,
+/// Audit or Inventory Plane of the Host serves there, or when a space's certificate names no DNS
+/// name, since a caller picks a space's attestation by its server name.
 #[tokio::test]
 async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
     use permguard_host::attestation::{KeyAt, PeerApiSpaces, Source, SpaceAttestation};

@@ -1116,6 +1116,14 @@
               "$ref": "#/components/schemas/TrailFork"
             },
             "x-grpc-field": "forks"
+          },
+          "behind": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailBehind"
+            },
+            "description": "The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.",
+            "x-grpc-field": "behind"
           }
         },
         "required": [
@@ -1124,7 +1132,8 @@
           "last_contact",
           "trails",
           "gaps",
-          "forks"
+          "forks",
+          "behind"
         ],
         "additionalProperties": false,
         "description": "A Host that ships here, by its last contact: a batch or a heartbeat.",
@@ -1183,6 +1192,76 @@
         "additionalProperties": false,
         "description": "A fork of a trail: a batch whose first record does not continue the last kept, kept in the quarantine as evidence.",
         "x-grpc-message": "permguard.audit.v1.TrailFork"
+      },
+      "TrailBehind": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "type": "string",
+            "description": "The trail's digest, as the trail list names it.",
+            "x-grpc-field": "trail"
+          },
+          "plane_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The space that wrote it; absent for the Host's own trail.",
+            "x-grpc-field": "plane_id"
+          },
+          "class": {
+            "type": "string",
+            "x-grpc-field": "class"
+          },
+          "resource": {
+            "type": "string",
+            "x-grpc-field": "resource"
+          },
+          "host_last_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The sequence of its last record on the Host, as the heartbeat stated it.",
+            "x-grpc-field": "host_last_seq"
+          },
+          "host_checkpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last checkpoint on the Host, as the heartbeat stated it.",
+            "x-grpc-field": "host_checkpoint"
+          },
+          "kept_last_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The sequence of the last record this Audit Plane keeps; absent while it keeps none.",
+            "x-grpc-field": "kept_last_seq"
+          },
+          "stated_at": {
+            "type": "string",
+            "description": "RFC 3339: when the heartbeat that stated it was heard.",
+            "x-grpc-field": "stated_at"
+          }
+        },
+        "required": [
+          "trail",
+          "plane_id",
+          "class",
+          "resource",
+          "host_last_seq",
+          "host_checkpoint",
+          "kept_last_seq",
+          "stated_at"
+        ],
+        "additionalProperties": false,
+        "description": "A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or a checkpoint the Host holds and has not shipped.",
+        "x-grpc-message": "permguard.audit.v1.TrailBehind"
       }
     }
   }

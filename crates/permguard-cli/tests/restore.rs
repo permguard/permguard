@@ -1179,6 +1179,11 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
         issued_at: 1_800_000_000,
         peer: None,
         spaces: Vec::new(),
+        platform: permguard_host::inventory::PlatformStanding {
+            digest: "sha256:5b7e".to_owned(),
+            changed: None,
+            unreachable: None,
+        },
     };
     let step = permguard_inventory_plane::hosts::Step {
         keep: Some(permguard_inventory_plane::hosts::Kept {

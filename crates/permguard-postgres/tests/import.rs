@@ -434,7 +434,6 @@ fn the_memberships_are_imported_as_they_were() {
     const M: [u8; 16] = [0x21; 16];
     const OP: [u8; 16] = [0x31; 16];
     let task = "events.ship";
-    let trail = "security:host";
     let receipt = Receipt {
         epoch: 1,
         confirmed_at: 2,
@@ -502,51 +501,10 @@ fn the_memberships_are_imported_as_they_were() {
             Doc::VerificationResult { operation: &OP },
             b"result".to_vec(),
         ),
-        (
-            Doc::Acks {
-                membership: &M,
-                task,
-            },
-            b"acks".to_vec(),
-        ),
-        (
-            Doc::TrailName {
-                membership: &M,
-                trail,
-            },
-            trail.as_bytes().to_vec(),
-        ),
-        (
-            Doc::TrailLast {
-                membership: &M,
-                trail,
-            },
-            b"last".to_vec(),
-        ),
-        (
-            Doc::TrailAnchor {
-                membership: &M,
-                trail,
-            },
-            b"anchor".to_vec(),
-        ),
-        (
-            Doc::TrailFork {
-                membership: &M,
-                trail,
-            },
-            b"fork".to_vec(),
-        ),
     ];
     for (doc, bytes) in &docs {
         files.keep(doc, bytes).expect("kept");
     }
-    files
-        .publish_checkpoint(&M, trail, 1, b"checkpoint 1")
-        .expect("kept");
-    files
-        .publish_checkpoint(&M, trail, 2, b"checkpoint 2")
-        .expect("kept");
 
     let cases = Cases::new(server);
     let target = PostgresMembers::new(
@@ -554,20 +512,14 @@ fn the_memberships_are_imported_as_they_were() {
         permguard_host::membership::sides::testing::SPACE,
     );
     let carried = files.copy_into(&target).expect("imported");
-    // Two entries, the summary, two manifests, the documents, two checkpoints.
-    assert_eq!(carried, 2 + 1 + 2 + docs.len() + 2);
+    // Two entries, the summary, two manifests, the documents.
+    assert_eq!(carried, 2 + 1 + 2 + docs.len());
     assert_eq!(
         target.entries().expect("read"),
         files.entries().expect("read")
     );
     for (doc, bytes) in &docs {
         assert_eq!(target.doc(doc).expect("read").as_deref(), Some(&bytes[..]));
-    }
-    for count in [1, 2] {
-        assert_eq!(
-            target.checkpoint(&M, trail, count).expect("read"),
-            files.checkpoint(&M, trail, count).expect("read")
-        );
     }
     let receipts = target
         .list(&Listing::ZoneReceipts {

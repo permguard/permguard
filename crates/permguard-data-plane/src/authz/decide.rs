@@ -604,6 +604,9 @@ pub struct Decider {
     /// Profiles whose evaluation keeps overrunning its deadline — see
     /// [`crate::authz::quarantine`].
     quarantine: Arc<super::quarantine::Quarantine>,
+    /// Where each decision is counted for the Host's Inventory report, by its space and the
+    /// zone's tenant (`req1-iam-community.md` Inventory Plane, Usage).
+    usage: Option<(Arc<permguard_host::inventory::Counted>, [u8; 16])>,
 }
 
 enum AuditTarget {
@@ -672,12 +675,30 @@ impl Decider {
                 metrics_for_pool,
             ),
             quarantine: Arc::new(super::quarantine::Quarantine::new()),
+            usage: None,
         }
     }
 
     /// The operator's assurance profile: the floor every partition must meet to be loaded, a
     /// schema for Cedar from `production` upward among it. The composition passes the configured
     /// one (`assurance.profile`, WP-2.8).
+    /// Counts each decision into `counted` as the space `plane_id`'s, by the zone's tenant.
+    #[must_use]
+    pub fn with_usage(
+        mut self,
+        usage: Option<(Arc<permguard_host::inventory::Counted>, [u8; 16])>,
+    ) -> Self {
+        self.usage = usage;
+        self
+    }
+
+    /// Counts one event submitted on a zone of `tenant`, as [`Decider::with_usage`] counts.
+    pub fn count_event(&self, tenant: permguard_core::identifier::Tenant) {
+        if let Some((counted, plane_id)) = &self.usage {
+            counted.event(*plane_id, &tenant.to_string());
+        }
+    }
+
     pub fn with_profile(mut self, profile: permguard_core::assurance::AssuranceProfile) -> Self {
         self.profile = profile;
         self
@@ -1373,6 +1394,9 @@ impl Decider {
             &super::measure::DECISIONS,
             &[(permguard_core::metrics::labels::OUTCOME, result)],
         );
+        if let Some((counted, plane_id)) = &self.usage {
+            counted.decision(*plane_id, &mirror.identity.tenant.to_string());
+        }
 
         // Before the answer leaves: a plane told to refuse rather than decide
         // unrecorded must refuse *here*, where the answer has not gone out yet.

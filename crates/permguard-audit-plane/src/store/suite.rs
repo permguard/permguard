@@ -12,7 +12,10 @@ use permguard_core::identifier::Tenant;
 use permguard_host::audit::record::{AuditRecord, digest_of, genesis};
 use permguard_objects::digest::Digest;
 
-use super::{Keep, Position, Quarantined, Query, Quota, Reason, Registered, Store, StoreError};
+use super::{
+    Keep, Position, Quarantined, Query, Quota, Reason, Registered, Session, Stated, StatedHead,
+    Store, StoreError,
+};
 use crate::trail::{KeptRecord, Start, Trail, TrailKey};
 
 const HOST: [u8; 16] = [1; 16];
@@ -305,4 +308,67 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
         store.registered(&HOST, None).unwrap().unwrap().generation,
         2
     );
+
+    // A live session is read by its space and boot, whichever Host's: the latest `exp` of a boot
+    // kept, an older one never lowering it; another space or boot reads none.
+    let boot_a = [0xa1; 16];
+    let boot_b = [0xb2; 16];
+    let session = |host_id, space, boot_id, expires_at| Session {
+        host_id,
+        space,
+        boot_id,
+        expires_at,
+    };
+    store
+        .open_session(&session(HOST, SPACE, boot_a, 5_000), 1_000)
+        .unwrap();
+    store
+        .open_session(&session(HOST, SPACE, boot_a, 4_000), 1_000)
+        .unwrap();
+    assert_eq!(store.session(&SPACE, &boot_a).unwrap(), Some(5_000));
+    assert_eq!(store.session(&SPACE, &boot_b).unwrap(), None);
+    assert_eq!(store.session(&[0; 16], &boot_a).unwrap(), None);
+    // The Host's own space, the nil plane id, of two Hosts: each under its own boot.
+    store
+        .open_session(&session(HOST, [0; 16], boot_a, 6_000), 1_000)
+        .unwrap();
+    store
+        .open_session(&session(OTHER_HOST, [0; 16], boot_b, 7_000), 1_000)
+        .unwrap();
+    assert_eq!(store.session(&[0; 16], &boot_a).unwrap(), Some(6_000));
+    assert_eq!(store.session(&[0; 16], &boot_b).unwrap(), Some(7_000));
+    // A new boot of the space forgets the boots whose tokens had expired, never a live one.
+    store
+        .open_session(&session(HOST, SPACE, boot_b, 9_000), 4_000)
+        .unwrap();
+    assert_eq!(store.session(&SPACE, &boot_a).unwrap(), Some(5_000));
+    store
+        .open_session(&session(HOST, SPACE, boot_b, 9_500), 5_100)
+        .unwrap();
+    assert_eq!(store.session(&SPACE, &boot_a).unwrap(), None);
+    assert_eq!(store.session(&SPACE, &boot_b).unwrap(), Some(9_500));
+
+    // A heartbeat's statement is kept once its commit agrees, in place of the one before it.
+    let stated = |at| Stated {
+        host_id: HOST,
+        boot_id: boot_a,
+        at,
+        heads: vec![StatedHead {
+            trail: "security:host".to_owned(),
+            plane_id: None,
+            last_seq: Some(at),
+            checkpoint: Some(format!("sha256:{}", "0".repeat(64))),
+        }],
+    };
+    assert_eq!(store.stated(&HOST).unwrap(), None);
+    store.heard(&stated(7), &|| Ok(())).unwrap().unwrap();
+    store.heard(&stated(8), &|| Ok(())).unwrap().unwrap();
+    assert!(
+        store
+            .heard(&stated(9), &|| Err(refusal.clone()))
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(store.stated(&HOST).unwrap(), Some(stated(8)));
+    assert_eq!(store.stated(&OTHER_HOST).unwrap(), None);
 }

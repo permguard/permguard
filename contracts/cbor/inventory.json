@@ -1,6 +1,6 @@
 {
   "artifact": "The `inventory.report` a Host sends its Inventory Plane, whole at start and at every change, its heartbeat at every `inventory.report_interval` with no change, and the Inventory Plane's acknowledgement",
-  "authority": "req1-iam-community.md, Inventory Plane (the report, Bound, Ordered, Tenants, Usage, Endpoints, Heartbeat); crates/permguard-host/src/inventory.rs (Report, Heartbeat, Ack)",
+  "authority": "req1-iam-community.md, Inventory Plane (the report, Bound, Ordered, Tenants, Usage, Endpoints, Heartbeat); Platform Plane (Refresh, Unreachable); crates/permguard-host/src/inventory.rs (Report, Heartbeat, Ack)",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "inventory_report": {
@@ -75,6 +75,13 @@
           "type": "array<map:inventory_space>",
           "occurs": "required",
           "note": "each space of the Host once, at most 1024"
+        },
+        {
+          "label": 11,
+          "name": "platform",
+          "type": "map:inventory_platform",
+          "occurs": "required",
+          "note": "how the Host stands toward its Platform Plane: the record it holds, `platform_changed` and the Platform Plane unreachable (Platform Plane, Refresh and Unreachable)"
         }
       ]
     },
@@ -191,6 +198,32 @@
           "type": "text",
           "occurs": "required",
           "note": "the membership's status, as the space holds it"
+        }
+      ]
+    },
+    "inventory_platform": {
+      "keys": "int",
+      "fields": [
+        {
+          "label": 1,
+          "name": "digest",
+          "type": "text",
+          "occurs": "required",
+          "note": "the digest of the platform record the Host holds"
+        },
+        {
+          "label": 2,
+          "name": "changed",
+          "type": "text",
+          "occurs": "optional",
+          "note": "why the Host does not follow the document the Platform Plane publishes (`platform_changed`); absent while it follows it"
+        },
+        {
+          "label": 3,
+          "name": "unreachable",
+          "type": "text",
+          "occurs": "optional",
+          "note": "why the Platform Plane did not answer the Host's last read; absent while it answers"
         }
       ]
     },

@@ -121,6 +121,7 @@ fn facade(tag: &str) -> CatalogFacade {
         host: None,
         exports: None,
         ledgers: None,
+        witness: None,
     }
 }
 
@@ -468,6 +469,7 @@ async fn sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_rep
         host: None,
         exports: None,
         ledgers: None,
+        witness: None,
     };
     let admin = administrator();
     let tenant = other();
@@ -698,4 +700,107 @@ async fn sec_024_a_deleted_tenant_answers_tenant_deleted_and_its_fence_says_so()
         .await
         .expect("status");
     assert_eq!(status.deletion(), None);
+}
+
+/// A zone's change under `regulated` (`req1-iam-community.md` Restore and clone; Management APIs
+/// `witnessed`): applied at once, answered witnessed only once the Audit Plane, on another Host,
+/// acknowledged its record, the shipper nudged meanwhile; not witnessed when it does not within
+/// the bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn under_regulated_a_zone_change_is_witnessed_once_the_audit_plane_acknowledged_it() {
+    for acknowledging in [true, false] {
+        let root = std::env::temp_dir().join(format!(
+            "permguard-catalog-witnessed-{acknowledging}-{}",
+            std::process::id(),
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("created");
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &root.join("volume"),
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("a volume");
+        let time = Arc::new(permguard_host::time::TimeGuard::system(
+            std::time::Duration::from_secs(30),
+        ));
+        let trail = Arc::new(
+            permguard_host::audit::Engine::open(
+                &volume,
+                permguard_host::audit::Stamp::draw(
+                    volume.id(),
+                    "witnessed",
+                    permguard_host::audit::config_revision(std::iter::empty()),
+                )
+                .expect("a stamp"),
+                Arc::clone(&time),
+                None,
+            )
+            .expect("the trails"),
+        );
+        let engine = Arc::new(
+            permguard_host::operations::mutation::Mutations::open(
+                &volume,
+                Arc::clone(&trail) as Arc<_>,
+                Arc::clone(&time),
+            )
+            .expect("a transaction"),
+        );
+        let space = permguard_host::spaces::PlaneId::from_bytes([7; 16]);
+        let handle = |domain| {
+            permguard_host::composition::MutationHandle::new(Arc::clone(&engine), domain)
+                .numbered_by(permguard_host::spaces::SecurityCounter::new(
+                    Arc::clone(&engine) as Arc<_>,
+                    space,
+                ))
+        };
+        let (witness, nudges) = permguard_host::audit::witness::testing::witness(
+            Arc::clone(&trail),
+            {
+                std::fs::create_dir_all(root.join("shipped").join("host")).expect("a directory");
+                Arc::new(permguard_host::audit::ship::VolumeShipped::new(
+                    &root.join("shipped"),
+                ))
+            },
+            permguard_host::platform::testing::record("https://localhost:8443").expect("a record"),
+            true,
+            Vec::new(),
+            acknowledging,
+            std::time::Duration::from_millis(300),
+        );
+        let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
+        let authorization = Arc::new(Authorization::closed());
+        let facade = CatalogFacade {
+            fences: crate::fences::Fences::testing(
+                root.join("fences"),
+                Arc::clone(&authorization),
+                Some(handle(crate::fences::DOMAIN)),
+            ),
+            mutations: super::recovered(handle(super::CATALOG_DOMAIN), &catalog),
+            catalog,
+            recorder: None,
+            disclosure: permguard_core::Disclosure::Full,
+            audit_refusals: false,
+            metrics: permguard_core::metrics::Metrics::none(),
+            authorization,
+            host: None,
+            exports: None,
+            ledgers: None,
+            witness: Some(permguard_host::audit::witness::SpaceWitness {
+                witness,
+                shipper: permguard_host::audit::ship::Shipper::Host,
+            }),
+        };
+        let created = zones::create(
+            &facade,
+            &administrator(),
+            "payroll",
+            other(),
+            &Idempotency::keyed("1"),
+        )
+        .await
+        .expect("created");
+        assert_eq!(created.answer.witnessed, acknowledging);
+        assert!(nudges.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

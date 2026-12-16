@@ -595,9 +595,10 @@ impl Trail {
     /// `today`, writing `ANCHOR.cbor` before the first goes; answers the anchor written. The
     /// newest such day with a seal bounds the deletion, so the anchor always names a seal.
     ///
-    /// `egress` is what an export of the trail allows (WP-5.9): `None` when no required task
-    /// exports it; otherwise only the days whose seal is at or before the acknowledged checkpoint
-    /// it names go, and none while nothing is acknowledged.
+    /// `egress` is what the Audit Plane's acknowledgements allow (`req1-iam-community.md` Audit
+    /// Plane, Retention): `None` when nothing gates the trail; otherwise only the days whose seal
+    /// is at or before the acknowledged checkpoint it names go, and none while nothing is
+    /// acknowledged.
     pub fn prune(
         &self,
         today: &str,

@@ -129,6 +129,8 @@ pub mod peer;
 pub mod registration;
 #[cfg(all(feature = "notp", feature = "http"))]
 pub mod remote_http;
+#[cfg(all(feature = "authority", feature = "http"))]
+pub mod shared_planes;
 #[cfg(feature = "temporal")]
 pub mod temporal;
 #[cfg(feature = "authority")]

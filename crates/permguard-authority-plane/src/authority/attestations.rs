@@ -322,6 +322,64 @@ pub struct ManagementAnswer {
     pub witnessed: bool,
 }
 
+/// What carries the answer of a change (Management APIs), whose `witnessed` the change's commit
+/// decides: `None` for what answers none.
+pub(crate) trait Answered {
+    fn answer(&mut self) -> Option<&mut ManagementAnswer>;
+}
+
+impl Answered for ManagementAnswer {
+    fn answer(&mut self) -> Option<&mut ManagementAnswer> {
+        Some(self)
+    }
+}
+
+/// A change that answers in its `answer`.
+macro_rules! answers_in_its_answer {
+    ($($kind:ty),* $(,)?) => {
+        $(impl Answered for $kind {
+            fn answer(&mut self) -> Option<&mut ManagementAnswer> {
+                Some(&mut self.answer)
+            }
+        })*
+    };
+}
+
+answers_in_its_answer!(
+    AuthorityAnswer,
+    ApplyAnswer,
+    super::AccountAnswer,
+    super::KeyCreated,
+    super::Deleted,
+    super::KeyDeleted,
+    super::TokenRevoked,
+    super::plans::PlanApproved,
+    super::revocations::HostRevoked,
+    super::revocations::KeysReported,
+    super::rights::SetAnswer,
+    super::rights::RightsAnswer,
+);
+
+/// A change that answers none: no `witnessed` to give, an offline bootstrap and what the Plane
+/// does of its own among them.
+macro_rules! answers_none {
+    ($($kind:ty),* $(,)?) => {
+        $(impl Answered for $kind {
+            fn answer(&mut self) -> Option<&mut ManagementAnswer> {
+                None
+            }
+        })*
+    };
+}
+
+answers_none!((), super::rights::Bootstrapped, super::fetched::Kept);
+
+impl<V> Answered for (ManagementAnswer, V) {
+    fn answer(&mut self) -> Option<&mut ManagementAnswer> {
+        Some(&mut self.0)
+    }
+}
+
 /// What a change of one authority answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorityAnswer {

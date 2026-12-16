@@ -43,7 +43,7 @@ pub const CROSSED_EPOCH: &str = "crossed_epoch";
 /// The last number of that epoch the space held.
 pub const CROSSED_NUMBER: &str = "crossed_number";
 /// The action of a handover record (`req1-iam-community.md` Changing the Audit Plane).
-pub const HANDOVER: &str = "audit.handover";
+pub const HANDOVER: &str = crate::audit::HANDOVER;
 /// The facts a record carries for its place, not for its mutation: never handed to a decoder.
 const PLACE: [&str; 5] = [
     "plane_id",
@@ -450,6 +450,39 @@ fn whole(number: SecuritySeq, records: &mut Vec<AuditRecord>) -> Result<(), Stri
     }
 }
 
+/// `sealed`, each seal once, in the order of the chain their `previous_checkpoint` links make:
+/// refused as a fork when two seals follow one, or a seal follows none of the others but the first.
+fn chained(
+    mut sealed: Vec<(crate::audit::checkpoint::Signed, Digest)>,
+) -> Result<Vec<(crate::audit::checkpoint::Signed, Digest)>, String> {
+    let held: BTreeSet<Digest> = sealed.iter().map(|(_, digest)| digest.clone()).collect();
+    let firsts: Vec<usize> = (0..sealed.len())
+        .filter(|at| !held.contains(&sealed[*at].0.checkpoint.previous_checkpoint))
+        .collect();
+    let Some(&first) = firsts.first() else {
+        return Ok(sealed);
+    };
+    if firsts.len() > 1 {
+        return Err("two seals start the trail's chain: a fork".to_owned());
+    }
+    let mut last = sealed[first].1.clone();
+    let mut ordered = vec![sealed.swap_remove(first)];
+    while !sealed.is_empty() {
+        let next: Vec<usize> = (0..sealed.len())
+            .filter(|at| sealed[*at].0.checkpoint.previous_checkpoint == last)
+            .collect();
+        match next.as_slice() {
+            [at] => {
+                last = sealed[*at].1.clone();
+                ordered.push(sealed.swap_remove(*at));
+            }
+            [] => return Err("a seal chains to none of the trail's: a fork".to_owned()),
+            _ => return Err("two seals follow one: a fork".to_owned()),
+        }
+    }
+    Ok(ordered)
+}
+
 enum Verdict {
     NotReady(String),
     Uncertain(String),
@@ -537,8 +570,12 @@ fn read_trail(trail: &Exported, host_id: [u8; 16], keys: &Keys) -> Result<Read, 
             sealed.push((signed, envelope_digest(envelope)));
         }
     }
-    sealed.sort_by_key(|(signed, _)| signed.checkpoint.last_seq);
+    // One chain, in the order its links give: across a handover, the seals the Audit Plane
+    // before it kept and those the new one keeps, a silent checkpoint repeating the sequence of
+    // the one before it included.
+    sealed.sort_by(|a, b| a.1.cmp(&b.1));
     sealed.dedup_by(|a, b| a.1 == b.1);
+    let sealed = chained(sealed).map_err(fork)?;
     let mut seals = BTreeSet::new();
     let mut sealed_through = None;
     for (index, (signed, digest)) in sealed.iter().enumerate() {

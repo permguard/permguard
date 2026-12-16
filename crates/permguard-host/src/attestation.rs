@@ -579,19 +579,27 @@ impl SpaceAttestation {
 }
 
 /// The spaces the Host's Peer API serves, each by its attestation (`req1-iam-community.md` APIs):
-/// the spaces that coordinate memberships, the Control Planes, whose members reach them over it. A
-/// Data Plane's Host opens every connection itself and serves no Peer API from outside, and the
-/// Authority Plane serves its own listener.
+/// the Control Planes, whose members reach them over it, and the Audit and Inventory Plane every
+/// Host ships and reports to over it. A Data Plane's Host opens every connection itself and serves
+/// no Peer API from outside, and the Authority Plane serves its own listener.
 #[derive(Debug, Clone, Default)]
 pub struct PeerApiSpaces(pub Vec<SpaceAttestation>);
 
 impl PeerApiSpaces {
-    /// The spaces of `attestations` the Peer API serves.
+    /// The spaces of `attestations` the Peer API serves: each Control Plane, which coordinates
+    /// memberships and Key registration, and the Audit and the Inventory Plane, where every Host
+    /// registers, ships and reports (`req1-iam-community.md` APIs).
     pub fn of(attestations: &[SpaceAttestation]) -> Self {
         Self(
             attestations
                 .iter()
-                .filter(|held| held.space.is_some() && held.identifier.kind() == Kind::ControlPlane)
+                .filter(|held| {
+                    held.space.is_some()
+                        && matches!(
+                            held.identifier.kind(),
+                            Kind::ControlPlane | Kind::AuditPlane | Kind::InventoryPlane
+                        )
+                })
                 .cloned()
                 .collect(),
         )

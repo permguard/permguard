@@ -358,21 +358,41 @@ pub(crate) fn judge(
                     low_watermark: decoded.low_watermark,
                     checkpoint: decoded.checkpoint.to_string(),
                 }
-            } else if let Some((audit_plane, checkpoint)) = handover_of(&first.record) {
-                // A handover binds what follows to this Audit Plane, only from one before it.
-                if audit_plane == own || !history.contains(&audit_plane) {
-                    return Err(Refusal::api(
-                        ErrorClass::Validation,
-                        codes::iam::INFRASTRUCTURE_MISMATCH,
-                        format!(
-                            "the handover names `{audit_plane}`, which is not an Audit Plane \
-                             before this one"
-                        ),
-                    ));
+            } else if let Some(handover) = &batch.handover {
+                // The trail handed over from an Audit Plane before this one: its records from the
+                // one after the checkpoint the handover names, which comes with them.
+                let read = match handed_over(batch, &key, handover) {
+                    Ok(read) => read,
+                    Err(why) => {
+                        let (reason, refusal) = unverified(&batch.trail, why);
+                        return Ok(Judged::Quarantine(reason, refusal));
+                    }
+                };
+                let Some((audit_plane, checkpoint)) = handover_of(&read.record) else {
+                    let (reason, refusal) =
+                        unverified(&batch.trail, "the handover is no handover record");
+                    return Ok(Judged::Quarantine(reason, refusal));
+                };
+                from_before(own, history, &audit_plane)?;
+                if read.record.seq < first.record.seq {
+                    let (reason, refusal) = unverified(
+                        &batch.trail,
+                        "the handover comes before the first record it binds",
+                    );
+                    return Ok(Judged::Quarantine(reason, refusal));
                 }
                 Start::Handover {
                     audit_plane,
                     checkpoint,
+                    record: Some((read.record.seq, read.digest)),
+                }
+            } else if let Some((audit_plane, checkpoint)) = handover_of(&first.record) {
+                // A handover binds what follows to this Audit Plane, only from one before it.
+                from_before(own, history, &audit_plane)?;
+                Start::Handover {
+                    audit_plane,
+                    checkpoint,
+                    record: Some((first.record.seq, first.digest.clone())),
                 }
             } else if first.record.seq == 0 && first.record.previous == genesis() {
                 Start::First
@@ -395,19 +415,19 @@ pub(crate) fn judge(
     };
     let expected = held.map(|held| (held.last_seq, held.seals));
 
-    // Bound: each record names this Audit Plane, or the one a handover started the trail from
-    // for the records past its checkpoint; none only before any record of the trail named one.
-    // Its key is the trail's sealing key set, at an epoch the Host registered here.
-    let handed_from = match &trail.start {
-        Start::Handover { audit_plane, .. } => Some(audit_plane.as_str()),
-        _ => None,
-    };
+    // Bound: each record names this Audit Plane, or, in a trail a handover started, one before
+    // it, which the handover binds here past its checkpoint (a Host that missed successions wrote
+    // for the Planes between); none only before any record of the trail named one. Its key is the
+    // trail's sealing key set, at an epoch the Host registered here.
+    let handed = matches!(trail.start, Start::Handover { .. });
     for item in read
         .iter()
         .filter(|item| held.is_none_or(|held| item.record.seq > held.last_seq))
     {
         match item.record.audit_plane.as_deref() {
-            Some(named) if named == own || Some(named) == handed_from => trail.bound = true,
+            Some(named) if named == own || (handed && history.iter().any(|h| h == named)) => {
+                trail.bound = true;
+            }
             Some(named) => {
                 return Err(Refusal::api(
                     ErrorClass::Validation,
@@ -475,6 +495,15 @@ pub(crate) fn judge(
                 return Ok(fork(&batch.trail, item.record.seq));
             }
         }
+        if let Start::Handover {
+            record: Some((seq, digest)),
+            ..
+        } = &trail.start
+            && item.record.seq == *seq
+            && item.digest != *digest
+        {
+            return Ok(fork(&batch.trail, item.record.seq));
+        }
         fresh.push(KeptRecord {
             seq: item.record.seq,
             at: item.record.at,
@@ -522,7 +551,11 @@ pub(crate) fn judge(
             .last_seal
             .clone()
             .unwrap_or_else(|| trail.start.previous_checkpoint());
-        let covered = if sealed.last_seq > trail.last_seq || sealed.last_seq < trail.first_seq {
+        let covered = if handed && sealed.last_seq + 1 == trail.first_seq {
+            // A seal over the record before the first one handed over: the record the first kept
+            // names as its `previous`.
+            first_previous(store, &digest, &fresh, trail.first_seq)?
+        } else if sealed.last_seq > trail.last_seq || sealed.last_seq < trail.first_seq {
             None
         } else if let Some(record) = fresh.iter().find(|record| record.seq == sealed.last_seq) {
             Some(record.digest.clone())
@@ -612,6 +645,59 @@ pub(crate) fn judge(
         }),
         ack,
     ))
+}
+
+/// Refuses a handover from `audit_plane` unless it is an Audit Plane before this one, `own`.
+fn from_before(own: &str, history: &[String], audit_plane: &str) -> Result<(), Refusal> {
+    if audit_plane == own || !history.iter().any(|before| before == audit_plane) {
+        return Err(Refusal::api(
+            ErrorClass::Validation,
+            codes::iam::INFRASTRUCTURE_MISMATCH,
+            format!(
+                "the handover names `{audit_plane}`, which is not an Audit Plane before this one"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The handover record a batch carries, read: of the batch's trail, Host and space.
+fn handed_over(batch: &Batch, key: &TrailKey, bytes: &[u8]) -> Result<Read, String> {
+    let record = AuditRecord::decode(bytes).map_err(|error| format!("the handover: {error}"))?;
+    if record.trail != batch.trail
+        || record.host_id != batch.host_id
+        || record.plane_id != batch.plane_id
+        || record.resource != key.resource()
+    {
+        return Err("the handover names another trail, Host or space than its batch".to_owned());
+    }
+    Ok(Read {
+        digest: digest_of(bytes).to_string(),
+        bytes: bytes.to_vec(),
+        record,
+    })
+}
+
+/// The `previous` of the trail's first record kept, `first_seq`: among `fresh`, or kept already.
+fn first_previous(
+    store: &dyn Store,
+    digest: &str,
+    fresh: &[KeptRecord],
+    first_seq: u64,
+) -> Result<Option<String>, Refusal> {
+    let bytes = match fresh.iter().find(|record| record.seq == first_seq) {
+        Some(record) => record.bytes.clone(),
+        None => match store
+            .record(digest, first_seq)
+            .map_err(Refusal::unavailable)?
+        {
+            Some(kept) => kept.bytes,
+            None => return Ok(None),
+        },
+    };
+    Ok(AuditRecord::decode(&bytes)
+        .ok()
+        .map(|record| record.previous.to_string()))
 }
 
 fn fork(trail: &str, at_seq: u64) -> Judged {

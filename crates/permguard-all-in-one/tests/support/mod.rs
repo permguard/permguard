@@ -12,10 +12,11 @@ pub const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-pl
 /// `authority`, and the Host reading it there under the volume's local authority. The process
 /// runs it when `runtime.planes` names `platform`.
 pub fn platform(port: u16, authority: &str) -> String {
-    let shared = |name: &str, port: u16| {
+    let shared = |name: &str, host: &str, port: u16| {
         format!(
             "  {name}:\n    identifier: permguard://localhost/global/local/{name}-plane\n    \
-             peer: https://localhost:5445\n    url: https://localhost:{port}\n    history: []\n"
+             peer: https://{name}-plane.localhost:5445\n    url: https://{host}:{port}\n    \
+             history: []\n"
         )
     };
     format!(
@@ -24,7 +25,8 @@ pub fn platform(port: u16, authority: &str) -> String {
          platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port} }}\n  \
          authority:\n    identifier: permguard://localhost/global/local/authority-plane\n    \
          url: {authority}\n{}{}",
-        shared("audit", 9443),
-        shared("inventory", 10443),
+        // The Audit Plane's listener serves its attestation, named by its own DNS name.
+        shared("audit", "audit-plane.localhost", 9443),
+        shared("inventory", "localhost", 10443),
     )
 }

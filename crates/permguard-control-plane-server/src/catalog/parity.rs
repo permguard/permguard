@@ -71,6 +71,7 @@ mod tests {
             metrics: Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         }
     }
 

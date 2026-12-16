@@ -736,6 +736,11 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     }
                 },
             ))),
+            // What the Audit Plane acknowledged of the Host's trails, one row every instance
+            // reads, written under the Host's lease (Audit Plane, Kept first).
+            Arc::new(permguard_host::audit::ship::ShippedState(Arc::new(
+                pg::host_state::SharedShipped::new(database.clone(), instance.clone()),
+            ))),
             // The hints this instance publishes reach the watches the others hold (WP-28.4).
             Arc::new(permguard_host::membership::watch::Relayed(Arc::new(
                 PostgresRelay {

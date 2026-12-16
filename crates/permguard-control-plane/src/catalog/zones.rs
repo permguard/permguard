@@ -101,7 +101,7 @@ pub async fn create(
         name: Some(name),
         part: None,
     };
-    facade
+    let mut changed = facade
         .mutate(
             actor,
             super::ZONE_CREATE,
@@ -115,7 +115,9 @@ pub async fn create(
             },
         )
         .await
-        .map(ZoneChanged::of)
+        .map(ZoneChanged::of)?;
+    changed.answer.witnessed = facade.witnessed().await;
+    Ok(changed)
 }
 
 /// One page of the zones the caller may read, those of `tenant` only when it names one: at most
@@ -215,7 +217,9 @@ pub async fn rename<'z>(
         .authorization
         .may_act_under(actor, operations::ZONES_WRITE, &plane_resource())?;
     if let Some(done) = facade.replayed(actor, super::ZONE_RENAME, &change).await? {
-        return Ok(ZoneChanged::of(done));
+        let mut changed = ZoneChanged::of(done);
+        changed.answer.witnessed = facade.witnessed().await;
+        return Ok(changed);
     }
     let resolved = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
     // A rename to the name it has, at the revision expected, changes nothing: the zone is answered
@@ -228,7 +232,7 @@ pub async fn rename<'z>(
         }));
     }
     let id = Selector::Id(resolved.id.clone());
-    facade
+    let mut changed = facade
         .mutate(
             actor,
             super::ZONE_RENAME,
@@ -250,7 +254,9 @@ pub async fn rename<'z>(
             },
         )
         .await
-        .map(ZoneChanged::of)
+        .map(ZoneChanged::of)?;
+    changed.answer.witnessed = facade.witnessed().await;
+    Ok(changed)
 }
 
 #[tracing::instrument(name = "zone.delete", skip_all)]
@@ -278,12 +284,14 @@ pub async fn delete<'z>(
         .authorization
         .may_act_under(actor, operations::ZONES_WRITE, &plane_resource())?;
     if let Some(done) = facade.replayed(actor, super::ZONE_DELETE, &change).await? {
-        return Ok(ZoneChanged::of(done));
+        let mut changed = ZoneChanged::of(done);
+        changed.answer.witnessed = facade.witnessed().await;
+        return Ok(changed);
     }
     // Deleting a zone is a step of a tenant's deletion, which a fence `deleting` serves.
     let resolved = facade.resolve_zone_for_deletion(actor, operations::ZONES_WRITE, zone)?;
     let id = Selector::Id(resolved.id.clone());
-    facade
+    let mut changed = facade
         .mutate(
             actor,
             super::ZONE_DELETE,
@@ -304,5 +312,7 @@ pub async fn delete<'z>(
             },
         )
         .await
-        .map(ZoneChanged::of)
+        .map(ZoneChanged::of)?;
+    changed.answer.witnessed = facade.witnessed().await;
+    Ok(changed)
 }

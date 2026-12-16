@@ -251,6 +251,9 @@ pub struct CatalogFacade {
     pub ledgers: Option<Arc<dyn crate::store::Ledgers>>,
     /// The tenants' fences, read at every call about a tenant (`req1-iam-community.md`, Tenants).
     pub fences: Arc<crate::fences::Fences>,
+    /// What tells whether the Audit Plane witnessed a change of this space (`witnessed` under
+    /// `regulated`); `None` when the Host composes no shipper, and then nothing is witnessed.
+    pub witness: Option<permguard_host::audit::witness::SpaceWitness>,
 }
 
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
@@ -1095,6 +1098,18 @@ impl CatalogFacade {
 }
 
 impl CatalogFacade {
+    /// The `witnessed` of a change this facade just committed (`req1-iam-community.md` Restore and
+    /// clone, `regulated`): `true` only once the Audit Plane, on another Host, acknowledged it;
+    /// waited for off the caller's task, at most `permguard_host::audit::witness::BOUND`.
+    pub async fn witnessed(&self) -> bool {
+        let Some(witness) = self.witness.clone() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || witness.witnessed())
+            .await
+            .unwrap_or(false)
+    }
+
     /// Sets the holdings gauges from what the catalog actually holds — read
     /// back rather than incremented, so the gauges cannot drift from disk.
     /// Called at composition and after every mutation, so its cost is the

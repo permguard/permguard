@@ -75,6 +75,7 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         mutations: Some(mutations),
         exports: None,
         ledgers: None,
+        witness: None,
     };
     let actor = actor();
 

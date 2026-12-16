@@ -27,7 +27,7 @@
       "keys": "int",
       "fields": [
         { "label": 1, "name": "task_id", "type": "text", "occurs": "required", "note": "lowercase letters, digits and `-`" },
-        { "label": 2, "name": "type", "type": "text", "occurs": "required", "note": "policy.mirror, decisions.ship, events.ship, events.import, audit.checkpoints or zone.secrets" },
+        { "label": 2, "name": "type", "type": "text", "occurs": "required", "note": "policy.mirror, decisions.ship, events.ship, events.import or zone.secrets" },
         { "label": 3, "name": "provider_role", "type": "text", "occurs": "required", "note": "coordinator or member, as the type fixes it" },
         { "label": 4, "name": "consumer_role", "type": "text", "occurs": "required", "note": "the other role" },
         { "label": 5, "name": "selector", "type": "text", "occurs": "required", "note": "inside the membership's selector" },

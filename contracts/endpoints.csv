@@ -144,10 +144,14 @@ host,membership,POST,/host/v1/members/{id}/verify,access token,membership.admin,
 host,membership,POST,/host/v1/memberships/control/release,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/control/replace,access token,membership.admin,host
 host,membership,POST,/host/v1/memberships/{id}/sync,access token,membership.admin,host
+host,peer,POST,/host/v1/audit-ship,access token,audit.ship,plane/audit
+host,peer,POST,/host/v1/audit-ship/heartbeat,access token,audit.ship,plane/audit
+host,peer,POST,/host/v1/inventory-report,access token,inventory.report,plane/inventory
+host,peer,POST,/host/v1/inventory-report/heartbeat,access token,inventory.report,plane/inventory
 host,peer,POST,/host/v1/members/enroll,peer session,peer session only,host
-host,peer,POST,/host/v1/registrations/challenge,access token,hosts.enroll | members.join,plane/control
-host,peer,POST,/host/v1/registrations/enroll,access token,hosts.enroll,plane/control
-host,peer,POST,/host/v1/registrations/register,access token,members.join,plane/control
+host,peer,POST,/host/v1/registrations/challenge,access token,hosts.enroll | members.join,plane/control | plane/audit | plane/inventory
+host,peer,POST,/host/v1/registrations/enroll,access token,hosts.enroll,plane/control | plane/audit | plane/inventory
+host,peer,POST,/host/v1/registrations/register,access token,members.join,plane/control | plane/audit | plane/inventory
 host,peer,POST,/host/v1/sessions/hello,peer session,peer session only,host
 host,peer,POST,/host/v1/sessions/prove,peer session,peer session only,host
 host,peer,POST,/host/v1/tasks/{task}/session,peer session,peer session only,host

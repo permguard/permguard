@@ -101,7 +101,9 @@ working_dir: /var/lib/permguard
 #   mirror_staleness: 1h
 #   evidence_shipping_lag: 1d    # at least 38s: below it is measured as 30s, a reconnection and a watch pass
 #   spool_headroom: 20%
-#   checkpoint_export_lag: 1d
+#   audit_ingestion_lag: 1d
+#   audit_acknowledgement_lag: 1d
+#   audit_silence: 1d
 #   backup_interval: 1d
 #   restore_test_interval: 30d
 #   key_recovery_owner: security-team  # who recovers the keys: a label, never a secret
@@ -154,9 +156,10 @@ log:
 #   #   socket: unix:///run/spire/sockets/agent.sock
 #   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
-# The Host's Peer API: other Hosts and their Planes reach every space of this Host that coordinates
-# memberships, each Control Plane, on one listener, `5445` by convention, beside the Operations API
-# on `5444`: the PeerChannel of membership requests, joins, key registration and task sessions.
+# The Host's Peer API: other Hosts and their Planes reach every Control, Audit and Inventory Plane
+# of this Host on one listener, `5445` by convention, beside the Operations API on `5444`: the
+# PeerChannel of membership requests, joins and task sessions, key registration, `audit.ship` and
+# `inventory.report`.
 # The TLS handshake shows the attestation of the space whose DNS name the caller asks, so each such
 # space's certificate names its DNS name beside its URI SAN; a token's `aud` must be that space.
 # None unless stated: a Host whose spaces open every connection themselves needs none.
@@ -306,12 +309,12 @@ platformPlane:
     url: "https://localhost:8443"
   audit:
     identifier: "permguard://localhost/global/local/audit-plane"
-    peer: "https://localhost:5445"
-    url: "https://localhost:9443"
+    peer: "https://audit-plane.localhost:5445"
+    url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
     identifier: "permguard://localhost/global/local/inventory-plane"
-    peer: "https://localhost:5445"
+    peer: "https://inventory-plane.localhost:5445"
     url: "https://localhost:10443"
     history: []
 
@@ -335,7 +338,7 @@ auditPlane:
     http:
       enabled: true
       addr: 0.0.0.0:9443
-      public_url: "https://localhost:9443"
+      public_url: "https://audit-plane.localhost:9443"
       tls:
         cert: tls/audit-plane.pem
         key: tls/audit-plane.key
@@ -821,6 +824,10 @@ operations:
   audit:
     sink: file
     retention: 90d
+    # ship:
+    #   max_lag: 2h          # from `production`, the Host is `degraded: audit_shipping` while its
+    #                        # oldest record or seal not acknowledged by its Audit Plane, or the
+    #                        # Audit Plane's silence, is older than this
     # refusals: "false"      # "true": denied operations (name taken, not found, invalid name) are
     #                        # recorded on the trail as <operation>.refused — for a compliance
     #                        # regime that wants denied attempts on the record. Internal faults

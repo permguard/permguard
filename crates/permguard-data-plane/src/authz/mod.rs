@@ -246,7 +246,9 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
         }))
         // What this deployment has opted into. A ledger naming a provisional contract it has
         // not enabled is refused at load rather than served.
-        .with_enabled(enabled(config));
+        .with_enabled(enabled(config))
+        // Each decision counted for the Host's Inventory report, by space and tenant.
+        .with_usage(crate::handles::usage(context));
         // The zone keys subjects are pseudonymised with are the log's, read from the Host at each
         // use: none of the decider's own (BUG-0344).
         #[cfg(feature = "decision-evidence")]

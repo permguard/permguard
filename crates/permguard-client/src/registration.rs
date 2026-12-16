@@ -47,7 +47,7 @@ use crate::tls::{ServerTrusted, TlsOptions};
 use crate::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
 
 /// How long one call may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The token source of a registrant's attestation, the Host's own under `None`: made when first
 /// asked, at the Authority Plane its platform record names then.
@@ -187,7 +187,7 @@ struct Registered {
 
 /// A refusal of the Control Plane, or of the call before it reached it, as the Host's registering
 /// reads it: the server's code when it is one, `unavailable` otherwise, sent again.
-fn refused(failure: Failure) -> Refusal {
+pub(crate) fn refused(failure: Failure) -> Refusal {
     let code = codes::all()
         .into_iter()
         .map(|(_, code)| code)
@@ -199,7 +199,7 @@ fn refused(failure: Failure) -> Refusal {
     }
 }
 
-fn unavailable(reason: impl Into<String>) -> Refusal {
+pub(crate) fn unavailable(reason: impl Into<String>) -> Refusal {
     Refusal {
         code: codes::common::UNAVAILABLE,
         reason: reason.into(),

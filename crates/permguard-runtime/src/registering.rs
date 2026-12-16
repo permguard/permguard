@@ -1,18 +1,26 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host's enrollment and key registration at the shared Planes that run in its own process,
-//! and at the Control Plane each of its Data Planes follows (`req1-iam-community.md` Key
-//! registration, Memberships step 3, Audit Plane, Inventory Plane, Instances).
+//! The Host's work toward the shared Planes its platform record names, and its key registration
+//! at the Control Plane each of its Data Planes follows (`req1-iam-community.md` Key registration,
+//! Memberships step 3, Audit Plane, Inventory Plane, Instances, Platform Plane).
 //!
 //! ```text
-//! at start, once each coordinator is published, within a second of a key set's rotation, and
+//! at start, once each coordinator is reached, within a second of a key set's rotation, and
 //! every audit.ship_interval:
 //!   Inventory Plane  ◀── the Host's enrollment, with its own token
 //!   Audit Plane      ◀── the Host's enrollment, then each space's keys, each with its own token
 //!   Control Plane    ◀── the Host's enrollment, then the keys of each space that follows it,
 //!                        each with its own token, on the Control Plane's Peer API
+//!   Audit Plane      ◀── audit.ship, else its heartbeat ([`crate::audit_ship`])
+//! at start and every inventory.report_interval:
+//!   Inventory Plane  ◀── inventory.report, else its heartbeat ([`crate::reporting`])
 //! ```
+//!
+//! The Audit and Inventory Plane are those the platform record names now, read at every pass, so
+//! a succession moves the Host's work to the new one: each reached in this process when it runs
+//! that very Plane ([`InProcess`]), else on its Peer API ([`SharedPeers`]). The record held keeps
+//! serving while the Platform Plane is unreachable.
 //!
 //! | Rule                 | Here                                                                 |
 //! | -------------------- | -------------------------------------------------------------------- |
@@ -21,10 +29,11 @@
 //! | kept before it leaves| `host/registered` on a volume, a row of the Host's shared state on `postgresql-s3` |
 //! | which spaces, which keys | [`key_sets`]: the Host's own with `host.operations`, every Plane's but the Audit and the Platform Plane's |
 //!
-//! The shared Planes' coordinators are the Planes' own, published by their modules ([`InProcess`]);
-//! a Host whose Audit or Inventory Plane runs elsewhere reaches it on its Peer API (WP-26). The
-//! Control Plane a space follows is reached on its Peer API, the calls published by the space's
-//! Plane ([`Followed`]), whatever process the Control Plane runs in.
+//! The Control Plane a space follows is reached on its Peer API, the calls published by the
+//! space's Plane ([`Followed`]), whatever process the Control Plane runs in. Registering, shipping
+//! and reporting run in one job, so on a shared Host one instance does all three under one lease
+//! generation, the one it registers with: the boot and generation the Audit Plane's sessions name
+//! are those that ship.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,10 +44,11 @@ use permguard_host::identity::Identity;
 use permguard_host::jobs::Jobs;
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::registration::host::{
-    Coordinator, Followed, InProcess, RegisteredStore, Registering, RegisteringKey, Registrant,
-    RingKey, Space, key_sets,
+    Coordinator, Destination, Followed, InProcess, RegisteredStore, Registering, RegisteringKey,
+    Registrant, RingKey, SharedPeers, Space, key_sets, shared_coordinator,
 };
 use permguard_host::membership::registration::record::Generation;
+use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
 /// The single job the registrations run as on a shared Host: one instance at a time, under its
@@ -113,11 +123,23 @@ pub struct Driving {
     pub store: Arc<dyn RegisteredStore>,
     pub jobs: Jobs,
     pub coordinators: Arc<InProcess>,
+    /// The shared Planes on their Peer API, when this Host reaches any there.
+    pub peers: Option<Arc<dyn SharedPeers>>,
+    /// The platform record held: the Audit and Inventory Plane it names now.
+    pub platform: Arc<HeldPlatform>,
     /// The Control Plane each space follows, once its Plane published it.
     pub followed: Arc<Followed>,
     pub spaces: Vec<Registers>,
+    /// The Host's `audit.ship`, when its trails are composed.
+    pub shipping: Option<crate::audit_ship::Shipped>,
+    /// The Host's `inventory.report`.
+    pub reporting: Option<crate::reporting::Reporting>,
     /// `audit.ship_interval`.
     pub every: Duration,
+    /// Set by an answer under `regulated` that waits for its witness: ship at once.
+    pub nudged: Arc<std::sync::atomic::AtomicBool>,
+    /// `inventory.report_interval`.
+    pub report_every: Duration,
     pub time: Arc<TimeGuard>,
     /// How many spaces the last pass registered at the Control Plane each follows, none refused:
     /// what a join at start waits for, since a Control Plane opens no session to a space it holds
@@ -125,15 +147,40 @@ pub struct Driving {
     pub at_control_planes: tokio::sync::watch::Sender<usize>,
 }
 
-/// The coordinators published: the Audit and the Inventory Plane, and how many spaces follow a
-/// Control Plane published.
-type Reached = (bool, bool, usize);
+/// The coordinators reached: the Audit and the Inventory Plane, by identifier, and how many spaces
+/// follow a Control Plane published.
+type Reached = (Option<String>, Option<String>, usize);
 
-/// What is published now.
-fn published(driving: &Driving) -> Reached {
+/// The Audit and the Inventory Plane reached, each when it is.
+type SharedPlanes = (Option<Arc<dyn Coordinator>>, Option<Arc<dyn Coordinator>>);
+
+/// The Audit and the Inventory Plane the record names now, each in this process or on its Peer
+/// API: `None` while no record is held, or one is not reached yet.
+fn shared(driving: &Driving) -> SharedPlanes {
+    let Some(record) = driving.platform.current() else {
+        return (None, None);
+    };
+    let peers = driving.peers.as_deref();
     (
-        driving.coordinators.audit().is_some(),
-        driving.coordinators.inventory().is_some(),
+        shared_coordinator(
+            &Destination::audit(&record),
+            driving.coordinators.audit(),
+            peers,
+        ),
+        shared_coordinator(
+            &Destination::inventory(&record),
+            driving.coordinators.inventory(),
+            peers,
+        ),
+    )
+}
+
+/// What is reached now.
+fn published(driving: &Driving) -> Reached {
+    let (audit, inventory) = shared(driving);
+    (
+        audit.map(|held| held.identifier().to_string()),
+        inventory.map(|held| held.identifier().to_string()),
         driving
             .spaces
             .iter()
@@ -150,82 +197,231 @@ fn following(driving: &Driving, space: &Registers) -> Option<Arc<dyn Coordinator
     }
 }
 
-/// One pass at the coordinators published: under the job, the generation its holding gives.
-fn pass(driving: &Driving, runtime: &tokio::runtime::Handle) -> Reached {
-    let (audit, inventory) = (
-        driving.coordinators.audit(),
-        driving.coordinators.inventory(),
-    );
+/// What a pass does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Due {
+    register: bool,
+    report: bool,
+}
+
+/// One pass at the coordinators reached: under the job, the generation its holding gives; the
+/// registrations and `audit.ship` when `due.register`, `inventory.report` when `due.report`.
+fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> Reached {
+    let (audit, inventory) = shared(driving);
     let reached = published(driving);
-    if reached == (false, false, 0) {
+    if reached == (None, None, 0) {
         return reached;
     }
-    // Held two intervals, so its holder asks again while it still holds it: the same generation,
-    // extended, and no registration made again only because a holding lapsed between two passes.
-    driving
-        .jobs
-        .run_fenced(JOB, driving.every.saturating_mul(2), &mut |lease| {
-            let generation = lease.map_or_else(
-                || Generation::Claim(driving.identity.generation()),
-                Generation::Lease,
-            );
-            let registering =
-                Registering::new(&driving.identity, driving.store.as_ref(), generation);
-            let spaces: Vec<Space<'_>> = driving
-                .spaces
-                .iter()
-                .map(|space| Space {
-                    registrant: space.registrant,
-                    identifier: space.identifier.clone(),
-                    attestation: &space.attesting,
-                    keys: space
-                        .keys
-                        .iter()
-                        .map(|key| key as &dyn RegisteringKey)
-                        .collect(),
-                })
-                .collect();
-            let mut refused = runtime.block_on(registering.at_shared_planes(
+    // Held two of the longer interval, so its holder asks again while it still holds it: the same
+    // generation, extended, and no registration made again only because a holding lapsed between
+    // two passes.
+    let hold = driving.every.max(driving.report_every).saturating_mul(2);
+    driving.jobs.run_fenced(JOB, hold, &mut |lease| {
+        let generation = lease.map_or_else(
+            || Generation::Claim(driving.identity.generation()),
+            Generation::Lease,
+        );
+        if due.register {
+            register(
+                driving,
+                runtime,
                 audit.as_deref(),
                 inventory.as_deref(),
-                &spaces,
-                driving.time.now_secs(),
-            ));
-            // Each space that follows a Control Plane, toward the one it follows.
-            let controls: Vec<(Arc<dyn Coordinator>, &Space<'_>)> = driving
-                .spaces
+                generation,
+            );
+            ship(driving, runtime, audit.as_deref(), generation);
+        }
+        if due.report {
+            report(driving, runtime, inventory.as_deref(), generation);
+        }
+        // The pass ran: what was refused goes again at the next one, under the same holding, so a
+        // refusal never hands the job, and a new generation, to another instance.
+        true
+    });
+    reached
+}
+
+/// The Host enrolled and its spaces' keys registered at the shared Planes reached, and each space
+/// that follows a Control Plane registered there.
+fn register(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    audit: Option<&dyn Coordinator>,
+    inventory: Option<&dyn Coordinator>,
+    generation: Generation,
+) {
+    let registering = Registering::new(&driving.identity, driving.store.as_ref(), generation);
+    let spaces: Vec<Space<'_>> = driving
+        .spaces
+        .iter()
+        .map(|space| Space {
+            registrant: space.registrant,
+            identifier: space.identifier.clone(),
+            attestation: &space.attesting,
+            keys: space
+                .keys
                 .iter()
-                .zip(&spaces)
-                .filter_map(|(held, space)| {
-                    following(driving, held).map(|control| (control, space))
-                })
-                .collect();
-            let controls: Vec<(&dyn Coordinator, &Space<'_>)> = controls
-                .iter()
-                .map(|(control, space)| (control.as_ref(), *space))
-                .collect();
-            let at_controls =
-                runtime.block_on(registering.at_control_planes(&controls, driving.time.now_secs()));
-            driving
-                .at_control_planes
-                .send_replace(controls.len().saturating_sub(at_controls.len()));
-            refused.extend(at_controls);
-            for (at, refusal) in &refused {
+                .map(|key| key as &dyn RegisteringKey)
+                .collect(),
+        })
+        .collect();
+    let mut refused = runtime.block_on(registering.at_shared_planes(
+        audit,
+        inventory,
+        &spaces,
+        driving.time.now_secs(),
+    ));
+    // Each space that follows a Control Plane, toward the one it follows.
+    let controls: Vec<(Arc<dyn Coordinator>, &Space<'_>)> = driving
+        .spaces
+        .iter()
+        .zip(&spaces)
+        .filter_map(|(held, space)| following(driving, held).map(|control| (control, space)))
+        .collect();
+    let controls: Vec<(&dyn Coordinator, &Space<'_>)> = controls
+        .iter()
+        .map(|(control, space)| (control.as_ref(), *space))
+        .collect();
+    let at_controls =
+        runtime.block_on(registering.at_control_planes(&controls, driving.time.now_secs()));
+    driving
+        .at_control_planes
+        .send_replace(controls.len().saturating_sub(at_controls.len()));
+    refused.extend(at_controls);
+    for (at, refusal) in &refused {
+        tracing::warn!(
+            event.name = "host.registration_refused",
+            component = "host",
+            at = %at,
+            code = refusal.code,
+            reason = %refusal.reason,
+            "a registration at a shared Plane, or at a Control Plane, was not made: the next \
+             pass makes it again"
+        );
+    }
+}
+
+/// `audit.ship` toward the Audit Plane the record names, reached as `audit` is: through this
+/// process's link when it runs that Plane, else on its Peer API.
+fn ship(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    audit: Option<&dyn Coordinator>,
+    generation: Generation,
+) {
+    let (Some(shipping), Some(audit), Some(record)) =
+        (&driving.shipping, audit, driving.platform.current())
+    else {
+        return;
+    };
+    let in_process = driving
+        .coordinators
+        .audit()
+        .filter(|held| held.identifier() == audit.identifier())
+        .and_then(|_| driving.coordinators.audit_link());
+    let Some(link) = in_process.or_else(|| driving.peers.as_ref().map(|peers| peers.audit()))
+    else {
+        return;
+    };
+    let registered = match driving.store.load() {
+        Ok(registered) => registered,
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.audit_ship_failed",
+                component = "host",
+                error = %error,
+                "the Host's registrations could not be read: nothing ships this pass"
+            );
+            return;
+        }
+    };
+    match runtime.block_on(crate::audit_ship::pass(
+        shipping,
+        &record,
+        link.as_ref(),
+        &registered,
+        driving.identity.boot_id(),
+        generation,
+        &driving.platform,
+        driving.time.now_secs(),
+    )) {
+        Ok(passed) => {
+            tracing::debug!(
+                event.name = "host.audit_ship_passed",
+                component = "host",
+                audit_plane = %audit.identifier(),
+                shipped = passed.shipped,
+                behind = passed.behind,
+                waiting = passed.waiting,
+                heartbeat = passed.heartbeat,
+                "audit.ship ran"
+            );
+            // The new Audit Plane acknowledged every handover from these: the Host's membership
+            // with each ends here, under the job that writes the registrations.
+            if !passed.released.is_empty()
+                && let Err(error) = permguard_host::membership::registration::host::release(
+                    driving.store.as_ref(),
+                    &passed.released,
+                )
+            {
                 tracing::warn!(
-                    event.name = "host.registration_refused",
+                    event.name = "host.audit_release_failed",
                     component = "host",
-                    at = %at,
-                    code = refusal.code,
-                    reason = %refusal.reason,
-                    "a registration at a shared Plane of this process, or at a Control Plane, was \
-                     not made: the next pass makes it again"
+                    error = %error,
+                    "the membership with an Audit Plane before a succession could not be ended: \
+                     the next pass ends it"
                 );
             }
-            // The pass ran: what was refused goes again at the next one, under the same holding, so
-            // a refusal never hands the job, and a new generation, to another instance.
-            true
-        });
-    reached
+        }
+        Err(error) => tracing::warn!(
+            event.name = "host.audit_ship_failed",
+            component = "host",
+            error = %error,
+            "audit.ship could not run: the next pass runs it again"
+        ),
+    }
+}
+
+/// `inventory.report` toward the Inventory Plane the record names, reached as `inventory` is.
+fn report(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    inventory: Option<&dyn Coordinator>,
+    generation: Generation,
+) {
+    let (Some(reporting), Some(inventory), Some(record)) =
+        (&driving.reporting, inventory, driving.platform.current())
+    else {
+        return;
+    };
+    let in_process = driving
+        .coordinators
+        .inventory()
+        .filter(|held| held.identifier() == inventory.identifier())
+        .and_then(|_| driving.coordinators.inventory_link());
+    let Some(link) = in_process.or_else(|| driving.peers.as_ref().map(|peers| peers.inventory()))
+    else {
+        return;
+    };
+    let generation = match generation {
+        Generation::Claim(value) => permguard_host::inventory::Generation::Claim(value),
+        Generation::Lease(value) => permguard_host::inventory::Generation::Lease(value),
+    };
+    if let Err(error) = runtime.block_on(reporting.step(
+        &record,
+        link.as_ref(),
+        generation,
+        &driving.platform,
+        driving.time.now_secs(),
+    )) {
+        tracing::warn!(
+            event.name = "host.inventory_report_refused",
+            component = "host",
+            inventory_plane = %inventory.identifier(),
+            error = %error,
+            "inventory.report was not acknowledged: the next interval sends the report whole"
+        );
+    }
 }
 
 /// The pass, stopped when dropped.
@@ -256,37 +452,60 @@ fn signing(driving: &Driving) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Runs the pass at once each coordinator is published, at once a key set rotates, and every
-/// `audit.ship_interval` after.
+/// Runs the pass at once each coordinator is reached, at once a key set rotates, and every
+/// `audit.ship_interval` after; the report at once and every `inventory.report_interval` after.
 pub fn drive(driving: Driving) -> Driven {
     let driving = Arc::new(driving);
     Driven(tokio::spawn(async move {
         let mut looks = tokio::time::interval(LOOK);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut reached = (false, false, 0);
+        let mut reached: Reached = (None, None, 0);
         let mut signed = Vec::new();
         let mut last: Option<tokio::time::Instant> = None;
+        let mut reported: Option<tokio::time::Instant> = None;
         loop {
             looks.tick().await;
             let published = published(&driving);
-            let signing = signing(&driving);
-            let due = last.is_none_or(|last| last.elapsed() >= driving.every);
-            if published == (false, false, 0) || (published == reached && signing == signed && !due)
-            {
+            if published == (None, None, 0) {
                 continue;
             }
-            signed = signing;
-            let (driving, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
-            match tokio::task::spawn_blocking(move || pass(&driving, &runtime)).await {
+            let nudged = driving
+                .nudged
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            let signing = signing(&driving);
+            let due = Due {
+                register: nudged
+                    || published != reached
+                    || signing != signed
+                    || last.is_none_or(|last| last.elapsed() >= driving.every),
+                report: published.1.is_some()
+                    && (published.1 != reached.1
+                        || reported.is_none_or(|at| at.elapsed() >= driving.report_every)),
+            };
+            if !due.register && !due.report {
+                continue;
+            }
+            if due.register {
+                signed = signing;
+            }
+            let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
+            match tokio::task::spawn_blocking(move || pass(&held, &runtime, due)).await {
                 Ok(passed) => reached = passed,
                 Err(error) => tracing::error!(
                     event.name = "host.registration_failed",
                     component = "host",
                     error = %error,
-                    "the registration pass stopped; it runs again at the next interval"
+                    "the Host's pass at its shared Planes stopped; it runs again at the next \
+                     interval"
                 ),
             }
-            last = Some(tokio::time::Instant::now());
+            let now = Some(tokio::time::Instant::now());
+            if due.register {
+                last = now;
+            }
+            if due.report {
+                reported = now;
+            }
         }
     }))
 }

@@ -17,6 +17,7 @@ use super::v1::identity_service_server::IdentityService;
 use super::v1::key_service_server::KeyService;
 use super::v1::operations_service_server::OperationsService;
 use super::v1::registration_service_server::RegistrationService;
+use super::v1::shared_plane_service_server::SharedPlaneService;
 use super::wire;
 
 mod evidence;
@@ -259,6 +260,85 @@ impl RegistrationService for Served {
             revision: answered.revision,
         }))
     }
+}
+
+/// The Audit and Inventory Plane of this Host on the Peer API alone (`req1-iam-community.md` Audit
+/// Plane, `audit.ship`; Inventory Plane, `inventory.report`): the same facade as the REST routes,
+/// the attestation key the certificate the connection showed.
+#[tonic::async_trait]
+impl SharedPlaneService for Served {
+    async fn ship(&self, request: Request<v1::ShipRequest>) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::ShipBatch {
+            batch: b64(&request.into_inner().batch),
+        };
+        let answered = self
+            .blocking(move |api| api.ship_audit(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+
+    async fn ship_heartbeat(
+        &self,
+        request: Request<v1::HeartbeatRequest>,
+    ) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::SendHeartbeat {
+            heartbeat: b64(&request.into_inner().heartbeat),
+        };
+        let answered = self
+            .blocking(move |api| api.ship_audit_heartbeat(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+
+    async fn report(&self, request: Request<v1::ReportRequest>) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::SendReport {
+            report: b64(&request.into_inner().report),
+        };
+        let answered = self
+            .blocking(move |api| api.send_inventory_report(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+
+    async fn report_heartbeat(
+        &self,
+        request: Request<v1::HeartbeatRequest>,
+    ) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::SendHeartbeat {
+            heartbeat: b64(&request.into_inner().heartbeat),
+        };
+        let answered = self
+            .blocking(move |api| api.send_inventory_heartbeat(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+}
+
+/// Who calls: the actor the listener verified, and the certificate the connection showed.
+fn caller<T>(
+    request: &Request<T>,
+) -> (
+    Arc<permguard_core::authz::Actor>,
+    Option<Arc<permguard_core::PeerIdentity>>,
+) {
+    (
+        permguard_transport::actor_of(request.extensions()),
+        request
+            .extensions()
+            .get::<Arc<permguard_core::PeerIdentity>>()
+            .cloned(),
+    )
+}
+
+/// The acknowledgement the facade answered, as gRPC carries it: its bytes.
+fn delivered(answered: &api::peer_planes::Delivered) -> Answer<v1::DeliveryAck> {
+    Ok(Response::new(v1::DeliveryAck {
+        ack: raw(&answered.ack)?,
+    }))
 }
 
 #[tonic::async_trait]

@@ -4482,7 +4482,7 @@ mod tests {
     use permguard_core::keys::Maintenance;
 
     /// Iteration 05, decision C9: the kinds a Plane takes part in follow from the contracts it
-    /// declares, by side; a task of no kind names none, and a Plane declaring no task none.
+    /// declares, by side, and a Plane declaring no task none.
     #[test]
     fn the_kinds_a_plane_takes_part_in_follow_from_its_contracts() {
         use crate::membership::record::TaskType;
@@ -4502,8 +4502,7 @@ mod tests {
 
         let member = super::Declaration::new("data")
             .uses_task(TaskType::PolicyMirror, 1)
-            .handles_task(TaskType::DecisionsShip, 1)
-            .handles_task(TaskType::AuditCheckpoints, 1);
+            .handles_task(TaskType::DecisionsShip, 1);
         assert_eq!(
             serde_json::to_value(member.memberships()).expect("serializes"),
             serde_json::json!({ "member": [{
@@ -6194,8 +6193,8 @@ mod tests {
         );
     }
 
-    /// WP-4.7: the Host serves both sides of `audit.checkpoints` and `zone.secrets`; a Plane
-    /// claiming either side is refused, and registers nothing.
+    /// WP-4.7: the Host serves both sides of `zone.secrets`; a Plane claiming either side is
+    /// refused, and registers nothing.
     #[test]
     fn no_plane_claims_a_contract_the_host_serves() {
         use crate::membership::record::TaskType;
@@ -6204,10 +6203,9 @@ mod tests {
         for declaration in [
             Declaration::new("data").uses_task(TaskType::ZoneSecrets, 1),
             Declaration::new("data").handles_task(TaskType::ZoneSecrets, 1),
-            Declaration::new("data").handles_task(TaskType::AuditCheckpoints, 1),
             Declaration::new("data")
                 .handles_task(TaskType::DecisionsShip, 1)
-                .uses_task(TaskType::AuditCheckpoints, 1),
+                .uses_task(TaskType::ZoneSecrets, 1),
         ] {
             let refused = host.register(declaration).expect_err("the Host serves it");
             assert!(

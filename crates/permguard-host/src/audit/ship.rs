@@ -24,10 +24,14 @@
 //! | kept        | nothing is dropped: a batch refused or unanswered is sent again at the next pass       |
 //! | retention   | a day goes only once the seal that closes it is acknowledged ([`ShippedFloor`])        |
 //!
-//! A trail acknowledged by an Audit Plane the record no longer names waits: it goes on at the
-//! active one only from a handover (Changing the Audit Plane), and until then its records stay in
-//! the Host's trails. How a batch reaches the Audit Plane, the membership task on the Peer API
-//! with the shipper's token, is [`AuditPlane`]'s.
+//! A trail acknowledged by an Audit Plane the record no longer names is handed over to the active
+//! one (Changing the Audit Plane): the Host writes in it the handover record, naming that Audit
+//! Plane and the last checkpoint it acknowledged, and ships it from the record after that
+//! checkpoint, the handover carried by the first batch, which binds every record past the
+//! checkpoint to the active one. Until the active one acknowledges it, its records stay in the
+//! Host's trails; an Audit Plane in the record's `history` that holds no trail any longer is
+//! released ([`Pass::released`]). How a batch reaches the Audit Plane, the membership task on the
+//! Peer API with the shipper's token, is [`AuditPlane`]'s.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -117,6 +121,10 @@ pub struct Batch {
     pub seals: Vec<Vec<u8>>,
     /// The trail's `ANCHOR.cbor`, when retention deleted a prefix before the first batch.
     pub anchor: Option<Vec<u8>>,
+    /// The trail's handover record, in the first batch a trail ships to an Audit Plane after
+    /// another acknowledged it (Changing the Audit Plane): what binds the records past the
+    /// checkpoint it names to the Audit Plane it is shipped to, the first of them included.
+    pub handover: Option<Vec<u8>>,
 }
 
 fn bounded(bytes: &[u8], bound: usize, what: &str) -> Result<(), RecordError> {
@@ -150,6 +158,9 @@ impl Batch {
         if let Some(anchor) = &self.anchor {
             pairs.push((Value::Int(10), Value::Bytes(anchor.clone())));
         }
+        if let Some(handover) = &self.handover {
+            pairs.push((Value::Int(11), Value::Bytes(handover.clone())));
+        }
         let bytes = encode(pairs)?;
         bounded(&bytes, MAX_BATCH_BYTES, "an audit.ship batch")?;
         Ok(bytes)
@@ -174,6 +185,7 @@ impl Batch {
             records: map.byte_strings(8)?,
             seals: map.byte_strings(9)?,
             anchor: map.optional_bytes(10)?,
+            handover: map.optional_bytes(11)?,
         };
         map.finish()?;
         if batch.records.len() > MAX_BATCH_RECORDS {
@@ -225,6 +237,177 @@ impl Ack {
             through: map.optional_uint(3)?,
             seal: map.optional_fixed(4)?,
             received_at: map.uint(5)?,
+        };
+        map.finish()?;
+        Ok(ack)
+    }
+}
+
+/// The most trails a heartbeat names: every trail the Host keeps an acknowledgement of.
+pub const MAX_HEARTBEAT_TRAILS: usize = MAX_TRAILS;
+
+/// One trail as a heartbeat states it: its last record and its last checkpoint on the Host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrailHead {
+    /// `<class>:<resource>`.
+    pub trail: String,
+    /// The space that wrote it; absent for the Host's own.
+    pub plane_id: Option<[u8; 16]>,
+    /// The sequence of its last record; absent while it holds none.
+    pub last_seq: Option<u64>,
+    /// The envelope digest of its last checkpoint; absent while it holds none.
+    pub checkpoint: Option<[u8; 32]>,
+}
+
+/// `audit.ship` with no batch (`req1-iam-community.md` Audit Plane, Heartbeat): sent with the
+/// Host's own token at every `audit.ship_interval` with nothing to ship, so the Audit Plane hears
+/// from the Host even when nothing happened, and sees a trail that stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heartbeat {
+    /// The Audit Plane it is sent to, which refuses one naming another.
+    pub audit_plane: String,
+    pub host_id: [u8; 16],
+    pub boot_id: [u8; 16],
+    /// The claim generation on a volume, the lease generation on a shared Host.
+    pub generation: crate::membership::registration::record::Generation,
+    /// Each trail of the Host, its own and its spaces', in order.
+    pub trails: Vec<TrailHead>,
+}
+
+impl Heartbeat {
+    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
+        use crate::membership::registration::record::Generation;
+        if self.trails.len() > MAX_HEARTBEAT_TRAILS {
+            return Err(RecordError(
+                "an audit.ship heartbeat names too many trails".to_owned(),
+            ));
+        }
+        let mut trails = Vec::with_capacity(self.trails.len());
+        for head in &self.trails {
+            let mut entry = vec![(Value::Int(1), Value::Text(head.trail.clone()))];
+            if let Some(plane_id) = head.plane_id {
+                entry.push((Value::Int(2), Value::Bytes(plane_id.to_vec())));
+            }
+            if let Some(last_seq) = head.last_seq {
+                entry.push((Value::Int(3), uint(last_seq)?));
+            }
+            if let Some(checkpoint) = head.checkpoint {
+                entry.push((Value::Int(4), Value::Bytes(checkpoint.to_vec())));
+            }
+            trails.push(Value::Map(entry));
+        }
+        let generation = match self.generation {
+            Generation::Claim(value) => (Value::Int(5), uint(value)?),
+            Generation::Lease(value) => (Value::Int(6), uint(value)?),
+        };
+        let bytes = encode(vec![
+            (Value::Int(1), uint(VERSION)?),
+            (Value::Int(2), Value::Text(self.audit_plane.clone())),
+            (Value::Int(3), Value::Bytes(self.host_id.to_vec())),
+            (Value::Int(4), Value::Bytes(self.boot_id.to_vec())),
+            generation,
+            (Value::Int(7), Value::Array(trails)),
+        ])?;
+        bounded(&bytes, MAX_BATCH_BYTES, "an audit.ship heartbeat")?;
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+        use crate::membership::registration::record::Generation;
+        bounded(bytes, MAX_BATCH_BYTES, "an audit.ship heartbeat")?;
+        let mut map = Labelled::read(bytes, "an audit.ship heartbeat")?;
+        let version = map.uint(1)?;
+        if version != VERSION {
+            return Err(RecordError(format!(
+                "an audit.ship heartbeat of version {version}; this build reads {VERSION}"
+            )));
+        }
+        let audit_plane = map.text(2)?;
+        let host_id = map.id(3)?;
+        let boot_id = map.id(4)?;
+        let generation = match (map.optional_uint(5)?, map.optional_uint(6)?) {
+            (Some(value), None) => Generation::Claim(value),
+            (None, Some(value)) => Generation::Lease(value),
+            _ => {
+                return Err(RecordError(
+                    "an audit.ship heartbeat names one generation: `claim_generation` on a volume \
+                     or `lease_generation` on a shared Host"
+                        .to_owned(),
+                ));
+            }
+        };
+        let entries = map.array(7)?;
+        map.finish()?;
+        if entries.len() > MAX_HEARTBEAT_TRAILS {
+            return Err(RecordError(
+                "an audit.ship heartbeat names too many trails".to_owned(),
+            ));
+        }
+        let mut trails: Vec<TrailHead> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let mut map = Labelled::from_value(entry, "an audit.ship heartbeat trail")?;
+            let head = TrailHead {
+                trail: map.text(1)?,
+                plane_id: map.optional_id(2)?,
+                last_seq: map.optional_uint(3)?,
+                checkpoint: map.optional_fixed(4)?,
+            };
+            map.finish()?;
+            // Canonical: each trail once, by space then trail, as the Host keeps them.
+            if trails.last().is_some_and(|before| {
+                (before.plane_id, &before.trail) >= (head.plane_id, &head.trail)
+            }) {
+                return Err(RecordError(
+                    "an audit.ship heartbeat names each trail once, in order".to_owned(),
+                ));
+            }
+            trails.push(head);
+        }
+        Ok(Self {
+            audit_plane,
+            host_id,
+            boot_id,
+            generation,
+            trails,
+        })
+    }
+}
+
+/// What the Audit Plane answers a heartbeat: that it heard the Host, by its clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeartbeatAck {
+    pub audit_plane: String,
+    pub host_id: [u8; 16],
+    /// The Audit Plane's clock, seconds.
+    pub received_at: u64,
+}
+
+impl HeartbeatAck {
+    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
+        let bytes = encode(vec![
+            (Value::Int(1), Value::Text(self.audit_plane.clone())),
+            (Value::Int(2), Value::Bytes(self.host_id.to_vec())),
+            (Value::Int(3), uint(self.received_at)?),
+        ])?;
+        bounded(
+            &bytes,
+            MAX_ACK_BYTES,
+            "an audit.ship heartbeat acknowledgement",
+        )?;
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
+        bounded(
+            bytes,
+            MAX_ACK_BYTES,
+            "an audit.ship heartbeat acknowledgement",
+        )?;
+        let mut map = Labelled::read(bytes, "an audit.ship heartbeat acknowledgement")?;
+        let ack = Self {
+            audit_plane: map.text(1)?,
+            host_id: map.id(2)?,
+            received_at: map.uint(3)?,
         };
         map.finish()?;
         Ok(ack)
@@ -340,6 +523,10 @@ pub trait ShippedStore: Send + Sync {
     fn store(&self, shipped: &Shipped) -> Result<(), String>;
 }
 
+/// The acknowledgements of a Host on a backend that is not a volume, as its composition hands them
+/// to the runtime: one row of the Host's shared state on `postgresql-s3`.
+pub struct ShippedState(pub Arc<dyn ShippedStore>);
+
 /// The acknowledgements of a Host on a volume: `host/shipped.cbor`.
 pub struct VolumeShipped {
     host: std::path::PathBuf,
@@ -376,7 +563,9 @@ impl ShippedStore for VolumeShipped {
 }
 
 /// How a batch reaches the Audit Plane: the `audit.ship` membership task on its Peer API, with
-/// the shipper's own token toward it. Answers what the Audit Plane keeps, or why it refused.
+/// the shipper's own token toward it, or the facade of the Audit Plane this process runs, with the
+/// same token verified by the process's authenticator. Answers what the Audit Plane keeps, or why
+/// it refused.
 pub trait AuditPlane: Send + Sync {
     fn ship<'a>(
         &'a self,
@@ -384,6 +573,13 @@ pub trait AuditPlane: Send + Sync {
         shipper: Shipper,
         batch: &'a Batch,
     ) -> BoxFuture<'a, Result<Ack, Refusal>>;
+
+    /// `audit.ship` with no batch, with the Host's own token.
+    fn heartbeat<'a>(
+        &'a self,
+        destination: &'a Destination,
+        heartbeat: &'a Heartbeat,
+    ) -> BoxFuture<'a, Result<HeartbeatAck, Refusal>>;
 }
 
 /// What one pass shipped.
@@ -393,9 +589,13 @@ pub struct Pass {
     pub shipped: usize,
     /// Trails still behind: a batch refused or unanswered, sent again at the next pass.
     pub behind: usize,
-    /// Trails acknowledged by an Audit Plane the record no longer names: they wait for their
-    /// handover.
+    /// Trails acknowledged by an Audit Plane the record no longer names, handed over to the active
+    /// one and not acknowledged there yet: their records stay in the Host's trails meanwhile.
     pub waiting: usize,
+    /// The Audit Planes of the record's `history` that acknowledge none of the Host's trails any
+    /// longer, every handover from them acknowledged by the active one: the Host's membership
+    /// there ends ([`crate::membership::registration::host::release`]).
+    pub released: Vec<String>,
     /// The refusals met, by trail: on `infrastructure_mismatch` the caller asks the Platform
     /// Plane's document again at once (Platform Plane, Refresh).
     pub refused: Vec<(String, Refusal)>,
@@ -413,8 +613,12 @@ struct Due {
     anchor: Option<Vec<u8>>,
     /// Whether nothing was ever acknowledged: the first batch carries the anchor.
     first: bool,
-    /// The last record acknowledged, or the last one retention deleted before the first batch.
+    /// The last record acknowledged, or the last one retention deleted before the first batch;
+    /// for a trail handed over, the last record the checkpoint it is handed over from covers.
     through: Option<u64>,
+    /// The handover record the trail's first batch to the active Audit Plane carries, while that
+    /// Audit Plane has acknowledged nothing of it.
+    handover: Option<Vec<u8>>,
 }
 
 /// The `security_seq` a record of a numbered security mutation carries.
@@ -481,12 +685,21 @@ impl Shipping {
                 .map_or(Shipper::Host, Shipper::Space);
             let trail = format!("{}:{resource}", class.as_str());
             let acked = shipped.of(shipper, &trail);
-            if acked.is_some_and(|acked| acked.audit_plane != toward) {
-                pass.waiting += 1;
-                continue;
-            }
-            match self.due(shipper, apart, class, resource, trail.clone(), acked) {
-                Ok(held) => due.push(held),
+            // A trail another Audit Plane acknowledged goes on at the active one from a handover
+            // (Changing the Audit Plane): nothing more to the one before.
+            let held = match acked {
+                Some(acked) if acked.audit_plane != toward => {
+                    self.handed_over(shipper, apart, class, resource, trail.clone(), acked)
+                }
+                _ => self.due(shipper, apart, class, resource, trail.clone(), acked),
+            };
+            match held {
+                Ok(held) => {
+                    if held.handover.is_some() {
+                        pass.waiting += 1;
+                    }
+                    due.push(held);
+                }
                 Err(error) => {
                     tracing::warn!(
                         event.name = "host.audit_ship_failed",
@@ -562,6 +775,13 @@ impl Shipping {
                             through: None,
                             seal: None,
                         });
+                        // A trail handed over is the active one's from its first acknowledgement
+                        // there: its seal stays the checkpoint the handover names until the
+                        // active one acknowledges one of its own.
+                        if trail.handover.take().is_some() {
+                            pass.waiting -= 1;
+                        }
+                        entry.audit_plane.clone_from(&toward);
                         if records > 0 {
                             entry.through = expected_through;
                             trail.through = expected_through;
@@ -599,6 +819,14 @@ impl Shipping {
                 !**stopped && (!trail.records.is_empty() || !trail.seals.is_empty())
             })
             .count();
+        // The Audit Planes before the active one that hold no trail of this Host's any longer.
+        pass.released = record
+            .audit()
+            .history
+            .iter()
+            .map(|former| former.identifier.to_string())
+            .filter(|former| shipped.0.values().all(|acked| acked.audit_plane != *former))
+            .collect();
         Ok(pass)
     }
 
@@ -616,8 +844,147 @@ impl Shipping {
         let from = acked
             .and_then(|acked| acked.through)
             .map_or(0, |seq| seq + 1);
+        let records = self.records_from(apart, class, &resource, from)?;
+        let seals = self.seals_after(
+            apart,
+            class,
+            &resource,
+            &trail,
+            acked.and_then(|acked| acked.seal.as_ref()),
+        )?;
+        let first = acked.is_none();
+        let anchor = if first {
+            self.engine
+                .anchor_bytes_in(apart, class, &resource)
+                .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        let through = match (acked, &anchor) {
+            (Some(acked), _) => acked.through,
+            (None, Some(anchor)) => Anchor::decode(anchor)
+                .map_err(|error| format!("the anchor of {trail}: {error}"))?
+                .low_watermark
+                .checked_sub(1),
+            (None, None) => None,
+        };
+        Ok(Due {
+            shipper,
+            resource,
+            trail,
+            records: records
+                .into_iter()
+                .map(|(bytes, seq, number, _)| (bytes, seq, number))
+                .collect(),
+            seals: seals
+                .into_iter()
+                .map(|(file, covered, _)| (file, covered))
+                .collect(),
+            anchor,
+            first,
+            through,
+            handover: None,
+        })
+    }
+
+    /// `trail` handed over to the active Audit Plane from `acked`, the acknowledgement of an
+    /// Audit Plane before it (`req1-iam-community.md` Changing the Audit Plane, the Host's steps 1
+    /// and 2): the last checkpoint that one acknowledged, the trail's handover record naming it
+    /// (written now unless the trail holds it already), and everything after the checkpoint,
+    /// acknowledged there or not, which the handover binds to the active one. A Host that missed
+    /// several successions hands over from what its own Audit Plane acknowledged, straight to the
+    /// active one.
+    fn handed_over(
+        &self,
+        shipper: Shipper,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: String,
+        trail: String,
+        acked: &Acked,
+    ) -> Result<Due, String> {
+        let seals = self.seals_after(apart, class, &resource, &trail, None)?;
+        // The checkpoint handed over from, and the last record it covers.
+        let (checkpoint, through, start) = match &acked.seal {
+            Some((name, digest)) => {
+                let at = seals
+                    .iter()
+                    .position(|(file, _, held)| file.name == *name && held.raw() == digest)
+                    .ok_or_else(|| {
+                        format!(
+                            "the seal of {trail} the Audit Plane acknowledged, {name}, is no \
+                             longer the one the trail holds"
+                        )
+                    })?;
+                (seals[at].2.clone(), Some(seals[at].1), at + 1)
+            }
+            // Nothing sealed was acknowledged: from the trail's first record, or its anchor.
+            None => match self
+                .engine
+                .anchor_bytes_in(apart, class, &resource)
+                .map_err(|error| error.to_string())?
+            {
+                Some(anchor) => {
+                    let anchor = Anchor::decode(&anchor)
+                        .map_err(|error| format!("the anchor of {trail}: {error}"))?;
+                    (anchor.checkpoint, anchor.low_watermark.checked_sub(1), 0)
+                }
+                None => (super::checkpoint::no_checkpoint(), None, 0),
+            },
+        };
+        let from = through.map_or(0, |seq| seq + 1);
+        let checkpoint = checkpoint.to_string();
+        let is_handover = |record: &AuditRecord| {
+            record.action == super::HANDOVER
+                && record.facts.get(super::HANDOVER_AUDIT_PLANE)
+                    == Some(&FactValue::Text(acked.audit_plane.clone()))
+                && record.facts.get(super::HANDOVER_CHECKPOINT)
+                    == Some(&FactValue::Text(checkpoint.clone()))
+        };
+        let mut records = self.records_from(apart, class, &resource, from)?;
+        if !records.iter().any(|(_, _, _, record)| is_handover(record)) {
+            self.engine
+                .hand_over(apart, class, &resource, &acked.audit_plane, &checkpoint)
+                .map_err(|error| format!("the handover of {trail}: {error}"))?;
+            records = self.records_from(apart, class, &resource, from)?;
+        }
+        let handover = records
+            .iter()
+            .find(|(_, _, _, record)| is_handover(record))
+            .map(|(bytes, ..)| bytes.clone())
+            .ok_or_else(|| format!("the handover of {trail} is not in the trail"))?;
+        Ok(Due {
+            shipper,
+            resource,
+            trail,
+            records: records
+                .into_iter()
+                .map(|(bytes, seq, number, _)| (bytes, seq, number))
+                .collect(),
+            seals: seals
+                .into_iter()
+                .skip(start)
+                .map(|(file, covered, _)| (file, covered))
+                .collect(),
+            anchor: None,
+            first: false,
+            through,
+            handover: Some(handover),
+        })
+    }
+
+    /// The records of the trail of `(class, resource)` from the sequence `from`, read where it is
+    /// kept: each one's canonical bytes, sequence, `security_seq` and the record.
+    #[allow(clippy::type_complexity)]
+    fn records_from(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        from: u64,
+    ) -> Result<Vec<(Vec<u8>, u64, Option<SecuritySeq>, AuditRecord)>, String> {
         let mut records = Vec::new();
-        if let Some(store) = self.engine.trail_view_in(apart, class, &resource)? {
+        if let Some(store) = self.engine.trail_view_in(apart, class, resource)? {
             // Newest day first, down to the first day holding a record not acknowledged.
             let mut days = Vec::new();
             for day in trail::days(store.as_ref())
@@ -638,14 +1005,28 @@ impl Shipping {
                     continue;
                 }
                 let bytes = record.encode().map_err(|error| error.to_string())?;
-                records.push((bytes, record.seq, security_seq(&record)));
+                let number = security_seq(&record);
+                records.push((bytes, record.seq, number, record));
             }
         }
+        Ok(records)
+    }
+
+    /// The seals of the trail of `(class, resource)` after `acked`, the last one acknowledged,
+    /// every one when `None`: each with the last sequence it covers and its envelope's digest.
+    fn seals_after(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        trail: &str,
+        acked: Option<&(String, [u8; 32])>,
+    ) -> Result<Vec<(CheckpointFile, u64, permguard_objects::digest::Digest)>, String> {
         let listing = self
             .engine
-            .checkpoints_in(apart, class, &resource, None)
+            .checkpoints_in(apart, class, resource, None)
             .map_err(|error| format!("{error:?}"))?;
-        let start = match acked.and_then(|acked| acked.seal.as_ref()) {
+        let start = match acked {
             None if listing.omitted > 0 => {
                 return Err(format!(
                     "{} older checkpoints of {trail} are left out of the listing and none was \
@@ -673,34 +1054,10 @@ impl Shipping {
             let covered = read_unverified(&file.envelope)
                 .map_err(|error| format!("the seal {} of {trail}: {error}", file.name))?
                 .last_seq;
-            seals.push((file, covered));
+            let digest = envelope_digest(&file.envelope);
+            seals.push((file, covered, digest));
         }
-        let first = acked.is_none();
-        let anchor = if first {
-            self.engine
-                .anchor_bytes_in(apart, class, &resource)
-                .map_err(|error| error.to_string())?
-        } else {
-            None
-        };
-        let through = match (acked, &anchor) {
-            (Some(acked), _) => acked.through,
-            (None, Some(anchor)) => Anchor::decode(anchor)
-                .map_err(|error| format!("the anchor of {trail}: {error}"))?
-                .low_watermark
-                .checked_sub(1),
-            (None, None) => None,
-        };
-        Ok(Due {
-            shipper,
-            resource,
-            trail,
-            records,
-            seals,
-            anchor,
-            first,
-            through,
-        })
+        Ok(seals)
     }
 
     /// The next batch of `trail` and the last seal it carries; `None` when nothing may leave now.
@@ -764,6 +1121,7 @@ impl Shipping {
             } else {
                 None
             },
+            handover: trail.handover.clone(),
         };
         Ok(Some((batch, last_seal)))
     }

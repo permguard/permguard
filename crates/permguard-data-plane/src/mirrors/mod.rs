@@ -56,6 +56,56 @@ use tracing::{debug, info, warn};
 
 const COMPONENT: &str = "data-plane";
 
+/// What a Data Plane's space holds, by tenant, on its volume (`req1-iam-community.md` Inventory
+/// Plane, Tenants and Usage; Tenants on the volume, the Data Plane's row): each tenant's
+/// directory `tenants/<tenant>/` of its data, the zones it mirrors there and the bytes it holds.
+struct Mirrored {
+    root: std::path::PathBuf,
+}
+
+impl permguard_host::inventory::Holdings for Mirrored {
+    fn by_tenant(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, permguard_host::inventory::TenantHeld>, String>
+    {
+        use permguard_host::spaces::tenants::{ZONES, tenant_directory, tenants_in};
+        let mut held = std::collections::BTreeMap::new();
+        for tenant in tenants_in(&self.root).map_err(|error| error.to_string())? {
+            let directory = tenant_directory(&self.root, tenant);
+            let zones = std::fs::read_dir(directory.join(ZONES))
+                .map(|read| {
+                    read.filter_map(Result::ok)
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            held.insert(
+                tenant.to_string(),
+                permguard_host::inventory::TenantHeld {
+                    zones,
+                    bytes: size_of(&directory),
+                },
+            );
+        }
+        Ok(held)
+    }
+}
+
+/// The bytes the files below `dir` hold; links are not followed.
+fn size_of(dir: &std::path::Path) -> u64 {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    read.filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => size_of(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The service the plane mounts. Does nothing at all when this Host has no
 /// `policy.mirror` task to follow — a PDP that is fed by other means is a
 /// legitimate deployment, not a misconfiguration.
@@ -126,6 +176,19 @@ impl PlaneTask for MirrorService {
             // The mirrors live in this Plane's space, by tenant: a Host that gives it no space on a
             // volume gives it nowhere to keep one.
             let root = crate::handles::data_dir(context);
+            // What the space holds, by tenant, for the Host's Inventory report: its mirrors and
+            // zone keys under `tenants/<tenant>/`, measured at most at the report's pace.
+            if let (Some(root), Some((holdings, plane_id))) =
+                (&root, crate::handles::holdings(context))
+            {
+                holdings.publish(
+                    plane_id,
+                    Arc::new(permguard_host::inventory::Measured::new(
+                        Box::new(Mirrored { root: root.clone() }),
+                        config.inventory_report_interval(),
+                    )),
+                );
+            }
             if config.mirrors_enabled() && tasks.is_some() && root.is_none() {
                 warn!(
                     event.name = "sync.no_space",
@@ -676,6 +739,39 @@ impl permguard_host::composition::RunReceipt for ImportReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inventory Plane, Tenants and Usage: a Data Plane's space holds, of each tenant, the zones
+    /// it mirrors under `tenants/<tenant>/zones/` and the bytes its `tenants/<tenant>/` holds,
+    /// zone keys included; a tenant with only its zone keys is held with no zone.
+    #[test]
+    fn a_data_planes_holdings_are_its_tenants_directories() {
+        use permguard_host::inventory::Holdings as _;
+        let root = std::env::temp_dir().join(format!("pg-mirrored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let zone = "0198f2aa-0000-7000-8000-000000000010";
+        let ledger = root
+            .join("tenants/application/zones")
+            .join(zone)
+            .join("ledgers/l1");
+        std::fs::create_dir_all(&ledger).expect("a mirror");
+        std::fs::write(ledger.join("object"), [0u8; 40]).expect("an object");
+        std::fs::write(root.join("tenants/application/ZONE_KEYS"), [0u8; 2]).expect("keys");
+        let other = "0198f2aa-0000-7000-8000-0000000000b1";
+        std::fs::create_dir_all(root.join("tenants").join(other)).expect("a tenant");
+        std::fs::write(root.join("tenants").join(other).join("ZONE_KEYS"), [0u8; 3]).expect("keys");
+
+        let held = Mirrored { root: root.clone() }
+            .by_tenant()
+            .expect("measured");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            held["application"].zones,
+            std::collections::BTreeSet::from([zone.to_owned()])
+        );
+        assert_eq!(held["application"].bytes, 42);
+        assert!(held[other].zones.is_empty());
+        assert_eq!(held[other].bytes, 3);
+    }
 
     /// BUG-0434, BUG-0435: a round a coordinator refused puts the loop in backoff, and the
     /// reason says the refusal apart from the coordinators that did not answer.

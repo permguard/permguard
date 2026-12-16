@@ -623,7 +623,7 @@ async fn test_a_production_host_without_a_volume_claim_does_not_start() {
     let path = config_file(
         "production-unclaimed",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let refused = app()
@@ -1737,7 +1737,7 @@ async fn test_a_production_volume_without_an_identity_refuses_to_start_and_mints
     let path = config_file(
         "identity-production-unprovisioned",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -1769,7 +1769,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let path = config_file(
         "identity-production-plaintext",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -1797,7 +1797,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let path = config_file(
         "identity-production-plaintext",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
             volume.display()
         ),
     );
@@ -1822,7 +1822,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let path = config_file(
         "identity-production-plaintext",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n  keys:\n    custody: development\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n  keys:\n    custody: development\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
             volume.display()
         ),
     );
@@ -2158,7 +2158,7 @@ async fn test_a_production_volume_others_may_reach_refuses_to_start() {
     let path = config_file(
         "hardening-production-open",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -2223,7 +2223,7 @@ async fn test_a_production_deployment_without_a_backup_policy_refuses_to_start()
     let path = config_file(
         "backup-policy-production",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  backup:\n    encryption_profile: aes-256-gcm\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  backup:\n    encryption_profile: aes-256-gcm\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -2256,7 +2256,7 @@ fn production_with(storage_quota: &str, objectives: &str) -> String {
     )
 }
 
-const OBJECTIVES_BUT_THE_OWNER: &str = "  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n";
+const OBJECTIVES_BUT_THE_OWNER: &str = "  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n";
 
 async fn refused_with(tag: &str, text: &str) -> String {
     let path = config_file(tag, text);

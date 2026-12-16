@@ -1,0 +1,257 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Host's calls at the Audit and Inventory Plane its platform record names, when they run in
+//! another process: each on that Plane's Peer API, at the record's `peer`
+//! (`req1-iam-community.md` Platform Plane, Start; Audit Plane; Inventory Plane; APIs).
+//!
+//! ```text
+//! Host  ── TLS 1.3, its attestation shown ── the server proved the Plane the record names,
+//!          under platform.anchor, before any byte is sent
+//!       ── POST /host/v1/registrations/challenge, enroll, register   (PeerCoordinator)
+//!       ── POST /host/v1/audit-ship, /audit-ship/heartbeat            (PeerAuditPlane)
+//!       ── POST /host/v1/inventory-report, /inventory-report/heartbeat (PeerInventoryPlane)
+//! ```
+//!
+//! | Rule             | Here                                                                       |
+//! | ---------------- | -------------------------------------------------------------------------- |
+//! | who answers      | the server's attestation proves the identifier the record names, never the name it was dialled by |
+//! | one token a call | the caller's own, from its attestation, its `aud` the Plane: a space's trail with the space's, the Host's trail, its heartbeat and its report with the Host's |
+//! | a refusal        | answered with its code, so the Host tells one to send again from one for good |
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::BoxFuture;
+use permguard_core::identifier::Identifier;
+use permguard_host::audit::ship::{self, Shipper};
+use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
+use permguard_host::inventory;
+use permguard_host::membership::registration::host::{Coordinator, SharedPeers};
+use permguard_host::session::Refusal;
+use permguard_host::spaces::PlaneId;
+use serde::Deserialize;
+
+use crate::endpoint::Endpoint;
+use crate::http::Client;
+use crate::registration::{PeerCoordinator, Sources, TIMEOUT, refused, unavailable};
+use crate::tls::{ServerTrusted, TlsOptions};
+
+/// What every delivery answers: the Plane's acknowledgement, base64url.
+#[derive(Deserialize)]
+struct Acked {
+    ack: String,
+}
+
+/// One delivery at `peer`, the server proved to be `plane`, with the token of `space`'s
+/// attestation (the Host's own under `None`): answers the acknowledgement's bytes.
+fn deliver(
+    sources: &Sources,
+    anchor: &Arc<PlatformAnchor>,
+    plane: &Identifier,
+    peer: &str,
+    space: Option<PlaneId>,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<Vec<u8>, Refusal> {
+    let endpoint = Endpoint::parse(peer).map_err(|error| unavailable(error.to_string()))?;
+    if !endpoint.is_tls() || endpoint.is_grpc() {
+        return Err(unavailable(format!(
+            "{peer}: a shared Plane's Peer API is reached over `https`"
+        )));
+    }
+    let source = sources(space).map_err(unavailable)?;
+    let tls = TlsOptions {
+        authorizer: Some(source.toward(Some(&plane.to_string()))),
+        server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(
+            Arc::clone(anchor),
+            plane.clone(),
+        )))),
+        ..TlsOptions::default()
+    };
+    let client = Client::new(TIMEOUT, tls, true).map_err(|error| unavailable(error.to_string()))?;
+    let acked: Acked = crate::rest::call(&client, &endpoint, "POST", path, Some(&body.to_string()))
+        .map_err(refused)?;
+    URL_SAFE_NO_PAD
+        .decode(&acked.ack)
+        .map_err(|_| unavailable("the acknowledgement is not base64url"))
+}
+
+fn encoded(
+    bytes: Result<Vec<u8>, permguard_host::identity::record::RecordError>,
+) -> Result<String, Refusal> {
+    bytes
+        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+        .map_err(|error| unavailable(error.0))
+}
+
+/// The Audit Plane each call names, on its Peer API: `audit.ship` and its heartbeat.
+pub struct PeerAuditPlane {
+    sources: Sources,
+    anchor: Arc<PlatformAnchor>,
+}
+
+impl ship::AuditPlane for PeerAuditPlane {
+    fn ship<'a>(
+        &'a self,
+        destination: &'a ship::Destination,
+        shipper: Shipper,
+        batch: &'a ship::Batch,
+    ) -> BoxFuture<'a, Result<ship::Ack, Refusal>> {
+        Box::pin(async move {
+            let space = match shipper {
+                Shipper::Host => None,
+                Shipper::Space(plane_id) => Some(PlaneId::from_bytes(plane_id)),
+            };
+            let body = serde_json::json!({ "batch": encoded(batch.encode())? });
+            let ack = deliver(
+                &self.sources,
+                &self.anchor,
+                &destination.audit_plane,
+                &destination.peer,
+                space,
+                "/host/v1/audit-ship",
+                &body,
+            )?;
+            ship::Ack::decode(&ack).map_err(|error| unavailable(error.0))
+        })
+    }
+
+    fn heartbeat<'a>(
+        &'a self,
+        destination: &'a ship::Destination,
+        heartbeat: &'a ship::Heartbeat,
+    ) -> BoxFuture<'a, Result<ship::HeartbeatAck, Refusal>> {
+        Box::pin(async move {
+            let body = serde_json::json!({ "heartbeat": encoded(heartbeat.encode())? });
+            let ack = deliver(
+                &self.sources,
+                &self.anchor,
+                &destination.audit_plane,
+                &destination.peer,
+                None,
+                "/host/v1/audit-ship/heartbeat",
+                &body,
+            )?;
+            ship::HeartbeatAck::decode(&ack).map_err(|error| unavailable(error.0))
+        })
+    }
+}
+
+/// The Inventory Plane each call names, on its Peer API: `inventory.report` and its heartbeat,
+/// with the Host's own token.
+pub struct PeerInventoryPlane {
+    sources: Sources,
+    anchor: Arc<PlatformAnchor>,
+}
+
+impl inventory::InventoryPlane for PeerInventoryPlane {
+    fn report<'a>(
+        &'a self,
+        destination: &'a inventory::Destination,
+        report: &'a [u8],
+    ) -> BoxFuture<'a, Result<inventory::Ack, Refusal>> {
+        Box::pin(async move {
+            let body = serde_json::json!({ "report": URL_SAFE_NO_PAD.encode(report) });
+            let ack = deliver(
+                &self.sources,
+                &self.anchor,
+                &destination.inventory_plane,
+                &destination.peer,
+                None,
+                "/host/v1/inventory-report",
+                &body,
+            )?;
+            inventory::Ack::decode(&ack).map_err(|error| unavailable(error.0))
+        })
+    }
+
+    fn heartbeat<'a>(
+        &'a self,
+        destination: &'a inventory::Destination,
+        heartbeat: &'a inventory::Heartbeat,
+    ) -> BoxFuture<'a, Result<inventory::Ack, Refusal>> {
+        Box::pin(async move {
+            let body = serde_json::json!({ "heartbeat": encoded(heartbeat.encode())? });
+            let ack = deliver(
+                &self.sources,
+                &self.anchor,
+                &destination.inventory_plane,
+                &destination.peer,
+                None,
+                "/host/v1/inventory-report/heartbeat",
+                &body,
+            )?;
+            inventory::Ack::decode(&ack).map_err(|error| unavailable(error.0))
+        })
+    }
+}
+
+/// The shared Planes of a platform record on their Peer API, every call with the token of the
+/// caller's own attestation from `sources`, each Plane proved under `anchor`.
+pub struct OnPeer {
+    sources: Sources,
+    anchor: Arc<PlatformAnchor>,
+}
+
+impl OnPeer {
+    pub fn new(sources: Sources, anchor: Arc<PlatformAnchor>) -> Self {
+        Self { sources, anchor }
+    }
+}
+
+impl SharedPeers for OnPeer {
+    fn coordinator(
+        &self,
+        identifier: &Identifier,
+        peer: &str,
+    ) -> Result<Arc<dyn Coordinator>, String> {
+        Ok(Arc::new(PeerCoordinator::new(
+            identifier.clone(),
+            peer,
+            Arc::clone(&self.sources),
+            Arc::new(UnderAnchor::new(
+                Arc::clone(&self.anchor),
+                identifier.clone(),
+            )),
+        )?))
+    }
+
+    fn audit(&self) -> Arc<dyn ship::AuditPlane> {
+        Arc::new(PeerAuditPlane {
+            sources: Arc::clone(&self.sources),
+            anchor: Arc::clone(&self.anchor),
+        })
+    }
+
+    fn inventory(&self) -> Arc<dyn inventory::InventoryPlane> {
+        Arc::new(PeerInventoryPlane {
+            sources: Arc::clone(&self.sources),
+            anchor: Arc::clone(&self.anchor),
+        })
+    }
+}
+
+/// The shared Planes of the Host composed under `context`, reached on their Peer API: each call
+/// with the token of the caller's attestation, at the Authority Plane its platform record names,
+/// proved under `platform.anchor`. What a composition hands its drivers.
+#[cfg(feature = "peer")]
+pub fn peers(
+    config: &permguard_core::Config,
+    context: &permguard_core::ServerContext<'_>,
+) -> anyhow::Result<Arc<dyn SharedPeers>> {
+    let sources = Arc::new(
+        crate::registration::SpaceSources::of(config, context).map_err(anyhow::Error::msg)?,
+    );
+    let named = config
+        .platform()
+        .ok_or_else(|| anyhow::anyhow!("`platform` names no Platform Plane"))?;
+    let anchor = Arc::new(
+        PlatformAnchor::read(&config.resolve(named.anchor())).map_err(anyhow::Error::msg)?,
+    );
+    Ok(Arc::new(OnPeer::new(
+        Arc::new(move |space| sources.source(space)),
+        anchor,
+    )))
+}

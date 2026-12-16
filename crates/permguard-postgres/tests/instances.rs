@@ -112,10 +112,6 @@ fn instances_that_publish_together_keep_one_record_on_postgresql() {
     let rings = instances(&server, &scratch.schema, |database| {
         PostgresRing::new(database, "host-signing")
     });
-    let members = instances(&server, &scratch.schema, |database| {
-        PostgresMembers::new(database, permguard_host::membership::sides::testing::SPACE)
-    });
-    let membership = [7u8; 16];
     for round in 1..=ROUNDS {
         let published = together(&identities, |instance, identity| {
             identity.publish_public(round, &[instance as u8; 32])
@@ -132,11 +128,6 @@ fn instances_that_publish_together_keep_one_record_on_postgresql() {
         let thumbprint = format!("thumb-{round}");
         let published = together(&rings, |instance, ring| {
             ring.publish_public(&thumbprint, &[instance as u8; 40])
-        });
-        assert_eq!(published.iter().filter(|answer| answer.is_ok()).count(), 1);
-
-        let published = together(&members, |instance, store| {
-            store.publish_checkpoint(&membership, "security:host", round, &[instance as u8; 8])
         });
         assert_eq!(published.iter().filter(|answer| answer.is_ok()).count(), 1);
     }
@@ -163,7 +154,7 @@ fn instances_that_change_one_document_together_lose_no_change_on_postgresql() {
     });
     const EACH: u64 = 10;
     let membership = [7u8; 16];
-    let doc = Doc::Acks {
+    let doc = Doc::Progress {
         membership: &membership,
         task: "events.ship",
     };

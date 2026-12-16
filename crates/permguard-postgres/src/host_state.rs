@@ -10,6 +10,7 @@
 //! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space                |
 //! | `host/platform.cbor`  | [`SharedPlatform`]: `permguard_platform`, the document, one row   |
 //! | `host/RESTORE`        | [`SharedRestore`]: `permguard_restore`, the marker, one row       |
+//! | `host/shipped.cbor`   | [`SharedShipped`]: `permguard_shipped`, what the Audit Plane acknowledged, one row |
 //! | `host/registered`     | [`crate::registrations::SharedRegistered`]: `permguard_registered`, one row |
 //! | the volume's `LOCK`   | the lease [`HOST_LEASE`], checked in the transaction of each write |
 //!
@@ -240,6 +241,58 @@ impl permguard_host::platform::PlatformStore for SharedPlatform {
                 "INSERT INTO permguard_platform (document) VALUES ($1)
                  ON CONFLICT (only_one) DO UPDATE SET document = EXCLUDED.document",
                 &[&document],
+            )
+            .map(|_| ())
+        })
+    }
+}
+
+/// What the Audit Plane acknowledged of a shared Host's trails: `permguard_shipped`, one row every
+/// instance reads, as a Host on a volume keeps `host/shipped.cbor` (`req1-iam-community.md` Audit
+/// Plane, Kept first: "the Host keeps the acknowledgement"). Written under the Host's lease, which
+/// a write takes for itself and releases, as the Host's registrations are: an instance that lost
+/// it writes nothing.
+pub struct SharedShipped {
+    database: Database,
+    holder: String,
+}
+
+impl SharedShipped {
+    /// The acknowledgements of `database`, written by `holder`.
+    pub fn new(database: Database, holder: impl Into<String>) -> Self {
+        Self {
+            database,
+            holder: holder.into(),
+        }
+    }
+}
+
+impl permguard_host::audit::ship::ShippedStore for SharedShipped {
+    fn load(&self) -> Result<permguard_host::audit::ship::Shipped, String> {
+        let held: Option<Vec<u8>> = self
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_opt("SELECT shipped FROM permguard_shipped", &[])?
+                    .map(|row| row.get(0)))
+            })
+            .map_err(said)?;
+        held.map_or_else(
+            || Ok(permguard_host::audit::ship::Shipped::default()),
+            |held| {
+                permguard_host::audit::ship::Shipped::decode(&held)
+                    .map_err(|error| format!("the Host's audit.ship acknowledgements: {error}"))
+            },
+        )
+    }
+
+    fn store(&self, shipped: &permguard_host::audit::ship::Shipped) -> Result<(), String> {
+        let body = shipped.encode().map_err(|error| error.to_string())?;
+        under_lease(&self.database, &self.holder, |unit| {
+            unit.execute(
+                "INSERT INTO permguard_shipped (shipped) VALUES ($1)
+                 ON CONFLICT (only_one) DO UPDATE SET shipped = EXCLUDED.shipped",
+                &[&body],
             )
             .map(|_| ())
         })

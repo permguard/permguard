@@ -32,6 +32,7 @@ pub mod identity;
 pub mod imports;
 pub mod keys;
 pub mod members;
+pub mod peer_planes;
 pub mod plans;
 pub mod registrations;
 pub mod replay;
@@ -283,6 +284,9 @@ pub struct HostApi {
     authority: Option<Arc<crate::authz::AuthorityTrust>>,
     /// Each space's attestation, the Host's first (`permguard host attestation show`).
     attestations: Vec<crate::attestation::SpaceAttestation>,
+    /// The Audit and Inventory Planes of this Host the Peer API serves, each published once its
+    /// Plane composed.
+    peer_planes: Arc<peer_planes::PeerServedPlanes>,
 }
 
 /// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
@@ -337,7 +341,15 @@ impl HostApi {
             shipping: None,
             authority: None,
             attestations: Vec::new(),
+            peer_planes: Arc::default(),
         }
+    }
+
+    /// The same, its Peer API serving the shared Planes `planes` holds, as each is published.
+    #[must_use]
+    pub fn with_peer_planes(mut self, planes: Arc<peer_planes::PeerServedPlanes>) -> Self {
+        self.peer_planes = planes;
+        self
     }
 
     /// This facade listing `attestations`, each space's, the Host's first

@@ -295,18 +295,10 @@ pub(super) fn audit(
             class,
             resource,
             period,
-            membership,
             out,
         } => {
             let held = host
-                .audit_checkpoints(
-                    &class,
-                    &AuditCheckpointQuery {
-                        resource,
-                        period,
-                        membership,
-                    },
-                )
+                .audit_checkpoints(&class, &AuditCheckpointQuery { resource, period })
                 .map_err(failed)?;
             if let Some(out) = out {
                 write_checkpoints(globals, &out, &held)?;

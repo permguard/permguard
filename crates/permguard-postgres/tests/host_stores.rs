@@ -309,6 +309,48 @@ fn the_audit_trails_keep_their_contract_on_postgresql() {
     permguard_host::audit::suite::run(&|| Arc::new(PostgresTrails::new(cases.next())));
 }
 
+/// SEC-042: what the Audit Plane acknowledged of a shared Host's trails keeps the contract of a
+/// volume's `host/shipped.cbor`, each handle another instance writing under the Host's lease, and
+/// nothing is written while another instance holds it.
+#[test]
+fn sec_042_the_audit_ship_acknowledgements_keep_their_contract_on_postgresql() {
+    use permguard_host::audit::ship::ShippedStore as _;
+    use permguard_postgres::host_state::{HOST_LEASE, SharedShipped};
+
+    let Some(server) =
+        server("sec_042_the_audit_ship_acknowledgements_keep_their_contract_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let instances = std::sync::atomic::AtomicUsize::new(0);
+    permguard_host::audit::suite::shipped(&|| {
+        let named = instances.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(SharedShipped::new(
+            permguard_postgres::Database::clone(&database),
+            format!("instance-{named}"),
+        ))
+    });
+
+    let holding = permguard_postgres::lease::acquire(
+        &database,
+        HOST_LEASE,
+        "holder",
+        std::time::Duration::from_secs(30),
+    )
+    .expect("the database answers")
+    .expect("the lease is free");
+    let late = SharedShipped::new(permguard_postgres::Database::clone(&database), "late");
+    let kept = late.load().expect("loads");
+    let refused = late
+        .store(&Default::default())
+        .expect_err("another instance holds the Host's lease");
+    assert!(refused.contains("lease"), "{refused}");
+    assert_eq!(late.load().expect("loads"), kept, "nothing written");
+    permguard_postgres::lease::release(&database, &holding).expect("released");
+}
+
 #[test]
 fn the_key_slots_keep_their_contract_on_postgresql() {
     let Some(server) = server("the_key_slots_keep_their_contract_on_postgresql") else {

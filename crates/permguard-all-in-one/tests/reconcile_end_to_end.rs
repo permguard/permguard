@@ -1,0 +1,1012 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! A Control Plane restored `dr` is reconciled from the Audit Plane its Host shipped to, end to
+//! end, and stays not ready when that Audit Plane is lost (`req1-iam-community.md` Restore and
+//! clone: `restore reconcile`, the case table, the states; Audit Plane, `audit.ship`; SEC-010,
+//! SEC-027).
+//!
+//! Three processes on one development authority: the Platform Plane alone; a Host running the
+//! Authority, Audit and Inventory Plane, its Peer API named as their `peer`; and a Host running a
+//! Control Plane, which ships its trails to that Audit Plane. The Control Plane's Host:
+//!
+//! 1. makes a zone, a security mutation, shipped and sealed at the Audit Plane;
+//! 2. is backed up while it runs, through its Operations API, the volume copied inside the
+//!    barrier;
+//! 3. past the snapshot, takes the zone away, makes another and fences a tenant, each shipped and
+//!    sealed;
+//! 4. is stopped, its volume replaced by the snapshot, the claim raised, restored `dr`.
+//!
+//! Then `restore reconcile` reads the Host's trails at the Audit Plane, verified by their seals,
+//! and replays the mutations past the snapshot: the space settles `reconciled` at the last number
+//! shipped, a second run changes nothing, and the Control Plane, started again, serves the state
+//! after them: the deleted zone not brought back. With the Audit Plane lost, nothing is proved:
+//! `recovery_uncertain`, the Control Plane serves nothing, and only the operator's confirmation
+//! settles it, `risk_accepted`, never `reconciled`.
+
+#![allow(clippy::expect_used)]
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use permguard_audit_plane::store::Store as _;
+use permguard_core::identifier::Kind;
+use permguard_core::security::SecuritySeq;
+use permguard_host::restore::RestoreStore as _;
+use permguard_host::spaces::PlaneId;
+
+const PREFIX: &str = "permguard://localhost/global/local";
+const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
+const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+/// A tenant other than the fixed two, fenced past the snapshot.
+const FENCED: &str = "0198f2aa-0000-7000-8000-0000000000c1";
+
+fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PERMGUARD_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("its address")
+        .port()
+}
+
+/// The scratch directory of the three volumes, removed at the end.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A process on a volume, stopped when dropped.
+struct Running(Child);
+
+impl Running {
+    /// Asked to stop as an orchestrator asks, SIGTERM, then waited for: its volume released.
+    #[cfg(unix)]
+    fn stop(mut self) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The ports the three processes listen on.
+#[derive(Clone, Copy)]
+struct Ports {
+    platform: u16,
+    authority: u16,
+    audit: u16,
+    inventory: u16,
+    shared_peer: u16,
+    control: u16,
+    control_peer: u16,
+    control_admin: u16,
+}
+
+/// What every Host's configuration starts with: the Platform Plane it reads, and its trails
+/// sealed and shipped every two seconds.
+fn common(ports: Ports) -> String {
+    format!(
+        "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+         log:\n  level: info\n  format: json\n\
+         platform:\n  url: https://localhost:{platform}\n  identifier: {PLATFORM_PLANE}\n  \
+         anchor: tls/ca.pem\n  refresh: 2s\n\
+         audit:\n  ship_interval: 2s\n  checkpoint_interval: 2s\n\
+         inventory:\n  report_interval: 2s\n\
+         revocation:\n  refresh: 2s\n\
+         operations:\n\
+         \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
+         \x20 secrets: {{ provider: directory }}\n",
+        platform = ports.platform,
+    )
+}
+
+fn write(dir: &Path, text: &str) {
+    std::fs::create_dir_all(dir).expect("the volume");
+    std::fs::write(dir.join("config.yml"), text).expect("the config writes");
+}
+
+/// The Platform Plane alone, naming the shared Planes at their Peer API.
+fn configure_platform(dir: &Path, ports: Ports) {
+    write(
+        dir,
+        &format!(
+            "{common}host:\n  addr: 127.0.0.1:{host}\n\
+             runtime:\n  planes: [platform]\n\
+             platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{platform} }}\n  \
+             authority:\n    identifier: {AUTHORITY_PLANE}\n    url: https://localhost:{authority}\n  \
+             audit:\n    identifier: {AUDIT_PLANE}\n    peer: https://audit-plane.localhost:{peer}\n    \
+             url: https://audit-plane.localhost:{audit}\n    history: []\n  \
+             inventory:\n    identifier: {INVENTORY_PLANE}\n    peer: https://inventory-plane.localhost:{peer}\n    \
+             url: https://localhost:{inventory}\n    history: []\n",
+            common = common(ports),
+            host = free_port(),
+            platform = ports.platform,
+            authority = ports.authority,
+            audit = ports.audit,
+            inventory = ports.inventory,
+            peer = ports.shared_peer,
+        ),
+    );
+}
+
+/// The Authority, Audit and Inventory Plane, their Peer API on `shared_peer`.
+fn configure_shared(dir: &Path, ports: Ports) {
+    write(
+        dir,
+        &format!(
+            "{common}host:\n  addr: 127.0.0.1:{host}\n\
+             peer:\n  addr: 127.0.0.1:{peer}\n\
+             runtime:\n  planes: [authority, audit, inventory]\n\
+             authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
+             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
+             inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+            common = common(ports),
+            host = free_port(),
+            peer = ports.shared_peer,
+            authority = ports.authority,
+            audit = ports.audit,
+            inventory = ports.inventory,
+        ),
+    );
+}
+
+/// A Host running a Control Plane, its public listener and its Operations API asking for an
+/// attestation.
+fn configure_control(dir: &Path, ports: Ports) {
+    write(
+        dir,
+        &format!(
+            "{common}host:\n  addr: 127.0.0.1:{host}\n\
+             admin:\n  addr: 127.0.0.1:{admin}\n  \
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             peer:\n  addr: 127.0.0.1:{peer}\n\
+             runtime:\n  planes: [control]\n\
+             controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
+             public_url: \"https://localhost:{control}\", \
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }} }}\n",
+            common = common(ports),
+            host = free_port(),
+            admin = ports.control_admin,
+            peer = ports.control_peer,
+            control = ports.control,
+        ),
+    );
+}
+
+/// Starts the process on `dir`, configured already, and waits until it serves, and its Peer API
+/// listens when `peer`.
+fn start(dir: &Path, peer: bool) -> Running {
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
+        .spawn()
+        .expect("the runtime starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut seen = String::new();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut buffer = [0u8; 4096];
+    let started = |seen: &str| {
+        seen.contains("server.started") && (!peer || seen.contains("peer_api.listening"))
+    };
+    while Instant::now() < deadline && !started(&seen) {
+        match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
+        }
+    }
+    let running = Running(child);
+    assert!(
+        started(&seen),
+        "{seen}\n{}",
+        std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default()
+    );
+    let log = dir.join("stdout.log");
+    std::thread::spawn(move || {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = std::io::copy(&mut stdout, &mut file);
+        }
+    });
+    running
+}
+
+/// Every process signs under one development authority: the first one's, copied to the others
+/// before they first start.
+fn share_authority(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to.join("tls")).expect("tls");
+    for name in ["ca.pem", "ca.key", "ca.crl", "server.pem", "server.key"] {
+        let source = from.join("tls").join(name);
+        if source.exists() {
+            std::fs::copy(&source, to.join("tls").join(name)).expect("copied");
+        }
+    }
+}
+
+fn logged(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("stdout.log")).unwrap_or_default()
+}
+
+/// The SHA-256 of the certificate in the PEM file `pem`, in DER, as lower-case hex.
+fn fingerprint(pem: &Path) -> String {
+    use base64::Engine as _;
+    let text = std::fs::read_to_string(pem).expect("the certificate reads");
+    let body: String = text
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .expect("PEM is base64");
+    ring::digest::digest(&ring::digest::SHA256, &der)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The CLI's credential: the development administrator's certificate, which the Authority Plane's
+/// Host wrote, through the Platform Plane under its anchor.
+fn credential(shared: &Path, ports: Ports) -> Vec<String> {
+    let tls = shared.join("tls");
+    let path = |name: &str| tls.join(name).display().to_string();
+    [
+        "--config".to_owned(),
+        shared.join("cli/config.yml").display().to_string(),
+        "--tls-ca-file".to_owned(),
+        path("ca.pem"),
+        "--tls-cert-file".to_owned(),
+        path("administrator.pem"),
+        "--tls-key-file".to_owned(),
+        path("administrator.key"),
+        "--platform-endpoint".to_owned(),
+        format!("https://localhost:{}", ports.platform),
+        "--platform-anchor".to_owned(),
+        path("ca.pem"),
+        "--platform".to_owned(),
+        PLATFORM_PLANE.to_owned(),
+    ]
+    .to_vec()
+}
+
+/// What one command line answered: its status, its report on stdout as JSON when it is one, and
+/// its refusal's code on stderr.
+struct Answered {
+    status: u8,
+    report: serde_json::Value,
+    code: String,
+    said: String,
+}
+
+/// Runs the CLI with `args` after the administrator's credential, under `-o json`.
+fn cli(shared: &Path, ports: Ports, args: &[&str]) -> Answered {
+    let mut line = vec!["permguard".to_owned()];
+    line.extend(credential(shared, ports));
+    line.extend(["-o".to_owned(), "json".to_owned()]);
+    line.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let captured = permguard_cli::shell::run_captured(line, false);
+    let said = String::from_utf8_lossy(&captured.stderr).into_owned();
+    Answered {
+        status: captured.status,
+        report: serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null),
+        code: serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|refusal| refusal["code"].as_str().map(str::to_owned))
+            .unwrap_or_default(),
+        said,
+    }
+}
+
+/// A command line that succeeds, and its report; the first call after a change of rights may meet
+/// the token it revoked, dropped, and the next asks a new one.
+fn ok(shared: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
+    let mut answered = cli(shared, ports, args);
+    if answered.status != 0 && answered.code == "unauthenticated" {
+        answered = cli(shared, ports, args);
+    }
+    assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+    answered.report
+}
+
+/// The test the offline command line runs in, when this test binary is started for it.
+const OFFLINE_CLI: &str = "an_offline_command_line_in_a_process_of_its_own";
+/// The command line it runs, as a JSON array.
+const OFFLINE_LINE: &str = "RECONCILE_END_TO_END_OFFLINE_LINE";
+
+/// Runs the command line `OFFLINE_LINE` names and exits with its status; nothing when it names
+/// none.
+#[test]
+fn an_offline_command_line_in_a_process_of_its_own() {
+    let Ok(line) = std::env::var(OFFLINE_LINE) else {
+        return;
+    };
+    let line: Vec<String> = serde_json::from_str(&line).expect("a command line");
+    let captured = permguard_cli::shell::run_captured(line, false);
+    print!("{}", String::from_utf8_lossy(&captured.stdout));
+    eprint!("{}", String::from_utf8_lossy(&captured.stderr));
+    std::process::exit(i32::from(captured.status));
+}
+
+/// Runs the offline command `line` on the volume `dir` in a process of its own, as an operator
+/// does with every instance stopped: its claim on the volume ends with its process.
+fn offline_answer(dir: &Path, line: &[String]) -> std::process::Output {
+    Command::new(std::env::current_exe().expect("this test binary"))
+        .args([OFFLINE_CLI, "--exact", "--nocapture"])
+        .env(OFFLINE_LINE, serde_json::to_string(line).expect("JSON"))
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .output()
+        .expect("the offline command runs")
+}
+
+fn offline(dir: &Path, line: &[String]) -> std::process::Output {
+    let ran = offline_answer(dir, line);
+    assert!(
+        ran.status.success(),
+        "{line:?}: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    ran
+}
+
+/// Copies the tree `from` to `to`, files and directories, `to` created.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the copy's directory");
+    for entry in std::fs::read_dir(from).expect("the tree lists") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("the file copies");
+        }
+    }
+}
+
+/// Copies the tree `from` to `to` as it is found while another process writes it: `None` when a
+/// file goes away under the copy.
+fn copy_tree_as_found(from: &Path, to: &Path) -> Option<()> {
+    std::fs::create_dir_all(to).ok()?;
+    for entry in std::fs::read_dir(from).ok()? {
+        let entry = entry.ok()?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().ok()?.is_dir() {
+            copy_tree_as_found(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target).ok()?;
+        }
+    }
+    Some(())
+}
+
+/// What a restore brings back of a volume: everything but the configuration, the certificates the
+/// test's clients hold, the runtime's logs, the plans and the snapshot itself.
+fn volume_entries(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("the volume lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "snapshot" | "cli" | "tls" | "config.yml" | "stderr.log" | "stdout.log"
+            ) && !name.ends_with(".plan")
+                && !name.ends_with(".token")
+        })
+        .collect()
+}
+
+/// What the Audit Plane on `shared` keeps of the space `plane_id` of the Host `host_id`: the last
+/// `security_seq` number it holds, once every trail holding a security record is sealed past its
+/// last one, so reconcile counts it.
+///
+/// The store is read from a copy of its directory: opening it removes a batch its trail does not
+/// name yet, which the running Audit Plane may be about to name. A copy torn by a write under way
+/// reads as nothing yet, and the next look copies again.
+fn sealed_number(shared: &Path, host_id: &[u8; 16], plane_id: &[u8; 16]) -> Option<u64> {
+    let space = permguard_host::spaces::space_at(shared, Kind::AuditPlane).ok()??;
+    let data = permguard_host::spaces::state_dir(shared, &space).ok()?;
+    let copy = shared
+        .parent()
+        .expect("the scratch directory")
+        .join("audit-copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    copy_tree_as_found(data.path(), &copy)?;
+    let store = permguard_audit_plane::store::files::FileStore::open(
+        permguard_host::storage::Dir::create_root(&copy).ok()?,
+        permguard_host::storage::journal::Options::default(),
+    )
+    .ok()?;
+    let mut highest = None;
+    for trail in store.host_trails(host_id).ok()? {
+        if trail.key.plane_id.as_ref() != Some(plane_id) {
+            continue;
+        }
+        let digest = trail.digest();
+        let records = store.records(&digest, trail.first_seq, 10_000).ok()?;
+        let Some((last_seq, number)) = records
+            .iter()
+            .filter_map(|record| record.security_seq.map(|(_, number)| (record.seq, number)))
+            .max_by_key(|(_, number)| *number)
+        else {
+            continue;
+        };
+        let sealed = store.seals(&digest).ok()?.last().map(|seal| seal.last_seq);
+        if sealed.is_none_or(|sealed| sealed < last_seq) {
+            return None;
+        }
+        highest = highest.max(Some(number));
+    }
+    highest
+}
+
+/// Waits until `done` answers something, at most two minutes, failing with `what` and the logs.
+fn wait_for<T>(dirs: &[&Path], what: &str, mut done: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Some(found) = done() {
+            return found;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}, never seen:\n{}",
+            dirs.iter()
+                .map(|dir| logged(dir))
+                .collect::<Vec<_>>()
+                .join("\n----\n")
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The three processes, the Control Plane's Host backed up and then changed past its snapshot,
+/// stopped and restored `dr`: what each test reconciles.
+struct Restored {
+    _scratch: Scratch,
+    ports: Ports,
+    _platform: Running,
+    shared: Option<Running>,
+    shared_dir: PathBuf,
+    control_dir: PathBuf,
+    control_plane: String,
+    plane_id: PlaneId,
+    /// The last `security_seq` the Control Plane's space took, all of it shipped and sealed.
+    last: SecuritySeq,
+    /// The zone made before the snapshot, deleted past it, and the one made past it.
+    deleted: String,
+    made: String,
+}
+
+impl Restored {
+    fn dirs(&self) -> [&Path; 2] {
+        [&self.shared_dir, &self.control_dir]
+    }
+
+    /// The zones commands toward the Control Plane.
+    fn zones(&self, args: &[&str]) -> Answered {
+        let endpoint = format!("https://localhost:{}", self.ports.control);
+        let mut line = vec![
+            "--control-plane",
+            self.control_plane.as_str(),
+            "--control-endpoint",
+            endpoint.as_str(),
+        ];
+        line.extend(args);
+        let first = cli(&self.shared_dir, self.ports, &line);
+        if first.status != 0 && first.code == "unauthenticated" {
+            return cli(&self.shared_dir, self.ports, &line);
+        }
+        first
+    }
+
+    /// `restore reconcile` on the stopped Control Plane's Host, with the administrator's
+    /// credential, and more arguments.
+    fn reconcile(&self, more: &[&str]) -> std::process::Output {
+        let mut line = vec!["permguard".to_owned()];
+        line.extend(credential(&self.shared_dir, self.ports));
+        line.extend(
+            [
+                "restore",
+                "reconcile",
+                "--volume",
+                &self.control_dir.display().to_string(),
+                "--server-config",
+                &self.control_dir.join("config.yml").display().to_string(),
+                "-o",
+                "json",
+            ]
+            .iter()
+            .map(|arg| (*arg).to_owned()),
+        );
+        line.extend(more.iter().map(|arg| (*arg).to_owned()));
+        offline_answer(&self.control_dir, &line)
+    }
+
+    fn marker(&self) -> permguard_host::restore::Marker {
+        let held =
+            permguard_host::storage::volume::hold(&self.control_dir).expect("the volume is held");
+        permguard_host::restore::VolumeRestore(&held)
+            .load()
+            .expect("reads")
+            .expect("restored")
+    }
+}
+
+/// Steps 1 to 4 of the module's documentation, in `name`'s scratch directory.
+#[cfg(unix)]
+fn restored(name: &str) -> Restored {
+    let root = std::env::temp_dir().join(format!("permguard-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let scratch = Scratch(root.clone());
+    let (platform_dir, shared_dir, control_dir) = (
+        root.join("platform"),
+        root.join("shared"),
+        root.join("control"),
+    );
+    let ports = Ports {
+        platform: free_port(),
+        authority: free_port(),
+        audit: free_port(),
+        inventory: free_port(),
+        shared_peer: free_port(),
+        control: free_port(),
+        control_peer: free_port(),
+        control_admin: free_port(),
+    };
+    configure_platform(&platform_dir, ports);
+    let platform = start(&platform_dir, false);
+    share_authority(&platform_dir, &shared_dir);
+    share_authority(&platform_dir, &control_dir);
+
+    // The Control Plane's Host first starts with no shared Plane to reach: its identity provisioned,
+    // nothing registered nor shipped by this boot (D-WP26-12). Stopped, the administrator is made
+    // its recovery principal offline, for its Operations API.
+    configure_control(&control_dir, ports);
+    start(&control_dir, true).stop();
+    configure_shared(&shared_dir, ports);
+    let shared = start(&shared_dir, true);
+    offline(
+        &control_dir,
+        &[
+            "permguard",
+            "host",
+            "grants",
+            "bootstrap",
+            "--volume",
+            &control_dir.display().to_string(),
+            "--fingerprint",
+            &fingerprint(&shared_dir.join("tls/administrator.pem")),
+        ]
+        .map(str::to_owned),
+    );
+    let control_plane =
+        permguard_host::attestation::identifier_of(&control_dir.join("tls/control-plane.pem"))
+            .expect("the Control Plane's attestation")
+            .to_string();
+
+    // The rights of the specification's table, and the administrator's: zones and fences on the
+    // Control Plane, and the trails at the Audit Plane, which reconcile reads (D-635).
+    let host_prefix = format!("{PREFIX}/host/");
+    let control_prefix = format!("{PREFIX}/control-plane/");
+    for (identifier, resource, scope) in [
+        (
+            host_prefix.as_str(),
+            AUDIT_PLANE,
+            "host-member@plane/audit/*",
+        ),
+        (
+            host_prefix.as_str(),
+            INVENTORY_PLANE,
+            "host-member@plane/inventory/*",
+        ),
+        (
+            control_prefix.as_str(),
+            AUDIT_PLANE,
+            "audit-member@plane/audit/*",
+        ),
+        (
+            control_prefix.as_str(),
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
+        (AUTHORITY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
+        (INVENTORY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
+        (AUDIT_PLANE, AUTHORITY_PLANE, "key-reporter@plane/authority"),
+        (
+            INVENTORY_PLANE,
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
+        (
+            ADMINISTRATOR,
+            control_plane.as_str(),
+            "zone-manager@plane/control/*",
+        ),
+        (ADMINISTRATOR, AUDIT_PLANE, "auditor@plane/audit/*"),
+    ] {
+        ok(
+            &shared_dir,
+            ports,
+            &[
+                "authority",
+                "rights",
+                "set",
+                identifier,
+                "--resource",
+                resource,
+                "--scope",
+                scope,
+            ],
+        );
+    }
+
+    let control = start(&control_dir, true);
+    let host = permguard_host::attestation::identifier_of(&control_dir.join("tls/host.pem"))
+        .expect("the Host's attestation");
+    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
+        .expect("a host_id");
+    let space = permguard_host::spaces::space_at(&control_dir, Kind::ControlPlane)
+        .expect("the registry reads")
+        .expect("the Control Plane's space");
+    let plane_id = space.plane_id();
+    let mut world = Restored {
+        _scratch: scratch,
+        ports,
+        _platform: platform,
+        shared: Some(shared),
+        shared_dir,
+        control_dir,
+        control_plane,
+        plane_id,
+        last: SecuritySeq::FIRST,
+        deleted: String::new(),
+        made: String::new(),
+    };
+    let shipped = |world: &Restored, number: u64| {
+        wait_for(
+            &world.dirs(),
+            &format!("the security_seq {number} shipped and sealed at the Audit Plane"),
+            || {
+                sealed_number(&world.shared_dir, &host_id, plane_id.as_bytes())
+                    .filter(|held| *held >= number)
+            },
+        )
+    };
+
+    // 1. A zone, a security mutation, shipped and sealed at the Audit Plane.
+    let created = world.zones(&["zones", "create", "before"]);
+    assert_eq!(created.status, 0, "{}", created.said);
+    world.deleted = created.report["zone"]["id"]
+        .as_str()
+        .or_else(|| created.report["id"].as_str())
+        .expect("the zone's id")
+        .to_owned();
+    let snapshot_number = shipped(&world, 1);
+
+    // 2. Backed up while it runs: the barrier raised, the volume copied inside it, the backup
+    //    finalized.
+    let operations = format!("https://localhost:{}", ports.control_admin);
+    let token = world.control_dir.join("backup.token");
+    ok(
+        &world.shared_dir,
+        ports,
+        &[
+            "--host-endpoint",
+            &operations,
+            "host",
+            "backup",
+            "prepare",
+            "--token-out",
+            token.to_str().expect("UTF-8"),
+        ],
+    );
+    let snapshot = world.control_dir.join("snapshot");
+    let entries = volume_entries(&world.control_dir);
+    for name in &entries {
+        let from = world.control_dir.join(name);
+        if from.is_dir() {
+            copy_tree(&from, &snapshot.join(name));
+        } else {
+            std::fs::create_dir_all(&snapshot).expect("the snapshot");
+            std::fs::copy(&from, snapshot.join(name)).expect("copied");
+        }
+    }
+    ok(
+        &world.shared_dir,
+        ports,
+        &[
+            "--host-endpoint",
+            &operations,
+            "host",
+            "backup",
+            "finalize",
+            "--backup-token-file",
+            token.to_str().expect("UTF-8"),
+            "--snapshot-id",
+            "copy:reconcile",
+        ],
+    );
+
+    // 3. Past the snapshot: the zone taken away, another made, a tenant fenced; each shipped.
+    let deleted = world.zones(&["zones", "delete", &world.deleted.clone()]);
+    assert_eq!(deleted.status, 0, "{}", deleted.said);
+    let made = world.zones(&["zones", "create", "after"]);
+    assert_eq!(made.status, 0, "{}", made.said);
+    world.made = made.report["zone"]["id"]
+        .as_str()
+        .or_else(|| made.report["id"].as_str())
+        .expect("the zone's id")
+        .to_owned();
+    let fenced = world.zones(&["tenants", "fence", FENCED, "--state", "suspended"]);
+    assert_eq!(fenced.status, 0, "{}", fenced.said);
+    let shipped_number = shipped(&world, snapshot_number + 3);
+    control.stop();
+
+    // Everything the space took is at the Audit Plane, sealed: the last number it holds.
+    let last = {
+        let held =
+            permguard_host::storage::volume::hold(&world.control_dir).expect("the volume is held");
+        permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
+            .expect("the journal")
+            .last_security_seq(&plane_id)
+            .expect("the space took numbers")
+    };
+    assert_eq!(last.number(), shipped_number, "every number shipped");
+    world.last = last;
+
+    // 4. The snapshot restored in place of the volume, for disaster recovery: the previous owner
+    //    fenced by a raised claim, then the plan and its run.
+    for name in volume_entries(&world.control_dir) {
+        let path = world.control_dir.join(&name);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).expect("removed");
+        } else {
+            std::fs::remove_file(&path).expect("removed");
+        }
+    }
+    for name in &entries {
+        let from = snapshot.join(name);
+        if from.is_dir() {
+            copy_tree(&from, &world.control_dir.join(name));
+        } else {
+            std::fs::copy(&from, world.control_dir.join(name)).expect("copied back");
+        }
+    }
+    let boot = permguard_host::identity::record::Boot::decode(
+        &std::fs::read(world.control_dir.join("host/identity/BOOT")).expect("a start recorded"),
+    )
+    .expect("a BOOT");
+    permguard_host::storage::volume::set_claim(&world.control_dir, boot.generation + 1)
+        .expect("claimed");
+    let volume = world.control_dir.display().to_string();
+    let config = world.control_dir.join("config.yml").display().to_string();
+    let plan = world.control_dir.join("restore.plan").display().to_string();
+    offline(
+        &world.control_dir,
+        &[
+            "permguard",
+            "restore",
+            "plan",
+            "--volume",
+            &volume,
+            "--server-config",
+            &config,
+            "--mode",
+            "dr",
+            "--reason",
+            "the volume is lost",
+            "--out",
+            &plan,
+        ]
+        .map(str::to_owned),
+    );
+    offline(
+        &world.control_dir,
+        &[
+            "permguard",
+            "restore",
+            "run",
+            "--volume",
+            &volume,
+            "--server-config",
+            &config,
+            "--mode",
+            "dr",
+            "--confirm-file",
+            &plan,
+        ]
+        .map(str::to_owned),
+    );
+    let marker = world.marker();
+    let awaiting = marker
+        .awaiting
+        .iter()
+        .find(|awaiting| awaiting.plane_id == plane_id)
+        .expect("the Control Plane awaits reconcile");
+    assert_eq!(
+        awaiting.last.map(|last| last.number()),
+        Some(snapshot_number),
+        "reconcile starts at the snapshot's number"
+    );
+    // A Host that runs no Authority Plane leaves only its Control Plane awaiting, and its own
+    // space, whose records are replayed whenever reconcile runs (D-705).
+    assert!(
+        marker
+            .awaiting
+            .iter()
+            .all(|awaiting| awaiting.plane_id == plane_id || awaiting.plane_id == PlaneId::HOST),
+        "{:?}",
+        marker.awaiting
+    );
+    world
+}
+
+/// SEC-027, SEC-010 (`req1-iam-community.md` Restore and clone): a Control Plane restored `dr` is
+/// reconciled from the Audit Plane its Host shipped its trails to: every security mutation past
+/// the snapshot replayed in `security_seq` order, the space settled `reconciled` at the last number
+/// the Audit Plane proved, a second run changing nothing, and the Plane, started again, serving the
+/// state after them: the zone taken away is not brought back.
+#[cfg(unix)]
+#[test]
+fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end() {
+    let world = restored("reconcile-end-to-end");
+
+    let reconciled = world.reconcile(&[]);
+    let said = String::from_utf8_lossy(&reconciled.stderr).into_owned();
+    assert!(
+        reconciled.status.success(),
+        "{said}\n{}",
+        String::from_utf8_lossy(&reconciled.stdout)
+    );
+    let marker = world.marker();
+    let settled = marker
+        .settled(world.plane_id)
+        .expect("the Control Plane settled");
+    assert_eq!(settled.settlement.as_str(), "reconciled", "{said}");
+    assert_eq!(
+        settled.watermark,
+        Some(world.last),
+        "the last number shipped"
+    );
+    assert!(!marker.awaits(world.plane_id));
+    // The Host's own space, settled from its own trail at the same Audit Plane.
+    assert_eq!(
+        marker
+            .settled(PlaneId::HOST)
+            .map(|settled| settled.settlement.as_str()),
+        Some("reconciled"),
+        "{said}"
+    );
+
+    // Run twice: nothing changes, every record applied once, past the watermark only.
+    let again = world.reconcile(&[]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let unchanged = world.marker();
+    assert_eq!(unchanged.settled(world.plane_id), Some(settled));
+    let counter = {
+        let held =
+            permguard_host::storage::volume::hold(&world.control_dir).expect("the volume is held");
+        permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
+            .expect("the journal")
+            .last_security_seq(&world.plane_id)
+    };
+    assert_eq!(counter, Some(world.last), "the counter continues from it");
+
+    // Started again, ready, and serving the state past the snapshot.
+    let _control = start(&world.control_dir, true);
+    let listed = wait_for(&world.dirs(), "the zones of the reconciled Plane", || {
+        let listed = world.zones(&["zones", "list"]);
+        (listed.status == 0).then_some(listed.report)
+    });
+    let text = listed.to_string();
+    assert!(text.contains(&world.made), "the zone made past it: {text}");
+    assert!(
+        !text.contains(&world.deleted),
+        "the zone taken away is not brought back: {text}"
+    );
+    let gone = world.zones(&["zones", "get", &world.deleted]);
+    assert_ne!(gone.status, 0, "{}", gone.said);
+    let fence = world.zones(&["tenants", "fence", "status", FENCED]);
+    assert_eq!(fence.status, 0, "{}", fence.said);
+    assert_eq!(
+        fence.report["fence"]["state"], "suspended",
+        "{}",
+        fence.report
+    );
+}
+
+/// SEC-010 (`req1-iam-community.md` Restore and clone, the case table): with the Audit Plane that
+/// holds the trails lost, nothing is proved: `restore reconcile` answers `restore_not_reconciled`,
+/// `recovery_uncertain`, the Control Plane serves nothing, and only the operator's confirmation,
+/// by name, settles it as `risk_accepted`, recorded and never shown as reconciled.
+#[cfg(unix)]
+#[test]
+fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_reconciled() {
+    let mut world = restored("reconcile-lost-audit-plane");
+
+    // The Audit Plane lost: its Host stopped.
+    world.shared.take().expect("the shared Planes").stop();
+    let uncertain = world.reconcile(&[]);
+    assert!(!uncertain.status.success(), "nothing is proved");
+    let said = String::from_utf8_lossy(&uncertain.stderr);
+    assert!(
+        said.contains("restore_not_reconciled") && said.contains("recovery_uncertain"),
+        "{said}"
+    );
+    assert!(world.marker().awaits(world.plane_id), "still awaiting");
+
+    // Started meanwhile, the restored Control Plane serves nothing: the Authority Plane's Host
+    // back only so the administrator gets a token, its Audit Plane read by nobody.
+    let shared = start(&world.shared_dir, true);
+    let control = start(&world.control_dir, true);
+    let refused = world.zones(&["zones", "list"]);
+    assert_ne!(refused.status, 0);
+    assert_eq!(refused.code, "restore_not_reconciled", "{}", refused.said);
+    control.stop();
+    shared.stop();
+
+    // Only the operator's confirmation settles it: by name, with its reason, as `risk_accepted`,
+    // its next epoch opened, never reconciled.
+    let accepted = world.reconcile(&[
+        "--accept-risk",
+        "the Audit Plane is lost",
+        "--operator",
+        "mario",
+    ]);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let marker = world.marker();
+    let settled = marker
+        .settled(world.plane_id)
+        .expect("the Control Plane settled");
+    assert_eq!(settled.settlement.as_str(), "risk_accepted");
+    assert_ne!(settled.settlement.as_str(), "reconciled");
+    assert_eq!(settled.by, "mario");
+    assert!(!marker.awaits(world.plane_id));
+}

@@ -434,9 +434,8 @@ fn signs_its_own(volume: &Volume) -> bool {
 }
 
 /// Writes `space`'s attestation for `identifier`, for client and server use: a space serves with
-/// it as well as it calls with it, under its DNS name beside its URI SAN, `localhost` in
-/// development, which a caller of the Peer API picks it by (`req1-iam-community.md` Who the server
-/// is, APIs).
+/// it as well as it calls with it, under its DNS name beside its URI SAN, which a caller of the
+/// Peer API picks it by (`req1-iam-community.md` Who the server is, APIs).
 fn prepare_attestation(
     volume: &Volume,
     space: &attestation::Space,
@@ -451,8 +450,21 @@ fn prepare_attestation(
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ],
-        &["localhost"],
+        &[development_name(space.kind)],
     )
+}
+
+/// The DNS name of a space's attestation in development: `localhost`, but the Audit and the
+/// Inventory Plane's, which the Peer API serves beside the Control Plane's on one listener and
+/// each space that serves there has its own name (APIs), `audit-plane.localhost` and
+/// `inventory-plane.localhost`, loopback names (RFC 6761).
+fn development_name(kind: permguard_core::identifier::Kind) -> &'static str {
+    use permguard_core::identifier::Kind;
+    match kind {
+        Kind::AuditPlane => "audit-plane.localhost",
+        Kind::InventoryPlane => "inventory-plane.localhost",
+        _ => "localhost",
+    }
 }
 
 /// Writes an attestation of `identifier`, its one URI SAN, beside the DNS names `names`, signed by

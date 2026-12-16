@@ -894,6 +894,9 @@ pub struct Authority {
     /// Whether the shared backend does not answer: no token is issued while it does not
     /// (BUG-0383). `None` on a volume.
     outage: Option<permguard_host::backend::Outage>,
+    /// What tells whether the Audit Plane witnessed a change of this space (`witnessed` under
+    /// `regulated`); `None` when the Host composes no shipper, and then nothing is witnessed.
+    witness: Option<permguard_host::audit::witness::SpaceWitness>,
     /// Every Argon2id verification, one bound.
     pub hashing: Arc<tokio::sync::Semaphore>,
 }
@@ -971,6 +974,7 @@ impl Authority {
             signed: Mutex::default(),
             limiter: Limiter::default(),
             outage: None,
+            witness: None,
             hashing: Arc::new(tokio::sync::Semaphore::new(CONCURRENT_HASHES)),
         })
     }
@@ -993,6 +997,11 @@ impl Authority {
     pub fn with_outage(mut self, outage: permguard_host::backend::Outage) -> Self {
         self.outage = Some(outage);
         self
+    }
+
+    /// Answers a change `witnessed` as `witness` tells (Restore and clone, `regulated`).
+    pub fn witness_with(&mut self, witness: permguard_host::audit::witness::SpaceWitness) {
+        self.witness = Some(witness);
     }
 
     /// What the Authority Plane's own listener verifies a presented client certificate against
@@ -1774,7 +1783,7 @@ impl Authority {
         rebuild: impl FnOnce(String) -> Result<T, Refusal>,
     ) -> Result<(T, bool), Refusal>
     where
-        T: Serialize + serde::de::DeserializeOwned,
+        T: Serialize + serde::de::DeserializeOwned + attestations::Answered,
         R: Serialize,
     {
         // Bound to the request line and to the change asked, the target with its body.
@@ -1816,14 +1825,19 @@ impl Authority {
             )
             .map_err(mutation_refusal)?;
         drop(exclusive);
-        let answered = match outcome {
+        let (mut answered, applied) = match outcome {
             Outcome::Applied(value) => (value, true),
             Outcome::Replayed(value) => (value, false),
             Outcome::Reconciled { operation_id, .. } => (rebuild(operation_id.to_string())?, false),
         };
         // Whatever changed, this Host's Planes verify with it now.
         self.feed_trust();
-        Ok(answered)
+        // Under `regulated`, witnessed once the Audit Plane, on another Host, acknowledged it;
+        // asked after the commit, a retry included, never inside the transaction.
+        if let (Some(answer), Some(witness)) = (answered.answer(), &self.witness) {
+            answer.witnessed = witness.witnessed();
+        }
+        Ok((answered, applied))
     }
 
     /// `POST /authority/v1/tenants/{tenant}/service-accounts`: an account of `tenant`, with no

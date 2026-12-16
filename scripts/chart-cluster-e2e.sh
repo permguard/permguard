@@ -166,7 +166,9 @@ hostControls:
     # Past the decision spool's age (a day) with its margin: a spool full to its age is late.
     evidence_shipping_lag: 2d
     spool_headroom: 20%
-    checkpoint_export_lag: 1d
+    audit_ingestion_lag: 1d
+    audit_acknowledgement_lag: 1d
+    audit_silence: 1d
     backup_interval: 1d
     restore_test_interval: 30d
     key_recovery_owner: e2e

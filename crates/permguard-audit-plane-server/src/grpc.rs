@@ -88,6 +88,20 @@ fn host(view: HostView) -> pb::AuditHost {
                 batch: fork.batch,
             })
             .collect(),
+        behind: view
+            .behind
+            .into_iter()
+            .map(|behind| pb::TrailBehind {
+                trail: behind.trail,
+                plane_id: behind.plane_id,
+                class: behind.class,
+                resource: behind.resource,
+                host_last_seq: behind.host_last_seq,
+                host_checkpoint: behind.host_checkpoint,
+                kept_last_seq: behind.kept_last_seq,
+                stated_at: behind.stated_at,
+            })
+            .collect(),
     }
 }
 

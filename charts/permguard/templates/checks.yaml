@@ -385,8 +385,8 @@ evidence be deleted by Kubernetes rather than by a verified operation.
 {{- /* Its tasks: known types, each within the membership. */ -}}
 {{- range $task := $g.tasks }}
 {{- $type := toString $task.type }}
-{{- if not (has $type (list "policy.mirror" "decisions.ship" "events.ship" "events.import" "audit.checkpoints" "zone.secrets")) }}
-{{- fail (printf "dataPlane.groups[%s].tasks: %q is not a membership task: policy.mirror, decisions.ship, events.ship, events.import, audit.checkpoints or zone.secrets." $g.name $type) }}
+{{- if not (has $type (list "policy.mirror" "decisions.ship" "events.ship" "events.import" "zone.secrets")) }}
+{{- fail (printf "dataPlane.groups[%s].tasks: %q is not a membership task: policy.mirror, decisions.ship, events.ship, events.import or zone.secrets." $g.name $type) }}
 {{- end }}
 {{- if and (not (has $type (list "policy.mirror" "decisions.ship" "events.ship"))) (not $task.resourceTypes) }}
 {{- fail (printf "dataPlane.groups[%s].tasks: %s states its resourceTypes: the chart has no default for it." $g.name $type) }}
@@ -590,7 +590,7 @@ above). Dual control is in force by the `regulated` profile itself and has no va
 {{- end }}
 {{- end }}
 {{- $objectives := dig "objectives" dict $config }}
-{{- range $key := list "data_loss" "recovery_time" "max_volume_size" "membership_offline_grace" "mirror_staleness" "evidence_shipping_lag" "spool_headroom" "checkpoint_export_lag" "backup_interval" "restore_test_interval" "key_recovery_owner" }}
+{{- range $key := list "data_loss" "recovery_time" "max_volume_size" "membership_offline_grace" "mirror_staleness" "evidence_shipping_lag" "spool_headroom" "audit_ingestion_lag" "audit_acknowledgement_lag" "audit_silence" "backup_interval" "restore_test_interval" "key_recovery_owner" }}
 {{- if has (toString (get $objectives $key)) (list "" "<nil>") }}
 {{- fail (printf "%s: the `%s` profile declares every service objective: state hostControls.objectives.%s." $label $profile $key) }}
 {{- end }}

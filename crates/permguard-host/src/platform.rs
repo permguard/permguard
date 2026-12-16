@@ -396,6 +396,23 @@ impl HeldPlatform {
         }
     }
 
+    /// Why the Host does not follow the document the Platform Plane publishes now
+    /// (`platform_changed`); `None` while it follows it.
+    pub fn changed(&self) -> Option<String> {
+        self.changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Why the Platform Plane did not answer the last read; `None` while it answers.
+    pub fn unreachable_reason(&self) -> Option<String> {
+        self.unreachable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// The Platform Plane did not answer, or served no document this Host reads: what is held
     /// keeps serving, and the Host reports it unreachable.
     pub fn unreachable(&self, reason: String) {

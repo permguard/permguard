@@ -188,6 +188,26 @@ message AuditHost {
   repeated Trail trails = 4;
   repeated TrailGap gaps = 5;
   repeated TrailFork forks = 6;
+  // The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.
+  repeated TrailBehind behind = 7;
+}
+
+// A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or
+// a checkpoint the Host holds and has not shipped.
+message TrailBehind {
+  // The trail's digest, as the trail list names it.
+  string trail = 1;
+  optional string plane_id = 2;
+  string class = 3;
+  string resource = 4;
+  // The sequence of its last record on the Host, as the heartbeat stated it.
+  optional uint64 host_last_seq = 5;
+  // Its last checkpoint on the Host, as the heartbeat stated it.
+  optional string host_checkpoint = 6;
+  // The sequence of the last record this Audit Plane keeps; absent while it keeps none.
+  optional uint64 kept_last_seq = 7;
+  // RFC 3339: when the heartbeat that stated it was heard.
+  string stated_at = 8;
 }
 
 message ListHostsRequest {

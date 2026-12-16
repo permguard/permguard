@@ -26,7 +26,6 @@
 pub mod appraisal;
 pub mod contracts;
 pub mod dormancy;
-pub mod egress;
 pub mod files;
 pub mod grants;
 pub mod import;
@@ -395,8 +394,8 @@ impl Capabilities {
     }
 
     /// The contract sides the Host itself serves at version 1 (WP-4.4, owner decision): both
-    /// sides of `audit.checkpoints` and `zone.secrets`, whose provider is no Plane, and the
-    /// consumer side of `events.import`, the member's Host (WP-6.2c1).
+    /// sides of `zone.secrets`, whose provider is no Plane, and the consumer side of
+    /// `events.import`, the member's Host (WP-6.2c1).
     pub fn host() -> Self {
         contracts::CONTRACTS
             .iter()

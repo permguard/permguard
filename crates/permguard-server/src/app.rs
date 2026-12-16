@@ -96,6 +96,9 @@ impl App {
                 // session with the token of the space it acts for, the server proved by its
                 // attestation as the identifier the space's configuration names.
                 .with_peer_connector(permguard_client::peer::connector)
+                // How this Host reaches the Audit and Inventory Plane its platform record names
+                // when they run elsewhere: on their Peer API, each proved under `platform.anchor`.
+                .with_shared_peers(permguard_client::shared_planes::peers)
                 // Every listener and what it demands of its clients (WP-2.11).
                 .with_listeners(crate::plane::listeners::listeners),
             #[cfg(feature = "cli")]

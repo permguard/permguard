@@ -75,8 +75,6 @@ const REVOKE: &str = "members.revoke";
 const EVIDENCE: &str = "evidence";
 /// How many unshipped streams, or late trails, the readiness names; the rest are counted.
 const UNSHIPPED_NAMED: usize = 8;
-/// The capability a checkpoint that did not leave the volume in time degrades (WP-5.9).
-const AUDIT_EGRESS: &str = "audit_egress";
 /// The capability a subscription the coordinator refused degrades until it ships again (F-08).
 const EVIDENCE_SHIPPING: &str = "evidence_shipping";
 /// The capability an ignored `control` membership degrades until its operator ends it
@@ -418,10 +416,6 @@ pub struct MemberView {
     /// labelled member-reported (WP-4.4); empty on a member.
     #[serde(default)]
     pub task_progress: Vec<TaskObservedView>,
-    /// The member's audit trails whose last checkpoint the coordinator refused as a fork of the
-    /// trail it keeps: a sealed day rewritten (BUG-0154); empty on a member and when none.
-    #[serde(default)]
-    pub audit_forks: Vec<AuditForkView>,
     /// The member record the manifest signs (WP-10.1); `null` while pending.
     #[serde(default)]
     pub member_id: Option<String>,
@@ -771,19 +765,6 @@ impl AssuranceView {
     }
 }
 
-/// One audit trail of a member whose checkpoint the coordinator refused as a fork (BUG-0154).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditForkView {
-    /// The trail: its class and resource.
-    pub trail: String,
-    /// `sha256:` hex of the last checkpoint the coordinator keeps of it.
-    pub kept_checkpoint: String,
-    /// `sha256:` hex of the checkpoint refused.
-    pub offered_checkpoint: String,
-    /// When the coordinator refused it, RFC 3339.
-    pub detected_at: String,
-}
-
 impl MemberView {
     fn of(held: &Held, viewing: &Viewing<'_>) -> Self {
         use crate::membership::record::MembershipKind;
@@ -866,32 +847,6 @@ impl MemberView {
             .iter()
             .filter_map(|task| task.last_session_at.clone())
             .max();
-        // The forks of its audit trails the coordinator found: a store that cannot be read shows
-        // nothing rather than a guess.
-        let audit_forks: Vec<AuditForkView> = match held.role {
-            Role::Coordinator => viewing
-                .store
-                .audit_forks(&held.request.membership_id)
-                .map(|forks| {
-                    forks
-                        .into_iter()
-                        .map(|fork| AuditForkView {
-                            trail: fork.trail,
-                            kept_checkpoint: format!(
-                                "sha256:{}",
-                                permguard_core::encoding::hex(&fork.kept)
-                            ),
-                            offered_checkpoint: format!(
-                                "sha256:{}",
-                                permguard_core::encoding::hex(&fork.offered)
-                            ),
-                            detected_at: rfc3339(fork.detected_at),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Role::Member => Vec::new(),
-        };
         // Where each task stands by the lease this incarnation kept (BUG-0437): a lease that
         // cannot be read shows its task as nothing rather than a guess.
         let task_leases: Vec<TaskLeaseView> = match (&held.manifest, held.role, viewing.boot_id) {
@@ -939,7 +894,6 @@ impl MemberView {
             appraisal,
             held_epoch: held.held_epoch,
             task_progress,
-            audit_forks,
             member_id: held
                 .manifest
                 .as_ref()
@@ -2953,141 +2907,6 @@ impl HostApi {
                 .await;
         }
         done
-    }
-
-    /// Exports the audit checkpoints this Host's `audit.checkpoints` tasks have not had
-    /// acknowledged (WP-5.9): the server's periodic pass, after the streams.
-    pub async fn export_checkpoints_due(&self) -> usize {
-        let Some(engine) = self.audit.as_deref() else {
-            return 0;
-        };
-        // Each side that follows a Control Plane, through its own memberships.
-        let mut done = 0;
-        for memberships in self.sides() {
-            let Ok(connector) = Self::connector_of(memberships) else {
-                continue;
-            };
-            let Ok(member) = self.acting_member(memberships, connector) else {
-                continue;
-            };
-            done += member
-                .export_checkpoints(
-                    crate::operations::journal::Initiator::System("host".to_owned()),
-                    engine,
-                )
-                .await;
-        }
-        done
-    }
-
-    /// Checks that every trail's checkpoints left the volume within `max_lag` (WP-5.9, owner
-    /// decision of 2026-10-16): a trail whose oldest checkpoint not acknowledged by a required
-    /// `audit.checkpoints` task is older, or that no required task exports, degrades
-    /// `audit_egress`, named; restored once none is. `enforce` is whether the profile asks it,
-    /// `production` upward. Answers the trails named.
-    pub fn check_audit_egress(
-        &self,
-        enforce: bool,
-        max_lag: std::time::Duration,
-    ) -> Result<Vec<String>, String> {
-        let lifecycle = self.health.lifecycle();
-        if !enforce {
-            lifecycle.restore(permguard_core::lifecycle::HOST, AUDIT_EGRESS);
-            return Ok(Vec::new());
-        }
-        // A check that cannot be made is never a healthy one (after the review).
-        let late = self.late_trails(max_lag).unwrap_or_else(|error| {
-            vec![format!(
-                "the checkpoints' egress could not be checked: {error}"
-            )]
-        });
-        if late.is_empty() {
-            lifecycle.restore(permguard_core::lifecycle::HOST, AUDIT_EGRESS);
-        } else {
-            let more = late.len().saturating_sub(UNSHIPPED_NAMED);
-            lifecycle.degrade(
-                permguard_core::lifecycle::HOST,
-                AUDIT_EGRESS,
-                format!(
-                    "audit checkpoints have not left the volume: {}{}",
-                    late.iter()
-                        .take(UNSHIPPED_NAMED)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                    if more > 0 {
-                        format!("; and {more} more")
-                    } else {
-                        String::new()
-                    }
-                ),
-            );
-        }
-        Ok(late)
-    }
-
-    /// The trails whose checkpoints did not leave the volume within `max_lag`, each named with
-    /// why.
-    fn late_trails(&self, max_lag: std::time::Duration) -> Result<Vec<String>, String> {
-        let Some(engine) = self.audit.as_deref() else {
-            return Ok(vec![
-                "no audit engine is composed: nothing seals or exports the trails".to_owned(),
-            ]);
-        };
-        let now = self.time.now_secs();
-        let mut late = Vec::new();
-        for (class, resource) in engine.trails_held().map_err(|error| error.to_string())? {
-            let trail = format!("{}:{resource}", class.as_str());
-            let listing = engine
-                .checkpoints(class, &resource, None)
-                .map_err(|error| format!("{error:?}"))?;
-            if listing.files.is_empty() {
-                continue;
-            }
-            let exporters: Vec<_> = self
-                .sides()
-                .flat_map(|memberships| memberships.store.exporting(&resource))
-                .filter(|(.., required)| *required)
-                .collect();
-            if exporters.is_empty() {
-                late.push(format!(
-                    "{trail}: no required audit.checkpoints task exports it"
-                ));
-                continue;
-            }
-            for (id, task_id, _) in exporters {
-                let acks = self
-                    .holding(&id)
-                    .map(|memberships| memberships.store.egress_acks(&id, &task_id))
-                    .transpose()
-                    .map_err(|error| error.to_string())?
-                    .unwrap_or_default();
-                let from = match crate::membership::egress::pending_from(&listing, acks.of(&trail))
-                {
-                    Ok(from) => from,
-                    Err(error) => {
-                        late.push(format!("{trail}: {error}"));
-                        break;
-                    }
-                };
-                let Some(oldest) = listing.files.get(from) else {
-                    continue;
-                };
-                let created = crate::audit::checkpoint::read_unverified(&oldest.envelope)
-                    .map_err(|error| error.to_string())?
-                    .created_at;
-                if now.saturating_sub(created) >= max_lag.as_secs() {
-                    late.push(format!(
-                        "{trail}: not acknowledged since {}",
-                        permguard_core::time::to_rfc3339(
-                            i64::try_from(created).unwrap_or(i64::MAX)
-                        )
-                    ));
-                    break;
-                }
-            }
-        }
-        Ok(late)
     }
 
     /// Ships what this Host's ship tasks have due, reconciling (WP-5.4): what a drain, the resume

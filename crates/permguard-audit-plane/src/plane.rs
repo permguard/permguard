@@ -10,7 +10,7 @@ use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::codes;
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext};
-use permguard_host::audit::ship::{Ack, Batch};
+use permguard_host::audit::ship::{Ack, Batch, Heartbeat, HeartbeatAck};
 use permguard_host::authz::Authorization;
 use permguard_host::composition::Registration as HostRegistration;
 use permguard_host::holds::HoldStore;
@@ -25,9 +25,10 @@ use permguard_host::membership::registration::store::SharedRegistrations;
 
 use crate::Refusal;
 use crate::ingest::{self, Call, Judged, Registration, Stream};
-use crate::registrations::Streams;
 use crate::standing::Standing;
-use crate::store::{Quarantined, Quota, Registered, Store, StoreError};
+use crate::store::{
+    Quarantined, Quota, Registered, Session, Stated, StatedHead, Store, StoreError,
+};
 
 /// The operation a batch is shipped under: the task `audit.ship`, on `plane/audit/*`.
 pub const SHIP: &str = "audit.ship";
@@ -105,8 +106,6 @@ pub struct AuditPlane {
     /// Key registration's coordinator for this Plane's space: the Hosts enrolled, the
     /// registrations held, the Hosts revoked and their keys to report.
     registrar: Registrar,
-    /// The `audit.ship` streams open in this process: a registration's live session.
-    streams: Streams,
     /// When the Authority Plane's revocations were last read here, or it started: past
     /// `revocation.max_staleness`, degraded.
     revocations: Freshness,
@@ -151,7 +150,6 @@ impl AuditPlane {
             time,
             settings,
             registrar,
-            streams: Streams::default(),
             revocations,
             writing: Mutex::new(()),
         }
@@ -160,10 +158,6 @@ impl AuditPlane {
     /// Key registration's coordinator for this Plane's space.
     pub fn registrar(&self) -> &Registrar {
         &self.registrar
-    }
-
-    pub(crate) fn streams(&self) -> &Streams {
-        &self.streams
     }
 
     pub(crate) fn authorization(&self) -> &Authorization {
@@ -392,6 +386,131 @@ impl AuditPlane {
         self.beside(|| self.kept(actor, &call, batch, shipping))?
     }
 
+    /// Hears `heartbeat`, `audit.ship` with no batch, on a call of `actor` proving `attestation`
+    /// (`req1-iam-community.md` Audit Plane, Heartbeat): the Host's own token, for this Audit
+    /// Plane, active; the Host registered here, not revoked, its registration's attestation key
+    /// and boot the call's and the heartbeat's. Checked at acceptance and again in the commit
+    /// that keeps it; it records the Host's contact, its own space's live session and each trail
+    /// as the Host states it, so a trail that stopped shows. Every write holds with the Host's
+    /// backup barrier.
+    pub fn heartbeat(
+        &self,
+        actor: &Actor,
+        attestation: &AttestationKey,
+        heartbeat: &Heartbeat,
+    ) -> Result<HeartbeatAck, Refusal> {
+        self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
+        let call = Call::of(actor)?;
+        self.writable()?;
+        if heartbeat.audit_plane != self.own.to_string() {
+            self.platform.want();
+            return Err(Refusal::api(
+                ErrorClass::Validation,
+                codes::iam::INFRASTRUCTURE_MISMATCH,
+                format!(
+                    "the heartbeat is for `{}`, and this is `{}`",
+                    heartbeat.audit_plane, self.own
+                ),
+            ));
+        }
+        self.commits(actor, &call)?;
+        let denied = |why: String| Refusal::Denied(AccessDenial::forbidden(why));
+        let host_id = uuid_text(&heartbeat.host_id);
+        if !call.is_host(&heartbeat.host_id) {
+            return Err(denied(format!(
+                "a heartbeat is sent with the Host's own token, not `{}`'s",
+                call.subject
+            )));
+        }
+        let host = self
+            .store
+            .registered(&heartbeat.host_id, None)
+            .map_err(Refusal::unavailable)?
+            .ok_or_else(|| {
+                denied(format!(
+                    "the Host {host_id} has not registered at this Audit Plane: it registers \
+                     before it ships"
+                ))
+            })?;
+        let registry = self
+            .registrar()
+            .registry()
+            .map_err(Refusal::of_registration)?;
+        if registry
+            .hosts
+            .get(&host_id)
+            .is_some_and(|held| held.revoked_at.is_some())
+        {
+            return Err(denied(format!(
+                "the Host {host_id} is revoked: it ships nothing here"
+            )));
+        }
+        if host.attestation != attestation.thumbprint()
+            || registry.revoked_keys.contains_key(&host.attestation)
+        {
+            return Err(denied(
+                "the call proves another attestation key than the Host's registration held here, \
+                 or a revoked one"
+                    .to_owned(),
+            ));
+        }
+        // The session a heartbeat keeps live is the boot that registered: a Host started again
+        // registers its new boot first, so a clone never ships under another's registration.
+        if host.boot_id != heartbeat.boot_id || host.generation != heartbeat.generation.value() {
+            return Err(Refusal::api(
+                ErrorClass::Conflict,
+                codes::iam::REGISTRATION_STALE,
+                "the heartbeat's boot or generation is not the Host's registration held here: the \
+                 Host registers this boot first",
+            ));
+        }
+        let now = self.now();
+        let stated = Stated {
+            host_id: heartbeat.host_id,
+            boot_id: heartbeat.boot_id,
+            at: now,
+            heads: heartbeat
+                .trails
+                .iter()
+                .map(|head| StatedHead {
+                    trail: head.trail.clone(),
+                    plane_id: head.plane_id,
+                    last_seq: head.last_seq,
+                    checkpoint: head.checkpoint.map(|digest| {
+                        permguard_objects::digest::Digest::from_raw(digest).to_string()
+                    }),
+                })
+                .collect(),
+        };
+        self.beside(|| {
+            let commit = || self.commits(actor, &call);
+            match self.store.heard(&stated, &commit) {
+                Ok(Ok(())) => {}
+                Ok(Err(refusal)) => return Err(refusal),
+                Err(error) => return Err(Refusal::unavailable(error)),
+            }
+            self.store
+                .open_session(
+                    &Session {
+                        host_id: heartbeat.host_id,
+                        space: *permguard_host::spaces::PlaneId::HOST.as_bytes(),
+                        boot_id: heartbeat.boot_id,
+                        expires_at: call.expires_at,
+                    },
+                    now,
+                )
+                .map_err(Refusal::unavailable)?;
+            self.store
+                .contact(&heartbeat.host_id, now)
+                .map_err(Refusal::unavailable)
+        })??;
+        Ok(HeartbeatAck {
+            audit_plane: self.own.to_string(),
+            host_id: heartbeat.host_id,
+            received_at: now,
+        })
+    }
+
     /// Runs `write`, a write of this Plane outside the mutation transaction, held by the Host's
     /// backup barrier as a mutation is: while a barrier holds, refused, retryably, and nothing
     /// written; one under way finishes before a snapshot is taken.
@@ -434,13 +553,19 @@ impl AuditPlane {
                 );
             }
         };
-        self.streams.opened(
-            batch
-                .plane_id
-                .unwrap_or(*permguard_host::spaces::PlaneId::HOST.as_bytes()),
-            boot,
-            call.expires_at,
-        );
+        self.store
+            .open_session(
+                &Session {
+                    host_id: batch.host_id,
+                    space: batch
+                        .plane_id
+                        .unwrap_or(*permguard_host::spaces::PlaneId::HOST.as_bytes()),
+                    boot_id: boot,
+                    expires_at: call.expires_at,
+                },
+                now,
+            )
+            .map_err(Refusal::unavailable)?;
         self.store
             .contact(&batch.host_id, now)
             .map_err(Refusal::unavailable)?;

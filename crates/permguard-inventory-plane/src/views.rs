@@ -94,6 +94,20 @@ pub struct SpaceReport {
     pub memberships: Vec<MembershipReport>,
 }
 
+/// How a Host stands toward its Platform Plane, as its report states it (`req1-iam-community.md`
+/// Platform Plane, Refresh and Unreachable).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlatformView {
+    /// The digest of the platform record the Host holds.
+    pub digest: String,
+    /// Why the Host does not follow the document the Platform Plane publishes
+    /// (`platform_changed`); absent while it follows it.
+    pub changed: Option<String>,
+    /// Why the Platform Plane did not answer the Host's last read; absent while it answers.
+    pub unreachable: Option<String>,
+}
+
 /// A Host's report, as the Inventory Plane last kept it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +121,7 @@ pub struct ReportView {
     pub issued_at: u64,
     pub peer: Option<String>,
     pub spaces: Vec<SpaceReport>,
+    pub platform: PlatformView,
 }
 
 impl ReportView {
@@ -156,6 +171,11 @@ impl ReportView {
                         .collect(),
                 })
                 .collect(),
+            platform: PlatformView {
+                digest: report.platform.digest.clone(),
+                changed: report.platform.changed.clone(),
+                unreachable: report.platform.unreachable.clone(),
+            },
         }
     }
 }

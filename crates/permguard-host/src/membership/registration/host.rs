@@ -159,6 +159,22 @@ pub trait RegisteredStore: Send + Sync {
     fn store(&self, registered: &Registered) -> Result<(), String>;
 }
 
+/// Ends the Host's membership with each of `coordinators`, Audit Planes of the platform record's
+/// `history` that acknowledge none of its trails any longer (`req1-iam-community.md` Changing the
+/// Audit Plane, the Host's step 3): what it enrolled and registered there is forgotten, so it never
+/// registers there again. Such an Audit Plane refuses every write already: no call ends it there.
+pub fn release(store: &dyn RegisteredStore, coordinators: &[String]) -> Result<(), String> {
+    let mut registered = store.load()?;
+    let before = registered.coordinators.len();
+    registered
+        .coordinators
+        .retain(|coordinator, _| !coordinators.contains(coordinator));
+    if registered.coordinators.len() != before {
+        store.store(&registered)?;
+    }
+    Ok(())
+}
+
 /// A key set whose current key a space registers.
 pub trait RegisteringKey: Send + Sync {
     /// The key it signs with now, and the signer of a registration naming it.
@@ -625,6 +641,10 @@ pub struct InProcess {
     authenticator: Arc<dyn permguard_core::authz::Authenticator>,
     audit: OnceLock<Arc<dyn Coordinator>>,
     inventory: OnceLock<Arc<dyn Coordinator>>,
+    /// The Audit Plane of this process as the Host ships to it.
+    audit_link: OnceLock<Arc<dyn crate::audit::ship::AuditPlane>>,
+    /// The Inventory Plane of this process as the Host reports to it.
+    inventory_link: OnceLock<Arc<dyn crate::inventory::InventoryPlane>>,
 }
 
 impl std::fmt::Debug for InProcess {
@@ -646,6 +666,8 @@ impl InProcess {
             authenticator,
             audit: OnceLock::new(),
             inventory: OnceLock::new(),
+            audit_link: OnceLock::new(),
+            inventory_link: OnceLock::new(),
         }
     }
 
@@ -672,5 +694,102 @@ impl InProcess {
     /// The Inventory Plane published, when it is.
     pub fn inventory(&self) -> Option<Arc<dyn Coordinator>> {
         self.inventory.get().cloned()
+    }
+
+    /// The Audit Plane of this process as the Host ships to it, published by its module.
+    pub fn publish_audit_link(&self, link: Arc<dyn crate::audit::ship::AuditPlane>) {
+        let _ = self.audit_link.set(link);
+    }
+
+    /// The Inventory Plane of this process as the Host reports to it, published by its module.
+    pub fn publish_inventory_link(&self, link: Arc<dyn crate::inventory::InventoryPlane>) {
+        let _ = self.inventory_link.set(link);
+    }
+
+    /// The Audit Plane of this process as the Host ships to it, when published.
+    pub fn audit_link(&self) -> Option<Arc<dyn crate::audit::ship::AuditPlane>> {
+        self.audit_link.get().cloned()
+    }
+
+    /// The Inventory Plane of this process as the Host reports to it, when published.
+    pub fn inventory_link(&self) -> Option<Arc<dyn crate::inventory::InventoryPlane>> {
+        self.inventory_link.get().cloned()
+    }
+}
+
+/// How the Host reaches the Audit and Inventory Plane its platform record names when they run in
+/// another process: each on its Peer API, at the record's `peer`, the server proved to be the
+/// Plane named under `platform.anchor`, every call with the caller's own token
+/// (`req1-iam-community.md` Platform Plane, Start; Audit Plane; Inventory Plane). Built by the
+/// server, which holds the clients, and handed to the runtime.
+pub trait SharedPeers: Send + Sync {
+    /// The coordinator `identifier` on its Peer API at `peer`, where the Host enrolls and its
+    /// spaces register.
+    fn coordinator(
+        &self,
+        identifier: &Identifier,
+        peer: &str,
+    ) -> Result<Arc<dyn Coordinator>, String>;
+    /// `audit.ship` on the Peer API of the Audit Plane each call names.
+    fn audit(&self) -> Arc<dyn crate::audit::ship::AuditPlane>;
+    /// `inventory.report` on the Peer API of the Inventory Plane each call names.
+    fn inventory(&self) -> Arc<dyn crate::inventory::InventoryPlane>;
+}
+
+/// The coordinator a Host reaches at the shared Plane `named` names: the one this process runs,
+/// `in_process`, when it is that very Plane, else the one on its Peer API through `peers`; `None`
+/// when neither reaches it yet.
+pub fn shared_coordinator(
+    named: &Destination,
+    in_process: Option<Arc<dyn Coordinator>>,
+    peers: Option<&dyn SharedPeers>,
+) -> Option<Arc<dyn Coordinator>> {
+    if let Some(held) = in_process
+        && *held.identifier() == named.coordinator
+    {
+        return Some(held);
+    }
+    match peers?.coordinator(&named.coordinator, &named.peer) {
+        Ok(coordinator) => Some(coordinator),
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.shared_plane_unreached",
+                component = "host",
+                coordinator = %named.coordinator,
+                peer = %named.peer,
+                error = %error,
+                "the shared Plane the platform record names cannot be reached on its Peer API"
+            );
+            None
+        }
+    }
+}
+
+impl Registered {
+    /// Whether the space `plane_id` (the Host's own under [`PlaneId::HOST`]) holds at
+    /// `coordinator` a registration acknowledged under `boot_id` and `generation`: what a Host
+    /// ships and sends a heartbeat under, so the coordinator's live session names the boot that
+    /// ships (`req1-iam-community.md` Key registration; Audit Plane, Heartbeat).
+    pub fn current(
+        &self,
+        coordinator: &Identifier,
+        plane_id: PlaneId,
+        boot_id: &[u8; 16],
+        generation: Generation,
+    ) -> bool {
+        self.coordinators
+            .get(&coordinator.to_string())
+            .and_then(|at| at.spaces.get(&plane_id.to_string()))
+            .filter(|held| held.acknowledged.is_some())
+            .and_then(|held| held.made.as_ref())
+            .is_some_and(|made| {
+                made.boot_id == uuid_text(boot_id)
+                    && made.generation == generation.value()
+                    && made.generation_kind
+                        == match generation {
+                            Generation::Claim(_) => "claim",
+                            Generation::Lease(_) => "lease",
+                        }
+            })
     }
 }

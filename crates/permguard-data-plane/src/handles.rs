@@ -354,6 +354,31 @@ pub(crate) fn host_id(context: &PlaneContext<'_>) -> Option<[u8; 16]> {
     registration(context)?.host_id()
 }
 
+/// Where this Plane counts its decisions and events for its Host's Inventory report: the Host's
+/// counters and this Plane's space. `None` for a plane no Host registered in a space, or a Host
+/// that counts nothing.
+pub(crate) fn usage(
+    context: &PlaneContext<'_>,
+) -> Option<(std::sync::Arc<permguard_host::inventory::Counted>, [u8; 16])> {
+    let plane_id = *registration(context)?.space()?.plane_id().as_bytes();
+    let counted = context.extension::<permguard_host::inventory::Counted>()?;
+    Some((counted, plane_id))
+}
+
+/// Where this Plane publishes what its space holds for its Host's Inventory report: the Host's
+/// holdings and this Plane's space. `None` for a plane no Host registered in a space, or a Host
+/// that reports nothing.
+pub(crate) fn holdings(
+    context: &PlaneContext<'_>,
+) -> Option<(
+    std::sync::Arc<permguard_host::inventory::SpaceHoldings>,
+    [u8; 16],
+)> {
+    let plane_id = *registration(context)?.space()?.plane_id().as_bytes();
+    let holdings = context.extension::<permguard_host::inventory::SpaceHoldings>()?;
+    Some((holdings, plane_id))
+}
+
 #[cfg(feature = "decision-evidence")]
 /// The zone keys of every purpose this plane declared, as a reader it keeps: each call answers
 /// the handle the Host holds then (iteration 05, decision C11), `None` without one. `None` for a

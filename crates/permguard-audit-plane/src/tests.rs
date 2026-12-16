@@ -20,7 +20,8 @@ use permguard_core::identifier::{Identifier, Tenant, TenantType};
 use permguard_core::platform::{PlatformRecord, Predecessor, SharedPlane};
 use permguard_core::{AuditEvent, BoxFuture, Subject};
 use permguard_host::audit::ship::{
-    Ack, AuditPlane as Link, Batch, Destination, ShippedStore, Shipper, Shipping, VolumeShipped,
+    Ack, AuditPlane as Link, Batch, Destination, Heartbeat, HeartbeatAck, ShippedStore, Shipper,
+    Shipping, TrailHead, VolumeShipped,
 };
 use permguard_host::audit::{ActionSchema, Class, Engine, Stamp};
 use permguard_host::authz::Authorization;
@@ -35,6 +36,7 @@ use permguard_objects::digest::Digest;
 use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
 use permguard_host::membership::registration::keys::AttestationKey;
 use permguard_host::membership::registration::record::Generation;
+use permguard_host::membership::registration::registrar::space_key;
 use permguard_host::membership::registration::revocations::Revoked;
 use permguard_host::membership::registration::testing::{
     TestHost, TestSpace, body as registration_body, signed,
@@ -69,6 +71,20 @@ const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
+    // A security mutation of the space, numbered by its `security_seq`, as `restore reconcile`
+    // replays it.
+    ActionSchema {
+        action: "zone.fenced",
+        class: Class::Security,
+        root: permguard_host::audit::CONTROL,
+        facts: &[
+            ("plane_id", permguard_host::audit::FactType::Text(36)),
+            ("security_epoch", permguard_host::audit::FactType::Uint),
+            ("security_number", permguard_host::audit::FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
 ];
 
 fn identifier(path: &str) -> Identifier {
@@ -76,13 +92,18 @@ fn identifier(path: &str) -> Identifier {
 }
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
+    let path = scratch_path(tag);
+    let _ = std::fs::remove_dir_all(&path);
+    path
+}
+
+/// Where `scratch(tag)` is, left as it is.
+fn scratch_path(tag: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
         "permguard-audit-plane-{tag}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
+    ))
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -449,15 +470,20 @@ impl World {
 
     /// The Host enrolled here with its own token: what every registration of it follows.
     fn enroll(&self) {
+        self.enroll_at(&self.plane);
+    }
+
+    /// The Host enrolled at `plane` with its own token.
+    fn enroll_at(&self, plane: &AuditPlane) {
         let host = self.call(&self.host_subject(), &["hosts.enroll"]);
-        let challenge = self.plane.challenge(&host).expect("a challenge");
+        let challenge = plane.challenge(&host).expect("a challenge");
         let enrollment = permguard_host::membership::registration::record::Enrollment::sign(
             &self.host.identity,
             &challenge,
             self.now(),
         )
         .expect("signed");
-        self.plane
+        plane
             .enroll(&host, enrollment.bytes())
             .expect("the Host enrolls");
     }
@@ -472,8 +498,20 @@ impl World {
         previous: Option<Digest>,
         generation: u64,
     ) -> permguard_host::membership::registration::record::Registration {
+        self.registration_at(&self.plane, space, keys, previous, generation)
+    }
+
+    /// [`World::registration`] at `plane`.
+    fn registration_at(
+        &self,
+        plane: &AuditPlane,
+        space: &TestSpace,
+        keys: &[&dyn RegisteringKey],
+        previous: Option<Digest>,
+        generation: u64,
+    ) -> permguard_host::membership::registration::record::Registration {
         let caller = self.call(&space.identifier.to_string(), &["members.join"]);
-        let challenge = self.plane.challenge(&caller).expect("a challenge");
+        let challenge = plane.challenge(&caller).expect("a challenge");
         let (mut made, signers) = registration_body(
             &self.host,
             space,
@@ -491,21 +529,26 @@ impl World {
     /// `control-plane/billing`, keyless, each registered with its own token on a call proving its
     /// own attestation.
     fn register(&self) {
-        self.enroll();
+        self.register_at(&self.plane);
+    }
+
+    /// [`World::register`] at `plane`.
+    fn register_at(&self, plane: &AuditPlane) {
+        self.enroll_at(plane);
         let operations = RingKey(
             Arc::clone(&self.ring),
             permguard_host::composition::HOST_OPERATIONS.as_str(),
         );
-        let own = self.registration(&self.own, &[&operations], None, 1);
-        self.plane
+        let own = self.registration_at(plane, &self.own, &[&operations], None, 1);
+        plane
             .register_keys(
                 &self.call(&self.host_subject(), &["members.join"]),
                 &self.own.key,
                 own.bytes(),
             )
             .expect("the Host registers");
-        let billing = self.registration(&self.billing, &[], None, 1);
-        self.plane
+        let billing = self.registration_at(plane, &self.billing, &[], None, 1);
+        plane
             .register_keys(
                 &self.call(&space_subject(), &["members.join"]),
                 &self.billing.key,
@@ -529,6 +572,23 @@ impl World {
         self.plane
             .stream(&call)
             .and_then(|stream| stream.accept(&call, key, batch))
+    }
+
+    /// `heartbeat` sent with the Host's own token, on a call proving its own attestation.
+    fn heartbeat_as(&self, heartbeat: &Heartbeat) -> Result<HeartbeatAck, Refusal> {
+        let call = self.call(&self.host_subject(), &["audit.ship"]);
+        self.plane.heartbeat(&call, &self.own.key, heartbeat)
+    }
+
+    /// A heartbeat of this Host's boot and generation 1, for `audit_plane`, stating `trails`.
+    fn heartbeat_of(&self, audit_plane: &str, trails: Vec<TrailHead>) -> Heartbeat {
+        Heartbeat {
+            audit_plane: audit_plane.to_owned(),
+            host_id: self.host_id,
+            boot_id: self.host.identity.boot_id(),
+            generation: Generation::Claim(1),
+            trails,
+        }
     }
 
     fn write(&self) {
@@ -565,6 +625,22 @@ impl Link for World {
         Box::pin(async move {
             let batch = Batch::decode(&batch.encode().expect("encodes")).expect("decodes");
             self.ship_as(shipper, &batch)
+                .map_err(|refusal| LinkRefusal {
+                    code: refusal.code(),
+                    reason: refusal.to_string(),
+                })
+        })
+    }
+
+    fn heartbeat<'a>(
+        &'a self,
+        _destination: &'a Destination,
+        heartbeat: &'a Heartbeat,
+    ) -> BoxFuture<'a, Result<HeartbeatAck, LinkRefusal>> {
+        Box::pin(async move {
+            let heartbeat =
+                Heartbeat::decode(&heartbeat.encode().expect("encodes")).expect("decodes");
+            self.heartbeat_as(&heartbeat)
                 .map_err(|refusal| LinkRefusal {
                     code: refusal.code(),
                     reason: refusal.to_string(),
@@ -858,6 +934,7 @@ fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes()
         records: Vec::new(),
         seals: Vec::new(),
         anchor: None,
+        handover: None,
     };
     // Even with a call of its own whose token stands, a stream whose own token expired is closed.
     let later = actor(
@@ -992,6 +1069,33 @@ impl Store for Slow {
     ) -> Result<Result<(), Refusal>, crate::store::StoreError> {
         self.inner.register(registered, commit)
     }
+    fn open_session(
+        &self,
+        session: &crate::store::Session,
+        now: u64,
+    ) -> Result<(), crate::store::StoreError> {
+        self.inner.open_session(session, now)
+    }
+    fn session(
+        &self,
+        space: &[u8; 16],
+        boot_id: &[u8; 16],
+    ) -> Result<Option<u64>, crate::store::StoreError> {
+        self.inner.session(space, boot_id)
+    }
+    fn heard(
+        &self,
+        stated: &crate::store::Stated,
+        commit: &dyn Fn() -> Result<(), Refusal>,
+    ) -> Result<Result<(), Refusal>, crate::store::StoreError> {
+        self.inner.heard(stated, commit)
+    }
+    fn stated(
+        &self,
+        host_id: &[u8; 16],
+    ) -> Result<Option<crate::store::Stated>, crate::store::StoreError> {
+        self.inner.stated(host_id)
+    }
 }
 
 /// Bound: a record written for another Audit Plane is refused, and a batch is shipped only by
@@ -1027,6 +1131,7 @@ fn a_record_for_another_audit_plane_or_a_batch_from_another_shipper_is_refused()
         records: Vec::new(),
         seals: Vec::new(),
         anchor: None,
+        handover: None,
     };
     assert_eq!(
         code_of(stream.accept(&as_space, &fresh.billing.key, &batch)),
@@ -1096,6 +1201,7 @@ fn an_unverified_batch_and_a_fork_go_to_the_quarantine() {
             records: vec![forged.encode().unwrap()],
             seals: Vec::new(),
             anchor: None,
+            handover: None,
         },
     );
     assert_eq!(code_of(refused), codes::stream::STREAM_FORKED);
@@ -1357,6 +1463,7 @@ fn handed_over(w: &World, from: &str, checkpoint: &Digest, handover: bool) -> Ba
         records: vec![first_bytes, second_bytes],
         seals: vec![seal],
         anchor: None,
+        handover: None,
     }
 }
 
@@ -1668,7 +1775,8 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
     let digest = world
         .plane
         .register_keys(&host_actor, &host_space.key, own.bytes())
-        .expect("the Host registers its own space");
+        .expect("the Host registers its own space")
+        .digest;
     assert_eq!(digest, own.digest().to_string());
     let held = world
         .plane
@@ -1690,7 +1798,8 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
         world
             .plane
             .register_keys(&host_actor, &host_space.key, own.bytes())
-            .expect("the same registration again"),
+            .expect("the same registration again")
+            .digest,
         digest,
         "answered as held"
     );
@@ -1705,7 +1814,8 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
     let held = world
         .plane
         .register_keys(&data_actor, &data.key, registration.bytes())
-        .expect("the space registers on its enrolled Host");
+        .expect("the space registers on its enrolled Host")
+        .digest;
     let bound = world
         .plane
         .store()
@@ -1719,8 +1829,17 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
     // beside it is a clone.
     world
         .plane
-        .streams()
-        .opened([2; 16], host.identity.boot_id(), expires);
+        .store()
+        .open_session(
+            &crate::store::Session {
+                host_id: host.identity.host_id(),
+                space: [2; 16],
+                boot_id: host.identity.boot_id(),
+                expires_at: expires,
+            },
+            world.now(),
+        )
+        .unwrap();
     let clone = make(
         &data,
         &data_actor,
@@ -1929,6 +2048,7 @@ fn first_record(w: &World, keyed: bool) -> Batch {
         records: vec![record.encode().unwrap()],
         seals: Vec::new(),
         anchor: None,
+        handover: None,
     }
 }
 
@@ -2476,8 +2596,10 @@ fn the_audit_planes_writes_hold_with_the_backup_barrier() {
         Arc::clone(&w.ring),
         permguard_host::composition::HOST_OPERATIONS.as_str(),
     );
-    let held = w.plane.registrar().registry().unwrap().spaces
-        [&permguard_host::spaces::PlaneId::HOST.to_string()]
+    let held = w.plane.registrar().registry().unwrap().spaces[&space_key(
+        &uuid_text(&w.host_id),
+        &permguard_host::spaces::PlaneId::HOST.to_string(),
+    )]
         .digest
         .clone();
     w.barrier.release();
@@ -2585,4 +2707,650 @@ fn a_backup_taken_while_a_host_ships_holds_the_audit_planes_space_quiesced() {
     let pass = w.pass(&record);
     assert_eq!((pass.shipped, pass.behind), (2, 0), "{pass:?}");
     assert_ne!(spaces(w.volume.root()), inventoried, "taken once lowered");
+}
+
+/// Audit Plane, Heartbeat and Liveness: with nothing to ship the Host sends `audit.ship` with no
+/// batch, its own token on a call proving its own attestation; the Audit Plane hears it, keeps the
+/// Host live, then stale after three intervals and dead after `audit.host_dead_after` with nothing
+/// heard, live again at its next contact, and shows a trail whose records or checkpoint the Host
+/// states beyond what it keeps: a trail that stopped.
+#[test]
+fn sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("heartbeat", AUDIT, record.clone());
+    w.register();
+    w.write();
+    w.pass(&record);
+    let host_id = uuid_text(&w.host_id);
+    let kept = w.plane.host(&auditor(), &host_id).unwrap();
+    let shipped = &kept.trails[0];
+    // Every trail as the Audit Plane keeps it: nothing behind.
+    let caught_up: Vec<TrailHead> = kept
+        .trails
+        .iter()
+        .map(|trail| TrailHead {
+            trail: format!("{}:{}", trail.class, trail.resource),
+            plane_id: trail.plane_id.as_ref().map(|_| w.space),
+            last_seq: Some(trail.last_seq),
+            checkpoint: trail
+                .last_checkpoint
+                .as_ref()
+                .map(|digest| *Digest::parse(digest).unwrap().raw()),
+        })
+        .collect();
+    let mut trails = caught_up.clone();
+    trails.sort_by(|a, b| (a.plane_id, &a.trail).cmp(&(b.plane_id, &b.trail)));
+    let ack = w
+        .heartbeat_as(&w.heartbeat_of(AUDIT, trails.clone()))
+        .expect("heard");
+    assert_eq!((ack.audit_plane.as_str(), ack.host_id), (AUDIT, w.host_id));
+    let heard = w.plane.host(&auditor(), &host_id).unwrap();
+    assert_eq!(heard.state, "live");
+    assert!(heard.behind.is_empty(), "{:?}", heard.behind);
+
+    // The Host states records it has not shipped: the trail shows behind.
+    let stopped = trails
+        .iter()
+        .position(|head| head.trail == format!("{}:{}", shipped.class, shipped.resource))
+        .expect("the trail stated");
+    trails[stopped].last_seq = Some(shipped.last_seq + 5);
+    w.wall.jump(61);
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, trails.clone()))
+        .expect("heard");
+    let behind = w.plane.host(&auditor(), &host_id).unwrap().behind;
+    assert_eq!(behind.len(), 1, "{behind:?}");
+    assert_eq!(behind[0].trail, shipped.digest);
+    assert_eq!(behind[0].host_last_seq, Some(shipped.last_seq + 5));
+    assert_eq!(behind[0].kept_last_seq, Some(shipped.last_seq));
+
+    // Three intervals with nothing heard: stale; past `audit.host_dead_after`: dead; heard again:
+    // live.
+    w.wall.jump(181);
+    assert_eq!(w.plane.host(&auditor(), &host_id).unwrap().state, "stale");
+    w.wall.jump(900);
+    assert_eq!(w.plane.host(&auditor(), &host_id).unwrap().state, "dead");
+    w.plane
+        .learn(&Revoked::default(), &initiator())
+        .expect("learnt");
+    *w.expires_at.lock().unwrap() = w.now() + 600;
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, caught_up_sorted(caught_up)))
+        .expect("heard");
+    let back = w.plane.host(&auditor(), &host_id).unwrap();
+    assert_eq!(back.state, "live");
+    assert!(back.behind.is_empty(), "{:?}", back.behind);
+}
+
+fn caught_up_sorted(mut trails: Vec<TrailHead>) -> Vec<TrailHead> {
+    trails.sort_by(|a, b| (a.plane_id, &a.trail).cmp(&(b.plane_id, &b.trail)));
+    trails
+}
+
+/// SEC-047 for a heartbeat: one naming another Audit Plane is refused `infrastructure_mismatch`
+/// and the Host's record read again; one sent to an Audit Plane in the record's `history`
+/// likewise; one with a space's token, or proving another key than the Host's registration, is
+/// refused `forbidden`; one of a Host not registered here `forbidden`; one of another boot than
+/// the registration held `registration_stale`, so the Host registers its boot first.
+#[test]
+fn sec_047_a_heartbeat_is_the_hosts_own_for_the_active_audit_plane_under_its_registration() {
+    let record = record_naming(AUDIT, &[]);
+    let unregistered = world("heartbeat-unregistered", AUDIT, record.clone());
+    assert_eq!(
+        code_of(unregistered.heartbeat_as(&unregistered.heartbeat_of(AUDIT, Vec::new()))),
+        codes::common::FORBIDDEN
+    );
+
+    let w = world("heartbeat-refused", AUDIT, record.clone());
+    w.register();
+    assert_eq!(
+        code_of(w.heartbeat_as(&w.heartbeat_of(SUCCESSOR, Vec::new()))),
+        codes::iam::INFRASTRUCTURE_MISMATCH
+    );
+    assert!(w.platform.take_wanted(), "the record is read again at once");
+    let space = w.call(&space_subject(), &["audit.ship"]);
+    assert_eq!(
+        code_of(
+            w.plane
+                .heartbeat(&space, &w.billing.key, &w.heartbeat_of(AUDIT, Vec::new()))
+        ),
+        codes::common::FORBIDDEN
+    );
+    let host = w.call(&w.host_subject(), &["audit.ship"]);
+    assert_eq!(
+        code_of(
+            w.plane
+                .heartbeat(&host, &w.billing.key, &w.heartbeat_of(AUDIT, Vec::new()))
+        ),
+        codes::common::FORBIDDEN
+    );
+    let mut other_boot = w.heartbeat_of(AUDIT, Vec::new());
+    other_boot.boot_id = [0xee; 16];
+    assert_eq!(
+        code_of(w.heartbeat_as(&other_boot)),
+        codes::iam::REGISTRATION_STALE
+    );
+    let no_ship = w.call(&w.host_subject(), &["members.join"]);
+    assert_eq!(
+        code_of(
+            w.plane
+                .heartbeat(&no_ship, &w.own.key, &w.heartbeat_of(AUDIT, Vec::new()))
+        ),
+        codes::common::FORBIDDEN
+    );
+    w.heartbeat_as(&w.heartbeat_of(AUDIT, Vec::new()))
+        .expect("the Host's own heartbeat is heard");
+
+    // The partition moves on: this Audit Plane, in the history, hears nothing more.
+    w.platform.offer(record_naming(SUCCESSOR, &[AUDIT]));
+    assert_eq!(
+        code_of(w.heartbeat_as(&w.heartbeat_of(AUDIT, Vec::new()))),
+        codes::iam::INFRASTRUCTURE_MISMATCH
+    );
+}
+
+/// SEC-007 and SEC-042 (D-720): a space's live `audit.ship` session is kept in the Audit Plane's
+/// store, so another instance, or this one started again, sees it: another boot of the space
+/// registering beside it at the generation held is refused `registration_clone`; once the
+/// session's token has expired the new boot registers, the claim generation held continuing.
+fn sec_007_a_live_session_kept_in_the_store_refuses_a_clone(
+    w: &World,
+    record: &PlatformRecord,
+    another_instance: &dyn Fn() -> Arc<dyn Store>,
+) {
+    w.enroll();
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
+    let own = w.registration(&w.own, &[&operations], None, 1);
+    w.plane
+        .register_keys(
+            &w.call(&w.host_subject(), &["members.join"]),
+            &w.own.key,
+            own.bytes(),
+        )
+        .expect("the Host registers");
+    let billing = w.registration(&w.billing, &[], None, 1);
+    let held = w
+        .plane
+        .register_keys(
+            &w.call(&space_subject(), &["members.join"]),
+            &w.billing.key,
+            billing.bytes(),
+        )
+        .expect("the space registers")
+        .digest;
+    w.write();
+    let pass = w.pass(record);
+    assert!(pass.shipped > 0, "{pass:?}");
+    let boot = w.host.identity.boot_id();
+    assert!(
+        another_instance()
+            .session(&w.space, &boot)
+            .unwrap()
+            .is_some_and(|expires_at| expires_at >= w.now()),
+        "the session is the store's, read by an instance that did not serve it"
+    );
+
+    // Another boot of the space, under the generation held: a clone while the session lives.
+    let clone = |previous: &str| {
+        let caller = w.call(&space_subject(), &["members.join"]);
+        let challenge = w.plane.challenge(&caller).expect("a challenge");
+        let (mut made, signers) = registration_body(
+            &w.host,
+            &w.billing,
+            &[],
+            Generation::Claim(1),
+            Some(Digest::parse(previous).unwrap()),
+            challenge,
+        );
+        made.boot_id = [0xc1; 16];
+        made.issued_at = w.now();
+        made.expires_at = w.now() + 3600;
+        signed(&w.host, &w.billing, made, &signers)
+    };
+    let refused = w.plane.register_keys(
+        &w.call(&space_subject(), &["members.join"]),
+        &w.billing.key,
+        clone(&held).bytes(),
+    );
+    assert_eq!(code_of(refused), codes::iam::REGISTRATION_CLONE);
+
+    // The session's token expired, with the tolerance a token's expiry is given: the space's new
+    // boot registers.
+    w.wall.jump(600 + 61);
+    w.plane
+        .learn(&Revoked::default(), &initiator())
+        .expect("learnt");
+    *w.expires_at.lock().unwrap() = w.now() + 600;
+    w.plane
+        .register_keys(
+            &w.call(&space_subject(), &["members.join"]),
+            &w.billing.key,
+            clone(&held).bytes(),
+        )
+        .expect("the new boot registers once the session ended");
+}
+
+#[test]
+fn sec_007_a_live_session_kept_in_the_store_refuses_a_clone_on_a_volume() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("clone-volume", AUDIT, record.clone());
+    // The Audit Plane's directory opened again, as a process started again opens it.
+    let reopened = || -> Arc<dyn Store> {
+        let root = scratch_path("clone-volume").join("audit-plane");
+        Arc::new(
+            FileStore::open(
+                permguard_host::storage::Dir::create_root(&root).expect("dir"),
+                permguard_host::storage::journal::Options::default(),
+            )
+            .expect("reopens"),
+        )
+    };
+    sec_007_a_live_session_kept_in_the_store_refuses_a_clone(&w, &record, &reopened);
+}
+
+#[test]
+fn sec_007_sec_042_a_live_session_kept_in_the_store_refuses_a_clone_on_postgresql() {
+    let Some(server) = permguard_postgres::testing::server("a_live_session_refuses_a_clone") else {
+        return;
+    };
+    let scratch = permguard_postgres::testing::scratch(&server);
+    let database = (*scratch.database).clone();
+    let plane = permguard_host::spaces::PlaneId::from_bytes([0xab; 16]);
+    let store = Arc::new(crate::store::postgres::PostgresStore::new(
+        database.clone(),
+        plane,
+    ));
+    let w = world_with("clone-postgresql", AUDIT, record_naming(AUDIT, &[]), |_| {
+        store as Arc<dyn Store>
+    });
+    // Another instance of the shared Audit Plane: its own handle on the same database.
+    let another = || -> Arc<dyn Store> {
+        Arc::new(crate::store::postgres::PostgresStore::new(
+            database.clone(),
+            plane,
+        ))
+    };
+    sec_007_a_live_session_kept_in_the_store_refuses_a_clone(
+        &w,
+        &record_naming(AUDIT, &[]),
+        &another,
+    );
+}
+
+// ---- Changing the Audit Plane: the Host hands its trails over ---------------------------------
+
+/// The Audit Plane `own` beside `w`'s, on a volume and a coordinator of its own, reading the same
+/// platform record and clock, the Authority Plane's revocations read once.
+fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
+    let root = scratch(tag);
+    let (registrar, _) = permguard_host::membership::registration::testing::coordinator_with(
+        &root.join("coordinator"),
+        permguard_host::spaces::PlaneId::from_bytes([0xa1; 16]),
+        Arc::new(permguard_host::membership::registration::testing::Discarding),
+    );
+    let data = permguard_host::storage::Dir::create_root(&root.join("audit-plane")).expect("dir");
+    let store: Arc<dyn Store> = Arc::new(
+        FileStore::open(data, permguard_host::storage::journal::Options::default())
+            .expect("the store opens"),
+    );
+    let plane = Arc::new(AuditPlane::new(
+        Identifier::parse(own).expect("parses"),
+        Some([8; 16]),
+        store,
+        Arc::clone(&w.platform),
+        Arc::new(Authorization::closed()),
+        Arc::clone(&w.time),
+        settings(),
+        registrar,
+    ));
+    plane
+        .learn(&Revoked::default(), &initiator())
+        .expect("learnt");
+    plane
+}
+
+/// The `audit.ship` link toward two Audit Planes, the world's and `next`, each batch to the one
+/// its destination names: toward `next`, refused while `barrier` holds, as no token toward it is
+/// issued before the cutover barrier.
+struct Two<'a> {
+    w: &'a World,
+    next: &'a Arc<AuditPlane>,
+    barrier: std::sync::atomic::AtomicBool,
+    /// The batches `next` acknowledged, and whether each carried a handover.
+    handed: Mutex<Vec<bool>>,
+}
+
+impl<'a> Two<'a> {
+    fn new(w: &'a World, next: &'a Arc<AuditPlane>) -> Self {
+        Self {
+            w,
+            next,
+            barrier: std::sync::atomic::AtomicBool::new(true),
+            handed: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn pass(&self, record: &PlatformRecord) -> permguard_host::audit::ship::Pass {
+        block_on(self.w.shipping.pass(record, self)).expect("a pass")
+    }
+}
+
+impl Link for Two<'_> {
+    fn ship<'a>(
+        &'a self,
+        destination: &'a Destination,
+        shipper: Shipper,
+        batch: &'a Batch,
+    ) -> BoxFuture<'a, Result<Ack, LinkRefusal>> {
+        Box::pin(async move {
+            let batch = Batch::decode(&batch.encode().expect("encodes")).expect("decodes");
+            let toward_next = destination.audit_plane == *self.next.identifier();
+            if toward_next && self.barrier.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(LinkRefusal {
+                    code: codes::common::UNAVAILABLE,
+                    reason: "no token toward the new Audit Plane before the barrier".to_owned(),
+                });
+            }
+            let plane = if toward_next {
+                self.next
+            } else {
+                &self.w.plane
+            };
+            let (subject, key) = self.w.shipper(shipper);
+            let call = self.w.call(&subject, &["audit.ship"]);
+            let answer = plane
+                .stream(&call)
+                .and_then(|stream| stream.accept(&call, key, &batch));
+            if toward_next && answer.is_ok() {
+                self.handed.lock().unwrap().push(batch.handover.is_some());
+            }
+            answer.map_err(|refusal| LinkRefusal {
+                code: refusal.code(),
+                reason: refusal.to_string(),
+            })
+        })
+    }
+
+    fn heartbeat<'a>(
+        &'a self,
+        _destination: &'a Destination,
+        _heartbeat: &'a Heartbeat,
+    ) -> BoxFuture<'a, Result<HeartbeatAck, LinkRefusal>> {
+        Box::pin(async move {
+            Err(LinkRefusal {
+                code: codes::common::UNAVAILABLE,
+                reason: "these tests send no heartbeat".to_owned(),
+            })
+        })
+    }
+}
+
+impl World {
+    /// The security mutations `numbers` of the space `control-plane/billing`, recorded in its
+    /// zone's trail as a numbered mutation's record is, unsealed.
+    fn numbered(&self, numbers: std::ops::RangeInclusive<u64>) {
+        let space = permguard_host::spaces::PlaneId::from_bytes(self.space).to_string();
+        for number in numbers {
+            let facts = [
+                ("plane_id", permguard_core::Fact::Text(&space)),
+                ("security_epoch", permguard_core::Fact::Uint(0)),
+                ("security_number", permguard_core::Fact::Uint(number)),
+            ];
+            self.engine
+                .append(
+                    &AuditEvent::new("zone.fenced", Subject::System("catalog"))
+                        .in_resource(ZONE)
+                        .with_facts(&facts),
+                    None,
+                )
+                .expect("a record");
+        }
+    }
+
+    /// The zone's trail as `plane` keeps it: its record, and its records' and seals' bytes.
+    fn kept_at(&self, plane: &AuditPlane) -> (crate::trail::Trail, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let key = crate::trail::TrailKey {
+            host_id: self.host_id,
+            plane_id: Some(self.space),
+            name: format!("security:{ZONE}"),
+        };
+        let trail = plane
+            .store()
+            .trail(&key.digest())
+            .unwrap()
+            .expect("the trail");
+        let records = plane
+            .store()
+            .records(&key.digest(), trail.first_seq, usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.bytes)
+            .collect();
+        let seals = plane
+            .store()
+            .seals(&key.digest())
+            .unwrap()
+            .into_iter()
+            .map(|seal| seal.envelope)
+            .collect();
+        (trail, records, seals)
+    }
+
+    /// What `restore reconcile` proves of the space `control-plane/billing` from the zone's trail
+    /// at `planes`, each its segment.
+    fn reconciled(
+        &self,
+        planes: &[&Arc<AuditPlane>],
+    ) -> permguard_host::restore::reconcile::Outcome {
+        use permguard_host::restore::reconcile::{Exported, Segment, reconcile};
+        let segments = planes
+            .iter()
+            .map(|plane| {
+                let (_, records, seals) = self.kept_at(plane);
+                Segment {
+                    audit_plane: plane.identifier().to_string(),
+                    records,
+                    seals,
+                }
+            })
+            .collect();
+        let keys = permguard_host::audit::checkpoint::Keys::from_document(&self.keys_document())
+            .expect("the keys");
+        reconcile(
+            permguard_host::spaces::PlaneId::from_bytes(self.space),
+            self.host_id,
+            None,
+            &[],
+            &[Exported {
+                name: format!("security:{ZONE}"),
+                segments,
+            }],
+            &keys,
+        )
+    }
+}
+
+/// The watermark `outcome` proves, every number from 1 to it in order.
+fn proved(outcome: permguard_host::restore::reconcile::Outcome) -> (u64, u64) {
+    match outcome {
+        permguard_host::restore::reconcile::Outcome::Proved {
+            mutations,
+            watermark,
+        } => {
+            for (at, mutation) in mutations.iter().enumerate() {
+                assert_eq!(mutation.seq.number(), at as u64 + 1);
+            }
+            let watermark = watermark.expect("a watermark");
+            (watermark.epoch(), watermark.number())
+        }
+        other => panic!("not proved: {other:?}"),
+    }
+}
+
+/// Changing the Audit Plane, end to end on the Host's side: the old Audit Plane keeps the trail up
+/// to the last checkpoint it acknowledged and refuses every write once its record lists it in
+/// `history`; for the barrier's length nothing ships and nothing is lost, the records written
+/// meanwhile kept by the Host; once the new one is reached, the trail is handed over from that
+/// checkpoint, its handover record carried by its first batch, every record after it there,
+/// acknowledged by the old one or not; the old one is released; `restore reconcile` reads every
+/// security mutation, in order, across the two.
+#[test]
+fn sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("handover-one", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=3);
+    w.write();
+    let pass = w.pass(&record);
+    assert_eq!(pass.behind, 0, "{pass:?}");
+    // Records past the checkpoint, the old one acknowledging them unsealed.
+    w.numbered(4..=5);
+    let pass = w.pass(&record);
+    assert_eq!(pass.behind, 0, "{pass:?}");
+    let (old_trail, ..) = w.kept_at(&w.plane);
+    let sealed_at_old = w
+        .kept_at(&w.plane)
+        .2
+        .last()
+        .map(|seal| permguard_host::audit::checkpoint::read_unverified(seal).unwrap())
+        .expect("a seal at the old one");
+    assert!(old_trail.last_seq > sealed_at_old.last_seq);
+
+    // The successor is named, the old one moved to the head of `history`.
+    let next = second_plane(&w, "handover-one-next", SUCCESSOR);
+    let succession = record_naming(SUCCESSOR, &[AUDIT]);
+    w.platform.offer(succession.clone());
+    w.engine.name_audit_plane(SUCCESSOR.to_owned());
+    let link = Two::new(&w, &next);
+    // The barrier: no token toward the new one yet. Nothing ships, nothing is lost.
+    w.numbered(6..=6);
+    let pass = link.pass(&succession);
+    assert_eq!(pass.shipped, 0, "{pass:?}");
+    assert!(pass.waiting > 0 && pass.released.is_empty(), "{pass:?}");
+    assert_eq!(
+        w.kept_at(&w.plane).0.last_seq,
+        old_trail.last_seq,
+        "nothing more to the old one"
+    );
+    // The old one refuses every write, whatever a Host sends it.
+    assert_eq!(
+        code_of(w.ship_as(Shipper::Host, &first_record(&w, true))),
+        codes::iam::INFRASTRUCTURE_MISMATCH
+    );
+
+    // Past the barrier: the Host registers at the new one and hands its trails over.
+    link.barrier
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    w.register_at(&next);
+    w.numbered(7..=7);
+    w.write();
+    let pass = link.pass(&succession);
+    assert_eq!((pass.behind, pass.waiting), (0, 0), "{pass:?}");
+    assert_eq!(pass.released, vec![AUDIT.to_owned()]);
+    let (handed, records, _) = w.kept_at(&next);
+    assert_eq!(
+        handed.first_seq,
+        sealed_at_old.last_seq + 1,
+        "the new one holds the trail from the record after the old one's last checkpoint"
+    );
+    assert!(matches!(
+        &handed.start,
+        crate::trail::Start::Handover { audit_plane, checkpoint, record: Some(_) }
+            if audit_plane == AUDIT && *checkpoint == w.kept_at(&w.plane).2.last().map(|seal| {
+                permguard_host::audit::checkpoint::envelope_digest(seal).to_string()
+            }).unwrap()
+    ));
+    let handovers = records
+        .iter()
+        .map(|bytes| permguard_host::audit::record::AuditRecord::decode(bytes).unwrap())
+        .filter(|record| record.action == permguard_host::audit::HANDOVER)
+        .count();
+    assert_eq!(handovers, 1);
+    // Every security mutation, from both Audit Planes, in order, through the handover.
+    assert_eq!(proved(w.reconciled(&[&next, &w.plane])), (0, 7));
+    // The new one alone cannot prove what came before the handover.
+    assert!(matches!(
+        w.reconciled(&[&next]),
+        permguard_host::restore::reconcile::Outcome::Uncertain(_)
+    ));
+}
+
+/// A trail with more records between the old one's checkpoint and the handover than one batch
+/// carries: the first batch at the new one carries the handover, which binds them all; the
+/// handover's own record, met later in the trail's order, is the one the first batch announced.
+#[test]
+fn sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint() {
+    let record = record_naming(AUDIT, &[]);
+    let w = world("handover-many", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=1);
+    w.write();
+    assert_eq!(w.pass(&record).behind, 0);
+    let next = second_plane(&w, "handover-many-next", SUCCESSOR);
+    let succession = record_naming(SUCCESSOR, &[AUDIT]);
+    w.platform.offer(succession.clone());
+    w.engine.name_audit_plane(SUCCESSOR.to_owned());
+    // More than a batch's records, written during the barrier.
+    w.numbered(2..=1_205);
+    let link = Two::new(&w, &next);
+    let pass = link.pass(&succession);
+    assert_eq!(pass.shipped, 0, "{pass:?}");
+    link.barrier
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    w.register_at(&next);
+    w.write();
+    let pass = link.pass(&succession);
+    assert_eq!((pass.behind, pass.waiting), (0, 0), "{pass:?}");
+    // The zone's trail and the Host's own, each handed over once; the zone's in several batches.
+    let handed = link.handed.lock().unwrap().clone();
+    assert_eq!(
+        handed.len(),
+        3,
+        "the zone's trail in two batches: {handed:?}"
+    );
+    assert_eq!(
+        handed.iter().filter(|carried| **carried).count(),
+        2,
+        "{handed:?}"
+    );
+    assert_eq!(proved(w.reconciled(&[&w.plane, &next])), (0, 1_205));
+}
+
+/// A Host that missed two successions hands over from the last checkpoint its own Audit Plane
+/// acknowledged straight to the active one: the Plane between holds nothing of its trails, and the
+/// records it wrote for that one are bound by the handover too.
+#[test]
+fn sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one() {
+    const BETWEEN: &str = "permguard://localhost/global/local/audit-plane/2027";
+    const ACTIVE: &str = "permguard://localhost/global/local/audit-plane/2028";
+    let record = record_naming(AUDIT, &[]);
+    let w = world("handover-two", AUDIT, record.clone());
+    w.register();
+    w.numbered(1..=2);
+    w.write();
+    assert_eq!(w.pass(&record).behind, 0);
+    // The Host follows the first succession, writes for that Audit Plane, and never reaches it.
+    w.platform.offer(record_naming(BETWEEN, &[AUDIT]));
+    w.engine.name_audit_plane(BETWEEN.to_owned());
+    w.numbered(3..=3);
+    // Then a second: the active one is two successions on.
+    let active = second_plane(&w, "handover-two-active", ACTIVE);
+    let twice = record_naming(ACTIVE, &[BETWEEN, AUDIT]);
+    w.platform.offer(twice.clone());
+    w.engine.name_audit_plane(ACTIVE.to_owned());
+    w.numbered(4..=4);
+    let link = Two::new(&w, &active);
+    link.barrier
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    w.register_at(&active);
+    w.write();
+    let pass = link.pass(&twice);
+    assert_eq!((pass.behind, pass.waiting), (0, 0), "{pass:?}");
+    assert_eq!(pass.released, vec![BETWEEN.to_owned(), AUDIT.to_owned()]);
+    assert!(matches!(
+        &w.kept_at(&active).0.start,
+        crate::trail::Start::Handover { audit_plane, .. } if audit_plane == AUDIT
+    ));
+    assert_eq!(proved(w.reconciled(&[&active, &w.plane])), (0, 4));
 }

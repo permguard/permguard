@@ -2500,36 +2500,54 @@ fn test_security_audit_days_are_kept_for_ever_unless_their_retention_is_set() {
     assert_eq!(set.audit_retention(), Duration::from_secs(90 * 86_400));
 }
 
-/// WP-5.9: a checkpoint may wait two hours for its acknowledgement unless the deployment says
-/// otherwise, from the environment or `operations.audit.checkpoints.max_lag`; never zero.
+/// The Host's trails may stand two hours behind its Audit Plane unless the deployment says
+/// otherwise, from the environment or `operations.audit.ship.max_lag`; never zero. The removed
+/// `operations.audit.checkpoints.max_lag` is refused, from a file or the environment, naming what
+/// replaces it.
 #[test]
-fn test_a_checkpoint_waits_two_hours_for_its_acknowledgement_unless_told() {
+fn test_the_trails_stand_two_hours_behind_the_audit_plane_unless_told() {
     assert_eq!(
-        config(&[], &[], &[]).audit_checkpoints_max_lag(),
+        config(&[], &[], &[]).audit_ship_max_lag(),
         Duration::from_secs(2 * 3600)
     );
     assert_eq!(
-        config(&[], &[(SETTING_AUDIT_CHECKPOINTS_MAX_LAG, "30m")], &[]).audit_checkpoints_max_lag(),
+        config(&[], &[(SETTING_AUDIT_SHIP_MAX_LAG, "30m")], &[]).audit_ship_max_lag(),
         Duration::from_secs(30 * 60)
     );
     let refused = Config::from_layers(
         build_settings(),
         NO_DECLARED,
-        Layers::new().with_environment(pairs(&[(SETTING_AUDIT_CHECKPOINTS_MAX_LAG, "0s")])),
+        Layers::new().with_environment(pairs(&[(SETTING_AUDIT_SHIP_MAX_LAG, "0s")])),
     )
     .expect_err("zero");
     assert!(
-        format!("{refused:#}").contains(SETTING_AUDIT_CHECKPOINTS_MAX_LAG),
+        format!("{refused:#}").contains(SETTING_AUDIT_SHIP_MAX_LAG),
         "{refused:#}"
     );
-    let file = permguard_core::ConfigFile::parse(
+    let file =
+        permguard_core::ConfigFile::parse("operations:\n  audit:\n    ship:\n      max_lag: 45m\n")
+            .expect("parses");
+    assert!(
+        file.settings()
+            .contains(&(SETTING_AUDIT_SHIP_MAX_LAG.to_owned(), "45m".to_owned()))
+    );
+
+    let removed = permguard_core::ConfigFile::parse(
         "operations:\n  audit:\n    checkpoints:\n      max_lag: 45m\n",
     )
-    .expect("parses");
-    assert!(file.settings().contains(&(
-        SETTING_AUDIT_CHECKPOINTS_MAX_LAG.to_owned(),
-        "45m".to_owned()
-    )));
+    .expect("parses: the removed setting is refused when it is read");
+    let refused = Config::from_layers(
+        build_settings(),
+        NO_DECLARED,
+        Layers::new().with_file(removed.settings()),
+    )
+    .expect_err("removed");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("operations.audit.checkpoints.max_lag")
+            && said.contains("operations.audit.ship.max_lag"),
+        "{said}"
+    );
 }
 
 /// WP-5.5: a read cursor is valid 24 hours after it is issued unless the deployment says

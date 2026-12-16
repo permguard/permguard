@@ -19,6 +19,11 @@
 //! | `a_checkpoint_is_published_once`      | the same again is the first; another is refused         |
 //! | `retention_leaves_an_anchor`          | sealed days past retention go; the anchor says from where |
 //! | `appends_together_keep_one_chain`     | no sequence twice, no record lost, one chain            |
+//!
+//! [`shipped`] runs the cases of [`ShippedStore`](super::ship::ShippedStore), what the Audit Plane
+//! acknowledged of the Host's trails: none before the first, replaced whole, every handle reading
+//! the last kept, on a volume and on `postgresql-s3` alike (`req1-iam-community.md` One semantics on
+//! both backends).
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -450,4 +455,50 @@ fn appends_together_keep_one_chain<T: Trails + ?Sized>(trails: &T) {
         trail::verify(view.as_ref()).expect("one chain"),
         (THREADS * EACH) as u64
     );
+}
+
+/// The cases of a Host's acknowledgements: `open` answers a new handle each time, as another
+/// instance of a shared Host opens it.
+pub fn shipped(open: &dyn Fn() -> Arc<dyn super::ship::ShippedStore>) {
+    use super::ship::{Acked, Shipped, Shipper};
+
+    let store = open();
+    assert_eq!(
+        store.load().expect("loads"),
+        Shipped::default(),
+        "none before the first"
+    );
+    let acked = |audit_plane: &str, through: u64| Acked {
+        audit_plane: audit_plane.to_owned(),
+        through: Some(through),
+        seal: Some((format!("{through:020}.cose"), [through as u8; 32])),
+    };
+    let first = Shipped(BTreeMap::from([
+        (
+            (Shipper::Host, "security:host".to_owned()),
+            acked("permguard://acme.com/global/eu-west-1/audit-plane", 4),
+        ),
+        (
+            (Shipper::Space([0x51; 16]), "access:plane/data".to_owned()),
+            Acked {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                through: None,
+                seal: None,
+            },
+        ),
+    ]));
+    store.store(&first).expect("kept");
+    assert_eq!(
+        open().load().expect("loads"),
+        first,
+        "another handle reads it"
+    );
+
+    // Replaced whole: a trail left out of the next is no longer kept.
+    let second = Shipped(BTreeMap::from([(
+        (Shipper::Host, "security:host".to_owned()),
+        acked("permguard://acme.com/global/eu-west-1/audit-plane/2027", 9),
+    )]));
+    open().store(&second).expect("kept by another handle");
+    assert_eq!(store.load().expect("loads"), second, "the last kept, whole");
 }

@@ -4364,16 +4364,6 @@
             },
             "description": "One UTC day, `YYYY-MM-DD`; every day when absent.",
             "x-grpc-field": "period"
-          },
-          {
-            "name": "membership",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "A membership this Host coordinates: the checkpoints its member shipped of the trail, as the coordinator keeps them, each the envelope `audit verify --checkpoint` reads (BUG-0155); this Host's own when absent.",
-            "x-grpc-field": "membership"
           }
         ],
         "responses": {
@@ -6220,8 +6210,8 @@
     "/host/v1/registrations/challenge": {
       "post": {
         "operationId": "registrationChallenge",
-        "summary": "A single-use challenge for Key registration at a Control Plane of this Host",
-        "description": "On the Peer API alone (`req1-iam-community.md` Memberships, step 3; Key registration). Under `hosts.enroll` or `members.join` toward the Control Plane the token's `aud` names, the space the connection was shown; what an enrollment or a registration signs, usable once, for 300 seconds.",
+        "summary": "A single-use challenge for Key registration at a Control, Audit or Inventory Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Memberships, step 3; Key registration). Under `hosts.enroll` or `members.join` toward the Control, Audit or Inventory Plane of this Host the token's `aud` names, the space the connection was shown; what an enrollment or a registration signs, usable once, for 300 seconds.",
         "responses": {
           "200": {
             "description": "The challenge.",
@@ -6244,7 +6234,7 @@
             }
           },
           "403": {
-            "description": "The token is for no Control Plane of this Host that keys are registered at, or holds neither operation toward it.",
+            "description": "The token is for no Control, Audit or Inventory Plane of this Host that keys are registered at, or holds neither operation toward it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6254,7 +6244,7 @@
             }
           },
           "503": {
-            "description": "The Control Plane's registrations are not open yet, it holds too many challenges, or it is degraded: the Authority Plane's revocations not read within `revocation.max_staleness` (`unavailable`).",
+            "description": "The Plane's registrations are not open yet, it holds too many challenges, or it is degraded: the Authority Plane's revocations not read within `revocation.max_staleness` (`unavailable`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6270,15 +6260,15 @@
           "category": "peer",
           "credential": "access token",
           "operation": "hosts.enroll | members.join",
-          "target": "plane/control"
+          "target": "plane/control | plane/audit | plane/inventory"
         }
       }
     },
     "/host/v1/registrations/enroll": {
       "post": {
         "operationId": "enrollHost",
-        "summary": "A Host's enrollment at a Control Plane of this Host",
-        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 1). Under `hosts.enroll` toward the Control Plane the token's `aud` names, with the Host's own token, `sub` `…/host/<host_id>`: its identity key bound to its `host_id`, on a challenge the Control Plane issued, checked against the token at acceptance and again in the commit.",
+        "summary": "A Host's enrollment at a Control, Audit or Inventory Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 1). Under `hosts.enroll` toward the Control, Audit or Inventory Plane of this Host the token's `aud` names, with the Host's own token, `sub` `…/host/<host_id>`: its identity key bound to its `host_id`, on a challenge the Control Plane issued, checked against the token at acceptance and again in the commit.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6321,7 +6311,7 @@
             }
           },
           "403": {
-            "description": "The token holds no `hosts.enroll` toward the Control Plane, is not the Host the enrollment names, the Host is revoked, or it enrolled with another identity key (`forbidden`).",
+            "description": "The token holds no `hosts.enroll` toward that Plane, is not the Host the enrollment names, the Host is revoked, or it enrolled with another identity key (`forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6341,7 +6331,7 @@
             }
           },
           "503": {
-            "description": "The registrations are not open yet, or the Control Plane is degraded (`unavailable`): send it again.",
+            "description": "The registrations are not open yet, or the Plane is degraded (`unavailable`): send it again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6358,15 +6348,15 @@
           "category": "peer",
           "credential": "access token",
           "operation": "hosts.enroll",
-          "target": "plane/control"
+          "target": "plane/control | plane/audit | plane/inventory"
         }
       }
     },
     "/host/v1/registrations/register": {
       "post": {
         "operationId": "registerKeys",
-        "summary": "A space's key registration at a Control Plane of this Host",
-        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 2). Under `members.join` toward the Control Plane the token's `aud` names, with the space's own token, on a connection showing the attestation whose key the registration names: the space's keys bound to its enrolled Host, its plane id, its boot and its generation, the body signed by the Host's identity key, the attestation key and every key registered, checked against the token at acceptance and again in the commit. The same registration sent again is answered as held.",
+        "summary": "A space's key registration at a Control, Audit or Inventory Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 2). Under `members.join` toward the Control, Audit or Inventory Plane of this Host the token's `aud` names, with the space's own token, on a connection showing the attestation whose key the registration names: the space's keys bound to its enrolled Host, its plane id, its boot and its generation, the body signed by the Host's identity key, the attestation key and every key registered, checked against the token at acceptance and again in the commit. The same registration sent again is answered as held.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6409,7 +6399,7 @@
             }
           },
           "403": {
-            "description": "The token holds no `members.join` toward the Control Plane, the registration is for another workload or names another attestation key, its Host is not enrolled or revoked, a signature does not verify, its plane id or a key is another Host's, or its attestation key is revoked (`forbidden`).",
+            "description": "The token holds no `members.join` toward that Plane, the registration is for another workload or names another attestation key, its Host is not enrolled or revoked, a signature does not verify, its plane id or a key is another Host's, or its attestation key is revoked (`forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6429,7 +6419,7 @@
             }
           },
           "503": {
-            "description": "The registrations are not open yet, or the Control Plane is degraded (`unavailable`): send it again.",
+            "description": "The registrations are not open yet, or the Plane is degraded (`unavailable`): send it again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6446,7 +6436,7 @@
           "category": "peer",
           "credential": "access token",
           "operation": "members.join",
-          "target": "plane/control"
+          "target": "plane/control | plane/audit | plane/inventory"
         }
       }
     },
@@ -7155,6 +7145,348 @@
           "credential": "access token",
           "operation": "members.revoke",
           "target": "plane/<data|control>[/tenant/<tenant>[/profile/native/zone/<zone_id>]]"
+        }
+      }
+    },
+    "/host/v1/audit-ship": {
+      "post": {
+        "operationId": "shipAudit",
+        "summary": "One `audit.ship` batch to the Audit Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Audit Plane, `audit.ship`). Under `audit.ship` on `plane/audit/*` toward the Audit Plane of this Host the token's `aud` names, the active one: one trail's records and seals, with the token of the space that wrote it, or the Host's for its own trail, on a connection showing the attestation whose key that registration proved. The batch is checked against the token of its own call, at acceptance and again in the commit that keeps it, kept before it is acknowledged; the same batch again is acknowledged again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShipBatchBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The acknowledgement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the batch does not read, a record or seal does not verify and the batch is quarantined (`invalid_argument`, `forged`), or the batch or a record names another Audit Plane, or this one is in the platform record's `history` or not named (`infrastructure_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, one that does not verify on this listener, or one that has expired (`unauthenticated`): sent again with a new token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is for no Audit Plane of this Host, holds no `audit.ship` toward it, or is not of the Host or the space registered here for the trail; the call proves another attestation key than its registration; the Host is revoked (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The batch does not continue the trail: a fork (`stream_forked`) or a gap (`conflict`), kept in the quarantine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Audit Plane is degraded, its store does not answer, the backup barrier holds, or the Host's quarantine is full (`unavailable`, `quota_exhausted`): sent again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.SharedPlaneService/Ship",
+        "x-grpc-body": "$",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "audit.ship",
+          "target": "plane/audit"
+        }
+      }
+    },
+    "/host/v1/audit-ship/heartbeat": {
+      "post": {
+        "operationId": "shipAuditHeartbeat",
+        "summary": "`audit.ship` with no batch, to the Audit Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Audit Plane, Heartbeat and Liveness). Under `audit.ship` on `plane/audit/*` toward the Audit Plane of this Host the token's `aud` names, the active one, with the Host's own token, on a connection showing the attestation its registration proved: its `host_id`, boot, generation and each trail's last sequence and checkpoint. It keeps the Host live, its own space's session open, and shows a trail that stopped.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendHeartbeatBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The acknowledgement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the heartbeat does not read (`invalid_argument`), or it names another Audit Plane, or this one is in the platform record's `history` or not named (`infrastructure_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, one that does not verify on this listener, or one that has expired (`unauthenticated`): sent again with a new token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is for no Audit Plane of this Host, holds no `audit.ship` toward it, or is not the Host's own; the Host has not registered here or is revoked; the call proves another attestation key than its registration (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The heartbeat's boot or generation is not the registration held here: the Host registers its boot first (`registration_stale`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Audit Plane is degraded, its store does not answer, or the backup barrier holds (`unavailable`): sent again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.SharedPlaneService/ShipHeartbeat",
+        "x-grpc-body": "$",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "audit.ship",
+          "target": "plane/audit"
+        }
+      }
+    },
+    "/host/v1/inventory-report": {
+      "post": {
+        "operationId": "sendInventoryReport",
+        "summary": "An `inventory.report`, whole, to the Inventory Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Inventory Plane). Under `inventory.report` on `plane/inventory/*` toward the Inventory Plane of this Host the token's `aud` names, the active one, with the Host's own token: what it runs, where each part answers, the tenants each space serves with their usage, and how it stands toward its Platform Plane. Checked against the token of its call at acceptance and in the commit; an older report, or the same again, changes nothing.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendReportBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The acknowledgement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the report does not read, or another report under a sequence already taken of the boot (`invalid_argument`); this Inventory Plane is in the platform record's `history` or not named (`infrastructure_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, one that does not verify on this listener, or one that has expired (`unauthenticated`): sent again with a new token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is for no Inventory Plane of this Host, holds no `inventory.report` toward it, or is not the Host's own, its `host` or `host_id` another; the Host is not enrolled here or is revoked (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Inventory Plane is degraded or its store does not answer (`unavailable`): sent again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.SharedPlaneService/Report",
+        "x-grpc-body": "$",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "inventory.report",
+          "target": "plane/inventory"
+        }
+      }
+    },
+    "/host/v1/inventory-report/heartbeat": {
+      "post": {
+        "operationId": "sendInventoryHeartbeat",
+        "summary": "An `inventory.report` heartbeat to the Inventory Plane of this Host",
+        "description": "On the Peer API alone (`req1-iam-community.md` Inventory Plane, Heartbeat and Liveness). Under `inventory.report` on `plane/inventory/*` toward the Inventory Plane of this Host the token's `aud` names, the active one, with the Host's own token: the report last acknowledged, by its digest, unchanged.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendHeartbeatBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The acknowledgement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the heartbeat does not read (`invalid_argument`); this Inventory Plane is in the platform record's `history` or not named (`infrastructure_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, one that does not verify on this listener, or one that has expired (`unauthenticated`): sent again with a new token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is for no Inventory Plane of this Host, holds no `inventory.report` toward it, or is not the Host's own; the Host is not enrolled here or is revoked (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No report of the Host is held, or not the one the heartbeat stands for: the report is sent whole (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Inventory Plane is degraded or its store does not answer (`unavailable`): sent again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostWireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.host.v1.SharedPlaneService/ReportHeartbeat",
+        "x-grpc-body": "$",
+        "x-permguard-endpoint": {
+          "plane": "host",
+          "category": "peer",
+          "credential": "access token",
+          "operation": "inventory.report",
+          "target": "plane/inventory"
         }
       }
     }
@@ -8916,7 +9248,6 @@
               "decisions.ship",
               "events.ship",
               "events.import",
-              "audit.checkpoints",
               "zone.secrets",
               "token.status"
             ],
@@ -9277,14 +9608,6 @@
             },
             "description": "Per task, what the coordinator observed: its last session and the member's last report, labelled member-reported (WP-4.4); empty on a member.",
             "x-grpc-field": "task_progress"
-          },
-          "audit_forks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AuditFork"
-            },
-            "description": "The member's audit trails whose last checkpoint the coordinator refused as a fork of the trail it keeps, a sealed day rewritten (BUG-0154); empty on a member and when none.",
-            "x-grpc-field": "audit_forks"
           },
           "member_id": {
             "type": [
@@ -9650,41 +9973,6 @@
         "additionalProperties": false,
         "description": "What a coordinator observed of one task (WP-4.4).",
         "x-grpc-message": "permguard.host.v1.TaskObserved"
-      },
-      "AuditFork": {
-        "type": "object",
-        "properties": {
-          "trail": {
-            "type": "string",
-            "description": "The trail: its class and resource.",
-            "x-grpc-field": "trail"
-          },
-          "kept_checkpoint": {
-            "type": "string",
-            "description": "`sha256:` hex of the last checkpoint the coordinator keeps of the trail.",
-            "x-grpc-field": "kept_checkpoint"
-          },
-          "offered_checkpoint": {
-            "type": "string",
-            "description": "`sha256:` hex of the checkpoint refused.",
-            "x-grpc-field": "offered_checkpoint"
-          },
-          "detected_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When the coordinator refused it.",
-            "x-grpc-field": "detected_at"
-          }
-        },
-        "required": [
-          "trail",
-          "kept_checkpoint",
-          "offered_checkpoint",
-          "detected_at"
-        ],
-        "additionalProperties": false,
-        "description": "One audit trail of a member whose checkpoint the coordinator refused as a fork (BUG-0154).",
-        "x-grpc-message": "permguard.host.v1.AuditFork"
       },
       "Members": {
         "type": "object",
@@ -13630,6 +13918,70 @@
         "additionalProperties": false,
         "description": "What a grant's creation or change answers.",
         "x-grpc-message": "permguard.host.v1.GrantResponse"
+      },
+      "ShipBatchBody": {
+        "type": "object",
+        "properties": {
+          "batch": {
+            "type": "string",
+            "description": "An `audit_ship` batch, unpadded base64url (`contracts/cbor/audit.json`).",
+            "x-grpc-field": "batch"
+          }
+        },
+        "required": [
+          "batch"
+        ],
+        "additionalProperties": false,
+        "description": "One `audit.ship` batch.",
+        "x-grpc-message": "permguard.host.v1.ShipRequest"
+      },
+      "SendReportBody": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string",
+            "description": "An `inventory_report`, unpadded base64url (`contracts/cbor/inventory.json`).",
+            "x-grpc-field": "report"
+          }
+        },
+        "required": [
+          "report"
+        ],
+        "additionalProperties": false,
+        "description": "An `inventory.report`, whole.",
+        "x-grpc-message": "permguard.host.v1.ReportRequest"
+      },
+      "SendHeartbeatBody": {
+        "type": "object",
+        "properties": {
+          "heartbeat": {
+            "type": "string",
+            "description": "An `audit_ship_heartbeat` or an `inventory_heartbeat`, unpadded base64url (`contracts/cbor/audit.json`, `contracts/cbor/inventory.json`).",
+            "x-grpc-field": "heartbeat"
+          }
+        },
+        "required": [
+          "heartbeat"
+        ],
+        "additionalProperties": false,
+        "description": "A heartbeat of `audit.ship` or of `inventory.report`.",
+        "x-grpc-message": "permguard.host.v1.HeartbeatRequest"
+      },
+      "DeliveryAck": {
+        "type": "object",
+        "properties": {
+          "ack": {
+            "type": "string",
+            "description": "The acknowledgement, unpadded base64url: an `audit_ship_ack`, an `audit_ship_heartbeat_ack` or an `inventory_ack`.",
+            "x-grpc-field": "ack"
+          }
+        },
+        "required": [
+          "ack"
+        ],
+        "additionalProperties": false,
+        "description": "What the shared Plane acknowledged.",
+        "x-grpc-message": "permguard.host.v1.DeliveryAck"
       }
     }
   },

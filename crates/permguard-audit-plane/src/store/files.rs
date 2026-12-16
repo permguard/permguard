@@ -33,7 +33,9 @@ use permguard_host::storage::dir::Dir;
 use permguard_host::storage::journal::Options;
 use permguard_host::storage::{format, write};
 
-use super::{Keep, Position, Quarantined, Query, Quota, Registered, Store, StoreError};
+use super::{
+    Keep, Position, Quarantined, Query, Quota, Registered, Session, Stated, Store, StoreError,
+};
 use crate::Refusal;
 use crate::trail::{KeptRecord, KeptSeal, Trail};
 
@@ -47,6 +49,8 @@ const QUARANTINE: &str = "quarantine";
 const INDEX: &str = "INDEX";
 const CONTACTS: &str = "hosts";
 const REGISTRATIONS: &str = "registrations";
+const SESSIONS: &str = "sessions";
+const STATED: &str = "stated";
 
 fn unreadable(what: &str, error: impl std::fmt::Display) -> StoreError {
     StoreError::Unavailable(format!("{what} does not read: {error}"))
@@ -77,6 +81,8 @@ struct State {
     contacts: BTreeMap<[u8; 16], u64>,
     registrations: Vec<Registered>,
     quarantine: BTreeMap<[u8; 16], Vec<Entry>>,
+    sessions: Vec<Session>,
+    stated: BTreeMap<[u8; 16], Stated>,
 }
 
 /// The Audit Plane's store on a volume.
@@ -218,6 +224,12 @@ impl FileStore {
             state.contacts = contacts.into_iter().collect();
         }
         state.registrations = view(&root, REGISTRATIONS)?.unwrap_or_default();
+        state.sessions = view(&root, SESSIONS)?.unwrap_or_default();
+        state.stated = view::<Vec<Stated>>(&root, STATED)?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|stated| (stated.host_id, stated))
+            .collect();
         if let Some(quarantine) = existing(&root, QUARANTINE)? {
             for host in quarantine.subdirs()? {
                 let dir = quarantine.subdir(&host, false)?;
@@ -472,6 +484,7 @@ impl Store for FileStore {
                 .map(|seal| seal.envelope.clone())
                 .collect(),
             anchor: None,
+            handover: None,
         };
         let bytes = batch
             .encode()
@@ -651,5 +664,69 @@ impl Store for FileStore {
         keep_view(&self.root, REGISTRATIONS, &registrations)?;
         state.registrations = registrations;
         Ok(Ok(()))
+    }
+
+    fn open_session(&self, session: &Session, now: u64) -> Result<(), StoreError> {
+        let mut state = self.state();
+        let mut sessions: Vec<Session> = state
+            .sessions
+            .iter()
+            .filter(|held| {
+                let same_space = held.host_id == session.host_id && held.space == session.space;
+                !(same_space
+                    && (held.boot_id == session.boot_id
+                        || crate::ingest::Call::expired_at(held.expires_at, now)))
+            })
+            .copied()
+            .collect();
+        let latest = state
+            .sessions
+            .iter()
+            .filter(|held| {
+                held.host_id == session.host_id
+                    && held.space == session.space
+                    && held.boot_id == session.boot_id
+            })
+            .map(|held| held.expires_at)
+            .max()
+            .unwrap_or(0);
+        sessions.push(Session {
+            expires_at: latest.max(session.expires_at),
+            ..*session
+        });
+        keep_view(&self.root, SESSIONS, &sessions)?;
+        state.sessions = sessions;
+        Ok(())
+    }
+
+    fn session(&self, space: &[u8; 16], boot_id: &[u8; 16]) -> Result<Option<u64>, StoreError> {
+        Ok(self
+            .state()
+            .sessions
+            .iter()
+            .filter(|held| &held.space == space && &held.boot_id == boot_id)
+            .map(|held| held.expires_at)
+            .max())
+    }
+
+    fn heard(
+        &self,
+        stated: &Stated,
+        commit: &dyn Fn() -> Result<(), Refusal>,
+    ) -> Result<Result<(), Refusal>, StoreError> {
+        let mut state = self.state();
+        let mut held = state.stated.clone();
+        held.insert(stated.host_id, stated.clone());
+        if let Err(refusal) = commit() {
+            return Ok(Err(refusal));
+        }
+        let listed: Vec<&Stated> = held.values().collect();
+        keep_view(&self.root, STATED, &listed)?;
+        state.stated = held;
+        Ok(Ok(()))
+    }
+
+    fn stated(&self, host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError> {
+        Ok(self.state().stated.get(host_id).cloned())
     }
 }

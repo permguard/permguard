@@ -925,6 +925,9 @@ pub fn catalog_facade(
         ledgers: Some(std::sync::Arc::clone(&stores.ledgers)),
         exports: exports_of(context, stores),
         fences: composition.fences(context)?,
+        witness: crate::handles::registration(context).and_then(|registration| {
+            permguard_host::audit::witness::SpaceWitness::of_plane(context, &registration)
+        }),
     })
 }
 

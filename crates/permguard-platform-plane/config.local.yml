@@ -52,12 +52,12 @@ platformPlane:
     url: "https://localhost:8443"
   audit:
     identifier: "permguard://localhost/global/local/audit-plane"
-    peer: "https://localhost:5445"
-    url: "https://localhost:9443"
+    peer: "https://audit-plane.localhost:5445"
+    url: "https://audit-plane.localhost:9443"
     history: []
   inventory:
     identifier: "permguard://localhost/global/local/inventory-plane"
-    peer: "https://localhost:5445"
+    peer: "https://inventory-plane.localhost:5445"
     url: "https://localhost:10443"
     history: []
 

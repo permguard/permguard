@@ -10,6 +10,8 @@
 //! | the quarantine                | the space's own, by Host: a refused batch's tenant is not proved | [`Store::quarantine`] |
 //! | each Host's last contact      | the space's own                               | [`Store::contact`] |
 //! | the registrations             | the space's own                               | [`Store::register`] |
+//! | the live `audit.ship` sessions | the space's own, read by every instance      | [`Store::open_session`] |
+//! | each Host's trails as its last heartbeat stated them | the space's own        | [`Store::heard`] |
 //!
 //! | Rule of the contract                                          | Where                 |
 //! | ------------------------------------------------------------- | --------------------- |
@@ -144,6 +146,40 @@ pub struct Registered {
     pub epoch: u64,
     /// When it was accepted, seconds.
     pub at: u64,
+}
+
+/// An `audit.ship` session: a batch or a heartbeat accepted from the space `space` of `host_id`
+/// (the Host's own under the nil plane id), shipping under the registration of `boot_id`, live
+/// while the token of its call, expiring at `expires_at`, stands. What a registration of another
+/// boot beside it is refused as a clone by (`req1-iam-community.md` Key registration).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub host_id: [u8; 16],
+    pub space: [u8; 16],
+    pub boot_id: [u8; 16],
+    /// The call's token `exp`, seconds.
+    pub expires_at: u64,
+}
+
+/// One trail as a Host's heartbeat stated it: its last record and its last checkpoint on the Host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatedHead {
+    /// `<class>:<resource>`.
+    pub trail: String,
+    pub plane_id: Option<[u8; 16]>,
+    pub last_seq: Option<u64>,
+    /// The digest of its last checkpoint, `sha256:<hex>`.
+    pub checkpoint: Option<String>,
+}
+
+/// What a Host's last heartbeat stated: when, under which boot, and each of its trails.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stated {
+    pub host_id: [u8; 16],
+    pub boot_id: [u8; 16],
+    /// When the Audit Plane heard it, seconds.
+    pub at: u64,
+    pub heads: Vec<StatedHead>,
 }
 
 /// Which records the query across a tenant's trails answers: each filter narrows.
@@ -288,4 +324,23 @@ pub trait Store: Send + Sync {
         registered: &Registered,
         commit: &dyn Fn() -> Result<(), Refusal>,
     ) -> Result<Result<(), Refusal>, StoreError>;
+
+    /// Keeps `session` live until its `expires_at`, the latest of one boot of one space kept, and
+    /// forgets the sessions of that space of that Host whose tokens had expired by `now`.
+    fn open_session(&self, session: &Session, now: u64) -> Result<(), StoreError>;
+
+    /// When the latest session of the space `space` under the boot `boot_id` expires, whichever
+    /// Host it is of and whichever instance accepted it: `None` when none is kept.
+    fn session(&self, space: &[u8; 16], boot_id: &[u8; 16]) -> Result<Option<u64>, StoreError>;
+
+    /// Keeps `stated` in place of the Host's heartbeat before it, once `commit` agrees inside the
+    /// write.
+    fn heard(
+        &self,
+        stated: &Stated,
+        commit: &dyn Fn() -> Result<(), Refusal>,
+    ) -> Result<Result<(), Refusal>, StoreError>;
+
+    /// What the last heartbeat of `host_id` stated, when one was heard.
+    fn stated(&self, host_id: &[u8; 16]) -> Result<Option<Stated>, StoreError>;
 }

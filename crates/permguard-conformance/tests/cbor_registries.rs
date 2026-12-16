@@ -3509,7 +3509,6 @@ fn audit_samples() -> Vec<Sample> {
     use permguard_host::audit::checkpoint::{Anchor, Checkpoint};
     use permguard_host::audit::record::{AuditRecord, FactValue, TrailMeta, genesis};
     use permguard_host::audit::ship;
-    use permguard_host::membership::egress::{Ack, Acked, Acks, Kept, Ship};
     use permguard_objects::digest::Digest;
 
     let full = AuditRecord {
@@ -3621,68 +3620,6 @@ fn audit_samples() -> Vec<Sample> {
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(Anchor::decode(bytes)))),
         ),
-        // WP-5.9: the `audit.checkpoints` task's records.
-        sample(
-            "checkpoint_ship",
-            Ship {
-                class: "security".to_owned(),
-                checkpoint: vec![0x84, 1],
-                statement: vec![0xa1, 2],
-                anchor: Some(vec![0xa4, 3]),
-            }
-            .encode()
-            .expect("encodes"),
-            &["checkpoint_ship.anchor"],
-            Some(Box::new(|bytes: &[u8]| verdict(Ship::decode(bytes)))),
-        ),
-        sample(
-            "checkpoint_ship",
-            Ship {
-                class: "operations".to_owned(),
-                checkpoint: vec![0x84, 1],
-                statement: vec![0xa1, 2],
-                anchor: None,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Ship::decode(bytes)))),
-        ),
-        sample(
-            "checkpoint_ack",
-            Ack {
-                trail: "security:host".to_owned(),
-                checkpoint: [4; 32],
-                received_at: 1_800_086_400,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Ack::decode(bytes)))),
-        ),
-        sample(
-            "egress_acks",
-            Acks(vec![Acked {
-                trail: "security:host".to_owned(),
-                name: "2027-01-15.cose".to_owned(),
-                digest: [5; 32],
-            }])
-            .encode()
-            .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Acks::decode(bytes)))),
-        ),
-        sample(
-            "kept_checkpoint",
-            Kept {
-                count: 2,
-                digest: [6; 32],
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Kept::decode(bytes)))),
-        ),
         // WP-19: `audit.ship`, the Host's side.
         sample(
             "audit_ship",
@@ -3697,6 +3634,7 @@ fn audit_samples() -> Vec<Sample> {
                 records: vec![full.encode().expect("encodes")],
                 seals: vec![vec![0x84, 1]],
                 anchor: Some(vec![0xa4, 3]),
+                handover: Some(full.encode().expect("encodes")),
             }
             .encode()
             .expect("encodes"),
@@ -3704,6 +3642,7 @@ fn audit_samples() -> Vec<Sample> {
                 "audit_ship.plane_id",
                 "audit_ship.zone",
                 "audit_ship.anchor",
+                "audit_ship.handover",
             ],
             Some(Box::new(|bytes: &[u8]| verdict(ship::Batch::decode(bytes)))),
         ),
@@ -3719,6 +3658,7 @@ fn audit_samples() -> Vec<Sample> {
                 records: Vec::new(),
                 seals: Vec::new(),
                 anchor: None,
+                handover: None,
             }
             .encode()
             .expect("encodes"),
@@ -3752,6 +3692,70 @@ fn audit_samples() -> Vec<Sample> {
             .expect("encodes"),
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(ship::Ack::decode(bytes)))),
+        ),
+        sample(
+            "audit_ship_heartbeat",
+            ship::Heartbeat {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                boot_id: [0xb1; 16],
+                generation: permguard_host::membership::registration::record::Generation::Claim(4),
+                trails: vec![
+                    ship::TrailHead {
+                        trail: "operations:host".to_owned(),
+                        plane_id: None,
+                        last_seq: Some(4),
+                        checkpoint: Some([7; 32]),
+                    },
+                    ship::TrailHead {
+                        trail: "security:plane/data".to_owned(),
+                        plane_id: Some([0x0A; 16]),
+                        last_seq: None,
+                        checkpoint: None,
+                    },
+                ],
+            }
+            .encode()
+            .expect("encodes"),
+            &[
+                "audit_ship_heartbeat.claim_generation",
+                "audit_ship_heartbeat_trail.plane_id",
+                "audit_ship_heartbeat_trail.last_seq",
+                "audit_ship_heartbeat_trail.checkpoint",
+            ],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::Heartbeat::decode(bytes))
+            })),
+        ),
+        sample(
+            "audit_ship_heartbeat",
+            ship::Heartbeat {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                boot_id: [0xb1; 16],
+                generation: permguard_host::membership::registration::record::Generation::Lease(9),
+                trails: Vec::new(),
+            }
+            .encode()
+            .expect("encodes"),
+            &["audit_ship_heartbeat.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::Heartbeat::decode(bytes))
+            })),
+        ),
+        sample(
+            "audit_ship_heartbeat_ack",
+            ship::HeartbeatAck {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                received_at: 1_800_086_400,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::HeartbeatAck::decode(bytes))
+            })),
         ),
         sample(
             "audit_shipped",
@@ -4520,6 +4524,11 @@ fn inventory_samples() -> Vec<Sample> {
                 state: "active".to_owned(),
             }],
         }],
+        platform: permguard_host::inventory::PlatformStanding {
+            digest: "sha256:5b7e".to_owned(),
+            changed: full.then(|| "a new Authority Plane is never followed".to_owned()),
+            unreachable: full.then(|| "connection refused".to_owned()),
+        },
     };
     let heartbeat = |generation: Generation| Heartbeat {
         host_id: HOST_ID,
@@ -4539,6 +4548,8 @@ fn inventory_samples() -> Vec<Sample> {
                 "inventory_report.peer",
                 "inventory_space.endpoint",
                 "inventory_tenant.zones",
+                "inventory_platform.changed",
+                "inventory_platform.unreachable",
             ],
             Some(Box::new(|bytes: &[u8]| verdict(Report::decode(bytes)))),
         ),

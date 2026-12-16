@@ -193,16 +193,6 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
                 grace_until: lease.grace_until,
             })
             .collect(),
-        audit_forks: view
-            .audit_forks
-            .into_iter()
-            .map(|fork| v1::AuditFork {
-                trail: fork.trail,
-                kept_checkpoint: fork.kept_checkpoint,
-                offered_checkpoint: fork.offered_checkpoint,
-                detected_at: fork.detected_at,
-            })
-            .collect(),
         task_progress: view
             .task_progress
             .into_iter()
@@ -1061,7 +1051,6 @@ mod tests {
         let view = MemberView {
             grant_id: "0190a5c3-0000-7000-8000-000000000033".to_owned(),
             task_progress: Vec::new(),
-            audit_forks: Vec::new(),
             member_id: None,
             name: None,
             groups: Vec::new(),

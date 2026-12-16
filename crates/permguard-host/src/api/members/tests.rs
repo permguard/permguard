@@ -2600,7 +2600,7 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
         })
     );
 
-    // A member's view: two coordinators held from before the rule, and a membership of no kind.
+    // A member's view: two coordinators held from before the rule.
     let (c, o, member) = (
         Host::new("members-view-c"),
         Host::new("members-view-o"),
@@ -2610,14 +2610,6 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
     for (id, coordinator, task) in [
         (0x61, &c, decisions("plane/data/*")),
         (0x62, &o, decisions("plane/data/*")),
-        (
-            0x63,
-            &o,
-            crate::membership::tests::granting(
-                crate::membership::record::TaskType::AuditCheckpoints,
-                "plane/data/*",
-            ),
-        ),
     ] {
         member
             .store
@@ -2651,14 +2643,9 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
             .find(|view| view.membership_id == uuid_text(&[byte; 16]))
             .expect("listed")
     };
-    let (in_force, ignored, audit) = (of(0x61), of(0x62), of(0x63));
+    let (in_force, ignored) = (of(0x61), of(0x62));
     assert_eq!(in_force.control_state.as_deref(), Some("in_force"));
     assert_eq!(ignored.control_state.as_deref(), Some("ignored"));
-    assert_eq!(audit.kind, None);
-    assert_eq!(
-        audit.control_state, None,
-        "a membership of no kind is in no state"
-    );
     assert_eq!(
         in_force.coordinator_address.as_deref(),
         Some("https://coordinator:7443")
@@ -2933,7 +2920,6 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approva
         TaskType::PolicyMirror,
         TaskType::EventsImport,
         TaskType::ZoneSecrets,
-        TaskType::AuditCheckpoints,
     ] {
         assert_eq!(ship_floor(task), None, "{} ships no stream", task.as_str());
     }

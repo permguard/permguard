@@ -120,9 +120,13 @@ pub enum Start {
         checkpoint: String,
     },
     /// From a handover record: the Audit Plane before, and the last checkpoint it acknowledged.
+    /// The records from the one after that checkpoint are bound here; `record` is the handover's
+    /// own sequence and digest, which the trail holds when it reaches that sequence.
     Handover {
         audit_plane: String,
         checkpoint: String,
+        #[serde(default)]
+        record: Option<(u64, String)>,
     },
 }
 

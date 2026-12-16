@@ -248,6 +248,44 @@ impl SpaceReport {
     }
 }
 
+/// How the Host stands toward its Platform Plane (`req1-iam-community.md` Platform Plane, Refresh
+/// and Unreachable): the record it holds, and, when so, the document it does not follow
+/// (`platform_changed`) or the Platform Plane not answering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformStanding {
+    /// The digest of the platform record the Host holds.
+    pub digest: String,
+    /// Why the Host does not follow the document the Platform Plane publishes; `None` while it
+    /// follows it.
+    pub changed: Option<String>,
+    /// Why the Platform Plane did not answer the Host's last read; `None` while it answers.
+    pub unreachable: Option<String>,
+}
+
+impl PlatformStanding {
+    fn value(&self) -> Value {
+        let mut pairs = vec![(Value::Int(1), Value::Text(self.digest.clone()))];
+        if let Some(changed) = &self.changed {
+            pairs.push((Value::Int(2), Value::Text(changed.clone())));
+        }
+        if let Some(unreachable) = &self.unreachable {
+            pairs.push((Value::Int(3), Value::Text(unreachable.clone())));
+        }
+        Value::Map(pairs)
+    }
+
+    fn read(value: Value) -> Result<Self, RecordError> {
+        let mut map = Labelled::from_value(value, "an inventory.report platform")?;
+        let standing = Self {
+            digest: map.text(1)?,
+            changed: map.optional_text(2)?,
+            unreachable: map.optional_text(3)?,
+        };
+        map.finish()?;
+        Ok(standing)
+    }
+}
+
 /// A Host's report: sent whole at start and at every change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -264,6 +302,8 @@ pub struct Report {
     /// not reachable from outside.
     pub peer: Option<String>,
     pub spaces: Vec<SpaceReport>,
+    /// How the Host stands toward its Platform Plane.
+    pub platform: PlatformStanding,
 }
 
 impl Report {
@@ -294,6 +334,7 @@ impl Report {
                     .collect::<Result<_, _>>()?,
             ),
         ));
+        pairs.push((Value::Int(11), self.platform.value()));
         let bytes = encode(pairs)?;
         bounded(&bytes, MAX_REPORT_BYTES, "an inventory.report")?;
         Ok(bytes)
@@ -311,6 +352,7 @@ impl Report {
         let issued_at = map.uint(8)?;
         let peer = map.optional_text(9)?;
         let spaces = map.array(10)?;
+        let platform = PlatformStanding::read(map.value(11)?)?;
         map.finish()?;
         if spaces.len() > MAX_SPACES {
             return Err(RecordError(
@@ -329,7 +371,175 @@ impl Report {
                 .into_iter()
                 .map(SpaceReport::read)
                 .collect::<Result<_, _>>()?,
+            platform,
         })
+    }
+}
+
+/// Where the Host reports: the active Inventory Plane of its platform record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    pub inventory_plane: permguard_core::identifier::Identifier,
+    /// Its Peer API, where Hosts report.
+    pub peer: String,
+}
+
+impl Destination {
+    /// The Inventory Plane `record` names: the active one, never one of its `history`.
+    pub fn of(record: &permguard_core::platform::PlatformRecord) -> Self {
+        Self {
+            inventory_plane: record.inventory().identifier.clone(),
+            peer: record.inventory().peer.clone(),
+        }
+    }
+}
+
+/// How a report reaches the Inventory Plane: the `inventory.report` membership task on its Peer
+/// API, with the Host's own token toward it, or the facade of the Inventory Plane this process
+/// runs, with the same token verified by the process's authenticator. Answers what the Inventory
+/// Plane holds of the Host, or why it refused.
+pub trait InventoryPlane: Send + Sync {
+    /// A report whole, as encoded ([`Report::encode`]).
+    fn report<'a>(
+        &'a self,
+        destination: &'a Destination,
+        report: &'a [u8],
+    ) -> permguard_core::BoxFuture<'a, Result<Ack, crate::session::Refusal>>;
+
+    /// A heartbeat standing for the report last acknowledged.
+    fn heartbeat<'a>(
+        &'a self,
+        destination: &'a Destination,
+        heartbeat: &'a Heartbeat,
+    ) -> permguard_core::BoxFuture<'a, Result<Ack, crate::session::Refusal>>;
+}
+
+/// The decisions evaluated and the events submitted in each space of this process, by tenant
+/// (`req1-iam-community.md` Inventory Plane, Usage): counters that only rise within one
+/// `boot_id`, kept in memory and read by each report. A context's extension, which the Planes that
+/// decide and take events count into.
+#[derive(Debug, Default)]
+pub struct Counted(std::sync::Mutex<std::collections::BTreeMap<SpaceTenant, (u64, u64)>>);
+
+/// A space, by its plane id, and a tenant it serves.
+type SpaceTenant = ([u8; 16], String);
+
+impl Counted {
+    fn add(&self, plane_id: [u8; 16], tenant: &str, decisions: u64, events: u64) {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let counted = held.entry((plane_id, tenant.to_owned())).or_default();
+        counted.0 = counted.0.saturating_add(decisions);
+        counted.1 = counted.1.saturating_add(events);
+    }
+
+    /// One decision evaluated by the space `plane_id` for `tenant`.
+    pub fn decision(&self, plane_id: [u8; 16], tenant: &str) {
+        self.add(plane_id, tenant, 1, 0);
+    }
+
+    /// One event submitted to the space `plane_id` for `tenant`.
+    pub fn event(&self, plane_id: [u8; 16], tenant: &str) {
+        self.add(plane_id, tenant, 0, 1);
+    }
+
+    /// The decisions and events of the space `plane_id` since this process started, by tenant.
+    pub fn of(&self, plane_id: [u8; 16]) -> std::collections::BTreeMap<String, (u64, u64)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|((space, _), _)| *space == plane_id)
+            .map(|((_, tenant), counted)| (tenant.clone(), *counted))
+            .collect()
+    }
+}
+
+/// What a space holds of one tenant (`req1-iam-community.md` Inventory Plane, Tenants and Usage):
+/// the zones it holds of it, by id, and the bytes that tenant's data takes in the space.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TenantHeld {
+    pub zones: std::collections::BTreeSet<String>,
+    pub bytes: u64,
+}
+
+/// What a space holds, by tenant: measured by the Plane that holds the data, through its own
+/// stores, so the same report comes of a volume and of `postgresql-s3` (One semantics on both
+/// backends).
+pub trait Holdings: Send + Sync {
+    /// Every tenant the space holds data of, with its zones and its bytes.
+    fn by_tenant(&self) -> Result<std::collections::BTreeMap<String, TenantHeld>, String>;
+}
+
+/// A source measured at most once every `every`: what it answered last is answered again until
+/// then, so a report pays for a measure at most at its own pace.
+pub struct Measured {
+    source: Box<dyn Holdings>,
+    every: std::time::Duration,
+    last: std::sync::Mutex<Option<(std::time::Instant, MeasuredHoldings)>>,
+}
+
+type MeasuredHoldings = std::collections::BTreeMap<String, TenantHeld>;
+
+impl Measured {
+    /// `source`, measured at most once every `every`.
+    pub fn new(source: Box<dyn Holdings>, every: std::time::Duration) -> Self {
+        Self {
+            source,
+            every,
+            last: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl Holdings for Measured {
+    fn by_tenant(&self) -> Result<MeasuredHoldings, String> {
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, held)) = last.as_ref()
+            && at.elapsed() < self.every
+        {
+            return Ok(held.clone());
+        }
+        let held = self.source.by_tenant()?;
+        *last = Some((std::time::Instant::now(), held.clone()));
+        Ok(held)
+    }
+}
+
+/// The holdings of each space of this process, each published by its Plane once composed and
+/// read by each Inventory report: a context's extension.
+#[derive(Default)]
+pub struct SpaceHoldings(
+    std::sync::Mutex<std::collections::BTreeMap<[u8; 16], std::sync::Arc<dyn Holdings>>>,
+);
+
+impl std::fmt::Debug for SpaceHoldings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpaceHoldings").finish_non_exhaustive()
+    }
+}
+
+impl SpaceHoldings {
+    /// What the space `plane_id` holds, as its Plane measures it.
+    pub fn publish(&self, plane_id: [u8; 16], holdings: std::sync::Arc<dyn Holdings>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(plane_id, holdings);
+    }
+
+    /// What the space `plane_id` holds, once its Plane published it.
+    pub fn of(&self, plane_id: [u8; 16]) -> Option<std::sync::Arc<dyn Holdings>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&plane_id)
+            .cloned()
     }
 }
 
@@ -479,6 +689,11 @@ mod tests {
                     state: "active".to_owned(),
                 }],
             }],
+            platform: PlatformStanding {
+                digest: "sha256:5b7e".to_owned(),
+                changed: Some("a new Authority Plane is never followed".to_owned()),
+                unreachable: Some("connection refused".to_owned()),
+            },
         }
     }
 
@@ -543,6 +758,51 @@ mod tests {
         assert_eq!(
             Ack::decode(&ack.encode().expect("encoded")).expect("decoded"),
             ack
+        );
+    }
+
+    /// A source counting its measures, each answering one more byte.
+    struct Counting(std::sync::atomic::AtomicU64);
+
+    impl Holdings for Counting {
+        fn by_tenant(&self) -> Result<std::collections::BTreeMap<String, TenantHeld>, String> {
+            let bytes = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(std::collections::BTreeMap::from([(
+                "application".to_owned(),
+                TenantHeld {
+                    zones: std::collections::BTreeSet::new(),
+                    bytes,
+                },
+            )]))
+        }
+    }
+
+    /// Inventory Plane, Usage: a space is measured at most once an interval, what it answered last
+    /// answered again until then; a space published is found by its plane id, another not.
+    #[test]
+    fn a_space_is_measured_at_most_once_an_interval() {
+        let held = std::sync::Arc::new(SpaceHoldings::default());
+        held.publish(
+            [1; 16],
+            std::sync::Arc::new(Measured::new(
+                Box::new(Counting(std::sync::atomic::AtomicU64::new(0))),
+                std::time::Duration::from_secs(3600),
+            )),
+        );
+        assert!(held.of([2; 16]).is_none());
+        let source = held.of([1; 16]).expect("published");
+        let first = source.by_tenant().expect("measured");
+        assert_eq!(first["application"].bytes, 1);
+        assert_eq!(source.by_tenant().expect("answered again"), first);
+
+        let fresh = Measured::new(
+            Box::new(Counting(std::sync::atomic::AtomicU64::new(0))),
+            std::time::Duration::ZERO,
+        );
+        fresh.by_tenant().expect("measured");
+        assert_eq!(
+            fresh.by_tenant().expect("measured again")["application"].bytes,
+            2
         );
     }
 }

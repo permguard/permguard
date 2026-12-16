@@ -8,7 +8,7 @@
 //! | API            | Listener                          | Serves                                    |
 //! | -------------- | --------------------------------- | ----------------------------------------- |
 //! | Operations API | `admin`, `5444`: [`HostApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, for operators |
-//! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions, audit shipping; Key registration at a Control Plane: `RegistrationService`, `/host/v1/registrations/…` |
+//! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions; Key registration at a Control, Audit or Inventory Plane: `RegistrationService`, `/host/v1/registrations/…`; `audit.ship` and `inventory.report`: `SharedPlaneService`, `/host/v1/audit-ship`, `/host/v1/inventory-report` |
 //!
 //! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
 //! (owner decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth:
@@ -39,6 +39,10 @@ use permguard_core::Disclosure;
 use permguard_host::api::HostApi;
 
 pub use peer_service::PeerApiService;
+
+/// The largest message `SharedPlaneService` reads: a batch or a report of 1 MiB, base64url in
+/// REST and raw here, with room for its framing.
+const SHARED_PLANE_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 pub use service::HostApiService;
 
 /// The `component` every record of the Operations API's listener carries.
@@ -57,8 +61,10 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
 /// The Peer API (`req1-iam-community.md` APIs): the PeerChannel, on which membership requests,
 /// joins, task sessions and audit shipping are each a frame of a peer session, the Host
 /// identity's document a peer reads to know whom that channel proves, and Key registration at a
-/// Control Plane of this Host, `RegistrationService` and its REST routes, each call under the
-/// token of its caller; every other path is the Operations API's, `UNIMPLEMENTED` here.
+/// Control, Audit or Inventory Plane of this Host, `RegistrationService` and its REST routes, and
+/// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host,
+/// `SharedPlaneService` and its REST routes, each call under the token of its caller; every other
+/// path is the Operations API's, `UNIMPLEMENTED` here.
 pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     let mut routes = RoutesBuilder::default();
     let peer_served = grpc::Served::new(Arc::clone(&api), disclosure).on_the_peer_api();
@@ -66,11 +72,20 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
         v1::identity_service_server::IdentityServiceServer::new(peer_served.clone())
             .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
     );
-    routes
-        .add_service(v1::registration_service_server::RegistrationServiceServer::new(peer_served));
+    routes.add_service(
+        v1::registration_service_server::RegistrationServiceServer::new(peer_served.clone()),
+    );
+    routes.add_service(
+        v1::shared_plane_service_server::SharedPlaneServiceServer::new(peer_served)
+            .max_decoding_message_size(SHARED_PLANE_MESSAGE_BYTES),
+    );
     let registration = format!(
         "/{}",
         <v1::registration_service_server::RegistrationServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
+    );
+    let shared = format!(
+        "/{}",
+        <v1::shared_plane_service_server::SharedPlaneServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
     );
     let served = [
         peer::channel_path(),
@@ -81,6 +96,10 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
         format!("{registration}/Challenge"),
         format!("{registration}/Enroll"),
         format!("{registration}/Register"),
+        format!("{shared}/Ship"),
+        format!("{shared}/ShipHeartbeat"),
+        format!("{shared}/Report"),
+        format!("{shared}/ReportHeartbeat"),
     ];
     let grpc = routes
         .routes()
@@ -93,8 +112,9 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
                         return next.run(request).await;
                     }
                     tonic::Status::unimplemented(
-                        "the Peer API serves the PeerChannel, the Host identity and Key \
-                         registration alone: operators use the Operations API, `admin.addr`",
+                        "the Peer API serves the PeerChannel, the Host identity, Key registration, \
+                         `audit.ship` and `inventory.report` alone: operators use the Operations \
+                         API, `admin.addr`",
                     )
                     .into_http()
                 }

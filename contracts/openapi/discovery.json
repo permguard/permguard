@@ -817,10 +817,20 @@
             "description": "The share of the decision spool kept free.",
             "maximum": 90
           },
-          "checkpoint_export_lag_seconds": {
+          "audit_ingestion_lag_seconds": {
             "type": "integer",
             "minimum": 0,
-            "description": "The audit checkpoint export lag objective."
+            "description": "The audit ingestion lag objective: the oldest record no Audit Plane acknowledged."
+          },
+          "audit_acknowledgement_lag_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audit acknowledgement lag objective: the oldest seal no Audit Plane acknowledged."
+          },
+          "audit_silence_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audit silence objective: the longest the Audit Plane may go without acknowledging a batch or a heartbeat."
           },
           "backup_interval_seconds": {
             "type": "integer",

@@ -717,6 +717,7 @@ impl Submitter {
                 },
             )],
         );
+        self.decider.count_event(mirror.identity.tenant);
 
         let response = SubmitResponse {
             outcome: if indeterminate {
@@ -1417,6 +1418,7 @@ impl Submitter {
                 &measure::SUBMISSIONS,
                 &[(permguard_core::metrics::labels::OUTCOME, "accepted")],
             );
+            self.decider.count_event(loaded.mirror.identity.tenant);
 
             let response = SubmitResponse {
                 outcome: Outcome::Accepted,

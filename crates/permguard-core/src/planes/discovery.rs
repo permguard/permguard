@@ -125,24 +125,29 @@ impl PlaneDescriptor {
 ///
 /// A kind the Host runs several Planes of publishes each, from the configuration of its space.
 pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
-    let mut planes = Vec::new();
-    for (plane, config) in served(config) {
-        let addresses = plane.addresses();
-        let Ok(Some(addr)) = addresses.http().resolve(config) else {
-            continue;
-        };
-        let scheme = match addresses.http_tls().resolve(config) {
-            Ok(Some(_)) => "https",
-            _ => "http",
-        };
-        let advertised = public_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}"));
+    served(config)
+        .into_iter()
+        .filter_map(|(plane, config)| {
+            advertised(config, plane).map(|advertised| DiscoveredPlane {
+                id: plane.id().public_name(),
+                http_base: advertised,
+            })
+        })
+        .collect()
+}
 
-        planes.push(DiscoveredPlane {
-            id: plane.id().public_name(),
-            http_base: advertised,
-        });
-    }
-    planes
+/// Where the HTTP listener of `plane`, configured by `config`, is reached: what it was told to
+/// advertise, else its scheme and the address it binds; `None` without an HTTP listener.
+pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+    let addresses = plane.addresses();
+    let Ok(Some(addr)) = addresses.http().resolve(config) else {
+        return None;
+    };
+    let scheme = match addresses.http_tls().resolve(config) {
+        Ok(Some(_)) => "https",
+        _ => "http",
+    };
+    Some(public_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}")))
 }
 
 /// The planes this process serves over gRPC, with or without HTTP beside it: enabled, a gRPC

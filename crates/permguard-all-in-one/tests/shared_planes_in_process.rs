@@ -38,7 +38,9 @@ use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, Token
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
-use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
+use permguard_host::membership::registration::registrar::{
+    RegistrationStore as _, Registry, space_key,
+};
 use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
 use permguard_host::spaces::PlaneId;
 
@@ -366,6 +368,16 @@ fn registering(dir: &Path) -> (Identifier, Vec<(PlaneId, Identifier)>) {
     (host, spaces)
 }
 
+/// The key the Audit Plane's registry holds the space `plane_id` of this test's Host under.
+fn held_key(dir: &Path, plane_id: &PlaneId) -> String {
+    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's attestation");
+    space_key(
+        host.name().expect("a Host's name").as_str(),
+        &plane_id.to_string(),
+    )
+}
+
 /// Whether every space of `registering` is registered at the Audit Plane, and its acknowledgement
 /// kept by the Host, which writes it once the call returns.
 fn acknowledged(dir: &Path, registering: &[(PlaneId, Identifier)]) -> bool {
@@ -374,13 +386,15 @@ fn acknowledged(dir: &Path, registering: &[(PlaneId, Identifier)]) -> bool {
         return false;
     };
     registering.iter().all(|(plane_id, _)| {
-        held.spaces.get(&plane_id.to_string()).is_some_and(|held| {
-            kept.coordinators
-                .get(AUDIT_PLANE)
-                .and_then(|at| at.spaces.get(&plane_id.to_string()))
-                .and_then(|at| at.acknowledged.as_deref())
-                == Some(held.digest.as_str())
-        })
+        held.spaces
+            .get(&held_key(dir, plane_id))
+            .is_some_and(|held| {
+                kept.coordinators
+                    .get(AUDIT_PLANE)
+                    .and_then(|at| at.spaces.get(&plane_id.to_string()))
+                    .and_then(|at| at.acknowledged.as_deref())
+                    == Some(held.digest.as_str())
+            })
     })
 }
 
@@ -412,7 +426,7 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     assert_eq!(enrolled.identifier, host.to_string());
     assert_eq!(enrolled.revoked_at, None);
     for (plane_id, identifier) in &registering {
-        let held = &audit.spaces[&plane_id.to_string()];
+        let held = &audit.spaces[&space_key(&host_id, &plane_id.to_string())];
         assert_eq!(held.host_id, host_id, "{identifier}");
         assert_eq!(held.identifier, identifier.to_string());
         assert_eq!(
@@ -470,7 +484,11 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         let at = &kept.coordinators[AUDIT_PLANE].spaces[&plane_id.to_string()];
         assert_eq!(
             at.acknowledged.as_deref(),
-            Some(audit.spaces[&plane_id.to_string()].digest.as_str()),
+            Some(
+                audit.spaces[&space_key(&host_id, &plane_id.to_string())]
+                    .digest
+                    .as_str()
+            ),
             "{identifier}"
         );
         assert!(at.pending.is_none(), "{identifier}");
@@ -581,13 +599,17 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     }
 }
 
-/// SEC-007 and SEC-019 (`req1-iam-community.md` Key registration, Restore and clone): a Host
-/// started again on its own volume, a new boot under the claim generation it held, registers
-/// every space again at the Audit Plane of its process, each the next in its chain, as at its
-/// first start: no space is left refused `registration_stale` (D-668).
+/// SEC-007 and SEC-019 (`req1-iam-community.md` Key registration, Restore and clone; D-720): a
+/// Host started again on its own volume, a new boot under the claim generation it held, while
+/// the boot before it shipped its trails to the Audit Plane under a token not yet expired, is
+/// held as a clone: a space whose trail shipped is refused `registration_clone`, never
+/// `registration_stale` (D-668), the registration of the boot before kept, and the new boot ships
+/// nothing of it until that session ends, the token's life later; a space with no live session
+/// registers again at once, the next in its chain under the claim held.
 #[cfg(unix)]
 #[test]
-fn sec_007_sec_019_a_host_started_again_on_its_volume_registers_every_space_again() {
+fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_until_that_session_ends()
+ {
     let dir = std::env::temp_dir().join(format!(
         "permguard-shared-planes-restart-{}",
         std::process::id()
@@ -602,23 +624,48 @@ fn sec_007_sec_019_a_host_started_again_on_its_volume_registers_every_space_agai
     wait_until(&dir, "every space registered at its first start", || {
         acknowledged(&dir, &registering)
     });
+    // The boot before ships: its stream is a live session at the Audit Plane.
+    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's attestation");
+    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
+        .expect("a host_id");
+    wait_until(&dir, "the Host's trails shipped", || {
+        use permguard_audit_plane::store::Store as _;
+        let Ok(Some(audit)) = permguard_host::spaces::space_at(&dir, Kind::AuditPlane) else {
+            return false;
+        };
+        permguard_host::spaces::state_dir(&dir, &audit)
+            .ok()
+            .and_then(|data| {
+                permguard_audit_plane::store::files::FileStore::open(
+                    data,
+                    permguard_host::storage::journal::Options::default(),
+                )
+                .ok()
+            })
+            .is_some_and(|store| {
+                store
+                    .host_trails(&host_id)
+                    .is_ok_and(|trails| !trails.is_empty())
+            })
+    });
     let before = registry(&dir, Kind::AuditPlane).spaces;
 
     // A plain restart: the process stops and starts again on the same volume, its claim unchanged.
     drop(running);
     let _running = start(&dir);
-    wait_until(&dir, "every space registered again by the new boot", || {
-        let held = registry(&dir, Kind::AuditPlane).spaces;
-        acknowledged(&dir, &registering)
-            && registering.iter().all(|(plane_id, _)| {
-                let space = plane_id.to_string();
-                held[&space].boot_id != before[&space].boot_id
-            })
+    wait_until(&dir, "the new boot refused as a clone", || {
+        logged(&dir).contains("registration_clone")
     });
+    // A space whose trail the boot before shipped keeps that boot's registration; one it had not
+    // shipped yet holds no live session, and its next registration continues its chain at once.
     let after = registry(&dir, Kind::AuditPlane).spaces;
     for (plane_id, identifier) in &registering {
-        let space = plane_id.to_string();
+        let space = held_key(&dir, plane_id);
         let (first, again) = (&before[&space], &after[&space]);
+        if again.boot_id == first.boot_id {
+            continue;
+        }
         assert_eq!(
             (again.generation_kind.as_str(), again.generation),
             (first.generation_kind.as_str(), first.generation),
@@ -638,6 +685,11 @@ fn sec_007_sec_019_a_host_started_again_on_its_volume_registers_every_space_agai
             "{identifier}: the next in its chain"
         );
     }
+    let own = held_key(&dir, &PlaneId::HOST);
+    assert_eq!(
+        after[&own].boot_id, before[&own].boot_id,
+        "the Host's own space, whose trail shipped, keeps the boot before"
+    );
     assert!(
         !logged(&dir).contains("registration_stale"),
         "no registration refused stale:\n{}",

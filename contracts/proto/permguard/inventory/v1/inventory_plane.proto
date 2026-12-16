@@ -82,6 +82,21 @@ message Report {
   // outside. The Operations API is never reported.
   optional string peer = 8;
   repeated SpaceReport spaces = 9;
+  // How the Host stands toward its Platform Plane.
+  PlatformStanding platform = 10;
+}
+
+// How a Host stands toward its Platform Plane, as its report states it: the record it holds, and,
+// when so, the document it does not follow (`platform_changed`) or the Platform Plane not
+// answering.
+message PlatformStanding {
+  // The digest of the platform record the Host holds.
+  string digest = 1;
+  // Why the Host does not follow the document the Platform Plane publishes; absent while it
+  // follows it.
+  optional string changed = 2;
+  // Why the Platform Plane did not answer the Host's last read; absent while it answers.
+  optional string unreachable = 3;
 }
 
 // One Host as the Inventory Plane holds it: its last report and its liveness.

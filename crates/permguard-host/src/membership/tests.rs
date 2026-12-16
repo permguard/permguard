@@ -573,8 +573,8 @@ pub(crate) fn granting(task_type: TaskType, selector: &str) -> Task {
 }
 
 /// C3: the live `control` memberships of a member name one coordinator and grant no task twice
-/// over overlapping selectors; the two memberships of one relationship and a membership of no
-/// kind stay allowed (iteration 05, WP-38.1).
+/// over overlapping selectors; the two memberships of one relationship stay allowed (iteration
+/// 05, WP-38.1).
 #[test]
 fn a_member_records_one_control_coordinator() {
     let coordinator = Host::new("kind-c");
@@ -621,12 +621,6 @@ fn a_member_records_one_control_coordinator() {
         vec![granting(TaskType::PolicyMirror, "plane/control/*")],
     ))
     .expect("the second membership of one relationship");
-    join(joining(
-        0x24,
-        &other,
-        vec![granting(TaskType::AuditCheckpoints, "plane/data/*")],
-    ))
-    .expect("a membership of no kind, with another Host");
     assert!(
         member
             .store
@@ -2495,50 +2489,6 @@ pub(crate) mod protocol {
         assert!(m.host.store.authority_drift().is_empty(), "cleared");
     }
 
-    /// C7 and I5: a membership of no kind is not compared: an auditor may live in another
-    /// cluster (iteration 05, WP-38.3).
-    #[tokio::test]
-    async fn a_membership_of_no_kind_joins_a_host_trusting_another_authority_plane() {
-        let (c, m) = (
-            Side::new("pair-audit-c", true),
-            Side::new("pair-audit-m", false),
-        );
-        trusting(&c, Some("https://authority.auditor"), "audit");
-        trusting(&m, Some("https://authority.acme"), "permguard");
-        let audit = granting(TaskType::AuditCheckpoints, "plane/data/*");
-        let grant = grant_with(
-            &c.host,
-            grants::NewGrant {
-                min_assurance: None,
-                ..new_grant(vec![audit])
-            },
-        );
-        let loopback = Loopback {
-            member: &m,
-            coordinator: &c,
-            tamper: false,
-        };
-        let capabilities = harness(Role::Member).declare(TaskType::AuditCheckpoints, Role::Member);
-        let id = joined_under(
-            &Member {
-                capabilities: &capabilities,
-                ..member(&m, &loopback)
-            }
-            .join(
-                Who::named("spiffe://acme/operators/member".to_owned()),
-                target_of(&c),
-            )
-            .await
-            .expect("not compared"),
-            &grant,
-        );
-        let other = record::Authority::new(Some("https://authority.other"), "permguard");
-        c.host.store.note_authority(&id, Some(&other));
-        m.host.store.note_authority(&id, Some(&other));
-        assert!(c.host.store.authority_drift().is_empty());
-        assert!(m.host.store.authority_drift().is_empty());
-    }
-
     /// C8: a member reports where it is reached at its enrollment and at every fetch, and its
     /// coordinator keeps the last report (iteration 05, WP-38.4).
     #[tokio::test]
@@ -4048,9 +3998,8 @@ fn the_file_backend_keeps_the_contract() {
     });
 }
 
-/// What only the file backend can prove: every document is the file it always was, a kept
-/// checkpoint is the envelope itself, and what it keeps is read back by a later open, a torn
-/// last entry cut.
+/// What only the file backend can prove: every document is the file it always was, and what it
+/// keeps is read back by a later open, a torn last entry cut.
 #[test]
 fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
     use std::io::Write as _;
@@ -4068,7 +4017,6 @@ fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
     ));
     let id = [0x0a; 16];
     let m = hex(&id);
-    let trail = hex(&Sha256::digest(b"security:host"));
     let receipt = hex(&Sha256::digest(b"zone/a"));
     let store =
         files::FileMembers::open(&volume, crate::membership::sides::testing::SPACE).expect("opens");
@@ -4119,53 +4067,11 @@ fn the_file_backend_keeps_each_document_in_the_file_it_always_was() {
             Doc::VerificationResult { operation: &id },
             format!("verifications/results/{m}"),
         ),
-        (
-            Doc::Acks {
-                membership: &id,
-                task,
-            },
-            format!("egress/{m}-{task}.cbor"),
-        ),
-        (
-            Doc::TrailName {
-                membership: &id,
-                trail: "security:host",
-            },
-            format!("audit/{m}/{trail}/META"),
-        ),
-        (
-            Doc::TrailLast {
-                membership: &id,
-                trail: "security:host",
-            },
-            format!("audit/{m}/{trail}/LAST"),
-        ),
-        (
-            Doc::TrailAnchor {
-                membership: &id,
-                trail: "security:host",
-            },
-            format!("audit/{m}/{trail}/ANCHOR"),
-        ),
-        (
-            Doc::TrailFork {
-                membership: &id,
-                trail: "security:host",
-            },
-            format!("audit/{m}/{trail}/FORKED"),
-        ),
     ];
     for (doc, file) in &kept {
         store.keep(doc, b"kept").expect("kept");
         assert!(members.join(file).is_file(), "{doc:?} is {file}");
     }
-    store
-        .publish_checkpoint(&id, "security:host", 3, b"the envelope itself")
-        .expect("published");
-    assert_eq!(
-        std::fs::read(members.join(format!("audit/{m}/{trail}/{:020}.cose", 3))).expect("the file"),
-        b"the envelope itself"
-    );
     store
         .keep_manifest(&id, 2, "bb22", b"manifest")
         .expect("kept");
@@ -4253,24 +4159,6 @@ impl MemberStore for SharedView {
     }
     fn list(&self, listing: &store::Listing<'_>) -> Result<Vec<store::Listed>, MembershipError> {
         self.0.list(listing)
-    }
-    fn checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-    ) -> Result<Option<Vec<u8>>, MembershipError> {
-        self.0.checkpoint(membership, trail, count)
-    }
-    fn publish_checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-        envelope: &[u8],
-    ) -> Result<(), MembershipError> {
-        self.0
-            .publish_checkpoint(membership, trail, count, envelope)
     }
 }
 

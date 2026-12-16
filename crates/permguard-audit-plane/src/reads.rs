@@ -162,6 +162,25 @@ pub struct ForkView {
     pub batch: String,
 }
 
+/// A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or
+/// a checkpoint the Host holds and has not shipped, a trail that stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BehindView {
+    /// The trail's digest, as the trail list names it.
+    pub trail: String,
+    pub plane_id: Option<String>,
+    pub class: String,
+    pub resource: String,
+    /// The sequence of its last record on the Host, as the heartbeat stated it.
+    pub host_last_seq: Option<u64>,
+    /// Its last checkpoint on the Host, as the heartbeat stated it.
+    pub host_checkpoint: Option<String>,
+    /// The sequence of the last record this Audit Plane keeps; absent while it keeps none.
+    pub kept_last_seq: Option<u64>,
+    /// RFC 3339: when the heartbeat that stated it was heard.
+    pub stated_at: String,
+}
+
 /// A Host that ships here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HostView {
@@ -171,6 +190,8 @@ pub struct HostView {
     pub trails: Vec<TrailView>,
     pub gaps: Vec<GapView>,
     pub forks: Vec<ForkView>,
+    /// The trails its last heartbeat states beyond what this Audit Plane keeps.
+    pub behind: Vec<BehindView>,
 }
 
 /// One page of the Hosts that ship here.
@@ -518,6 +539,7 @@ impl AuditPlane {
                 Reason::Unverified { .. } => {}
             }
         }
+        let behind = self.behind(host_id, &trails)?;
         Ok(HostView {
             host_id: uuid_text(host_id),
             state: liveness(self.settings(), last_contact, now).to_owned(),
@@ -525,7 +547,48 @@ impl AuditPlane {
             trails: trails.iter().map(TrailView::of).collect(),
             gaps,
             forks,
+            behind,
         })
+    }
+
+    /// The trails of `host_id` its last heartbeat states beyond `trails`, what this Audit Plane
+    /// keeps of it: a last record past the last kept, or a last checkpoint not the last kept.
+    fn behind(&self, host_id: &[u8; 16], trails: &[Trail]) -> Result<Vec<BehindView>, Refusal> {
+        let Some(stated) = self.store().stated(host_id).map_err(Refusal::unavailable)? else {
+            return Ok(Vec::new());
+        };
+        let stated_at = to_rfc3339(i64::try_from(stated.at).unwrap_or(i64::MAX));
+        let mut behind = Vec::new();
+        for head in stated.heads {
+            let key = crate::trail::TrailKey {
+                host_id: *host_id,
+                plane_id: head.plane_id,
+                name: head.trail.clone(),
+            };
+            let digest = key.digest();
+            let kept = trails.iter().find(|trail| trail.digest() == digest);
+            let kept_last_seq = kept.map(|trail| trail.last_seq);
+            let records_behind = head
+                .last_seq
+                .is_some_and(|last| kept_last_seq.is_none_or(|kept| last > kept));
+            let seal_behind = head.checkpoint.as_ref().is_some_and(|checkpoint| {
+                kept.and_then(|trail| trail.last_seal.as_ref()) != Some(checkpoint)
+            });
+            if !(records_behind || seal_behind) {
+                continue;
+            }
+            behind.push(BehindView {
+                trail: digest,
+                plane_id: head.plane_id.as_ref().map(uuid_text),
+                class: key.class().to_owned(),
+                resource: key.resource().to_owned(),
+                host_last_seq: head.last_seq,
+                host_checkpoint: head.checkpoint,
+                kept_last_seq,
+                stated_at: stated_at.clone(),
+            });
+        }
+        Ok(behind)
     }
 
     /// Each Host that ships here: its trails, last contact, state, gaps and forks; a platform read.

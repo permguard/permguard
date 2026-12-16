@@ -2642,6 +2642,8 @@ mod shipping {
         seal: Option<Digest>,
         records: Vec<record::AuditRecord>,
         seals: usize,
+        /// The handover the trail started with here, when it was handed over.
+        handover: Option<record::AuditRecord>,
     }
 
     /// An Audit Plane that follows the `audit.ship` contract of `contracts/cbor/audit.json`: it
@@ -2728,6 +2730,24 @@ mod shipping {
             let trail = kept
                 .entry((batch.plane_id, batch.trail.clone()))
                 .or_default();
+            // A trail handed over starts with the record after the checkpoint its handover names.
+            if trail.head.is_none()
+                && let (Some(handover), Some(first)) = (&batch.handover, batch.records.first())
+            {
+                let handover =
+                    record::AuditRecord::decode(handover).map_err(|e| invalid(e.to_string()))?;
+                let first =
+                    record::AuditRecord::decode(first).map_err(|e| invalid(e.to_string()))?;
+                let Some(record::FactValue::Text(checkpoint)) =
+                    handover.facts.get(crate::audit::HANDOVER_CHECKPOINT)
+                else {
+                    return Err(invalid("a handover without its checkpoint".to_owned()));
+                };
+                trail.through = first.seq.checked_sub(1);
+                trail.head = Some(first.previous.clone());
+                trail.seal = Some(Digest::parse(checkpoint).map_err(|e| invalid(e.to_string()))?);
+                trail.handover = Some(handover);
+            }
             for bytes in &batch.records {
                 let record =
                     record::AuditRecord::decode(bytes).map_err(|e| invalid(e.to_string()))?;
@@ -2794,6 +2814,20 @@ mod shipping {
             batch: &'a Batch,
         ) -> BoxFuture<'a, Result<Ack, Refusal>> {
             Box::pin(async move { self.keep(destination, shipper, batch) })
+        }
+
+        fn heartbeat<'a>(
+            &'a self,
+            _destination: &'a Destination,
+            heartbeat: &'a crate::audit::ship::Heartbeat,
+        ) -> BoxFuture<'a, Result<crate::audit::ship::HeartbeatAck, Refusal>> {
+            Box::pin(async move {
+                Ok(crate::audit::ship::HeartbeatAck {
+                    audit_plane: self.identifier.clone(),
+                    host_id: heartbeat.host_id,
+                    received_at: 0,
+                })
+            })
         }
     }
 
@@ -2999,6 +3033,63 @@ mod shipping {
         let _ = std::fs::remove_dir_all(&f.root);
     }
 
+    /// The audit objectives' measures (CL Memberships: Audit Plane ingestion, acknowledgement and
+    /// silence): a record or a seal no Audit Plane acknowledged is behind by its age, none once the
+    /// Audit Plane keeps it; the silence counts from the start until the shipper tells an
+    /// acknowledgement, then from it.
+    #[test]
+    fn the_trails_are_measured_against_what_the_audit_plane_acknowledged() {
+        let f = fixture("ship-lag");
+        let audit = StandIn::new(
+            "permguard://localhost/global/local/audit-plane",
+            keys_of(&f.volume),
+        );
+        let record = record_naming("audit-plane", &[]);
+        let started = u64::try_from(START).expect("positive");
+        let lag = crate::audit::lag::ShipLag::new(
+            Arc::clone(&f.engine),
+            Arc::clone(&f.shipped) as Arc<dyn ShippedStore>,
+            started,
+        );
+        plain(&f.engine, ZONE_ONE);
+        start(&f.engine);
+        f.engine.sweep().expect("sealed");
+        let behind = lag.measure(started + 100).expect("measured");
+        assert_eq!(
+            behind.ingestion,
+            Some(100),
+            "the first record, written at the start"
+        );
+        assert_eq!(
+            behind.acknowledgement,
+            Some(100),
+            "its seal, made at the start"
+        );
+        assert_eq!(behind.silence, 100, "silent since the start");
+
+        let pass = block_on(f.shipping.pass(&record, &audit)).expect("a pass");
+        assert_eq!(pass.behind, 0, "{pass:?}");
+        lag.acknowledged(started + 120);
+        let caught_up = lag.measure(started + 130).expect("measured");
+        assert_eq!(
+            (
+                caught_up.ingestion,
+                caught_up.acknowledgement,
+                caught_up.silence
+            ),
+            (None, None, 10)
+        );
+
+        // A record written later and not shipped is behind by its own age.
+        f.wall.jump(HOUR);
+        plain(&f.engine, ZONE_ONE);
+        let now = started + u64::try_from(HOUR).expect("positive") + 5;
+        let later = lag.measure(now).expect("measured");
+        assert_eq!(later.ingestion, Some(5));
+        assert_eq!(later.acknowledgement, None, "no seal covers it yet");
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
     /// Restore and clone (the batch cut), across a space's trails: a security record leaves only
     /// once every number below it is acknowledged or earlier in its batch, the ordinary records
     /// after the cut waiting with it; the lowest number not acknowledged always leaves, so the
@@ -3093,11 +3184,13 @@ mod shipping {
     }
 
     /// Changing the Audit Plane, as a Host sees it: once its record names a successor, nothing
-    /// more goes to the Audit Plane before it, now in `history`; a trail that one acknowledged
-    /// waits for its handover, kept in the Host's trails, and a trail it never shipped starts at
-    /// the active one from its first record.
+    /// more goes to the Audit Plane before it, now in `history`; a trail that one acknowledged is
+    /// handed over to the active one, its handover record written in the trail and carried by its
+    /// first batch there, with everything after the checkpoint the old one acknowledged; a trail it
+    /// never shipped starts at the active one from its first record; once every trail is the
+    /// active one's, the old one is released.
     #[test]
-    fn nothing_more_goes_to_an_audit_plane_in_the_history_and_its_trails_wait() {
+    fn sec_047_nothing_more_goes_to_an_audit_plane_in_the_history_and_its_trails_are_handed_over() {
         let f = fixture("ship-succession");
         let old = StandIn::new(
             "permguard://localhost/global/local/audit-plane",
@@ -3116,13 +3209,21 @@ mod shipping {
         plain(&f.engine, ZONE_ONE);
         start(&f.engine);
         let before = old.received().len();
+        // During the barrier the active one is not reached: nothing ships, nothing is lost.
+        *new.refusing.lock().expect("held") = Some(permguard_core::codes::common::UNAVAILABLE);
+        let pass = block_on(f.shipping.pass(&succession, &new)).expect("a pass");
+        assert_eq!(pass.waiting, 1, "the trail handed over waits: {pass:?}");
+        assert!(pass.released.is_empty(), "{pass:?}");
+        *new.refusing.lock().expect("held") = None;
         let pass = block_on(f.shipping.pass(&succession, &new)).expect("a pass");
         assert_eq!(old.received().len(), before, "nothing more to the old one");
+        assert_eq!(pass.waiting, 0, "{pass:?}");
         assert_eq!(
-            pass.waiting, 1,
-            "the trail the old one acknowledged waits: {pass:?}"
+            pass.released,
+            vec!["permguard://localhost/global/local/audit-plane".to_owned()],
+            "every trail is the active one's: the old one is released"
         );
-        let new_trails: Vec<String> = new
+        let mut new_trails: Vec<(String, bool)> = new
             .received()
             .into_iter()
             .map(|(_, batch)| {
@@ -3130,20 +3231,56 @@ mod shipping {
                     batch.audit_plane,
                     "permguard://localhost/global/local/audit-plane/2027"
                 );
-                batch.trail
+                (batch.trail, batch.handover.is_some())
             })
             .collect();
+        new_trails.sort();
         assert_eq!(
             new_trails,
-            vec![format!("operations:{HOST}")],
-            "a trail never shipped"
+            vec![
+                (format!("operations:{HOST}"), false),
+                (format!("security:{ZONE_ONE}"), true),
+            ],
+            "a trail never shipped starts from its first record, the other from its handover"
         );
-        // What waits is still the Host's: its records are in its trail, none acknowledged twice.
+        // The old one acknowledged no seal: the trail is handed over from its first record, the
+        // handover naming the old Audit Plane and no checkpoint, written once in the trail.
+        let handover = new
+            .kept
+            .lock()
+            .expect("held")
+            .get(&(Some(f.space), format!("security:{ZONE_ONE}")))
+            .and_then(|kept| kept.handover.clone())
+            .expect("the handover");
+        assert_eq!(
+            handover.facts.get(crate::audit::HANDOVER_AUDIT_PLANE),
+            Some(&record::FactValue::Text(
+                "permguard://localhost/global/local/audit-plane".to_owned()
+            ))
+        );
+        assert_eq!(
+            handover.facts.get(crate::audit::HANDOVER_CHECKPOINT),
+            Some(&record::FactValue::Text(
+                checkpoint::no_checkpoint().to_string()
+            ))
+        );
+        assert_eq!(
+            new.kept_records(Some(f.space), &format!("security:{ZONE_ONE}")),
+            vec![0, 1, 2],
+            "every record of the trail, the handover last, is at the new one"
+        );
         let page = f
             .engine
             .read(Class::Security, ZONE_ONE, &query::Query::default())
             .expect("read");
-        assert_eq!(page.records.len(), 2);
+        assert_eq!(
+            page.records
+                .iter()
+                .filter(|record| record.action == crate::audit::HANDOVER)
+                .count(),
+            1,
+            "one handover, written once"
+        );
         let _ = std::fs::remove_dir_all(&f.root);
     }
 
@@ -3278,6 +3415,18 @@ mod shipping {
                 "retention reads what its own space's trail acknowledged"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SEC-042: the acknowledgements a Host on a volume keeps, `host/shipped.cbor`, keep the
+    /// contract `postgresql-s3` keeps too (`crate::audit::suite::shipped`).
+    #[test]
+    fn sec_042_the_acknowledgements_keep_their_contract_on_a_volume() {
+        let root = super::scratch("shipped-suite");
+        std::fs::create_dir_all(root.join(crate::storage::volume::HOST)).expect("host/");
+        crate::audit::suite::shipped(&|| {
+            Arc::new(VolumeShipped::new(&root)) as Arc<dyn ShippedStore>
+        });
         let _ = std::fs::remove_dir_all(&root);
     }
 

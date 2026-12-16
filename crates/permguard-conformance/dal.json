@@ -234,6 +234,10 @@
       "reason": "the process's composition root: where the backend is chosen, and the file backend opened on the volume it claims"
     },
     {
+      "path": "crates/permguard-runtime/src/reporting.rs",
+      "reason": "what a space's `tenants/<tenant>/` directories hold on a volume and the zones they name, read only, for the Inventory report's tenants and usage"
+    },
+    {
       "path": "crates/permguard-runtime/src/storage_quota.rs",
       "reason": "the file backend's quota, measured from the volume's directories"
     },

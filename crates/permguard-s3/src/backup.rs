@@ -79,13 +79,15 @@ const STARTED_OUTSIDE_THE_BARRIER: [&str; 13] = [
 ];
 
 /// The tables whose rows such a writer replaces with a later value, never another state: the
-/// clock's high-water mark, an audit trail's head and its days and checkpoints archived, a stream
-/// run's next index, the status lists and their signing marks (BUG-0206).
-const REFRESHED_OUTSIDE_THE_BARRIER: [&str; 7] = [
+/// clock's high-water mark, an audit trail's head and its days and checkpoints archived, what the
+/// Audit Plane acknowledged of the trails, a stream run's next index, the status lists and their
+/// signing marks (BUG-0206).
+const REFRESHED_OUTSIDE_THE_BARRIER: [&str; 8] = [
     "permguard_clock_marks",
     "permguard_audit_trails",
     "permguard_audit_days",
     "permguard_audit_checkpoints",
+    "permguard_shipped",
     "permguard_stream_runs",
     "permguard_authority_lists",
     "permguard_authority_marks",

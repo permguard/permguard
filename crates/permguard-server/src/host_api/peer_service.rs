@@ -84,7 +84,8 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Attestations> {
         });
     }
     Attestations::new(served).context(
-        "the Peer API serves the spaces that coordinate memberships, each by its attestation",
+        "the Peer API serves the Control, Audit and Inventory Planes of this Host, each by its \
+         attestation",
     )
 }
 

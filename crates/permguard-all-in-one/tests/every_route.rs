@@ -416,7 +416,8 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             ),
             (
                 "audit",
-                format!("https://localhost:{audit}"),
+                // Its listener serves the Audit Plane's attestation, named by its own DNS name.
+                format!("https://audit-plane.localhost:{audit}"),
                 issue_once_named("permguard://localhost/global/local/audit-plane")?,
                 None,
             ),

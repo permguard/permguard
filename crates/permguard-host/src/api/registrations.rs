@@ -1,10 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Key registration at a Control Plane of this Host, on its Peer API (`req1-iam-community.md`
-//! Memberships, step 3; Key registration; APIs): the call reaches the space its token's `aud`
-//! names, which the listener already held to the attestation the connection was shown, and the
-//! attestation key it proves is the certificate the connection showed.
+//! Key registration at a Control Plane, an Audit Plane or an Inventory Plane of this Host, on its
+//! Peer API (`req1-iam-community.md` Memberships, step 3; Key registration; Audit Plane, 2. keys;
+//! APIs): the call reaches the space its token's `aud` names, which the listener already held to
+//! the attestation the connection was shown, and the attestation key it proves is the
+//! certificate the connection showed.
 //!
 //! | Route                                   | Answers                                     |
 //! | --------------------------------------- | ------------------------------------------- |
@@ -65,9 +66,12 @@ fn bytes(name: &str, text: &str) -> Result<Vec<u8>, Refusal> {
 
 impl HostApi {
     /// `POST /host/v1/registrations/challenge`: a single-use challenge, under `hosts.enroll` or
-    /// `members.join` toward the Control Plane the token is for.
+    /// `members.join` toward the Plane the token is for.
     pub fn registration_challenge(&self, actor: &Actor) -> Result<RegistrationChallenge, Refusal> {
-        let challenge = self.registrations_for(actor)?.challenge(actor)?;
+        let challenge = match self.peer_served(actor) {
+            Some(plane) => plane.challenge(actor)?,
+            None => self.registrations_for(actor)?.challenge(actor)?,
+        };
         Ok(RegistrationChallenge { challenge })
     }
 
@@ -75,7 +79,10 @@ impl HostApi {
     /// (`hosts.enroll`).
     pub fn enroll_host(&self, actor: &Actor, enroll: EnrollHost) -> Result<HostEnrolled, Refusal> {
         let enrollment = bytes("enrollment", &enroll.enrollment)?;
-        let revision = self.registrations_for(actor)?.enroll(actor, &enrollment)?;
+        let revision = match self.peer_served(actor) {
+            Some(plane) => plane.enroll(actor, &enrollment)?,
+            None => self.registrations_for(actor)?.enroll(actor, &enrollment)?,
+        };
         Ok(HostEnrolled { revision })
     }
 
@@ -89,6 +96,10 @@ impl HostApi {
         register: RegisterKeys,
     ) -> Result<Registered, Refusal> {
         let registration = bytes("registration", &register.registration)?;
+        if let Some(plane) = self.peer_served(actor) {
+            let attestation = super::peer_planes::attestation_of(peer)?;
+            return plane.register(actor, &attestation, &registration);
+        }
         let registrations = self.registrations_for(actor)?;
         let attestation = peer
             .and_then(|peer| peer.chain().first())

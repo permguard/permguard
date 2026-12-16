@@ -99,6 +99,8 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_ATTESTATION_KEY,
             SETTING_ATTESTATION_SPIFFE_ID,
             SETTING_ATTESTATION_SPIFFE_SOCKET,
+            // Removed with `audit.checkpoints`: recognised only to be refused.
+            SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
             SETTING_AUDIT_PSEUDONYM_KEY_REF,
             // Unset is the default: `security` days kept for ever (WP-3.7).
             SETTING_AUDIT_RETENTION_SECURITY,

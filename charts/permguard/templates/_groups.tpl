@@ -214,7 +214,6 @@ stated task of another type adds it.
       "decisions.ship" (list "member" "coordinator" "decision")
       "events.ship" (list "member" "coordinator" "event")
       "events.import" (list "coordinator" "member" "")
-      "audit.checkpoints" (list "member" "coordinator" "")
       "zone.secrets" (list "coordinator" "member" "")
 -}}
 {{- $limits := dict "max_body_bytes" 1048576 "max_concurrency" 4 "max_rate_per_minute" 600 "max_batch_records" 1000 "retention_seconds" 86400 -}}

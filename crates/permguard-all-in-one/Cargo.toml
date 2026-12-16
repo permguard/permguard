@@ -66,6 +66,10 @@ permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # thumbprint the token must name; the rights table the attested workload's entry is seeded in,
 # offline, as `authority rights bootstrap` writes one.
 permguard-authority-plane.workspace = true
+# A Host whose shared Planes run in another process (`tests/shared_planes_elsewhere.rs`): what
+# the Audit and the Inventory Plane keep of it, read on their volume.
+permguard-audit-plane.workspace = true
+permguard-inventory-plane.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 # A handshake with the Peer API, and the attestation it shows (`tests/peer_api.rs`).

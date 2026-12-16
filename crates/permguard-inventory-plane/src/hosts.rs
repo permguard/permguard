@@ -149,6 +149,11 @@ pub(crate) mod suite {
             issued_at: 1,
             peer: None,
             spaces: Vec::new(),
+            platform: permguard_host::inventory::PlatformStanding {
+                digest: "sha256:5b7e".to_owned(),
+                changed: None,
+                unreachable: None,
+            },
         };
         Kept {
             version: VERSION,

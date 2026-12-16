@@ -680,6 +680,10 @@
               "$ref": "#/components/schemas/SpaceReport"
             },
             "x-grpc-field": "spaces"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/PlatformStanding",
+            "x-grpc-field": "platform"
           }
         },
         "required": [
@@ -691,11 +695,46 @@
           "sequence",
           "issued_at",
           "peer",
-          "spaces"
+          "spaces",
+          "platform"
         ],
         "additionalProperties": false,
         "description": "A Host's report, as the Inventory Plane last kept it.",
         "x-grpc-message": "permguard.inventory.v1.Report"
+      },
+      "PlatformStanding": {
+        "type": "object",
+        "properties": {
+          "digest": {
+            "type": "string",
+            "description": "The digest of the platform record the Host holds.",
+            "x-grpc-field": "digest"
+          },
+          "changed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Host does not follow the document the Platform Plane publishes (`platform_changed`); absent while it follows it.",
+            "x-grpc-field": "changed"
+          },
+          "unreachable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Platform Plane did not answer the Host's last read; absent while it answers.",
+            "x-grpc-field": "unreachable"
+          }
+        },
+        "required": [
+          "digest",
+          "changed",
+          "unreachable"
+        ],
+        "additionalProperties": false,
+        "description": "How a Host stands toward its Platform Plane, as its report states it: the record it holds, and, when so, the document it does not follow (`platform_changed`) or the Platform Plane not answering.",
+        "x-grpc-message": "permguard.inventory.v1.PlatformStanding"
       },
       "SpaceReport": {
         "type": "object",

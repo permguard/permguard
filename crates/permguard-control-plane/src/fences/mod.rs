@@ -466,6 +466,10 @@ impl ManagementAnswer {
 pub struct Changed {
     pub operation_id: String,
     pub record: FenceRecord,
+    /// Whether the Audit Plane, on another Host, acknowledged the change (`regulated`): set once
+    /// the change is answered, never by the transaction that made it.
+    #[serde(default)]
+    pub witnessed: bool,
 }
 
 impl Changed {
@@ -481,7 +485,7 @@ impl Changed {
                 "pending"
             }
             .to_owned(),
-            witnessed: false,
+            witnessed: self.witnessed,
         }
     }
 }
@@ -1093,6 +1097,7 @@ impl Fences {
                             value: Changed {
                                 operation_id,
                                 record: updated.record,
+                                witnessed: false,
                             },
                         })
                     }
@@ -1112,6 +1117,7 @@ impl Fences {
             }) => Ok(Changed {
                 operation_id: operation_id.to_string(),
                 record: self.record(tenant)?,
+                witnessed: false,
             }),
             Err(error) => Err(failed(error)),
         }

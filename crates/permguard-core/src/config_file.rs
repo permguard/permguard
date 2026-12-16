@@ -28,12 +28,13 @@ use crate::config::{
     SETTING_ASSURANCE_PROFILE, SETTING_AUDIT_CHECKPOINTS_MAX_LAG, SETTING_AUDIT_DIRECTORY,
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF,
     SETTING_AUDIT_PSEUDONYM_KEY_VERSION, SETTING_AUDIT_REFUSALS, SETTING_AUDIT_RETENTION,
-    SETTING_AUDIT_RETENTION_SECURITY, SETTING_AUDIT_SINK, SETTING_AUTOGENERATE,
-    SETTING_BACKUP_DESTRUCTION, SETTING_BACKUP_ENCRYPTION_PROFILE, SETTING_BACKUP_RECOVERY_KEY,
-    SETTING_BACKUP_RECOVERY_KEY_ID, SETTING_BACKUP_RETENTION, SETTING_DEVELOPMENT_MODE,
-    SETTING_DUAL_CONTROL_APPROVAL_TTL, SETTING_HOST_COORDINATOR_ENDPOINTS,
-    SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS, SETTING_HOST_IDENTITY_WITNESS_FILE,
-    SETTING_ISSUER, SETTING_KEYS_CUSTODY, SETTING_KEYS_DIRECTORY, SETTING_KEYS_ENABLED,
+    SETTING_AUDIT_RETENTION_SECURITY, SETTING_AUDIT_SHIP_MAX_LAG, SETTING_AUDIT_SINK,
+    SETTING_AUTOGENERATE, SETTING_BACKUP_DESTRUCTION, SETTING_BACKUP_ENCRYPTION_PROFILE,
+    SETTING_BACKUP_RECOVERY_KEY, SETTING_BACKUP_RECOVERY_KEY_ID, SETTING_BACKUP_RETENTION,
+    SETTING_DEVELOPMENT_MODE, SETTING_DUAL_CONTROL_APPROVAL_TTL,
+    SETTING_HOST_COORDINATOR_ENDPOINTS, SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS,
+    SETTING_HOST_IDENTITY_WITNESS_FILE, SETTING_ISSUER, SETTING_KEYS_CUSTODY,
+    SETTING_KEYS_DIRECTORY, SETTING_KEYS_ENABLED,
     SETTING_KEYS_IDENTITY_CUSTODY, SETTING_KEYS_KEK_PROVIDER, SETTING_KEYS_KEK_REF,
     SETTING_KEYS_KEK_VERSION, SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA,
     SETTING_KEYS_KMS_MOUNT, SETTING_KEYS_KMS_TOKEN_REF, SETTING_KEYS_MAINTENANCE_INTERVAL,
@@ -1306,9 +1307,13 @@ struct AuditSection {
     /// How long sealed `security` days are kept; unset, for ever.
     #[serde(default)]
     retention_security: Option<String>,
-    /// How the checkpoints leave the volume (WP-5.9).
+    /// Removed with the task `audit.checkpoints`: read only so a file that still names it is
+    /// refused at start with what replaces it, `ship`.
     #[serde(default)]
     checkpoints: AuditCheckpointsSection,
+    /// How far the trails may stand behind the Audit Plane.
+    #[serde(default)]
+    ship: AuditShipSection,
     /// Whether refused operations are recorded in the trail as well as the log.
     #[serde(default)]
     refusals: Option<String>,
@@ -1319,11 +1324,20 @@ struct AuditSection {
 /// Which secret the pseudonymisation key is, and the version every token names.
 ///
 /// The key itself is not here and never will be: this names it, and the secret store resolves it.
-/// How the audit checkpoints leave the volume (WP-5.9).
+/// The removed `operations.audit.checkpoints`, refused at start.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuditCheckpointsSection {
-    /// How long a checkpoint may wait for a coordinator's acknowledgement.
+    #[serde(default)]
+    max_lag: Option<String>,
+}
+
+/// How far the Host's trails may stand behind its Audit Plane (`req1-iam-community.md` Audit
+/// Plane).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditShipSection {
+    /// The oldest record or seal not acknowledged, and the silence since the last acknowledgement.
     #[serde(default)]
     max_lag: Option<String>,
 }
@@ -1693,6 +1707,10 @@ impl ConfigFile {
             (
                 SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
                 self.operations.audit.checkpoints.max_lag.as_ref(),
+            ),
+            (
+                SETTING_AUDIT_SHIP_MAX_LAG,
+                self.operations.audit.ship.max_lag.as_ref(),
             ),
             (
                 SETTING_STREAM_CURSOR_TTL,

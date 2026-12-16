@@ -151,6 +151,57 @@ fn register(
     testing::register(&coordinator.registrar, space, registration, live, now)
 }
 
+/// Audit Plane (2. keys, One per Host; `req1-iam-community.md`): every Host registers its own
+/// space, under the nil plane id, at the one Audit Plane of the partition: two Hosts' own spaces
+/// are held apart, each under its Host, and neither takes the other's place.
+#[test]
+fn two_hosts_register_their_own_spaces_at_one_coordinator() {
+    let root = scratch("two-hosts");
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let live = Live::default();
+    let mut held = Vec::new();
+    for name in ["one", "two"] {
+        let host = TestHost::new(root.join(name));
+        enroll(&coordinator, &host);
+        let (attesting, key) = host.attest("host", &host.host_identifier().to_string());
+        let space = TestSpace {
+            identifier: host.host_identifier(),
+            plane_id: PlaneId::HOST,
+            attesting,
+            key,
+        };
+        let operations = RingKey(
+            Arc::clone(&host.operations),
+            crate::composition::HOST_OPERATIONS.as_str(),
+        );
+        let challenge = coordinator
+            .registrar
+            .challenge(&asker(), NOW)
+            .expect("a challenge");
+        let (body, signers) = body(
+            &host,
+            &space,
+            &[&operations],
+            Generation::Claim(1),
+            None,
+            challenge,
+        );
+        let registration = signed(&host, &space, body, &signers);
+        register(&coordinator, &space, &registration, &live, NOW).expect("registered");
+        held.push((
+            host.identity.host_id_text(),
+            registration.digest().to_string(),
+        ));
+    }
+    let registry = coordinator.registrar.registry().expect("read");
+    for (host_id, digest) in held {
+        let key = super::registrar::space_key(&host_id, &PlaneId::HOST.to_string());
+        assert_eq!(registry.spaces[&key].host_id, host_id);
+        assert_eq!(registry.spaces[&key].digest, digest);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// SEC-019 (`req1-iam-community.md` Key registration): a space registers only on a Host enrolled
 /// with its own credential: a registration before the enrollment is refused, and so is an
 /// enrollment sent with any token but the Host's own.
@@ -1273,7 +1324,11 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     assert!(refused.is_empty(), "{refused:?}");
     let held = coordinator.registrar.registry().expect("read");
     assert_eq!(
-        held.spaces[&PlaneId::HOST.to_string()].identifier,
+        held.spaces[&super::registrar::space_key(
+            &host.identity.host_id_text(),
+            &PlaneId::HOST.to_string()
+        )]
+            .identifier,
         host.host_identifier().to_string()
     );
     let enrolled = inventory_plane.registrar.registry().expect("read");

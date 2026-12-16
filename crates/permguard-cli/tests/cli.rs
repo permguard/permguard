@@ -2468,6 +2468,36 @@ fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_t
     );
 }
 
+/// CL CLI: `host audit checkpoints --membership` went with the task `audit.checkpoints`; it is
+/// refused before anything is sent, naming the Audit Plane's reads that replace it.
+#[test]
+fn the_checkpoints_a_member_shipped_are_read_at_the_audit_plane_no_longer_at_a_coordinator() {
+    let dir = scratch("removed-audit-checkpoints");
+    let output = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            "https://127.0.0.1:9",
+            "host",
+            "audit",
+            "checkpoints",
+            "--class",
+            "security",
+            "--resource",
+            "host",
+            "--membership",
+            "0190a5c3-0000-7000-8000-000000000044",
+        ],
+    );
+    let why = stderr(&output);
+    assert_eq!(output.status.code(), Some(64), "{why}");
+    assert!(
+        why.contains("`host audit checkpoints --membership` is removed")
+            && why.contains("permguard audit trails"),
+        "{why}"
+    );
+}
+
 #[test]
 fn secret_bearing_json_errors_never_repeat_the_secret() {
     let dir = scratch("secret-json-error");
