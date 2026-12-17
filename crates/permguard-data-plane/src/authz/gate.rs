@@ -199,7 +199,7 @@ pub(crate) fn expiry(mirror: &store::Mirror, bound: std::time::Duration) -> Opti
     }
 }
 
-/// How long a resolved mirror is remembered before the volume is asked again.
+/// How long a mirror found is remembered before the volume is asked again.
 const LOCATED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A mirror as the gate finds it: its zone id and ledger id, the tenant its coordinator listed
@@ -212,14 +212,15 @@ struct Found {
     authority: Option<String>,
 }
 
-type Located =
-    std::collections::HashMap<(String, Tenant, String), (std::time::Instant, Option<Found>)>;
+type Located = std::collections::HashMap<(String, Tenant, String), (std::time::Instant, Found)>;
 
-/// The mirror the store names, by ids or by names, remembered briefly: the decision path reads
-/// the volume for the same names moments later, and a hot path must not walk the mirror directory
-/// twice per request. Grants name ids, and the decision path refuses a mirror whose ids are not
-/// the ones authorized, so a stale answer within the window costs a retry, never a widened grant.
-/// The directory walk runs outside the lock.
+/// The mirror the store names, by ids or by names, remembered briefly once found: the decision
+/// path reads the volume for the same names moments later, and a hot path must not walk the mirror
+/// directory twice per request. Grants name ids, and the decision path refuses a mirror whose ids
+/// are not the ones authorized, so a stale answer within the window costs a retry, never a widened
+/// grant. A miss is never remembered: a ledger first served is found at once, not refused for the
+/// rest of a window a lookup before it opened, and names nobody holds never fill the memo. The
+/// directory walk runs outside the lock.
 fn located(root: &Path, tenant: Tenant, zone: &str, ledger: &str) -> Option<Found> {
     located_at(root, tenant, zone, ledger, std::time::Instant::now())
 }
@@ -246,7 +247,7 @@ fn located_at(
         if let Some((at, found)) = remembered.get(&key)
             && now.duration_since(*at) < LOCATED_FOR
         {
-            return found.clone();
+            return Some(found.clone());
         }
     }
     let found = store::find_in(root, Some(tenant), zone, ledger).map(|mirror| Found {
@@ -254,7 +255,7 @@ fn located_at(
         ledger_id: mirror.identity.ledger_id,
         tenant: mirror.identity.tenant,
         authority: mirror.identity.authority,
-    });
+    })?;
     let mut remembered = memo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -262,7 +263,7 @@ fn located_at(
         remembered.clear();
     }
     remembered.insert(key, (now, found.clone()));
-    found
+    Some(found)
 }
 
 #[cfg(test)]
@@ -598,17 +599,53 @@ mod tests {
             None,
             "another root, another answer"
         );
-        // Within the window the volume is not asked again: a mirror added now is not yet seen.
-        mirror(&other, "acme", "main");
+        // Within the window the volume is not asked again for a mirror found: one gone now is
+        // still answered.
+        std::fs::remove_dir_all(&root).expect("removed");
         assert_eq!(
-            located_ids(&other, "acme", "main", at + LOCATED_FOR / 2),
-            None
-        );
-        // Once the window has passed, it is.
-        assert_eq!(
-            located_ids(&other, "acme", "main", at + LOCATED_FOR),
+            located_ids(&root, "acme", "main", at + LOCATED_FOR / 2),
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
+        // Once the window has passed, the volume is asked again.
+        assert_eq!(located_ids(&root, "acme", "main", at + LOCATED_FOR), None);
+    }
+
+    /// A miss is never remembered: a mirror that appears right after a lookup found nothing is
+    /// found at once, within the window, as a ledger first served is.
+    #[test]
+    fn a_miss_is_not_remembered_and_a_mirror_that_appears_is_found_at_once() {
+        let root = scratch("memo-miss");
+        let at = std::time::Instant::now();
+        assert_eq!(located_ids(&root, "acme", "main", at), None);
+        mirror(&root, "acme", "main");
+        assert_eq!(
+            located_ids(&root, "acme", "main", at + LOCATED_FOR / 4),
+            Some(("acme-id".to_owned(), "main-id".to_owned()))
+        );
+    }
+
+    /// A ledger first served is decided at once for a caller whose grant covers it by its ledger
+    /// tree: the asks before its mirror arrived leave nothing that refuses the ask after it
+    /// (`forbidden` for up to the memo's window, before).
+    #[test]
+    fn a_ledger_scoped_caller_is_admitted_as_soon_as_the_ledger_is_first_served() {
+        let root = scratch("first-served");
+        confirmed(&root, Vec::new());
+        let caller = token(
+            "billing",
+            operations::DECISION_EVALUATE,
+            "plane/data/tenant/application/profile/native/*",
+        );
+        let closed = Authorization::closed();
+        let ask = || evaluation_at(&closed, &caller, &root, Some("acme"), Some("main"));
+        let before = ask().expect_err("no ledger is served yet");
+        assert_eq!(before.code(), codes::common::FORBIDDEN);
+        mirror(&root, "acme", "main");
+        assert_eq!(
+            ask().expect("decided at once"),
+            Some(("acme-id".to_owned(), "main-id".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// F-17 (WP-7.2d): two coordinators name a ledger alike; the gate resolves the names as the

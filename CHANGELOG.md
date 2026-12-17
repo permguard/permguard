@@ -145,6 +145,9 @@ Every form below is refused, with the form that replaces it in the message; none
   `GET /.well-known/server-configuration` on its listener answers the Plane, its phase, the identifier its attestation proves, its transports (HTTP alone) and where its document is, and `permguard discover` reaches it from the Host's registry or from its own address.
   It was `404`, and the registry left it out.
 
+- **A ledger a Data Plane serves for the first time is decided at once for a caller whose grant covers it.**
+  The gate remembered for two seconds that a ledger's mirror was not there, so a caller granted on the ledger's tree was refused `forbidden` (gRPC `PERMISSION_DENIED`) right after the ledger was first served; it now remembers only a mirror it found.
+
 - **On `postgresql-s3`, the units of work of one process take a scope in the order they asked for it.**
   A trail written by many requests at once no longer leaves one waiting behind every later one until `scope_wait` refuses it `unavailable`; under a saturated host one did.
 
