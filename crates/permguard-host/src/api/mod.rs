@@ -446,7 +446,11 @@ impl HostApi {
 
     /// [`Self::admit`] for a call about a key set of the space `plane_id`: a token, when the caller
     /// holds one, is for the Host, whose keys they are, or for that space's identifier, `--space`;
-    /// never for another space.
+    /// never for another space. A token for the space carries what the Authority Plane gives
+    /// toward it, selectors of that space's Plane alone (Rights, Effective details), so an
+    /// operation that fits a Plane, `keys.read`, is asked there, `plane/<plane>`; the Host's
+    /// token, a caller with none, and an operation of the Host's alone, `keys.admin`, on the
+    /// Host.
     fn admit_space(
         &self,
         actor: &Actor,
@@ -472,6 +476,14 @@ impl HostApi {
             },
             &format!("the Host or the space `{}`", space.identifier()),
         )?;
+        if self.token_toward(actor).as_ref() == Some(space.identifier()) {
+            let kind = space.identifier().kind().as_str();
+            let plane = Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind));
+            let selector = permguard_core::authz::Selector::exactly(plane.clone());
+            if permguard_core::authz::operation_fits(operation, &selector) {
+                return self.admit_on(actor, operation, &plane);
+            }
+        }
         self.admit(actor, operation)
     }
 
@@ -487,6 +499,21 @@ impl HostApi {
             Some(plane_id) => self.admit_space(actor, operation, plane_id),
             None => self.admit_host(actor, operation),
         }
+    }
+
+    /// The destination of `actor`'s token: a space of this Host for a call made with `--space`,
+    /// the Host for one made with `--host`; `None` for a caller with no token.
+    pub(super) fn token_toward(
+        &self,
+        actor: &Actor,
+    ) -> Option<permguard_core::identifier::Identifier> {
+        let Actor::Authenticated(context) = actor else {
+            return None;
+        };
+        context.token()?;
+        context
+            .audience()
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
     }
 
     /// Refuses a token whose `aud` is not what the call is about: the operation's right is asked
@@ -1455,6 +1482,19 @@ pub(crate) mod testing {
             actions: every(),
             selector: Selector::under(Resource::host()),
         }];
+        // Toward a space, its key set read on its Plane, the selector the Authority Plane gives a
+        // token toward that space.
+        if let Ok(space) = permguard_core::identifier::Identifier::parse(audience)
+            && space.kind() != permguard_core::identifier::Kind::Host
+        {
+            let kind = space.kind().as_str();
+            scopes.push(permguard_core::authz::AuthorizationDetail {
+                actions: [operations::KEYS_READ.to_owned()].into(),
+                selector: Selector::under(Resource::plane(
+                    kind.strip_suffix("-plane").unwrap_or(kind),
+                )),
+            });
+        }
         scopes.extend(["plane/control/*", "plane/data/*"].map(|selector| {
             permguard_core::authz::AuthorizationDetail {
                 actions: [

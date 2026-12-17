@@ -210,10 +210,45 @@ pub fn plane(
         "{identifier} is reached at {endpoint} [{}]",
         resolved.by
     ));
+    proved_transport(globals, store, &identifier, &endpoint)?;
     Ok(Reached {
         identifier,
         endpoint,
     })
+}
+
+/// Refuses the Plane `identifier` at `address` in the clear once `auth.client.platform_anchor` is
+/// set (D-1069, D-883): the anchor says every Plane proves its identifier before anything is
+/// sent, and an `http://` or `grpc://` address has no certificate to prove it with, so nothing is
+/// sent there. Without an anchor a development workspace reaches it with no credential and no
+/// proof (D-1036).
+pub fn proved_transport(
+    globals: &Globals,
+    store: &Store,
+    identifier: &impl std::fmt::Display,
+    address: &str,
+) -> Result<(), Failure> {
+    let scheme = address
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    if !matches!(scheme.as_deref(), Some("http" | "grpc")) {
+        return Ok(());
+    }
+    let Some(anchor) = crate::platform::anchor(globals, store)? else {
+        return Ok(());
+    };
+    let secure = if scheme.as_deref() == Some("http") {
+        "https://"
+    } else {
+        "grpcs://"
+    };
+    Err(Failure::usage(format!(
+        "{identifier} is reached at `{address}`, in the clear: auth.client.platform_anchor \
+         (`{}`) asks every Plane to prove its identifier before anything is sent, which only \
+         TLS can: reach it as {secure} instead",
+        anchor.file
+    ))
+    .named("validation", permguard_core::codes::client::TLS_EXPECTED))
 }
 
 /// Resolves the Plane a command sends to, and the store it is about.
@@ -355,13 +390,16 @@ pub fn plane_tls(
     Ok(options)
 }
 
-/// What a connection to the Host listener shows and sends (TC-1). Toward `resource`, the Host
-/// or a space a call is about, the configured credential's token, as [`tls`] gives it, once an
-/// Authority Plane is configured to ask it of. Otherwise the Host listener's own material as
-/// before: the configured certificate on the connection,
-/// which the Host's recovery principal is recognised by, and the token a file gives, or an access
-/// key's toward the Authority Plane; the Operations API's token for `--space` and `--host` is
-/// WP-24's and WP-41's (D-WP16-5).
+/// What a connection to the Operations API shows and sends (`req1-iam-community.md` APIs: a call
+/// carries a token for what it is about). Toward `resource`, the Host or a space a call is about,
+/// the configured credential's token for it, as [`tls`] gives it, once a Platform Plane names the
+/// Authority Plane to ask it of. Otherwise the Host's own material alone, the one credential
+/// configured checked first: the certificate on the connection, which the Host's recovery
+/// principal is recognised by, or the token a file gives. A credential that obtains its tokens, an
+/// access key or an SVID, is refused before anything is sent: its token is asked for a destination,
+/// and a call naming none has none to ask for, so no token of another destination, the Authority
+/// Plane's included, ever reaches whatever answers at `--host-endpoint` (After the token: one
+/// `aud` per destination).
 pub fn host_tls(
     globals: &Globals,
     store: &Store,
@@ -372,31 +410,38 @@ pub fn host_tls(
         return tls(globals, store, trace, resource);
     }
     let mut options = base_tls(globals, store, trace)?;
-    if let Some((certificate, key)) = attestation_files(globals, store, trace)? {
-        options.cert_file = Some(certificate);
-        match key {
-            crate::client_token::KeyOf::File(key) => options.key_file = Some(key),
-            crate::client_token::KeyOf::Pem(pem) => {
-                options.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
+    match crate::client_token::configured(globals, store, trace)? {
+        None => {}
+        Some(crate::client_token::Configured::TokenFile(named)) => {
+            trace.say(format!("bearer token: {}", named.display()));
+            options.token = Some(read_token(&named)?);
+        }
+        Some(crate::client_token::Configured::Certificate { certificate, key }) => {
+            options.cert_file = Some(certificate);
+            match key {
+                crate::client_token::KeyOf::File(key) => options.key_file = Some(key),
+                crate::client_token::KeyOf::Pem(pem) => {
+                    options.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
+                }
             }
         }
-    }
-    let token_file = match &globals.token_file {
-        Some(flag) => Some(rooted_at(&globals.workdir, flag)),
-        None => configured("auth.token_file", store, globals),
-    };
-    if let Some(named) = token_file {
-        trace.say(format!("bearer token: {}", named.display()));
-        options.token = Some(read_token(&named)?);
-    } else if crate::client_token::credentials(globals, store)?.is_some()
-        && let Some(client) = crate::client_token::client_of_access_key(globals, store, trace)?
-    {
-        options.token = Some(
-            client
-                .token(None, permguard_client::credentials::Listener::Tls)?
-                .0
-                .token,
-        );
+        Some(asking) => {
+            return Err(Failure::usage(match resource {
+                None => format!(
+                    "{} asks its token for what a call is about, and this call names nothing: \
+                     name the Host with --host <identifier>, or a space with --space \
+                     <identifier>",
+                    asking.named()
+                ),
+                Some(resource) => format!(
+                    "{} asks its token for {resource} of the Authority Plane the Platform Plane \
+                     names: reach the Platform Plane at --platform-endpoint or \
+                     auth.client.platform_endpoint, or name it with --platform or \
+                     auth.client.platform",
+                    asking.named()
+                ),
+            }));
+        }
     }
     Ok(options)
 }

@@ -12,8 +12,8 @@
 //! stopped, as an operator does. Then:
 //!
 //! 1. the recovery principal reads the Host's streams through the CLI with its certificate, over
-//!    REST and over gRPC, and a caller showing no certificate, another certificate or an access key
-//!    is refused the same read;
+//!    REST and over gRPC, and a caller showing no certificate or another certificate is refused
+//!    the same read, an access key before anything is sent;
 //! 2. each space keeps its own streams: the Data Plane's decision log and event journal are
 //!    produced in its space alone and shipped by its own tasks; each Plane's consumers are in its
 //!    own space; nothing of a stream is at the Host's root or in another space.
@@ -338,8 +338,9 @@ fn scratch(tag: &str) -> Scratch {
 /// The recovery principal `host grants bootstrap` commits acts on an Operations API that runs
 /// plain TLS, proving its certificate's key in the handshake (`req1-iam-community.md`
 /// Configuration and runtime state, Bootstrap and recovery; Who can use mTLS; D-615), over REST
-/// and over gRPC; a caller with no certificate, with a certificate no commitment names, or with an
-/// access key, which shows none, is refused what the principal may do.
+/// and over gRPC; a caller with no certificate, or with a certificate no commitment names, is refused
+/// what the principal may do; an access key, which shows no certificate and whose token is asked for
+/// a destination the read does not name, is refused before anything is sent.
 #[cfg(unix)]
 #[test]
 fn the_recovery_principal_acts_over_plain_tls_with_its_certificate_and_no_other_caller_does() {
@@ -363,7 +364,9 @@ fn the_recovery_principal_acts_over_plain_tls_with_its_certificate_and_no_other_
                 Caller::Certificate("developer"),
                 "unauthenticated",
             ),
-            ("an access key", Caller::AccessKey, "forbidden"),
+            // An access key asks its token for a destination, and this read names none: refused
+            // before anything is sent, no token of another destination reaching the Host (G-5).
+            ("an access key", Caller::AccessKey, "usage"),
         ] {
             let refused = streams(dir, ports, scheme, &caller);
             assert_ne!(refused.status, 0, "{scheme}: {who}: {}", refused.report);

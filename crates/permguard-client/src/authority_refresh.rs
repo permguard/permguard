@@ -1494,6 +1494,207 @@ mod tests {
         assert!(health.lifecycle().ready(), "and the Host stays ready");
     }
 
+    /// The last value of each gauge recorded, by its name.
+    #[derive(Debug, Default)]
+    struct Gauges(std::sync::Mutex<std::collections::HashMap<&'static str, f64>>);
+
+    impl permguard_core::Recorder for Gauges {
+        fn record(
+            &self,
+            metric: &permguard_core::Metric,
+            _labels: &[permguard_core::Label<'_>],
+            value: f64,
+        ) {
+            self.0
+                .lock()
+                .expect("the gauges")
+                .insert(metric.name(), value);
+        }
+
+        fn snapshot(&self) -> Vec<permguard_core::Sample> {
+            Vec::new()
+        }
+    }
+
+    impl Gauges {
+        fn of(&self, metric: &permguard_core::Metric) -> Option<f64> {
+            self.0
+                .lock()
+                .expect("the gauges")
+                .get(metric.name())
+                .copied()
+        }
+
+        /// Waits until `metric` reads `value`, at most ten seconds.
+        async fn reach(&self, metric: &permguard_core::Metric, value: f64, what: &str) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while self.of(metric) != Some(value) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(self.of(metric), Some(value), "{what}");
+        }
+    }
+
+    fn observing_into(gauges: &Arc<Gauges>) -> Observing {
+        Observing {
+            health: permguard_core::server::Health::new(),
+            metrics: permguard_core::Metrics::new(Arc::clone(gauges) as _),
+            time: Arc::new(permguard_host::time::TimeGuard::system(
+                permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+            )),
+        }
+    }
+
+    /// `req1-iam-community.md` CL Configuration (Metrics and degraded states), Platform Plane
+    /// (Unreachable, `platform_changed`), D-954: `permguard_platform_unreachable` reads 1 while
+    /// the Platform Plane does not answer and 0 once it answers again; `permguard_platform_changed`
+    /// reads 1 while it publishes a document this Host does not follow, a new Authority Plane, and
+    /// 0 once it publishes the one held again.
+    #[tokio::test]
+    async fn the_platform_gauges_read_unreachable_and_changed_while_they_last() {
+        let ca = Ca::new("acme attestation CA", None);
+        let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
+        let published = record(AUTHORITY_PLANE, "https://ap.acme.com:8443");
+        let encoded = |record: &PlatformRecord| {
+            permguard_host::platform::document::encode(record).expect("encoded")
+        };
+        let answers = Answers {
+            authority: Arc::new(TestAuthority::new()),
+            platform: Arc::new(std::sync::Mutex::new(Some(encoded(&published)))),
+            seen: Arc::default(),
+        };
+        let port = serve(answers.clone(), server(&ca, PLATFORM_PLANE)).await;
+        let held = Arc::new(HeldPlatform::in_memory(
+            Identifier::parse(PLATFORM_PLANE).expect("an identifier"),
+        ));
+        let gauges = Arc::new(Gauges::default());
+        let reading = tokio::spawn(read_platform(
+            Source {
+                platform: Arc::clone(&held),
+                url: format!("https://localhost:{port}"),
+                anchor,
+                platform_refresh: Duration::from_millis(200),
+                refresh: Duration::from_secs(30),
+                fetch_authority: false,
+            },
+            observing_into(&gauges),
+        ));
+        gauges
+            .reach(&PLATFORM_UNREACHABLE, 0.0, "the Platform Plane answers")
+            .await;
+        gauges
+            .reach(&PLATFORM_CHANGED, 0.0, "its document followed")
+            .await;
+        assert_eq!(held.current(), Some(published.clone()));
+
+        // Another Authority Plane: never followed, `platform_changed`, the record held serving.
+        let moved = record(
+            "permguard://acme.com/global/us-east-1/authority-plane",
+            "https://ap.elsewhere.com:8443",
+        );
+        *answers.platform.lock().expect("the document") = Some(encoded(&moved));
+        gauges
+            .reach(
+                &PLATFORM_CHANGED,
+                1.0,
+                "a new Authority Plane is never followed",
+            )
+            .await;
+        assert_eq!(held.current(), Some(published.clone()), "the record held");
+        *answers.platform.lock().expect("the document") = Some(encoded(&published));
+        gauges
+            .reach(
+                &PLATFORM_CHANGED,
+                0.0,
+                "the document held is published again",
+            )
+            .await;
+
+        // No document served: unreachable while it lasts, then answering again.
+        *answers.platform.lock().expect("the document") = None;
+        gauges
+            .reach(
+                &PLATFORM_UNREACHABLE,
+                1.0,
+                "the Platform Plane serves nothing",
+            )
+            .await;
+        assert_eq!(held.current(), Some(published.clone()), "the record held");
+        *answers.platform.lock().expect("the document") = Some(encoded(&published));
+        gauges
+            .reach(
+                &PLATFORM_UNREACHABLE,
+                0.0,
+                "the Platform Plane answers again",
+            )
+            .await;
+        reading.abort();
+    }
+
+    /// `req1-iam-community.md` Revocation (the bounds: past `revocation.max_staleness` the Plane
+    /// runs degraded), CL Configuration (Metrics and degraded states), D-954:
+    /// `permguard_revocation_degraded` reads 0 while the status list held is within
+    /// `revocation.max_staleness`, 1 once it is older, with the Host degraded
+    /// `revocation.stale`, and 0 again once a fresh list is read from the Authority Plane.
+    #[tokio::test]
+    async fn the_revocation_gauge_reads_degraded_while_the_lists_are_stale() {
+        let authority = Arc::new(TestAuthority::new());
+        let fixture = Fixture::serving(Arc::clone(&authority)).await;
+        let reach = Reach::of(&fixture.source(Duration::from_secs(30))).expect("reached");
+        let trust = Arc::new(
+            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+                .authority_plane(authority_plane())
+                .max_staleness(Duration::from_secs(2)),
+        );
+        let gauges = Arc::new(Gauges::default());
+        let observing = observing_into(&gauges);
+        observing.health.lifecycle().enter(
+            permguard_core::lifecycle::HOST,
+            permguard_core::lifecycle::Kind::Host,
+            true,
+            permguard_core::lifecycle::Phase::Ready,
+        );
+        let stale = || {
+            observing
+                .health
+                .lifecycle()
+                .component(permguard_core::lifecycle::HOST)
+                .is_some_and(|host| host.degraded.iter().any(|held| held.capability == STALE))
+        };
+        let fetch = || async {
+            authority.publish_now();
+            fetch_keys(&trust, &reach, permguard_core::time::unix_now())
+                .await
+                .expect("the key set");
+            fetch_lists(&trust, &reach, permguard_core::time::unix_now())
+                .await
+                .expect("the lists");
+        };
+
+        fetch().await;
+        report(&trust, &observing);
+        assert_eq!(gauges.of(&REVOCATION_DEGRADED), Some(0.0), "a fresh list");
+        assert!(!stale());
+
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        report(&trust, &observing);
+        assert_eq!(
+            gauges.of(&REVOCATION_DEGRADED),
+            Some(1.0),
+            "the list held is older than revocation.max_staleness"
+        );
+        assert!(stale(), "the Host says it on its health");
+
+        fetch().await;
+        report(&trust, &observing);
+        assert_eq!(
+            gauges.of(&REVOCATION_DEGRADED),
+            Some(0.0),
+            "a fresh list read again"
+        );
+        assert!(!stale());
+    }
+
     #[test]
     fn a_list_id_names_no_path() {
         assert!(is_list_id("0198f2aa-0000-7000-8000-000000000003"));

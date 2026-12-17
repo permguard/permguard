@@ -593,8 +593,12 @@ fn token(
     let resource = destination(resource)?;
     let reserved;
     let answer = match crate::client_token::configured(globals, &store, trace)? {
-        // An access key asks with the scope given here, as before.
+        // An access key asks with the scope given here, as before, else `auth.client.scope`: the
+        // flag over the setting, as every flag; either narrows, never widens.
         Some(crate::client_token::Configured::AccessKey { access_key, secret }) => {
+            let scope = scope
+                .map(|scope| scope.replace(',', " "))
+                .or_else(|| crate::client_token::scope(&store));
             let tls = crate::client_token::authority_tls(globals, &store, trace)?;
             reserved = Reserved::claim(&rooted_file(globals, out))?;
             let authority = authority_over(globals, &store, tls, trace)?;
@@ -602,7 +606,7 @@ fn token(
                 .issue_token(&TokenAsk {
                     client_id: access_key,
                     secret_key: secret,
-                    scope: scope.map(|scope| scope.replace(',', " ")),
+                    scope,
                     lifetime,
                     resource,
                     authorization_details: None,

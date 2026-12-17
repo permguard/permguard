@@ -223,12 +223,14 @@ Without it they are the `development` custody's plaintext files.
 
 A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most:
 
-| Option                 | Names                                                                    | Taken by                                                                                          |
-| ---------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `config`, `status`, `plans`, `backup`, `authority trust`, `attestation`       |
-| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams`, `audit`, `imports`, `keys`                                                  |
+| Option                 | Names                                                                    | Taken by                                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `attestation` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                      |
 
 The token is asked for that destination, and the operation's right is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
+A credential that obtains its tokens, an access key or an SVID, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
+`keys list` and `streams list` list everything the Host keeps, its own: `--host`.
 A command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `host spaces remove` alone takes `--space` as a plane id.
 
 ## Plan, then run

@@ -86,6 +86,16 @@ fn id16(text: &str, what: &str) -> Result<[u8; 16], Refusal> {
         .map_err(|_| invalid(format!("`{what}` is 32 hex digits")))
 }
 
+/// The Data Plane ledger `text` names, the only resource a gap of imported history is about.
+fn data_ledger(text: &str) -> Result<Resource, Refusal> {
+    Resource::parse(text)
+        .ok()
+        .filter(|resource| matches!(resource, Resource::Ledger { plane, .. } if plane == "data"))
+        .ok_or_else(|| {
+            invalid("`resource` is a Data Plane ledger, `plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`")
+        })
+}
+
 impl HostApi {
     /// `POST /host/v1/imports/gaps/accept`: the open gaps of `accept.origin`'s run `accept.run`
     /// over the ledger `accept.resource`, accepted by the caller, under `membership.admin`.
@@ -94,7 +104,18 @@ impl HostApi {
         actor: &Actor,
         accept: AcceptImportGaps,
     ) -> Result<ImportGapsAccepted, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
+        // With a token toward a space, the Data Plane that imports the ledger (`--space`), the
+        // right is asked on the ledger, where the Authority Plane gives that space's token its
+        // selectors; else on the Host.
+        let toward_space = self
+            .token_toward(actor)
+            .is_some_and(|toward| toward.kind() != permguard_core::identifier::Kind::Host);
+        let admitted = if toward_space {
+            let ledger = data_ledger(&accept.resource)?;
+            self.admit_on(actor, operations::MEMBERSHIP_ADMIN, &ledger)?
+        } else {
+            self.admit(actor, operations::MEMBERSHIP_ADMIN)?
+        };
         let mutation = Mutation {
             idempotency: accept.idempotency.clone(),
             expected_revision: None,
@@ -110,14 +131,7 @@ impl HostApi {
         if crate::audit::looks_secret(&accept.reason) {
             return Err(invalid(super::members::REASON_SECRET));
         }
-        let resource = Resource::parse(&accept.resource)
-            .ok()
-            .filter(
-                |resource| matches!(resource, Resource::Ledger { plane, .. } if plane == "data"),
-            )
-            .ok_or_else(|| {
-                invalid("`resource` is a Data Plane ledger, `plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`")
-            })?;
+        let resource = data_ledger(&accept.resource)?;
         let origin = host_id(&accept.origin)?;
         let run = id16(&accept.run, "run")?;
         // The space that imports the ledger: a ledger is one Control Plane's, followed by the

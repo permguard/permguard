@@ -310,6 +310,12 @@ impl Cli {
     }
 
     fn once(&self, args: &[&str]) -> Answered {
+        self.as_identity("administrator", args)
+    }
+
+    /// Runs `args` under `-o json` with the attestation `tls/<stem>.pem` of the first Host's
+    /// volume as the credential, its tokens kept beside the administrator's.
+    pub fn as_identity(&self, stem: &str, args: &[&str]) -> Answered {
         let tls = self.first.join("tls");
         let path = |name: &str| tls.join(name).display().to_string();
         let platform = format!("https://localhost:{}", self.platform);
@@ -323,9 +329,9 @@ impl Cli {
             "--tls-ca-file",
             &path("ca.pem"),
             "--tls-cert-file",
-            &path("administrator.pem"),
+            &path(&format!("{stem}.pem")),
             "--tls-key-file",
-            &path("administrator.key"),
+            &path(&format!("{stem}.key")),
             "--platform-endpoint",
             &platform,
             "--platform-anchor",

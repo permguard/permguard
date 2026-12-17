@@ -763,7 +763,8 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     // world's, not the caller's: exit 69, class `unavailable`, as every other command says a plane
     // it cannot reach (BUG-0002).
     // The remote is named by its identifier and reached at its `--url`; its first contact is a
-    // proof, so it needs the anchor the proof is checked from.
+    // proof, so it needs the anchor the proof is checked from, and under it a Plane is reached
+    // over TLS alone (D-1069).
     let anchor = dir.join("anchor.pem");
     std::fs::write(
         &anchor,
@@ -772,7 +773,7 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     .expect("the anchor");
     let anchor = anchor.display().to_string();
     let reference = "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main";
-    for url in ["http://127.0.0.1:1", "grpc://127.0.0.1:1"] {
+    for url in ["https://127.0.0.1:1", "grpcs://127.0.0.1:1"] {
         for asked in [
             vec![
                 "--platform-anchor",
@@ -3149,6 +3150,9 @@ fn every_surface_reads_one_endpoint_grammar() {
             permguard_host::x509::testing::Ca::new("acme", None).pem(),
         )
         .expect("the anchor");
+        // A remote is proved under the anchor, which takes TLS alone (D-1069): `remote add` reads
+        // each address in its TLS form, the grammar otherwise the same.
+        let tls = endpoint.replacen("://", "s://", 1);
         let added = run(
             &dir,
             &[
@@ -3163,7 +3167,7 @@ fn every_surface_reads_one_endpoint_grammar() {
                 "probe",
                 "permguard://localhost/global/local/control-plane/local",
                 "--url",
-                endpoint,
+                &tls,
             ],
         );
         for (surface, output) in [

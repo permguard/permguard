@@ -146,6 +146,7 @@ pub fn prove(
             ))
         })?;
     let authority = record.authority();
+    crate::target::proved_transport(globals, store, &authority.identifier, &authority.url)?;
     trace.say(format!(
         "the published authorities of the Authority Plane {} at {}, proved under {}",
         authority.identifier, authority.url, anchor.file

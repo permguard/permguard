@@ -671,6 +671,16 @@ impl TestAuthority {
             .expect("in range");
         self.publish();
     }
+
+    /// Signs the list as it stands again, issued now: what an Authority Plane serves to a Plane
+    /// that reads its lists again after it went without them.
+    pub fn publish_now(&self) {
+        self.iat.store(
+            permguard_core::time::unix_now().saturating_sub(1),
+            Ordering::SeqCst,
+        );
+        self.publish();
+    }
 }
 
 #[cfg(test)]

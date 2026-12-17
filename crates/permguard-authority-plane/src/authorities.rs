@@ -848,4 +848,36 @@ mod tests {
         let remapped = remapped.carried_from(Some(&held));
         assert_eq!(remapped.fetched, held.fetched, "the same endpoint");
     }
+
+    /// `req1-iam-community.md` CL Configuration (defaults: "`bundle.max_age`: 24 hours, a field of
+    /// a `spiffe` authority's `bundle`, in the Authority Plane's state"), Authority Plane and
+    /// SPIFFE (Failure: "its last good material serves until `bundle.max_age`"): the bundle of the
+    /// specification's `acme-spire.yml`, `{ url: … }` with no `max_age`, read as the Authority
+    /// Plane's state reads it, serves 24 hours after it was read and not a second more.
+    #[test]
+    fn a_bundle_with_no_max_age_serves_twenty_four_hours() {
+        let bundle: BundleEndpoint =
+            serde_json::from_value(serde_json::json!({ "url": "https://spire.acme.com:8443" }))
+                .expect("the bundle of acme-spire.yml");
+        assert_eq!(bundle.max_age, None, "left out, as the example leaves it");
+        assert_eq!(BUNDLE_MAX_AGE, 24 * 60 * 60);
+        let read_at = 1_800_000_000;
+        let mut spire = spiffe(Some(bundle), Vec::new());
+        assert_eq!(spire.fresh_until(), None, "no bundle read yet");
+        assert!(!spire.material_in_force(read_at), "no bundle, no token");
+        spire.fetched = Some(Fetched {
+            at: read_at,
+            roots: vec![Ca::new("acme spire", None).pem()],
+            sequence: None,
+            refresh_hint: None,
+            crl: None,
+        });
+        assert_eq!(spire.fresh_until(), Some(read_at + 24 * 60 * 60));
+        assert!(spire.material_in_force(read_at + 23 * 60 * 60 + 59 * 60));
+        assert!(spire.material_in_force(read_at + 24 * 60 * 60 - 1));
+        assert!(
+            !spire.material_in_force(read_at + 24 * 60 * 60),
+            "past 24 hours without a fresh bundle the authority attests nothing"
+        );
+    }
 }

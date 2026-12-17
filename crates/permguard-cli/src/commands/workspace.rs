@@ -835,6 +835,7 @@ pub fn workspace_command(
             "remote: {identifier} at {} [{}]",
             resolved.address, resolved.by
         ));
+        crate::target::proved_transport(globals, &settings, &identifier, &resolved.address)?;
         let tls = crate::target::plane_tls(globals, &settings, trace, &identifier)?;
         // Proved first, on a connection that carries no credential; only then is the token
         // asked for the identifier and sent.

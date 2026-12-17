@@ -258,6 +258,18 @@ fn serve(
     key: &Path,
     asking: bool,
 ) -> (std::net::SocketAddr, Arc<AuthorityTrust>) {
+    serve_with(dir, certificate, key, asking, false)
+}
+
+/// [`serve`], under `operations.dual_control` when `dual_control`, added to the `development`
+/// profile as a deployment adds it (`assurance.added_controls`).
+fn serve_with(
+    dir: &Path,
+    certificate: &Path,
+    key: &Path,
+    asking: bool,
+    dual_control: bool,
+) -> (std::net::SocketAddr, Arc<AuthorityTrust>) {
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     seed_rights(&volume, &root);
@@ -335,37 +347,46 @@ fn serve(
                 keys.cert,
                 keys.key,
             ],
-            permguard_core::config::Layers::new().with_environment(vec![
-                (
-                    SETTING_WORKING_DIR.to_owned(),
-                    root.to_string_lossy().into_owned(),
-                ),
-                // Where its listener is reached: the issuer it signs as.
-                (
-                    permguard_server::plane::SETTING_AUTHORITY_HTTP_PUBLIC_URL.to_owned(),
-                    ISSUER.to_owned(),
-                ),
-                // `development`: an access key, `admin`'s included, holds no privileged operation
-                // from `production` up (Configure), and this test manages accounts with it.
-                (
-                    permguard_core::config::SETTING_ASSURANCE_PROFILE.to_owned(),
-                    "development".to_owned(),
-                ),
-                // A listener of its own, or the Authority Plane is dormant: the test serves its
-                // routes on a listener it binds itself.
-                (
-                    permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR.to_owned(),
-                    "127.0.0.1:8443".to_owned(),
-                ),
-                (
-                    keys.cert.to_owned(),
-                    attested.to_string_lossy().into_owned(),
-                ),
-                (
-                    keys.key.to_owned(),
-                    attested_key.to_string_lossy().into_owned(),
-                ),
-            ]),
+            permguard_core::config::Layers::new().with_environment(
+                vec![
+                    (
+                        SETTING_WORKING_DIR.to_owned(),
+                        root.to_string_lossy().into_owned(),
+                    ),
+                    // Where its listener is reached: the issuer it signs as.
+                    (
+                        permguard_server::plane::SETTING_AUTHORITY_HTTP_PUBLIC_URL.to_owned(),
+                        ISSUER.to_owned(),
+                    ),
+                    // `development`: an access key, `admin`'s included, holds no privileged operation
+                    // from `production` up (Configure), and this test manages accounts with it.
+                    (
+                        permguard_core::config::SETTING_ASSURANCE_PROFILE.to_owned(),
+                        "development".to_owned(),
+                    ),
+                    // A listener of its own, or the Authority Plane is dormant: the test serves its
+                    // routes on a listener it binds itself.
+                    (
+                        permguard_server::plane::SETTING_AUTHORITY_HTTP_ADDR.to_owned(),
+                        "127.0.0.1:8443".to_owned(),
+                    ),
+                    (
+                        keys.cert.to_owned(),
+                        attested.to_string_lossy().into_owned(),
+                    ),
+                    (
+                        keys.key.to_owned(),
+                        attested_key.to_string_lossy().into_owned(),
+                    ),
+                ]
+                .into_iter()
+                .chain(dual_control.then(|| {
+                    (
+                        permguard_core::config::SETTING_ASSURANCE_ADDED_CONTROLS.to_owned(),
+                        permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
+                    )
+                })),
+            ),
         )
         .expect("the configuration builds"),
     ));
@@ -1980,4 +2001,727 @@ fn whoami_fails_when_its_own_entry_cannot_be_read() {
             .contains(&format!("the roles of {subject}")),
         "{failure}"
     );
+}
+
+/// The administrator's bearer token, asked with its access key by the client library, as a Host's
+/// would be: what the library's calls over gRPC carry.
+fn admin_token(endpoint: &str, ca: &str, access_key: &str, admin_key: &Path) -> String {
+    use permguard_client::authority::TokenAsk;
+    use permguard_client::narrate::Silent;
+    use permguard_client::tls::TlsOptions;
+    let secret = std::fs::read_to_string(admin_key)
+        .expect("the administrator's key")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("secret_key:")
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .expect("its secret");
+    permguard_client::authority::client(
+        endpoint,
+        &TlsOptions {
+            ca_file: Some(PathBuf::from(ca)),
+            ..TlsOptions::default()
+        },
+        Box::new(Silent),
+    )
+    .expect("the Authority Plane's client")
+    .issue_token(&TokenAsk {
+        client_id: access_key.to_owned(),
+        secret_key: zeroize::Zeroizing::new(secret),
+        ..TokenAsk::default()
+    })
+    .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
+    .access_token
+}
+
+/// An authority file of the format `attestations set --file` reads, `x509`, its anchor `anchor`
+/// next to it: written as `<id>.yml` under `dir`.
+fn authority_yaml(dir: &Path, id: &str, anchor: &Path, prefixes: &[&str]) -> PathBuf {
+    let prefixes: String = prefixes
+        .iter()
+        .map(|prefix| format!("  - {prefix}\n"))
+        .collect();
+    let file = dir.join(format!("{id}.yml"));
+    std::fs::write(
+        &file,
+        format!(
+            "id: {id}\nformat: x509\nanchor: {{ file: {} }}\nprefixes:\n{prefixes}",
+            anchor.display()
+        ),
+    )
+    .expect("written");
+    file
+}
+
+/// `req1-iam-community.md` Trust the CA at the Authority Plane (owners, states, No fallback, export
+/// and `--prune`), CL CLI (`authority attestations …`: "New: … Trust the CA at the Authority
+/// Plane"), CL Authority Plane (`AttestationService`, `/authority/v1/attestations`): the family
+/// through the CLI over REST, and the same routes over gRPC through the client library, each
+/// answering what it changed: an authority set, listed, read, disabled, enabled, retired once its
+/// prefixes may pass on; exported to a new file and applied back, a dry run changing nothing and
+/// `--prune` retiring what the file lacks; `trust_widening`, `authority_forbidden` and
+/// `revision_conflict` answered by their codes.
+#[test]
+fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_transports() {
+    use permguard_client::authority::{AuthorityTerms, TrustedAuthority};
+    use permguard_host::x509::testing::Ca;
+    let dir = scratch("attestations");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, false);
+    let (admin_access_key, admin_key) = admin_of(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let (acme, _, _, _) = acme_ca(&dir);
+    let operators = format!("{AUTHORITY_PLANE}/tenants/administration/identity/");
+    let administration = format!("{AUTHORITY_PLANE}/tenants/administration/");
+    let endpoint = format!("https://localhost:{}", address.port());
+    let run = |args: &[&str]| {
+        let mut full = vec![
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &endpoint,
+            "--tls-ca-file",
+            &ca,
+            "--access-key",
+            &admin_access_key,
+            "--secret-key-file",
+            admin_key.to_str().expect("a UTF-8 path"),
+        ];
+        full.extend_from_slice(args);
+        cli(&dir, &full)
+    };
+    let ok = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
+    };
+    let refused = |args: &[&str], code: &str| {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(said.contains(code), "{args:?}: {said}");
+    };
+    let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
+
+    // Over REST, through the CLI: the operators' CA beside a shorter one of the whole tenant.
+    let root = Ca::new("acme root", None);
+    let root_pem = dir.join("acme-root.pem");
+    std::fs::write(&root_pem, root.pem()).expect("written");
+    let set = ok(&[
+        "authority",
+        "attestations",
+        "set",
+        "--file",
+        &path(&authority_yaml(
+            &dir,
+            "acme-root",
+            &root_pem,
+            &[&administration],
+        )),
+    ]);
+    assert_eq!(set["answer"]["state"], "committed", "{set}");
+    let set = ok(&[
+        "authority",
+        "attestations",
+        "set",
+        "--file",
+        &path(&authority_yaml(&dir, "acme-ca", &acme, &[&operators])),
+    ]);
+    assert_eq!(set["authority"]["state"], "active", "{set}");
+    let revision = set["answer"]["revision"].as_u64().expect("a revision");
+    let listed = ok(&["authority", "attestations", "list"]);
+    let ids: Vec<&str> = listed["authorities"]
+        .as_array()
+        .expect("authorities")
+        .iter()
+        .filter_map(|authority| authority["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&"acme-ca") && ids.contains(&"acme-root"),
+        "{listed}"
+    );
+    let got = ok(&["authority", "attestations", "get", "acme-ca"]);
+    assert_eq!(got["authority"]["prefixes"][0], operators.as_str(), "{got}");
+    assert_eq!(got["revision"], revision, "{got}");
+
+    // A change made against a revision moved on is refused; disabled and enabled again.
+    refused(
+        &[
+            "authority",
+            "attestations",
+            "disable",
+            "acme-ca",
+            "--expected-revision",
+            &(revision - 1).to_string(),
+        ],
+        "revision_conflict",
+    );
+    let disabled = ok(&[
+        "authority",
+        "attestations",
+        "disable",
+        "acme-ca",
+        "--expected-revision",
+        &revision.to_string(),
+    ]);
+    assert_eq!(disabled["authority"]["state"], "disabled", "{disabled}");
+    let got = ok(&["authority", "attestations", "get", "acme-ca"]);
+    assert_eq!(got["authority"]["state"], "disabled", "{got}");
+    let enabled = ok(&["authority", "attestations", "enable", "acme-ca"]);
+    assert_eq!(enabled["authority"]["state"], "active", "{enabled}");
+
+    // A tenant's authority holds prefixes of its tenant only.
+    refused(
+        &[
+            "authority",
+            "attestations",
+            "set",
+            "--file",
+            &path(&authority_yaml(
+                &dir,
+                "corporate-ca",
+                &root_pem,
+                &[&format!("{AUTHORITY_PLANE_ROOT}/data-plane/")],
+            )),
+            "--tenant",
+            "application",
+        ],
+        "authority_forbidden",
+    );
+
+    // Exported to a new file, never over one; applied back: a dry run changes nothing.
+    let exported_file = dir.join("platform-authorities.yaml");
+    let exported = ok(&[
+        "authority",
+        "attestations",
+        "export",
+        "--out",
+        &path(&exported_file),
+    ]);
+    assert_eq!(exported["authorities"], 2, "{exported}");
+    assert_eq!(exported["owner"], "platform", "{exported}");
+    let again = run(&[
+        "authority",
+        "attestations",
+        "export",
+        "--out",
+        &path(&exported_file),
+    ]);
+    assert_eq!(again.status.code(), Some(64), "{again:?}");
+    let dry = ok(&[
+        "authority",
+        "attestations",
+        "apply",
+        "--file",
+        &path(&exported_file),
+        "--dry-run",
+    ]);
+    assert_eq!(dry["answer"]["state"], "dry_run", "{dry}");
+    assert!(
+        dry["changes"].as_array().is_some_and(Vec::is_empty),
+        "{dry}"
+    );
+
+    // Retiring the operators' CA with its prefixes released passes them to the shorter one:
+    // refused without `--allow-widen`, retired with it.
+    refused(
+        &[
+            "authority",
+            "attestations",
+            "retire",
+            "acme-ca",
+            "--release",
+        ],
+        "trust_widening",
+    );
+    let retired = ok(&[
+        "authority",
+        "attestations",
+        "retire",
+        "acme-ca",
+        "--release",
+        "--allow-widen",
+    ]);
+    assert_eq!(retired["authority"]["state"], "retired", "{retired}");
+    assert_eq!(
+        retired["prefixes"][0]["after"], "platform/acme-root",
+        "{retired}"
+    );
+
+    // The export of before, applied back: a retired authority is never brought back.
+    refused(
+        &[
+            "authority",
+            "attestations",
+            "apply",
+            "--file",
+            &path(&exported_file),
+        ],
+        "apply never brings it back",
+    );
+
+    // Over gRPC, through the client library: the same routes, the same answers.
+    let token = admin_token(&endpoint, &ca, &admin_access_key, &admin_key);
+    let grpc = permguard_client::authority::client(
+        &format!("grpcs://localhost:{}", address.port()),
+        &permguard_client::tls::TlsOptions {
+            ca_file: Some(PathBuf::from(&ca)),
+            token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
+            ..permguard_client::tls::TlsOptions::default()
+        },
+        Box::new(permguard_client::narrate::Silent),
+    )
+    .expect("the Authority Plane over gRPC");
+    let listed = grpc.authorities(None, None).expect("listed over gRPC");
+    let states: Vec<(&str, Option<&str>)> = listed
+        .authorities
+        .iter()
+        .map(|authority| (authority.id.as_str(), authority.state.as_deref()))
+        .collect();
+    assert!(states.contains(&("acme-ca", Some("retired"))), "{states:?}");
+    assert!(
+        states.contains(&("acme-root", Some("active"))),
+        "{states:?}"
+    );
+    let narrow = TrustedAuthority {
+        id: "acme-grpc".to_owned(),
+        owner: None,
+        state: None,
+        format: "x509".to_owned(),
+        anchor: Some(permguard_client::authority::Anchor {
+            pem: Ca::new("acme grpc", None).pem(),
+        }),
+        crl: None,
+        prefixes: vec![format!("{operators}grpc-")],
+        trust_domain: None,
+        bundle: None,
+        map: Vec::new(),
+    };
+    let set = grpc
+        .set_authority("grpc-set-1", &narrow, &AuthorityTerms::default())
+        .expect("set over gRPC");
+    assert_eq!(set.answer.state, "committed");
+    let got = grpc.authority("acme-grpc", None).expect("got over gRPC");
+    assert_eq!(got.authority.prefixes, narrow.prefixes);
+    let disabled = grpc
+        .set_authority_state(
+            "grpc-disable-1",
+            "acme-grpc",
+            false,
+            &AuthorityTerms::default(),
+        )
+        .expect("disabled over gRPC");
+    assert_eq!(disabled.authority.state.as_deref(), Some("disabled"));
+    let stale = grpc
+        .set_authority_state(
+            "grpc-enable-1",
+            "acme-grpc",
+            true,
+            &AuthorityTerms {
+                expected_revision: Some(got.revision),
+                ..AuthorityTerms::default()
+            },
+        )
+        .expect_err("a revision moved on");
+    assert_eq!(stale.reason, "revision_conflict", "{}", stale.detail);
+    let widening = grpc
+        .retire_authority(
+            "grpc-retire-1",
+            "acme-grpc",
+            true,
+            &AuthorityTerms::default(),
+        )
+        .expect_err("its prefix passes to the shorter one");
+    assert_eq!(widening.reason, "trust_widening", "{}", widening.detail);
+    let forbidden = grpc
+        .set_authority(
+            "grpc-set-2",
+            &TrustedAuthority {
+                id: "corporate-ca".to_owned(),
+                prefixes: vec![format!("{AUTHORITY_PLANE_ROOT}/host/")],
+                ..narrow.clone()
+            },
+            &AuthorityTerms {
+                tenant: Some("application".to_owned()),
+                ..AuthorityTerms::default()
+            },
+        )
+        .expect_err("outside its tenant");
+    assert_eq!(
+        forbidden.reason, "authority_forbidden",
+        "{}",
+        forbidden.detail
+    );
+    let document = grpc.export_authorities(None).expect("exported over gRPC");
+    assert_eq!(document.owner, "platform");
+    let mut pruned = document.clone();
+    pruned
+        .authorities
+        .retain(|authority| authority.id != "acme-grpc");
+    let applied = grpc
+        .apply_authorities(
+            "grpc-apply-1",
+            &pruned,
+            &AuthorityTerms {
+                allow_widen: true,
+                ..AuthorityTerms::default()
+            },
+            true,
+            false,
+        )
+        .expect("applied over gRPC");
+    assert!(
+        applied
+            .changes
+            .iter()
+            .any(|change| change.id == "acme-grpc" && change.action == "retired"),
+        "{applied:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// D-875 (settled), D-196; `req1-iam-community.md` Trust the CA at the Authority Plane (Who:
+/// `operations.dual_control`): under dual control a change of the authorities is planned and
+/// refused `plan_approvals_missing` naming its plan; `authority plans get` shows it, its planner
+/// may not approve it, another principal holding the change's operation does with `authority
+/// plans approve`, and the planner runs the same change with `--plan`, once.
+#[test]
+fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan() {
+    let dir = scratch("plans");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve_with(&dir, &certificate, &key, false, true);
+    let (admin_access_key, admin_key) = admin_of(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let (acme, _, _, _) = acme_ca(&dir);
+    let endpoint = format!("https://localhost:{}", address.port());
+    let run = |access_key: &str, secret: &Path, args: &[&str]| {
+        let mut full = vec![
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &endpoint,
+            "--tls-ca-file",
+            &ca,
+            "--access-key",
+            access_key,
+            "--secret-key-file",
+            secret.to_str().expect("a UTF-8 path"),
+        ];
+        full.extend_from_slice(args);
+        cli(&dir, &full)
+    };
+    let ok = |access_key: &str, secret: &Path, args: &[&str]| {
+        let output = run(access_key, secret, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
+    };
+
+    // A second principal of the administration, holding the authorities' administration.
+    ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "service-accounts",
+            "create",
+            "approver",
+            "--tenant",
+            "administration",
+        ],
+    );
+    let approver_key = dir.join("approver.key");
+    let created = ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "keys",
+            "create",
+            "approver",
+            "--tenant",
+            "administration",
+            "--secret-out",
+            approver_key.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    let approver = created["key"]["access_key"]
+        .as_str()
+        .expect("its access key")
+        .to_owned();
+    ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "rights",
+            "set",
+            &account_identifier("approver"),
+            "--resource",
+            AUTHORITY_PLANE,
+            "--scope",
+            "authority-admin@plane/authority",
+        ],
+    );
+
+    // The change, planned and refused, naming its plan.
+    let file = authority_yaml(
+        &dir,
+        "acme-ca",
+        &acme,
+        &[&format!(
+            "{AUTHORITY_PLANE}/tenants/administration/identity/"
+        )],
+    );
+    let file = file.to_str().expect("a UTF-8 path");
+    let planned = run(
+        &admin_access_key,
+        &admin_key,
+        &["authority", "attestations", "set", "--file", file],
+    );
+    assert!(!planned.status.success(), "{planned:?}");
+    let refusal: Value = serde_json::from_slice(&planned.stderr).expect("a JSON refusal");
+    assert_eq!(refusal["code"], "plan_approvals_missing", "{refusal}");
+    let message = refusal["message"].as_str().expect("a message");
+    let plan = message
+        .split("plan ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("the plan named")
+        .to_owned();
+    let listed = ok(
+        &admin_access_key,
+        &admin_key,
+        &["authority", "attestations", "list"],
+    );
+    assert!(
+        listed["authorities"].as_array().is_some_and(Vec::is_empty),
+        "nothing applied: {listed}"
+    );
+    let got = ok(
+        &admin_access_key,
+        &admin_key,
+        &["authority", "plans", "get", &plan],
+    );
+    assert_eq!(
+        got["plan"]["plan_id"].as_str().or(got["plan_id"].as_str()),
+        Some(plan.as_str()),
+        "{got}"
+    );
+
+    // Its planner may not approve it; another principal does, once; then it runs, once.
+    let own = run(
+        &admin_access_key,
+        &admin_key,
+        &["authority", "plans", "approve", &plan],
+    );
+    assert!(!own.status.success(), "{own:?}");
+    let early = run(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "attestations",
+            "set",
+            "--file",
+            file,
+            "--plan",
+            &plan,
+        ],
+    );
+    assert!(!early.status.success(), "no approval yet: {early:?}");
+    ok(
+        &approver,
+        &approver_key,
+        &["authority", "plans", "approve", &plan],
+    );
+    let ran = ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "attestations",
+            "set",
+            "--file",
+            file,
+            "--plan",
+            &plan,
+        ],
+    );
+    assert_eq!(ran["answer"]["state"], "committed", "{ran}");
+    assert_eq!(ran["authority"]["id"], "acme-ca", "{ran}");
+    let twice = run(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "attestations",
+            "set",
+            "--file",
+            file,
+            "--plan",
+            &plan,
+        ],
+    );
+    assert!(
+        String::from_utf8_lossy(&twice.stderr).contains("plan_expired"),
+        "a plan runs once: {twice:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `req1-iam-community.md` CL CLI (`auth.client.scope`: "narrows the scopes of the destination's
+/// token, never widens them"; `authority token --scope`): an account whose rights give two
+/// operations toward the Data Planes gets, with `auth.client.scope` set to one, a token holding
+/// that one alone; asked an operation its rights do not give, no token, `invalid_scope`; with the
+/// setting reset, both.
+#[test]
+fn the_client_scope_narrows_the_token_and_never_widens_it() {
+    let dir = scratch("scope");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, false);
+    let (admin_access_key, admin_key) = admin_of(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let endpoint = format!("https://localhost:{}", address.port());
+    let run = |access_key: &str, secret: &Path, args: &[&str]| {
+        let mut full = vec![
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &endpoint,
+            "--authority-tls-ca-file",
+            &ca,
+            "--access-key",
+            access_key,
+            "--secret-key-file",
+            secret.to_str().expect("a UTF-8 path"),
+        ];
+        full.extend_from_slice(args);
+        cli(&dir, &full)
+    };
+    let ok = |access_key: &str, secret: &Path, args: &[&str]| {
+        let output = run(access_key, secret, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap_or(Value::Null)
+    };
+    ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "service-accounts",
+            "create",
+            "scoped",
+            "--tenant",
+            "administration",
+        ],
+    );
+    let secret = dir.join("scoped.key");
+    let created = ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "keys",
+            "create",
+            "scoped",
+            "--tenant",
+            "administration",
+            "--secret-out",
+            secret.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    let access_key = created["key"]["access_key"]
+        .as_str()
+        .expect("its access key")
+        .to_owned();
+    ok(
+        &admin_access_key,
+        &admin_key,
+        &[
+            "authority",
+            "rights",
+            "set",
+            &account_identifier("scoped"),
+            "--resource",
+            &format!("{AUTHORITY_PLANE_ROOT}/data-plane/"),
+            "--scope",
+            "evaluator@plane/data/*",
+            "--scope",
+            "evidence-reader@plane/data/*",
+        ],
+    );
+    let actions = |tag: &str| -> std::collections::BTreeSet<String> {
+        let file = dir.join(format!("scoped-{tag}.jwt"));
+        ok(
+            &access_key,
+            &secret,
+            &[
+                "authority",
+                "token",
+                "--resource",
+                DATA_PLANE,
+                "--out",
+                file.to_str().expect("a UTF-8 path"),
+            ],
+        );
+        let token = std::fs::read_to_string(&file).expect("the token is written");
+        let claims =
+            permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims");
+        claims["authorization_details"]
+            .as_array()
+            .expect("its elements")
+            .iter()
+            .flat_map(|detail| detail["actions"].as_array().cloned().unwrap_or_default())
+            .filter_map(|action| action.as_str().map(str::to_owned))
+            .collect()
+    };
+    let config = |args: &[&str]| {
+        let mut line = vec!["config"];
+        line.extend_from_slice(args);
+        let output = cli(&dir, &line);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+
+    config(&["set", "auth.client.scope", "decision.evaluate"]);
+    assert_eq!(
+        actions("narrowed"),
+        std::collections::BTreeSet::from(["decision.evaluate".to_owned()]),
+        "narrowed to the operation asked"
+    );
+    config(&[
+        "set",
+        "auth.client.scope",
+        "decision.evaluate,catalog.write",
+    ]);
+    let file = dir.join("scoped-widened.jwt");
+    let widened = run(
+        &access_key,
+        &secret,
+        &[
+            "authority",
+            "token",
+            "--resource",
+            DATA_PLANE,
+            "--out",
+            file.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    assert!(!widened.status.success(), "{widened:?}");
+    assert!(
+        String::from_utf8_lossy(&widened.stderr).contains("invalid_scope"),
+        "{widened:?}"
+    );
+    assert!(!file.exists(), "no token is written");
+    config(&["reset", "auth.client.scope"]);
+    assert_eq!(
+        actions("whole"),
+        std::collections::BTreeSet::from([
+            "decision.evaluate".to_owned(),
+            "evidence.read".to_owned()
+        ]),
+        "unset: what the rights give"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

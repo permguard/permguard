@@ -52,6 +52,7 @@ pub(super) fn audit_planes(
     };
     let mut clients = Vec::with_capacity(planes.len());
     for (identifier, url) in planes {
+        crate::target::proved_transport(globals, &store, &identifier, &url)?;
         let mut tls = crate::target::base_tls(globals, &store, trace)?;
         match &anchor {
             Some(anchor) => {

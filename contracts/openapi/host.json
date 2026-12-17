@@ -1136,7 +1136,7 @@
       "post": {
         "operationId": "acceptImportGaps",
         "summary": "Accept the open gaps of an imported run",
-        "description": "Under `membership.admin` on the Host (BUG-0128). Marks every open gap of one origin's run over one ledger accepted, when and by whom: `shared-bounded` decides again without the missing history, the gaps stay on the record, and the run is still not imported past them. Audited `host.imports.gap_accepted` with the reason.",
+        "description": "Under `membership.admin` on the Host (BUG-0128), or, with a token toward the space that imports the ledger (`--space`), on that ledger. Marks every open gap of one origin's run over one ledger accepted, when and by whom: `shared-bounded` decides again without the missing history, the gaps stay on the record, and the run is still not imported past them. Audited `host.imports.gap_accepted` with the reason.",
         "requestBody": {
           "required": true,
           "description": "The ledger, the origin, the run and why.",
@@ -1243,7 +1243,7 @@
           "category": "membership",
           "credential": "access token",
           "operation": "membership.admin",
-          "target": "host"
+          "target": "host | plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         },
         "parameters": [
           {
@@ -1706,7 +1706,7 @@
       "get": {
         "operationId": "getKeyRingStates",
         "summary": "Where each key of a ring stands",
-        "description": "Under `keys.read` on the Host (BUG-0439). The operator's view of a ring, beside its published set and never in it: what a peer verifies and pins, and the set's digest, stay `GET /host/v1/keys/{ring}`'s. Each key prepublished, active, retired-public or revoked, with when it changed and, for a prepublished key, when it falls due to take over; the archived keys counted; and the prepublished key past its window that the activation gate holds back, with the memberships that do not pin its epoch yet. `host.identity` answers its one active key.",
+        "description": "Under `keys.read` on the Host (BUG-0439), or, for a space's ring with a token toward that space (`--space`), on its Plane, `plane/<plane>`. The operator's view of a ring, beside its published set and never in it: what a peer verifies and pins, and the set's digest, stay `GET /host/v1/keys/{ring}`'s. Each key prepublished, active, retired-public or revoked, with when it changed and, for a prepublished key, when it falls due to take over; the archived keys counted; and the prepublished key past its window that the activation gate holds back, with the memberships that do not pin its epoch yet. `host.identity` answers its one active key.",
         "parameters": [
           {
             "name": "ring",
@@ -1784,7 +1784,7 @@
           "category": "keys",
           "credential": "access token",
           "operation": "keys.read",
-          "target": "host"
+          "target": "host | plane/<data|control|authority>"
         }
       }
     },

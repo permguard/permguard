@@ -594,7 +594,8 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
 
 /// `req1-iam-community.md` Workspace remotes: today's `remote add <name> <url>` is refused with
 /// the target form; a remote is remembered only once whatever answers at its address proves the
-/// identifier, and a plane that answers no first-contact proof is refused and nothing is kept.
+/// identifier, and one in the clear, which can prove nothing under the anchor, is refused before
+/// any contact and nothing is kept (D-1069).
 #[test]
 fn remote_add_proves_the_identifier_before_remembering() {
     let mut routes = HashMap::new();
@@ -642,11 +643,15 @@ fn remote_add_proves_the_identifier_before_remembering() {
             &endpoint,
         ],
     );
-    assert_ne!(add.status.code(), Some(0), "{}", stderr(&add));
+    // Under the anchor a remote proves its identifier, which a plane in the clear cannot: refused
+    // before any contact (D-1069).
+    assert_eq!(add.status.code(), Some(64), "{}", stderr(&add));
+    assert!(stderr(&add).contains("tls_expected"), "{}", stderr(&add));
+    assert!(stderr(&add).contains(&endpoint), "{}", stderr(&add));
     assert!(
-        stderr(&add).contains("gave no first-contact proof"),
-        "{}",
-        stderr(&add)
+        stub.requests.lock().unwrap().is_empty(),
+        "no first contact: {:?}",
+        stub.requests.lock().unwrap()
     );
     let list = run(&dir, &["-o", "json", "remote", "list"]);
     assert!(
@@ -2692,5 +2697,410 @@ fn host_members_name_the_space_their_call_is_about() {
             .iter()
             .any(|request| request.starts_with("GET /host/v1/members")),
         "{requests:?}"
+    );
+}
+
+/// The JSON refusal a command printed under `-o json`: its code and its message.
+fn refusal(output: &Output) -> (String, String) {
+    let refused: serde_json::Value = serde_json::from_slice(&output.stderr)
+        .unwrap_or_else(|_| panic!("a JSON refusal: {}", stderr(output)));
+    (
+        refused["code"].as_str().unwrap_or_default().to_owned(),
+        refused["message"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// `req1-iam-community.md` CL CLI ("Every form of today the table changes is refused with the
+/// target form in the message; nothing of today stays as an alias"; `authority scopes get`, `set`:
+/// "Removed: `authority rights`"; `service-accounts create` "takes no scope"), D-1042: each form
+/// exits 64 before anything is sent, naming what replaces it.
+#[test]
+fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
+    let stub = serve_owned(HashMap::new());
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("removed-scopes");
+    for (args, said) in [
+        (
+            vec![
+                "--control-endpoint",
+                &endpoint,
+                "authority",
+                "scopes",
+                "get",
+                "billing",
+            ],
+            "permguard authority rights",
+        ),
+        (
+            vec![
+                "--control-endpoint",
+                &endpoint,
+                "authority",
+                "scopes",
+                "set",
+                "billing",
+                "--scope",
+                "catalog.read",
+            ],
+            "permguard authority rights set",
+        ),
+        (
+            vec![
+                "--control-endpoint",
+                &endpoint,
+                "authority",
+                "service-accounts",
+                "create",
+                "billing",
+                "--tenant",
+                "application",
+                "--scope",
+                "catalog.read",
+            ],
+            "`--tenant <tenant>` alone",
+        ),
+        (
+            vec!["--endpoint", &endpoint, "zones", "list"],
+            "--control-plane <identifier>",
+        ),
+        (
+            vec![&format!("--endpoint={endpoint}"), "zones", "list"],
+            "--control-endpoint <url>",
+        ),
+    ] {
+        let mut line = vec!["-o", "json"];
+        line.extend(args.iter().copied());
+        let output = run(&dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        let (code, message) = refusal(&output);
+        assert_eq!(code, "usage", "{args:?}: {message}");
+        assert!(message.contains("is removed"), "{args:?}: {message}");
+        assert!(message.contains(said), "{args:?}: {message}");
+    }
+    assert!(
+        stub.requests.lock().unwrap().is_empty(),
+        "nothing is sent: {:?}",
+        stub.requests.lock().unwrap()
+    );
+}
+
+/// An access key's key file, owner-only, as `authority keys create` writes one.
+fn access_key_file(dir: &Path) -> PathBuf {
+    let file = dir.join("billing.key");
+    std::fs::write(
+        &file,
+        "access_key: pgak_0123456789abcdef\nsecret_key: pgsk_0123456789abcdef0123456789abcdef\n",
+    )
+    .expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    file
+}
+
+/// `req1-iam-community.md` APIs ("A call to the Operations API carries a token for what it is
+/// about"), After the token (one `aud` per destination), CL CLI ("Refuse more than one credential
+/// configured together"): a `host` command naming neither `--host` nor `--space` never sends a
+/// token its credential obtains, the Authority Plane's included, to whatever answers at
+/// `--host-endpoint`. An access key or an SVID is refused naming `--host` and `--space`; two
+/// credentials are refused as one configuration; a call that names its Host with no Platform
+/// Plane to ask the token of is refused naming it. The Host listener and the Platform Plane
+/// receive nothing.
+#[test]
+fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
+    let host = serve_owned(HashMap::new());
+    let platform = serve_owned(HashMap::new());
+    let host_endpoint = format!("http://{}", host.address);
+    let platform_endpoint = format!("https://{}", platform.address);
+    let dir = scratch("host-names-nothing");
+    let key = access_key_file(&dir);
+    let key = key.to_str().expect("a UTF-8 path");
+    let certificate = dir.join("operator.pem");
+    let certificate_key = dir.join("operator.key");
+    std::fs::write(&certificate, "not read before the refusal").expect("written");
+    std::fs::write(&certificate_key, "not read before the refusal").expect("written");
+    let named_host = format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}");
+    for (credential, said) in [
+        (
+            vec!["--secret-key-file", key],
+            "an access key asks its token for what a call is about",
+        ),
+        (
+            vec!["--spiffe-socket", "unix:///run/spire/sockets/agent.sock"],
+            "an SVID asks its token for what a call is about",
+        ),
+        (
+            vec![
+                "--secret-key-file",
+                key,
+                "--tls-cert-file",
+                certificate.to_str().expect("a UTF-8 path"),
+                "--tls-key-file",
+                certificate_key.to_str().expect("a UTF-8 path"),
+            ],
+            "one credential per configuration",
+        ),
+    ] {
+        let mut line = vec![
+            "-o",
+            "json",
+            "--host-endpoint",
+            &host_endpoint,
+            "--platform-endpoint",
+            &platform_endpoint,
+        ];
+        line.extend(credential.iter().copied());
+        line.extend(["host", "status"]);
+        let output = run(&dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{line:?}: {}",
+            stderr(&output)
+        );
+        let (_, message) = refusal(&output);
+        assert!(message.contains(said), "{line:?}: {message}");
+        if said.contains("what a call is about") {
+            assert!(
+                message.contains("--host <identifier>") && message.contains("--space <identifier>"),
+                "{message}"
+            );
+        }
+    }
+    // The Host named, and no Platform Plane to ask its token of: refused, naming it.
+    let output = run(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--host-endpoint",
+            &host_endpoint,
+            "--secret-key-file",
+            key,
+            "host",
+            "status",
+            "--host",
+            &named_host,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let (_, message) = refusal(&output);
+    assert!(message.contains(&named_host), "{message}");
+    assert!(message.contains("--platform-endpoint"), "{message}");
+    assert!(
+        host.requests.lock().unwrap().is_empty(),
+        "the Host listener receives nothing: {:?}",
+        host.requests.lock().unwrap()
+    );
+    assert!(
+        platform.requests.lock().unwrap().is_empty(),
+        "no token is asked: {:?}",
+        platform.requests.lock().unwrap()
+    );
+}
+
+/// D-1069 (settled on the owner's delegation), D-883, D-1036; `req1-iam-community.md` CL CLI
+/// ("Every command that talks to a Plane … checks the Plane's proof before sending anything
+/// else"): once `auth.client.platform_anchor` is set, a Plane at an `http://` or `grpc://` address
+/// is refused before anything is sent, exit 64, `tls_expected`, naming the address; without an
+/// anchor the same command reaches it, with no credential and no proof.
+#[test]
+fn under_the_anchor_a_plane_in_the_clear_is_refused_before_anything_is_sent() {
+    let stub = serve_owned(HashMap::new());
+    let dir = scratch("anchor-clear");
+    let anchor = dir.join("anchor.pem");
+    std::fs::write(
+        &anchor,
+        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+    )
+    .expect("written");
+    let anchor = anchor.to_str().expect("a UTF-8 path");
+    std::fs::write(
+        dir.join("request.json"),
+        r#"{"subject":{"type":"u","id":"a"},"action":{"name":"read"},"resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("written");
+    for (scheme, command) in [
+        ("http", vec!["zones", "list"]),
+        ("grpc", vec!["zones", "list"]),
+        ("http", vec!["tenants", "fence", "status", "application"]),
+        (
+            "http",
+            vec!["decisions", "list", "--zone", "acme", "--ledger", "main"],
+        ),
+        (
+            "grpc",
+            vec![
+                "check",
+                "--file",
+                "request.json",
+                "--zone",
+                "acme",
+                "--ledger",
+                "main",
+            ],
+        ),
+    ] {
+        let address = format!("{scheme}://{}", stub.address);
+        let flag = if command[0] == "check" {
+            "--data-endpoint"
+        } else {
+            "--control-endpoint"
+        };
+        let mut line = vec!["-o", "json", "--platform-anchor", anchor, flag, &address];
+        line.extend(command.iter().copied());
+        let output = run(&dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{line:?}: {}",
+            stderr(&output)
+        );
+        let (code, message) = refusal(&output);
+        assert_eq!(code, "tls_expected", "{line:?}: {message}");
+        assert!(message.contains(&address), "{line:?}: {message}");
+        assert!(message.contains("auth.client.platform_anchor"), "{message}");
+    }
+    assert!(
+        stub.requests.lock().unwrap().is_empty(),
+        "the server receives no request: {:?}",
+        stub.requests.lock().unwrap()
+    );
+    // Without the anchor, a development workspace reaches the Plane in the clear.
+    let address = format!("http://{}", stub.address);
+    let output = run(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--control-endpoint",
+            &address,
+            "zones",
+            "list",
+        ],
+    );
+    let (code, message) = refusal(&output);
+    assert_eq!(code, "not_found", "the stub's own answer: {message}");
+    assert!(
+        !stub.requests.lock().unwrap().is_empty(),
+        "reached without the anchor"
+    );
+}
+
+/// D-880 (settled), D-266; `req1-iam-community.md` Tenants on the volume (step 4: a `stopped`
+/// barrier under `operations.dual_control`): `tenants fence exclude` without a plan carries the
+/// Control Plane's refusal, `plan_approvals_missing`, naming the plan; `tenants fence approve
+/// <tenant> <plan>` sends that plan's approval, with its own idempotency key; the exclusion sent
+/// again with `--plan` carries the plan. The rules the Control Plane judges them by are
+/// `sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal`'s.
+#[test]
+fn d_880_tenants_fence_approve_sends_the_plan_the_exclusion_runs_with() {
+    const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+    const PLAN: &str = "0198f2b0-0000-7000-8000-000000000043";
+    const HOST: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    let fence = format!("/catalog/v1/tenants/{TENANT}/fence");
+    let exclusions = format!("{fence}/exclusions");
+    let approve = format!("{fence}/plans/{PLAN}:approve");
+    let mut routes: HashMap<(String, String), Vec<(u16, String)>> = HashMap::new();
+    routes.insert(
+        ("POST".into(), exclusions.clone()),
+        vec![
+            (
+                409,
+                format!(
+                    r#"{{"class":"conflict","code":"plan_approvals_missing","message":"plan {PLAN} waits for the approval of another principal holding `tenants.fence`"}}"#
+                ),
+            ),
+            (200, fence_answer(TENANT, "deleting", Some("excluded"))),
+        ],
+    );
+    routes.insert(
+        ("POST".into(), approve.clone()),
+        vec![(200, fence_answer(TENANT, "deleting", Some("pending")))],
+    );
+    let stub = serve_sequenced(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("tenants-fence-approve");
+    let exclude = |plan: Option<&str>| {
+        let mut line = vec![
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "exclude",
+            TENANT,
+            "--data-plane",
+            "permguard://localhost/global/local/data-plane/local",
+            "--host",
+            HOST,
+            "--barrier",
+            "stopped",
+        ];
+        if let Some(plan) = plan {
+            line.extend(["--plan", plan]);
+        }
+        run(&dir, &line)
+    };
+    let planned = exclude(None);
+    assert!(!planned.status.success(), "{}", stderr(&planned));
+    let (code, message) = refusal(&planned);
+    assert_eq!(code, "plan_approvals_missing", "{message}");
+    assert!(message.contains(PLAN), "{message}");
+    let approved = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "approve",
+            TENANT,
+            PLAN,
+        ],
+    );
+    assert!(approved.status.success(), "{}", stderr(&approved));
+    let ran = exclude(Some(PLAN));
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let ran: serde_json::Value = serde_json::from_slice(&ran.stdout).expect("JSON");
+    assert_eq!(
+        ran["fence"]["participants"][0]["cleanup"], "excluded",
+        "{ran}"
+    );
+
+    let requests = stub.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(
+        requests[0].starts_with(&format!("POST {exclusions} ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests[1].starts_with(&format!("POST {approve} ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests[2].starts_with(&format!("POST {exclusions} ")),
+        "{requests:?}"
+    );
+    let body = |at: usize| -> serde_json::Value {
+        serde_json::from_str(requests[at].splitn(3, ' ').nth(2).unwrap()).expect("a body")
+    };
+    assert_eq!(body(0).get("plan"), None, "{requests:?}");
+    assert_eq!(body(2)["plan"], PLAN, "{requests:?}");
+    assert_eq!(body(2)["barrier"], "stopped", "{requests:?}");
+    let keys = stub.keys.lock().unwrap().clone();
+    assert!(
+        keys.iter().all(Option::is_some),
+        "every change carries its key: {keys:?}"
     );
 }

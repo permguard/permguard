@@ -390,6 +390,58 @@ mod tests {
         );
     }
 
+    /// `req1-iam-community.md` Revocation (the degraded mode), CL Configuration (Metrics and
+    /// degraded states), D-954: the gauge `permguard_revocations_degraded` as the pass reports it,
+    /// read from the coordinator's own rule (`Freshness`): 1 from its start until the revocations
+    /// are read whole from the Authority Plane, 0 once they are, and 1 again once that read is
+    /// older than `revocation.max_staleness`.
+    #[test]
+    fn sec_008_the_gauge_follows_the_revocations_read_and_their_staleness() {
+        use permguard_host::membership::registration::revocations::Freshness;
+        let health = permguard_core::server::Health::new();
+        health.lifecycle().enter(
+            "inventory",
+            permguard_core::lifecycle::Kind::Plane,
+            true,
+            permguard_core::lifecycle::Phase::Serving,
+        );
+        let gauges = Arc::new(Gauges::default());
+        let observed = Observed {
+            health: permguard_core::plane::PlaneHealth::new(health, "inventory"),
+            metrics: permguard_core::Metrics::new(gauges.clone()),
+        };
+        let inventory = Identifier::parse("permguard://acme.com/global/eu-west-1/inventory-plane")
+            .expect("the Inventory Plane");
+        let gauge = || {
+            gauges
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(DEGRADED.name())
+                .map(|(_, value)| *value)
+        };
+        let freshness = Freshness::new(Duration::from_secs(60));
+        let started = permguard_core::time::unix_now();
+        observed.report(&inventory, freshness.degraded(started));
+        assert_eq!(gauge(), Some(1.0), "nothing read since its start");
+
+        let authority = authority_answering(vec![page(
+            &format!(r#"{{"revoked":"host","identifier":"{HOST}"}}"#),
+            "",
+        )]);
+        read(&authority).expect("the revocations read whole");
+        freshness.read(started);
+        observed.report(&inventory, freshness.degraded(started + 30));
+        assert_eq!(gauge(), Some(0.0), "read within revocation.max_staleness");
+
+        observed.report(&inventory, freshness.degraded(started + 61));
+        assert_eq!(
+            gauge(),
+            Some(1.0),
+            "the read is older than revocation.max_staleness"
+        );
+    }
+
     /// An Authority Plane that answers each request with the next of `pages`, in order, over plain
     /// HTTP on the loopback: the path the reader asks names the page token it was given.
     fn authority_answering(pages: Vec<String>) -> Authority {

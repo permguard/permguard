@@ -149,7 +149,15 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
         } => ("host identity", Takes::Neither),
         HostAction::Identity { .. } => ("host identity", Takes::Host),
         HostAction::Members { .. } => ("host members", Takes::Space),
+        // Every stream the Host keeps, its own listing: `GET /host/v1/streams` is the Host's.
+        HostAction::Streams {
+            action: crate::args::StreamsAction::List,
+        } => ("host streams list", Takes::Host),
         HostAction::Streams { .. } => ("host streams", Takes::Space),
+        // Every ring the Host composes, its own listing: `GET /host/v1/keys` is the Host's.
+        HostAction::Keys {
+            action: crate::args::KeysAction::List,
+        } => ("host keys list", Takes::Host),
         HostAction::Keys { .. } => ("host keys", Takes::Either),
         HostAction::Audit {
             action: AuditAction::Copy { .. },

@@ -1251,7 +1251,7 @@ pub enum ConfigAction {
     Show,
     /// Print one setting's value, and nothing else.
     #[command(
-        after_help = "Examples:\n  permguard config get control-plane.endpoint\n  permguard config get data-plane.endpoint -o json"
+        after_help = "Examples:\n  permguard config get control-plane.identifier\n  permguard config get auth.client.platform_endpoint\n  permguard config get tls.cert_file -o json"
     )]
     Get {
         /// The setting to read.
@@ -1259,7 +1259,7 @@ pub enum ConfigAction {
     },
     /// Write one setting into the configuration file.
     #[command(
-        after_help = "Examples:\n  permguard config set control-plane.endpoint https://permguard.internal:6443\n  permguard config set data-plane.endpoint https://permguard.internal:7443"
+        after_help = "Examples:\n  permguard config set auth.client.platform_endpoint https://platform.acme.com:11443\n  permguard config set auth.client.platform permguard://acme.com/global/eu-west-1/platform-plane\n  permguard config set auth.client.platform_anchor ~/.permguard/acme-ca.pem\n  permguard config set tls.cert_file ~/.permguard/mario.pem\n  permguard config set tls.key_file ~/.permguard/mario.key\n  permguard config set auth.client.spiffe.socket unix:///run/spire/sockets/agent.sock\n  permguard config set auth.client.scope decision.evaluate\n  permguard config set control-plane.identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard config set data-plane.identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard config set control-plane.endpoint https://permguard.internal:6443"
     )]
     Set {
         /// The setting to write.
@@ -1385,7 +1385,7 @@ Examples:\n  permguard tenants fence status 0198f2aa-0000-7000-8000-0000000000aa
 pub enum ZonesAction {
     /// Create a zone.
     #[command(
-        after_help = "Names are lowercase a-z, 0-9, `-` and `_`, unique across the deployment.
+        after_help = "Names are lowercase a-z, 0-9, `-` and `_`, unique within their tenant.
 
 Examples:\n  permguard zones create delivery\n  permguard zones create delivery -o json"
     )]
@@ -3262,7 +3262,7 @@ Examples:
         /// Approve a plan to accept a space's risk, under `regulated`.
         #[command(subcommand)]
         approve: Option<ReconcileAction>,
-        /// A `host.operations` key document kept apart from the volume (`host keys export`),
+        /// A `host.operations` key document kept apart from the volume (`host keys bundle export`),
         /// beside the volume's own keys, for seals signed after the snapshot: only the keys a
         /// binding of the Host's identity attests count. Repeated.
         #[arg(long, value_name = "FILE")]

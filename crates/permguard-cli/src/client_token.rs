@@ -64,7 +64,7 @@ pub enum KeyOf {
 
 impl Configured {
     /// The credential as a message names it.
-    fn named(&self) -> &'static str {
+    pub(crate) fn named(&self) -> &'static str {
         match self {
             Self::AccessKey { .. } => "an access key",
             Self::Certificate { .. } => "a certificate",
@@ -159,6 +159,12 @@ pub fn authority_plane(
              auth.client.platform",
         )
     })?;
+    crate::target::proved_transport(
+        globals,
+        store,
+        &record.authority().identifier,
+        &record.authority().url,
+    )?;
     let tls = crate::platform::authority_tls(globals, store, trace, &record, anchor.as_ref())?;
     trace.say(format!(
         "the Authority Plane {} at {}",
@@ -170,7 +176,7 @@ pub fn authority_plane(
 
 /// The scope a command's token asks: `PERMGUARD_CLIENT_SCOPE` or `auth.client.scope`, comma or
 /// space separated; the rights' whole when unset.
-fn scope(store: &Store) -> Option<String> {
+pub(crate) fn scope(store: &Store) -> Option<String> {
     crate::target::setting_value("auth.client.scope", store)
         .map(|(value, _)| value.replace(',', " "))
         .filter(|scope| !scope.trim().is_empty())
@@ -337,29 +343,6 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
         }
     };
     build(credentials, secret, globals, store, trace).map(Some)
-}
-
-/// The access key's client alone, whatever else is configured beside it: the Host listener's
-/// token, where a certificate on the connection is the Host's own matter (D-WP16-5).
-pub fn client_of_access_key(
-    globals: &Globals,
-    store: &Store,
-    trace: &Trace,
-) -> Result<Option<Client>, Failure> {
-    let Some((access_key, secret)) = credentials(globals, store)? else {
-        return Ok(None);
-    };
-    build(
-        Credentials::AccessKey {
-            access_key,
-            secret_key: secret.clone(),
-        },
-        secret,
-        globals,
-        store,
-        trace,
-    )
-    .map(Some)
 }
 
 /// The client of `credentials` at the configured Authority Plane.

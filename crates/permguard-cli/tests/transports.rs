@@ -1586,6 +1586,79 @@ fn the_tenant_beside_the_zone_reaches_the_plane_on_both_transports() {
     }
 }
 
+/// `req1-iam-community.md` CL CLI (`test --remote`: "Toward `data-plane.identifier`; `--tenant`
+/// beside `--zone`"), D-1048: the tenant named beside the zone reaches the plane with each case on
+/// both transports. `application`'s ledger, left out or named, answers each case with its
+/// decision; a tenant the plane holds nothing of fails every case on the plane's refusal,
+/// `ledger_not_served`, which the report carries; a tenant that is none is refused before anything
+/// is sent.
+#[test]
+fn test_remote_takes_the_tenant_beside_the_zone_on_both_transports() {
+    let dir = scratch("test-remote-tenant");
+    let pki = pki(&dir);
+    let address = serve(rest().merge(grpc()), &pki, Seen::default());
+    // The workspace in a folder of its own, beside the test's certificates.
+    let dir = dir.join("workspace");
+    std::fs::create_dir_all(&dir).expect("created");
+    workspace(&dir);
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let data = data_endpoint(&endpoint);
+        let ask = |tenant: Option<&str>| {
+            let mut args = vec![
+                "--tls-ca-file".to_owned(),
+                pki.authority.display().to_string(),
+                "-o".to_owned(),
+                "json".to_owned(),
+                "test".to_owned(),
+                "--remote".to_owned(),
+                "--zone".to_owned(),
+                "acme".to_owned(),
+                "--ledger".to_owned(),
+                "main-ledger".to_owned(),
+                "--data-endpoint".to_owned(),
+                data.clone(),
+            ];
+            if let Some(tenant) = tenant {
+                args.extend(["--tenant".to_owned(), tenant.to_owned()]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            cli(&dir, &args)
+        };
+        let case = |output: &Output| -> Value {
+            let report: Value = serde_json::from_slice(&output.stdout)
+                .unwrap_or_else(|_| panic!("{scheme}: a report: {output:?}"));
+            report["cases"][0].clone()
+        };
+        for tenant in [None, Some("application")] {
+            let answered = case(&ask(tenant));
+            assert_eq!(
+                answered["decision"], true,
+                "{scheme} {tenant:?}: {answered}"
+            );
+            assert_eq!(
+                answered["error"],
+                Value::Null,
+                "{scheme} {tenant:?}: {answered}"
+            );
+        }
+        let elsewhere = ask(Some(ELSEWHERE));
+        assert_eq!(elsewhere.status.code(), Some(2), "{scheme}: {elsewhere:?}");
+        let refused = case(&elsewhere);
+        assert_eq!(refused["passed"], false, "{scheme}: {refused}");
+        assert!(
+            refused.to_string().contains("ledger_not_served"),
+            "{scheme}: the plane's refusal for the tenant named: {refused}"
+        );
+        let malformed = ask(Some("Application"));
+        assert_eq!(malformed.status.code(), Some(64), "{scheme}: {malformed:?}");
+        assert!(
+            String::from_utf8_lossy(&malformed.stderr).contains("is not a tenant"),
+            "{scheme}: {malformed:?}"
+        );
+    }
+}
+
 /// A data plane alone, over both transports: its discovery names it, and nothing of the control
 /// plane is served.
 struct DataOnly;
@@ -2882,6 +2955,15 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             commands.push(vec!["discover".into(), endpoint.clone()]);
         }
         for command in commands {
+            // A remote is proved under the anchor, which takes TLS alone: in the clear it is
+            // refused before any contact, `tls_expected` (D-1069).
+            let clear = endpoint.starts_with("http://") || endpoint.starts_with("grpc://");
+            let (code, status) = if clear && command.iter().any(|word| word == "--platform-anchor")
+            {
+                ("tls_expected", 64)
+            } else {
+                (code, status)
+            };
             let mut args = vec!["-o", "json"];
             args.extend(flags.iter().copied());
             // The Platform Plane that names the Authority Plane a remote's proof is checked under,

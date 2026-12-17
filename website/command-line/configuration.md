@@ -109,7 +109,8 @@ A Plane whose certificate names another identifier, or none, is refused in the h
 Every Plane's listener therefore serves its attestation, as the shipped TLS configurations do.
 A Host's Operations API is not a Plane, and is checked by its DNS name only.
 
-A Plane reached in the clear, `http://` or `grpc://`, has no certificate to prove, and the CLI sends it no credential.
+Under `auth.client.platform_anchor` a Plane reached in the clear, `http://` or `grpc://`, is refused before anything is sent, `tls_expected`, exit 64, the message naming the address: the anchor asks every Plane to prove its identifier, which only TLS can.
+Without the anchor, a development workspace may reach a Plane in the clear, which has no certificate to prove, and the CLI sends it no credential.
 A command that has one configured is refused there rather than send it, and so is one under `--tls-skip-verify`, which would hand it to whoever answered:
 
 ```text

@@ -5,6 +5,8 @@
 //! (`req1-iam-community.md` Platform Plane, Configure), and the Hosts of a partition run as
 //! processes of their own ([`hosts`]).
 
+#![allow(dead_code)]
+
 pub mod hosts;
 
 /// The identifier of the Platform Plane the tests run.
@@ -15,10 +17,28 @@ pub const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-pl
 /// `authority`, and the Host reading it there under the volume's local authority. The process
 /// runs it when `runtime.planes` names `platform`.
 pub fn platform(port: u16, authority: &str) -> String {
-    let shared = |name: &str, host: &str, port: u16| {
+    platform_naming(
+        port,
+        authority,
+        ("audit-plane.localhost", 9443),
+        ("localhost", 10443),
+        5445,
+    )
+}
+
+/// [`platform`], naming the Audit Plane and the Inventory Plane at the host names and ports
+/// their listeners serve, and their Host's Peer API on `peer`.
+pub fn platform_naming(
+    port: u16,
+    authority: &str,
+    audit: (&str, u16),
+    inventory: (&str, u16),
+    peer: u16,
+) -> String {
+    let shared = |name: &str, (host, port): (&str, u16)| {
         format!(
             "  {name}:\n    identifier: permguard://localhost/global/local/{name}-plane\n    \
-             peer: https://{name}-plane.localhost:5445\n    url: https://{host}:{port}\n    \
+             peer: https://{name}-plane.localhost:{peer}\n    url: https://{host}:{port}\n    \
              history: []\n"
         )
     };
@@ -29,7 +49,7 @@ pub fn platform(port: u16, authority: &str) -> String {
          authority:\n    identifier: permguard://localhost/global/local/authority-plane\n    \
          url: {authority}\n{}{}",
         // The Audit Plane's listener serves its attestation, named by its own DNS name.
-        shared("audit", "audit-plane.localhost", 9443),
-        shared("inventory", "localhost", 10443),
+        shared("audit", audit),
+        shared("inventory", inventory),
     )
 }
