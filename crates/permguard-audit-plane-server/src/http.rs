@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The REST binding of the Audit Plane's reads (`contracts/openapi/audit.json`), each route one
-//! call into the facade, under the caller's token.
+//! call into the facade, under the caller's token; a restored Authority Plane's export under the
+//! recovery principal's certificate alone (D-892).
 
 use std::sync::Arc;
 
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Extension, Path, RawQuery, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -14,7 +15,7 @@ use serde::Serialize;
 
 use permguard_audit_plane::reads::{QueryArgs, RecordsArgs};
 use permguard_audit_plane::{AuditPlane, Refusal};
-use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
+use permguard_core::{ApiError, Disclosure, ErrorClass, PeerIdentity, codes};
 use permguard_transport::ActorOf;
 
 use crate::wire;
@@ -31,6 +32,8 @@ pub const RECORDS_PATH: &str = "/audit/v1/tenants/{tenant}/records";
 pub const HOSTS_PATH: &str = "/audit/v1/hosts";
 /// One Host.
 pub const HOST_PATH: &str = "/audit/v1/hosts/{host_id}";
+/// A restored Authority Plane's export, read by the recovery principal's certificate (D-892).
+pub const RECOVERY_PATH: &str = "/audit/v1/recovery/hosts/{host_id}";
 
 #[derive(Clone)]
 pub(crate) struct Served {
@@ -47,6 +50,7 @@ pub(crate) fn routes(served: Served) -> Router {
         .route(RECORDS_PATH, get(query))
         .route(HOSTS_PATH, get(hosts))
         .route(HOST_PATH, get(host))
+        .route(RECOVERY_PATH, get(recovery))
         .with_state(served)
 }
 
@@ -233,6 +237,42 @@ async fn hosts(
         )
     })
     .await
+}
+
+/// The export of the Authority Plane's space of `host_id`, to the recovery principal whose
+/// certificate the connection proved, with no token; recorded before it is answered.
+async fn recovery(
+    State(served): State<Served>,
+    shown: Option<Extension<Arc<PeerIdentity>>>,
+    Path(host_id): Path<String>,
+) -> Response {
+    let fingerprint = shown.map(|Extension(peer)| peer.fingerprint().to_owned());
+    let plane = Arc::clone(&served.plane);
+    let read = tokio::task::spawn_blocking(move || {
+        let recovering = plane.recovering(fingerprint.as_deref(), &host_id)?;
+        let export = plane.recovery_export(&recovering)?;
+        Ok::<_, Refusal>((recovering, export))
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(Refusal::Api(ApiError::new(
+            ErrorClass::Internal,
+            codes::common::INTERNAL,
+            format!("the call did not finish: {error}"),
+        )))
+    });
+    let answered = match read {
+        Ok((recovering, export)) => served
+            .plane
+            .record_recovery(&recovering, &export)
+            .await
+            .map(|()| export),
+        Err(refusal) => Err(refusal),
+    };
+    match answered {
+        Ok(export) => Json(export).into_response(),
+        Err(refusal) => wire::http_refusal(&refusal, served.disclosure),
+    }
 }
 
 async fn host(

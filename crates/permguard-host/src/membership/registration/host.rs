@@ -112,6 +112,9 @@ pub struct Made {
     pub attestation: String,
     /// Each key, `<set>/<epoch>` and the digest of its public bytes.
     pub keys: Vec<String>,
+    /// The earlier `host.operations` epochs carried (D-942).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<u64>,
     pub boot_id: String,
     pub generation_kind: String,
     pub generation: u64,
@@ -273,6 +276,10 @@ pub struct Space<'a> {
     pub identifier: Identifier,
     pub attestation: &'a Attesting,
     pub keys: Vec<&'a dyn RegisteringKey>,
+    /// The Host's own space at an Audit Plane only: the earlier `host.operations` epochs whose
+    /// seals or records that Audit Plane receives past its predecessor's last checkpoint, carried
+    /// to verify them, never to sign (D-942).
+    pub earlier: Vec<super::record::EarlierEpoch>,
 }
 
 impl Space<'_> {
@@ -403,6 +410,7 @@ impl<'a> Registering<'a> {
                 .iter()
                 .map(|(key, _)| format!("{} {}", key.kid(), key.digest()))
                 .collect(),
+            earlier: space.earlier.iter().map(|earlier| earlier.epoch).collect(),
             boot_id: uuid_text(&self.identity.boot_id()),
             generation_kind: match self.generation {
                 Generation::Claim(_) => "claim",
@@ -441,6 +449,7 @@ impl<'a> Registering<'a> {
             challenge,
             issued_at: now,
             expires_at: now.saturating_add(LIFETIME),
+            earlier: space.earlier.clone(),
         };
         let attestation = AttestationSigner {
             attesting: space.attestation,

@@ -72,14 +72,14 @@ controlPlane:
       enabled: true
       addr: 127.0.0.1:6443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.

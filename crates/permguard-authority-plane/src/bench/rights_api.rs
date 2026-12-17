@@ -358,8 +358,11 @@ fn an_authority_change_is_recorded_whole_before_and_after_in_its_owners_trail() 
     );
 }
 
-/// SEC-016: in `production` no access key holds a privileged operation, `admin` included, and no
-/// service account's entry is given one.
+/// SEC-016 and D-962: in `production` no access key holds a privileged operation, `admin`
+/// included. An automated operator is a service account proved by its certificate: its own entry
+/// names the narrow privileged operations it holds, its token bound to that certificate, while its
+/// access key gets none of them; a prefix reaching every service account is given none, and an
+/// account suspended or missing gets no token, whatever proves it.
 #[test]
 fn sec_016_no_access_key_holds_a_privileged_operation_in_production() {
     let bench = bench_with(
@@ -386,26 +389,76 @@ fn sec_016_no_access_key_holds_a_privileged_operation_in_production() {
     let held = actions(&toward_control);
     assert!(held.contains("zones.write"), "what is not privileged stays");
     assert!(!held.contains("members.grant") && !held.contains("tenants.fence"));
-    account_with_key(&bench, Tenant::Administration, "ops", now());
+
+    // The drain controller: membership.read and members.revoke on the groups it drains.
+    let (ops_key, ops_secret) = account_with_key(&bench, Tenant::Administration, "ops", now());
     let ops = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/ops";
+    let groups = "plane/control/tenant/application/profile/native/*";
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(
+                ops,
+                CP,
+                &[&format!("membership.read,members.revoke@{groups}")],
+            ),
+        )
+        .expect("an automated operator's own entry names its privileged operations");
+    let by_certificate = bench
+        .issue(&Bench::attested(&bench.ca, ops, Some(CP)))
+        .expect("the operator's token, by its certificate");
     assert_eq!(
-        refused(
-            bench
-                .authority
-                .set_grant(&admin(), set(ops, AP, &["authority-admin@plane/authority"]))
-        ),
-        codes::iam::ROLE_FORBIDDEN
+        actions(&by_certificate),
+        BTreeSet::from(["membership.read".to_owned(), "members.revoke".to_owned()])
+    );
+    assert!(
+        by_certificate["cnf"]["x5t#S256"].is_string(),
+        "bound to the certificate that proved it: {by_certificate}"
+    );
+    let by_key = bench
+        .issue(&TokenRequest {
+            resource: Some(CP.to_owned()),
+            ..request(&ops_key, &ops_secret)
+        })
+        .expect("its access key's token");
+    assert_eq!(
+        actions(&by_key),
+        BTreeSet::from(["membership.read".to_owned()]),
+        "its access key holds no privileged operation: members.revoke is left out"
     );
     assert_eq!(
         refused(bench.authority.set_grant(
             &admin(),
             set(
-                ops,
-                CP,
-                &["policy.push@plane/control/tenant/application/profile/native/*"]
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/",
+                AP,
+                &["authority-admin@plane/authority"]
             )
         )),
-        codes::iam::ROLE_FORBIDDEN
+        codes::iam::ROLE_FORBIDDEN,
+        "a prefix reaching every service account is given no privileged operation"
+    );
+    bench
+        .authority
+        .set_account_status(
+            &super::operator(),
+            Tenant::Administration,
+            "ops",
+            true,
+            super::change(1),
+        )
+        .expect("suspended");
+    assert_eq!(
+        bench.issue(&Bench::attested(&bench.ca, ops, Some(CP))),
+        Err(TokenRefusal::InvalidClient),
+        "a suspended account gets no token by its certificate either"
+    );
+    let ghost = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/ghost";
+    assert_eq!(
+        bench.issue(&Bench::attested(&bench.ca, ghost, Some(CP))),
+        Err(TokenRefusal::InvalidClient),
+        "no certificate makes an account that does not exist"
     );
     let missing = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/ghost";
     assert_eq!(

@@ -45,6 +45,7 @@
 pub mod ingest;
 pub mod plane;
 pub mod reads;
+pub mod recovery;
 pub mod registrations;
 pub mod standing;
 pub mod store;

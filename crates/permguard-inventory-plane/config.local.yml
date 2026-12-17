@@ -3,8 +3,8 @@
 
 # The Inventory Plane on its own: where every Host of the partition reports what it runs. It reads
 # its platform record from the Platform Plane, `task run:platform`, which names it at
-# `https://localhost:10443`, and the tokens of its callers from the Authority Plane that record
-# names; its listener is HTTPS with the volume's development certificate.
+# `https://inventory-plane.localhost:10443`, and the tokens of its callers from the Authority Plane
+# that record names; its listener serves its development attestation, `…/inventory-plane`.
 development_mode: true
 autogenerate: true
 
@@ -45,16 +45,16 @@ inventoryPlane:
     http:
       enabled: true
       addr: 127.0.0.1:10443
-      public_url: "https://localhost:10443"
+      public_url: "https://inventory-plane.localhost:10443"
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/inventory-plane.pem
+        key: tls/inventory-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:10443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/inventory-plane.pem
+        key: tls/inventory-plane.key
 
 # Each Host's liveness, from its reports and heartbeats: stale after three intervals without one,
 # dead after `host_dead_after`.

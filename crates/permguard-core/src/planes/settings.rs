@@ -148,6 +148,65 @@ pub const AUTHORITY_ATTESTATION: AttestationKeys = AttestationKeys {
 /// ever fetched.
 pub const SETTING_AUTHORITY_EGRESS_ALLOW: &str = "PERMGUARD_AUTHORITY_EGRESS_ALLOW";
 
+/// The recovery principals the Audit Plane admits (D-892): each the Host whose restored Authority
+/// Plane it may reconcile and the SHA-256 fingerprint of the recovery principal's certificate,
+/// `<host identifier> sha256:<hex>`, one a line, from `auditPlane.recovery`. Read by the Audit
+/// Plane alone, for the export of that Authority Plane's space and nothing else.
+pub const SETTING_AUDIT_RECOVERY: &str = "PERMGUARD_AUDIT_RECOVERY";
+
+/// One recovery principal the Audit Plane admits: the Host whose Authority Plane's space it may
+/// read over mutual TLS with no token, and its certificate's fingerprint, 64 lower-case hex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryPrincipal {
+    pub host: crate::identifier::Identifier,
+    pub fingerprint: String,
+}
+
+/// The recovery principals `auditPlane.recovery` names: none unless stated. An entry whose `host`
+/// is not a Host's identifier or whose `fingerprint` is not `sha256:<64 hex>` is refused.
+pub fn audit_recovery(config: &Config) -> Result<Vec<RecoveryPrincipal>> {
+    config
+        .setting(SETTING_AUDIT_RECOVERY)
+        .map_or(Ok(Vec::new()), recovery_principals)
+        .with_context(|| format!("reading {SETTING_AUDIT_RECOVERY}"))
+}
+
+fn recovery_principals(text: &str) -> Result<Vec<RecoveryPrincipal>> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (host, fingerprint) = line
+                .split_once(char::is_whitespace)
+                .ok_or_else(|| anyhow::anyhow!("`{line}` names a `host` and a `fingerprint`"))?;
+            recovery_principal(host.trim(), fingerprint.trim())
+        })
+        .collect()
+}
+
+fn recovery_principal(host: &str, fingerprint: &str) -> Result<RecoveryPrincipal> {
+    let host = crate::identifier::Identifier::parse(host)
+        .map_err(|error| anyhow::anyhow!("`host` `{host}`: {error}"))?;
+    if host.kind() != crate::identifier::Kind::Host {
+        anyhow::bail!(
+            "`host` is `{host}`: a recovery principal recovers the Authority Plane of a Host, \
+             `…/host/<host_id>`"
+        );
+    }
+    let lower = fingerprint.to_ascii_lowercase();
+    let hex = lower.strip_prefix("sha256:").unwrap_or(&lower);
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        anyhow::bail!(
+            "`fingerprint` is `{fingerprint}`: the SHA-256 of the recovery principal's \
+             certificate, `sha256:<64 hex>`"
+        );
+    }
+    Ok(RecoveryPrincipal {
+        host,
+        fingerprint: hex.to_owned(),
+    })
+}
+
 /// The operations of Planes that run in other processes, which the Authority Plane's metadata
 /// lists beside its own Planes' (HX-6): comma-separated, each `<plane>.<verb>`, from
 /// `authorityPlane.operations`. Read by the Authority Plane alone.
@@ -392,6 +451,10 @@ impl PlaneSettingKeys {
         if self.id == "authority" {
             settings.extend([SETTING_AUTHORITY_EGRESS_ALLOW, SETTING_AUTHORITY_OPERATIONS]);
         }
+        // The recovery principals it admits are the Audit Plane's alone.
+        if self.id == "audit" {
+            settings.push(SETTING_AUDIT_RECOVERY);
+        }
         // The Control Plane it follows is the Data Plane's alone.
         if self.id == "data" {
             settings.extend([SETTING_DATA_CONTROL_URL, SETTING_DATA_CONTROL_IDENTIFIER]);
@@ -498,18 +561,16 @@ pub fn platform_plane_settings(value: &Value) -> Result<Vec<(String, String)>> {
     let platform = crate::platform::PlatformPlaneConfig::parse(value)?;
     let keys = PlaneSettingKeys::PLATFORM;
     let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
-    // The listener serves the attestation: the one stated, or the development one `autogenerate`
-    // writes, below the volume as every TLS path, when none is (the start refuses it otherwise).
+    // The listener serves the attestation: the one stated, its key a file or held by the Host's
+    // custody (D-961), or the development one `autogenerate` writes, below the volume as every TLS
+    // path, when none is (the start refuses it otherwise).
     let (cert, key, chain) = match platform.attestation() {
-        Some(Attestation::Files { cert, key, chain }) => {
-            let Some(key) = key.file() else {
-                anyhow::bail!(
-                    "platformPlane.attestation.key names a key the Host's custody holds: the \
-                     Platform Plane's listener serves its attestation with a key file"
-                );
-            };
-            (path(cert), path(key), chain.as_deref().map(path))
-        }
+        Some(Attestation::Files { cert, key, chain }) => (
+            path(cert),
+            key.file()
+                .map_or_else(|| key.to_string(), |file| path(file)),
+            chain.as_deref().map(path),
+        ),
         Some(Attestation::Spiffe { .. }) => anyhow::bail!(
             "platformPlane.attestation is an SVID: the Platform Plane's listener serves its \
              attestation, so it is a certificate and its key (platformPlane.attestation.cert and \
@@ -712,6 +773,26 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             egress_networks(&joined).context("authorityPlane.egress.allow")?;
             settings.push((SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(), joined));
         }
+    }
+
+    if let Some(recovery) = &section.recovery {
+        if keys.id != "audit" {
+            anyhow::bail!(
+                "`recovery` belongs to the Audit Plane: it names the recovery principals that read \
+                 a restored Authority Plane's export there, and the `{}` plane keeps no trail of \
+                 Hosts",
+                keys.id
+            );
+        }
+        let lines: Vec<String> = recovery
+            .iter()
+            .map(|entry| {
+                recovery_principal(&entry.host, &entry.fingerprint)
+                    .map(|principal| format!("{} sha256:{}", principal.host, principal.fingerprint))
+            })
+            .collect::<Result<_>>()
+            .context("auditPlane.recovery")?;
+        settings.push((SETTING_AUDIT_RECOVERY.to_owned(), lines.join("\n")));
     }
 
     if let Some(operations) = &section.operations {
@@ -1005,12 +1086,16 @@ pub fn followed_control(config: &Config) -> Result<Option<FollowedControl>> {
 }
 
 /// Refuses, at start, a plane's target settings that cannot be read or that its profile forbids:
-/// its own attestation, the Authority Plane's egress rules, a Data Plane under `regulated`
-/// without `mirrors.expire_after`, and the Control Plane a Data Plane follows.
+/// its own attestation, the Authority Plane's egress rules, the Audit Plane's recovery
+/// principals, a Data Plane under `regulated` without `mirrors.expire_after`, and the Control
+/// Plane a Data Plane follows.
 pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<()> {
     plane_attestation(config, keys)?;
     if keys.id == PlaneSettingKeys::AUTHORITY.id {
         authority_egress_allow(config)?;
+    }
+    if keys.id == PlaneSettingKeys::AUDIT.id {
+        audit_recovery(config)?;
     }
     if keys.id == PlaneSettingKeys::DATA.id {
         regulated_mirrors_bound(config)?;
@@ -1228,6 +1313,10 @@ pub struct PlaneSectionConfig {
     /// The operations of Planes in other processes the Authority Plane's metadata lists (HX-6).
     #[serde(default)]
     operations: Option<Vec<String>>,
+    /// The recovery principals the Audit Plane admits for a restored Authority Plane's export
+    /// (D-892): Audit Plane only.
+    #[serde(default)]
+    recovery: Option<Vec<RecoverySection>>,
     /// Retired before it was written: rights are runtime state, read only so a file that names
     /// them is refused saying where they live.
     #[serde(default)]
@@ -1240,6 +1329,15 @@ pub struct PlaneSectionConfig {
 struct ControlSection {
     url: String,
     identifier: String,
+}
+
+/// One entry of `auditPlane.recovery`: the Host whose restored Authority Plane the recovery
+/// principal reconciles, and its certificate's fingerprint.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverySection {
+    host: String,
+    fingerprint: String,
 }
 
 /// `authorityPlane.egress`: the private destinations the trust fetcher may reach.
@@ -1766,6 +1864,68 @@ mod tests {
                 .expect_err("refused")
             );
             assert!(refused.contains("authorityPlane.egress.allow"), "{refused}");
+        }
+    }
+
+    /// D-892: `auditPlane.recovery` names each recovery principal the Audit Plane admits for a
+    /// restored Authority Plane's export, a Host's identifier and its certificate's fingerprint;
+    /// another Plane holds none, and a malformed entry is refused by name.
+    #[test]
+    fn the_audit_plane_names_its_recovery_principals() {
+        let host =
+            "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        let fingerprint = "AB".repeat(32);
+        let settings = plane_settings(
+            &value(&format!(
+                "recovery:\n  - host: {host}\n    fingerprint: sha256:{fingerprint}\n"
+            )),
+            PlaneSettingKeys::AUDIT,
+        )
+        .expect("the recovery block reads");
+        let config = config_of(
+            &[PlaneSettingKeys::AUDIT],
+            &[(&settings[0].0, &settings[0].1)],
+        );
+        assert_eq!(
+            audit_recovery(&config).expect("read"),
+            vec![RecoveryPrincipal {
+                host: crate::identifier::Identifier::parse(host).expect("a Host"),
+                fingerprint: "ab".repeat(32),
+            }]
+        );
+        assert!(
+            audit_recovery(&config_of(&[PlaneSettingKeys::AUDIT], &[]))
+                .expect("read")
+                .is_empty(),
+            "no recovery principal unless stated"
+        );
+        let refused = plane_settings(
+            &value(&format!(
+                "recovery:\n  - host: {host}\n    fingerprint: sha256:{fingerprint}\n"
+            )),
+            PlaneSettingKeys::CONTROL,
+        )
+        .expect_err("a Control Plane keeps no trail of Hosts")
+        .to_string();
+        assert!(refused.contains("belongs to the Audit Plane"), "{refused}");
+        for (named, print) in [
+            (
+                "permguard://acme.com/global/eu-west-1/authority-plane",
+                format!("sha256:{fingerprint}"),
+            ),
+            (host, "sha256:abc".to_owned()),
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(
+                    &value(&format!(
+                        "recovery:\n  - host: {named}\n    fingerprint: {print}\n"
+                    )),
+                    PlaneSettingKeys::AUDIT
+                )
+                .expect_err("refused")
+            );
+            assert!(refused.contains("auditPlane.recovery"), "{refused}");
         }
     }
 

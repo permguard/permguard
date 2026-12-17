@@ -123,6 +123,26 @@ pub struct Registration {
     /// For the Host: its `host.operations` keys as `permguard host keys export` prints them, and
     /// the epoch of that key set.
     pub operations: Option<(String, u64)>,
+    /// For the Host: the earlier epochs it carried, verification only (D-942).
+    pub earlier: Option<crate::store::Earlier>,
+}
+
+/// The Host's `host.operations` keys at this Audit Plane: those registered to sign, up to the epoch
+/// registered last, and the earlier ones it carried, which verify only what a trail holds before
+/// its handover here, never anything written after it (D-942).
+pub(crate) struct HostKeys {
+    pub signing: Keys,
+    pub epoch: u64,
+    pub carried: Option<(Keys, Vec<u64>)>,
+}
+
+impl HostKeys {
+    /// Whether `epoch` is only carried: it verifies what was written before a handover alone.
+    fn carried_only(&self, epoch: u64) -> bool {
+        self.carried
+            .as_ref()
+            .is_some_and(|(_, epochs)| epochs.contains(&epoch))
+    }
 }
 
 /// One stream of `audit.ship` batches, opened with the token of its call: closed once that token
@@ -246,7 +266,7 @@ pub(crate) fn judge(
     history: &[String],
     batch: &Batch,
     held: Option<&Trail>,
-    keys: Option<&(Keys, u64)>,
+    keys: Option<&HostKeys>,
     now: u64,
 ) -> Result<Judged, Refusal> {
     let (key, tenant, zone) = TrailKey::parse(batch.host_id, batch.plane_id, &batch.trail)
@@ -451,7 +471,7 @@ pub(crate) fn judge(
             None => {}
         }
         if let Some(key) = &item.record.key {
-            let registered = keys.map(|(_, epoch)| *epoch);
+            let registered = keys.map(|keys| keys.epoch);
             if key.purpose != permguard_host::keys::ring::HOST_OPERATIONS
                 || registered.is_none_or(|epoch| key.epoch > epoch)
             {
@@ -461,6 +481,19 @@ pub(crate) fn judge(
                         "the record {} names the key `{}` at epoch {}, which the Host has not \
                          registered here",
                         item.record.seq, key.purpose, key.epoch
+                    ),
+                );
+                return Ok(Judged::Quarantine(reason, refusal));
+            }
+            if keys.is_some_and(|keys| keys.carried_only(key.epoch))
+                && !before_handover(&trail.start, item.record.seq)
+            {
+                let (reason, refusal) = unverified(
+                    &batch.trail,
+                    format!(
+                        "the record {} names the earlier epoch {}, carried to verify what was \
+                         written before the trail's handover here, and it is not before it",
+                        item.record.seq, key.epoch
                     ),
                 );
                 return Ok(Judged::Quarantine(reason, refusal));
@@ -532,19 +565,46 @@ pub(crate) fn judge(
         if kept_seals.iter().any(|kept| kept.digest == seal_digest) {
             continue;
         }
-        let Some((keys, epoch)) = keys else {
+        let Some(host_keys) = keys else {
             let (reason, refusal) = unverified(
                 &batch.trail,
                 "the Host has registered no `host.operations` key here",
             );
             return Ok(Judged::Quarantine(reason, refusal));
         };
-        let signed = match keys.verify(envelope) {
+        let epoch = &host_keys.epoch;
+        // Under a key registered to sign; else under an earlier one carried, only for a seal of
+        // what the trail held before its handover here, at that key's epoch (D-942).
+        let signed = match host_keys.signing.verify(envelope) {
             Ok(signed) => signed,
-            Err(error) => {
-                let (reason, refusal) = unverified(&batch.trail, format!("a seal: {error}"));
-                return Ok(Judged::Quarantine(reason, refusal));
-            }
+            Err(error) => match &host_keys.carried {
+                Some((carried, epochs)) => match carried.verify(envelope) {
+                    Ok(signed)
+                        if epochs.contains(&signed.checkpoint.key_set_epoch)
+                            && before_handover(&trail.start, signed.checkpoint.last_seq) =>
+                    {
+                        signed
+                    }
+                    Ok(_) => {
+                        let (reason, refusal) = unverified(
+                            &batch.trail,
+                            "a seal under an earlier key carried to verify what was written \
+                             before the trail's handover here seals past it: a carried key signs \
+                             nothing new",
+                        );
+                        return Ok(Judged::Quarantine(reason, refusal));
+                    }
+                    Err(_) => {
+                        let (reason, refusal) =
+                            unverified(&batch.trail, format!("a seal: {error}"));
+                        return Ok(Judged::Quarantine(reason, refusal));
+                    }
+                },
+                None => {
+                    let (reason, refusal) = unverified(&batch.trail, format!("a seal: {error}"));
+                    return Ok(Judged::Quarantine(reason, refusal));
+                }
+            },
         };
         let sealed = signed.checkpoint;
         let previous = trail
@@ -736,18 +796,39 @@ fn gap(trail: &str, from_seq: u64, to_seq: u64) -> Judged {
 pub(crate) fn keys_of(
     store: &dyn Store,
     host_id: &[u8; 16],
-) -> Result<Option<(Keys, u64)>, StoreError> {
+) -> Result<Option<HostKeys>, StoreError> {
     let Some(registered) = store.registered(host_id, None)? else {
         return Ok(None);
     };
     let Some(document) = registered.operations else {
         return Ok(None);
     };
-    Keys::from_document(&document)
-        .map(|keys| Some((keys, registered.epoch)))
-        .map_err(|error| {
-            StoreError::Unavailable(format!("the Host's registered keys do not read: {error}"))
-        })
+    let unreadable = |error: String| {
+        StoreError::Unavailable(format!("the Host's registered keys do not read: {error}"))
+    };
+    let signing = Keys::from_document(&document).map_err(unreadable)?;
+    let carried = registered
+        .earlier
+        .map(|earlier| Keys::from_document(&earlier.keys).map(|keys| (keys, earlier.epochs)))
+        .transpose()
+        .map_err(unreadable)?;
+    Ok(Some(HostKeys {
+        signing,
+        epoch: registered.epoch,
+        carried,
+    }))
+}
+
+/// Whether the sequence `seq` of a trail that started at `start` comes before the handover that
+/// started it here: what an earlier key carried may verify, and nothing after it (D-942).
+fn before_handover(start: &Start, seq: u64) -> bool {
+    matches!(
+        start,
+        Start::Handover {
+            record: Some((handover, _)),
+            ..
+        } if seq < *handover
+    )
 }
 
 /// The batch digest the quarantine keeps it by: `sha256:` and the hex SHA-256 of its bytes.

@@ -144,8 +144,21 @@ pub struct Registered {
     /// The epoch of the Host's `host.operations` key set the registration was made at: a seal of
     /// a later epoch waits for the registration of its keys.
     pub epoch: u64,
+    /// The earlier `host.operations` epochs the Host carried here, each proved by its identity's
+    /// binding: they verify only what was written before a trail was handed over here, never
+    /// anything new (D-942).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
     /// When it was accepted, seconds.
     pub at: u64,
+}
+
+/// The earlier `host.operations` epochs a Host carried to this Audit Plane (D-942).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    pub epochs: Vec<u64>,
+    /// Their keys, as `permguard host keys export` prints a set.
+    pub keys: String,
 }
 
 /// An `audit.ship` session: a batch or a heartbeat accepted from the space `space` of `host_id`

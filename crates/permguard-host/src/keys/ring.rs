@@ -1637,6 +1637,53 @@ impl Ring {
         Ok(kept)
     }
 
+    /// What proves each of `epochs` below the current one to a verifier that holds only the
+    /// Host's identity (D-942): the set the ring published at that epoch, as its journal stood at
+    /// the identity's binding of it, with that binding, as the store kept it. An epoch the journal
+    /// holds no binding of is left out: nothing proves it.
+    pub fn earlier_epochs(
+        &self,
+        epochs: &std::collections::BTreeSet<u64>,
+    ) -> Result<Vec<Statement>, RingError> {
+        let current = self.epoch();
+        let Some((_, last, _)) = self.frontier()? else {
+            return Ok(Vec::new());
+        };
+        let history = self.history(last)?;
+        let mut proved: Vec<Statement> = Vec::new();
+        for (seq, epoch) in &history.bound {
+            if *epoch >= current
+                || !epochs.contains(epoch)
+                || proved.iter().any(|held| held.epoch == *epoch)
+            {
+                continue;
+            }
+            let Some(binding) = self.store.kept_binding(*seq)? else {
+                continue;
+            };
+            let entries = {
+                let _serial = self.serial();
+                entries_of(self.store.as_ref())?
+            };
+            let mut state = Materialized::default();
+            for entry in entries.into_iter().take_while(|entry| entry.seq <= *seq) {
+                state
+                    .apply(self.id, &entry)
+                    .map_err(|detail| RingError::Corrupt(format!("{}: {detail}", self.id)))?;
+            }
+            let (suite, key_set_digest, keys) = state.statement(self.id)?;
+            proved.push(Statement {
+                ring: self.id.to_owned(),
+                epoch: state.epoch,
+                suite,
+                key_set_digest,
+                keys,
+                binding: Some(binding),
+            });
+        }
+        Ok(proved)
+    }
+
     /// Whether `envelope` is a binding the store keeps.
     fn is_kept(&self, envelope: &[u8]) -> bool {
         self.store

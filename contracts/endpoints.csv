@@ -85,6 +85,7 @@ authority,tokens,POST,/authority/v1/tokens/{jti}/revoke,access token,tokens.revo
 audit,hosts,GET,/audit/v1/hosts,access token,audit.read,plane/audit/*
 audit,hosts,GET,/audit/v1/hosts/{host_id},access token,audit.read,plane/audit/*
 audit,records,GET,/audit/v1/tenants/{tenant}/records,access token,audit.read,plane/audit/tenant/<tenant>/*
+audit,recovery,GET,/audit/v1/recovery/hosts/{host_id},recovery certificate,recovery read,plane/audit/hosts/<host_id>
 audit,trails,GET,/audit/v1/tenants/{tenant}/trails,access token,audit.read,plane/audit/tenant/<tenant>/*
 audit,trails,GET,/audit/v1/tenants/{tenant}/trails/{trail}/export,access token,audit.read,plane/audit/tenant/<tenant>/*
 audit,trails,GET,/audit/v1/tenants/{tenant}/trails/{trail}/records,access token,audit.read,plane/audit/tenant/<tenant>/*

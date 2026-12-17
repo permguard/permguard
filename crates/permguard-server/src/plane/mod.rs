@@ -18,7 +18,7 @@
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
@@ -619,6 +619,14 @@ impl PlaneService {
         // What a presented client certificate is verified against, on a listener that asks for one
         // without requiring it: the Authority Plane's own.
         let client_trust = module.client_trust(context);
+        // A listener whose key the Host's custody holds signs through it: the key of the Plane's
+        // own attestation, which the Host opened at start (D-961).
+        let held_key = secured
+            .as_ref()
+            .and_then(TlsSettings::held_key)
+            .map(|reference| held_listener_key(context, secured.as_ref(), reference))
+            .transpose()
+            .with_context(|| format!("the {} listener's key", module.description()))?;
         if let Some(settings) = &secured {
             settings
                 .validate()
@@ -637,6 +645,7 @@ impl PlaneService {
 
         let surface = Surface::listener(module.component(), configured.as_str(), router)
             .tls(secured.as_ref())
+            .held_key(held_key)
             .limits(module.limits(config))
             .metrics(server.metrics().clone())
             .authenticator(server.authenticator())
@@ -1279,6 +1288,36 @@ async fn unmatched(headers: HeaderMap) -> Response {
         ),
     )
         .into_response()
+}
+
+/// The key the Host's custody holds for the Plane of `context`'s own attestation, which its
+/// listener names by `reference`: the attestation the Host opened at start, the certificate the
+/// listener serves its own. A listener whose key is held serves nothing else (D-961).
+fn held_listener_key(
+    context: &PlaneContext<'_>,
+    secured: Option<&TlsSettings>,
+    reference: &str,
+) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>> {
+    use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+    let identifier = context.identifier().ok_or_else(|| {
+        anyhow!("`{reference}` is held by the custody, and the Plane has no attestation of its own")
+    })?;
+    let attestation = context
+        .extension::<SpaceAttestations>()
+        .and_then(|held| held.of(identifier).cloned())
+        .ok_or_else(|| anyhow!("`{reference}` is held by the custody, and the Host opened no attestation of {identifier}"))?;
+    match &attestation.source {
+        Source::Files {
+            certificate,
+            key: KeyAt::Held(held),
+        } if secured.is_some_and(|settings| settings.certificate() == certificate.as_path()) => {
+            permguard_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
+        }
+        _ => bail!(
+            "`{reference}` is held by the custody: the listener serves the attestation of \
+             {identifier}, its certificate and its key held there, and nothing else"
+        ),
+    }
 }
 
 #[cfg(test)]

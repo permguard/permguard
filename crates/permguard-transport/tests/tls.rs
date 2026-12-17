@@ -168,7 +168,7 @@ fn test_material_that_is_not_a_certificate_is_reported_as_such() {
     let certificate = pki.write("garbage.pem", "not a certificate at all\n");
     let key = pki.write("garbage.key", "not a key either\n");
 
-    let error = server_config(&TlsSettings::new(&certificate, &key), None)
+    let error = server_config(&TlsSettings::new(&certificate, &key), None, None)
         .expect_err("neither file is what it claims");
 
     assert!(format!("{error:#}").contains("garbage.pem"));
@@ -180,10 +180,11 @@ fn test_the_protocol_floor_is_what_the_settings_asked_for() {
     let (certificate, key) = self_signed(&pki, "server");
 
     // Both build; what differs is what a 1.2 client will be allowed to negotiate.
-    let modern = server_config(&TlsSettings::new(&certificate, &key), None)
+    let modern = server_config(&TlsSettings::new(&certificate, &key), None, None)
         .expect("the modern floor builds");
     let permissive = server_config(
         &TlsSettings::new(&certificate, &key).with_min_version(TlsVersion::V1_2),
+        None,
         None,
     )
     .expect("the permissive floor builds");
@@ -210,7 +211,7 @@ fn test_the_listener_serves_with_the_pinned_policy() {
         TlsSettings::new(&certificate, &key).with_min_version(TlsVersion::V1_2),
         TlsSettings::new(&certificate, &key).with_client_auth(ClientAuth::Attestation),
     ] {
-        let config = server_config(&settings, None).expect("it builds");
+        let config = server_config(&settings, None, None).expect("it builds");
         let served: Vec<String> = config
             .crypto_provider()
             .cipher_suites
@@ -508,7 +509,7 @@ async fn test_an_attestation_listener_resumes_no_session_and_takes_no_early_data
 
     let attestation =
         TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
-    let built = server_config(&attestation, None).expect("it builds");
+    let built = server_config(&attestation, None, None).expect("it builds");
     assert_eq!(built.max_early_data_size, 0, "no early data");
     assert_eq!(built.send_tls13_tickets, 0, "no ticket");
 
@@ -894,4 +895,67 @@ async fn test_a_failed_handshake_sends_its_alert_and_closes_without_a_reset() {
         .stop(Duration::from_secs(5))
         .await
         .expect("the listener stops");
+}
+
+/// D-961: a listener whose key the Host's custody holds names it by its reference, `pkcs11:` or
+/// `kms:`, never a file: its settings check the certificate alone, keep the reference where a path
+/// is resolved, and build only with the key the custody opened, which signs every handshake; one
+/// the custody did not open is refused, naming the reference.
+#[tokio::test]
+async fn test_a_listener_signs_through_a_key_the_custody_holds() {
+    let pki = Pki::new("held");
+    let (certificate, key) = self_signed(&pki, "server");
+    let settings = TlsSettings::new(&certificate, "pkcs11:platform-plane");
+    assert_eq!(settings.held_key(), Some("pkcs11:platform-plane"));
+    settings
+        .validate()
+        .expect("the certificate is a file, the key a reference");
+    assert_eq!(
+        settings.resolved_in(Path::new("/srv")).held_key(),
+        Some("pkcs11:platform-plane"),
+        "a reference is never resolved as a path"
+    );
+    assert_eq!(
+        settings.files().count(),
+        1,
+        "only the certificate is watched"
+    );
+    let error = server_config(&settings, None, None).expect_err("no key opened for it");
+    assert!(
+        format!("{error:#}").contains("pkcs11:platform-plane"),
+        "{error:#}"
+    );
+    // The custody's key, as the Host opens it: a signing key that never leaves it.
+    let held: permguard_transport::HeldKey =
+        rustls::crypto::ring::sign::any_supported_type(&load_key(&key).expect("the key reads"))
+            .expect("a key of a supported type");
+    let surface = Surface::listener("held", "127.0.0.1:0", router())
+        .tls(Some(&settings))
+        .held_key(Some(held))
+        .start()
+        .await
+        .expect("the listener binds");
+    let mut roots = RootCertStore::empty();
+    for trusted in load_certificates(&certificate).expect("the certificate reads") {
+        roots.add(trusted).expect("a root");
+    }
+    let connector = TlsConnector::from(Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+    let stream = TcpStream::connect(surface.address())
+        .await
+        .expect("connects");
+    let mut tls = connector
+        .connect(ServerName::try_from("localhost").expect("a name"), stream)
+        .await
+        .expect("the handshake, signed by the held key, verifies");
+    tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("written");
+    let mut answer = Vec::new();
+    tls.read_to_end(&mut answer).await.expect("read");
+    assert!(String::from_utf8_lossy(&answer).contains("served"));
+    surface.stop(Duration::from_secs(1)).await.expect("stopped");
 }

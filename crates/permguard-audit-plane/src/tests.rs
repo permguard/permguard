@@ -269,6 +269,8 @@ struct Options {
     on_the_host: bool,
     /// Whether it runs on the Host that registers at it, the same `host_id`, rather than another.
     on_the_registrants_host: bool,
+    /// The recovery principals it admits for a restored Authority Plane's export (D-892).
+    recovery: Vec<permguard_core::planes::settings::RecoveryPrincipal>,
 }
 
 impl Default for Options {
@@ -279,6 +281,7 @@ impl Default for Options {
             projection: Arc::new(permguard_host::membership::registration::testing::Discarding),
             on_the_host: false,
             on_the_registrants_host: false,
+            recovery: Vec::new(),
         }
     }
 }
@@ -386,20 +389,23 @@ fn world_of(
         FileStore::open(data, permguard_host::storage::journal::Options::default())
             .expect("the store opens"),
     );
-    let plane = Arc::new(AuditPlane::new(
-        Identifier::parse(own).expect("parses"),
-        Some(if options.on_the_registrants_host {
-            host_id
-        } else {
-            [7; 16]
-        }),
-        wrap(store),
-        Arc::clone(&platform),
-        Arc::new(options.authorization),
-        Arc::clone(&time),
-        options.settings,
-        registrar,
-    ));
+    let plane = Arc::new(
+        AuditPlane::new(
+            Identifier::parse(own).expect("parses"),
+            Some(if options.on_the_registrants_host {
+                host_id
+            } else {
+                [7; 16]
+            }),
+            wrap(store),
+            Arc::clone(&platform),
+            Arc::new(options.authorization),
+            Arc::clone(&time),
+            options.settings,
+            registrar,
+        )
+        .recovering_for(options.recovery),
+    );
     let host_identifier = host.host_identifier();
     let (attesting, key) = host.attest("host", &host_identifier.to_string());
     let own_space = TestSpace {
@@ -3520,5 +3526,464 @@ fn a_host_stopping_gracefully_ends_the_sessions_of_its_boot() {
         store.session(&host_space, &other.boot_id).unwrap(),
         Some(other.expires_at),
         "another Host's session stays"
+    );
+}
+
+/// An earlier `host.operations` key the Host no longer signs with, at `epoch`: a fresh key, and
+/// what its Host's own registration carries of it (D-942), the identity of `binder` binding the
+/// set at that epoch that `bound` publishes.
+fn earlier_epoch(
+    w: &World,
+    epoch: u64,
+    binder: &permguard_host::identity::Identity,
+    bound: Option<&[u8]>,
+) -> (
+    permguard_host::membership::registration::record::EarlierEpoch,
+    permguard_objects::crypto::suite::SigningKey,
+) {
+    use permguard_objects::crypto::suite::{SigningKey, Suite};
+    let suite = Suite::Ed25519Sha256V1;
+    let key = SigningKey::from_pkcs8(suite, &SigningKey::generate_pkcs8(suite).unwrap()).unwrap();
+    let public = key.public_key().to_vec();
+    let print =
+        permguard_objects::crypto::thumbprint::jwk_thumbprint(suite, bound.unwrap_or(&public))
+            .unwrap();
+    let binding = permguard_host::keys::record::Binding {
+        host_id: w.host_id,
+        ring: HOST_OPERATIONS.to_owned(),
+        epoch,
+        key_set_digest: permguard_host::keys::ring::key_set_digest(
+            HOST_OPERATIONS,
+            epoch,
+            suite,
+            &[print.as_str()],
+        )
+        .unwrap(),
+        suite,
+        not_before: w.now(),
+        not_after: w.now() + 86_400,
+    };
+    let envelope = binder
+        .sign(
+            permguard_core::domains::protected::HOST_RING_BINDING,
+            binding.encode().unwrap(),
+        )
+        .unwrap();
+    (
+        permguard_host::membership::registration::record::EarlierEpoch {
+            epoch,
+            suite,
+            keys: vec![public],
+            binding: envelope,
+        },
+        key,
+    )
+}
+
+/// The Host enrolled, then its own space registered with its `host.operations` key and `earlier`.
+fn register_carrying(
+    w: &World,
+    earlier: Vec<permguard_host::membership::registration::record::EarlierEpoch>,
+) -> Result<permguard_host::membership::registration::registrar::Registered, Refusal> {
+    w.enroll();
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
+    let caller = w.call(&w.host_subject(), &["members.join"]);
+    let challenge = w.plane.challenge(&caller).expect("a challenge");
+    let (mut made, signers) = registration_body(
+        &w.host,
+        &w.own,
+        &[&operations],
+        Generation::Claim(1),
+        None,
+        challenge,
+    );
+    made.issued_at = w.now();
+    made.expires_at = w.now() + 3600;
+    made.earlier = earlier;
+    let registration = signed(&w.host, &w.own, made, &signers);
+    w.plane
+        .register_keys(&caller, &w.own.key, registration.bytes())
+}
+
+/// A record of the Host's own trail at `seq` after `previous`, written for `audit_plane` under
+/// the `host.operations` key of `epoch`.
+fn own_record(
+    w: &World,
+    seq: u64,
+    previous: Digest,
+    facts: &[(&str, &str)],
+    audit_plane: &str,
+    epoch: u64,
+) -> Vec<u8> {
+    let action = if facts.is_empty() {
+        "server.start"
+    } else {
+        crate::trail::HANDOVER_ACTION
+    };
+    let mut record = written(w, seq, previous, action, facts);
+    record.audit_plane = Some(audit_plane.to_owned());
+    record.key = Some(permguard_host::audit::record::RecordKey {
+        purpose: HOST_OPERATIONS.to_owned(),
+        epoch,
+    });
+    record.encode().unwrap()
+}
+
+/// The seal of the Host's own trail over `first..=last`, its last record `head`, after
+/// `previous`, signed by `key` at `epoch`.
+fn sealed_by(
+    w: &World,
+    key: &permguard_objects::crypto::suite::SigningKey,
+    epoch: u64,
+    (first, last): (u64, u64),
+    head: &[u8],
+    previous: Digest,
+) -> Vec<u8> {
+    let checkpoint = permguard_host::audit::checkpoint::Checkpoint {
+        trail: format!("operations:{}", permguard_host::audit::HOST),
+        period: "2027-01-15".to_owned(),
+        first_seq: first,
+        last_seq: last,
+        head_digest: permguard_host::audit::record::digest_of(head),
+        previous_checkpoint: previous,
+        host_id: w.host_id,
+        key_set_epoch: epoch,
+        created_at: w.now(),
+    };
+    let print =
+        permguard_objects::crypto::thumbprint::jwk_thumbprint(key.suite(), key.public_key())
+            .unwrap();
+    let kid = permguard_objects::crypto::thumbprint::kid(HOST_OPERATIONS, &print);
+    permguard_objects::cose::Sign1::sign_with(
+        key.suite(),
+        permguard_core::domains::protected::AUDIT_CHECKPOINT,
+        kid.as_bytes(),
+        checkpoint.encode().unwrap(),
+        |bytes| {
+            key.sign(bytes)
+                .map(|signature| signature.to_vec())
+                .map_err(|e| e.to_string())
+        },
+    )
+    .unwrap()
+    .encode()
+    .unwrap()
+}
+
+/// What the new Audit Plane receives of the Host's own trail handed over to it across a rotation:
+/// records 3 and 4 past the old one's last checkpoint `checkpoint`, written under the earlier
+/// epoch `old` and sealed by `old_key`; the handover, record 5; record 6 under the epoch signing
+/// now; and the seal over 5 and 6, by `late` at `late_epoch`.
+fn across_a_rotation(
+    w: &World,
+    checkpoint: &Digest,
+    (old_key, old): (&permguard_objects::crypto::suite::SigningKey, u64),
+    late: Option<(&permguard_objects::crypto::suite::SigningKey, u64)>,
+) -> Batch {
+    let now = w.ring.epoch();
+    let checkpoint_text = checkpoint.to_string();
+    let three = own_record(
+        w,
+        3,
+        Digest::compute(b"the record 2 the old Audit Plane holds"),
+        &[],
+        AUDIT,
+        old,
+    );
+    let four = own_record(
+        w,
+        4,
+        permguard_host::audit::record::digest_of(&three),
+        &[],
+        AUDIT,
+        old,
+    );
+    let before = sealed_by(w, old_key, old, (3, 4), &four, checkpoint.clone());
+    let handover = own_record(
+        w,
+        5,
+        permguard_host::audit::record::digest_of(&four),
+        &[
+            (crate::trail::HANDOVER_AUDIT_PLANE, AUDIT),
+            (crate::trail::HANDOVER_CHECKPOINT, &checkpoint_text),
+        ],
+        SUCCESSOR,
+        now,
+    );
+    let six = own_record(
+        w,
+        6,
+        permguard_host::audit::record::digest_of(&handover),
+        &[],
+        SUCCESSOR,
+        now,
+    );
+    let after = match late {
+        Some((key, epoch)) => sealed_by(
+            w,
+            key,
+            epoch,
+            (5, 6),
+            &six,
+            permguard_host::audit::checkpoint::envelope_digest(&before),
+        ),
+        None => {
+            use permguard_host::audit::checkpoint::CheckpointSigner as _;
+            let mut checkpoint = permguard_host::audit::checkpoint::Checkpoint {
+                trail: format!("operations:{}", permguard_host::audit::HOST),
+                period: "2027-01-15".to_owned(),
+                first_seq: 5,
+                last_seq: 6,
+                head_digest: permguard_host::audit::record::digest_of(&six),
+                previous_checkpoint: permguard_host::audit::checkpoint::envelope_digest(&before),
+                host_id: w.host_id,
+                key_set_epoch: 0,
+                created_at: w.now(),
+            };
+            w.ring.seal(&mut checkpoint).expect("sealed")
+        }
+    };
+    Batch {
+        audit_plane: SUCCESSOR.to_owned(),
+        trail: format!("operations:{}", permguard_host::audit::HOST),
+        host_id: w.host_id,
+        plane_id: None,
+        tenant: "administration".to_owned(),
+        zone: None,
+        records: vec![three, four, handover.clone(), six],
+        seals: vec![before, after],
+        anchor: None,
+        handover: Some(handover),
+    }
+}
+
+/// D-942: across a rotation, the new Audit Plane receives seals and records of an earlier
+/// `host.operations` epoch past the old one's last checkpoint. The Host's own registration
+/// carries that epoch, proved by its identity's binding of it: they verify, and the trail is kept.
+/// Without it they go to the quarantine; and the carried key verifies nothing after the handover,
+/// a seal of it past the handover quarantined: it never signs anything new.
+#[test]
+fn sec_047_a_handover_across_a_rotation_carries_the_earlier_epoch_to_verify_what_it_sealed() {
+    let record = record_naming(SUCCESSOR, &[AUDIT]);
+    let checkpoint = Digest::compute(b"the last checkpoint the old Audit Plane acknowledged");
+    let w = world("earlier", SUCCESSOR, record.clone());
+    let now = w.ring.epoch();
+    assert!(now >= 1, "a ring signs from its first epoch");
+    let old = now - 1;
+    let (carried, old_key) = earlier_epoch(&w, old, &w.host.identity, None);
+    register_carrying(&w, vec![carried]).expect("the Host registers, carrying the earlier epoch");
+    let ack = w
+        .ship_as(
+            Shipper::Host,
+            &across_a_rotation(&w, &checkpoint, (&old_key, old), None),
+        )
+        .expect("the earlier epoch verifies what it sealed before the handover");
+    assert_eq!(ack.through, Some(6));
+    let trail = &w
+        .plane
+        .trails(&auditor(), "administration", None, None)
+        .unwrap()
+        .trails[0];
+    let export = w
+        .plane
+        .export(&auditor(), "administration", &trail.digest)
+        .unwrap();
+    assert_eq!(export.records.len(), 4);
+    assert_eq!(export.checkpoints.len(), 2);
+
+    // The carried key seals nothing after the handover.
+    let late = world("earlier-late", SUCCESSOR, record.clone());
+    let (carried, old_key) = earlier_epoch(&late, old, &late.host.identity, None);
+    register_carrying(&late, vec![carried]).expect("registers");
+    let refused = late.ship_as(
+        Shipper::Host,
+        &across_a_rotation(&late, &checkpoint, (&old_key, old), Some((&old_key, old))),
+    );
+    assert_eq!(code_of(refused), codes::common::FORGED);
+
+    // Not carried: the earlier epoch's seal verifies under no key registered here.
+    let bare = world("earlier-bare", SUCCESSOR, record);
+    let (_, old_key) = earlier_epoch(&bare, old, &bare.host.identity, None);
+    register_carrying(&bare, Vec::new()).expect("registers");
+    let refused = bare.ship_as(
+        Shipper::Host,
+        &across_a_rotation(&bare, &checkpoint, (&old_key, old), None),
+    );
+    assert_eq!(code_of(refused), codes::common::FORGED);
+}
+
+/// D-942: an earlier epoch is proved by the identity the Host enrolled with, over the very keys it
+/// carries: one bound by another identity, or a binding over another set, is refused, nothing
+/// registered; and an earlier epoch is carried by the Host's own space alone, below the epoch it
+/// signs with now.
+#[test]
+fn a_forged_binding_of_an_earlier_epoch_is_refused() {
+    let record = record_naming(SUCCESSOR, &[AUDIT]);
+    let w = world("earlier-forged", SUCCESSOR, record);
+    let old = w.ring.epoch() - 1;
+    let stranger = permguard_host::membership::registration::testing::TestHost::of(
+        scratch("earlier-stranger"),
+        "permguard://localhost/global/local",
+    );
+    let (by_another, _) = earlier_epoch(&w, old, &stranger.identity, None);
+    assert_eq!(
+        code_of(register_carrying(&w, vec![by_another])),
+        codes::common::FORBIDDEN
+    );
+    let (other, _) = earlier_epoch(&w, old, &w.host.identity, None);
+    let (mut swapped, _) = earlier_epoch(&w, old, &w.host.identity, None);
+    swapped.keys = other.keys;
+    assert_eq!(
+        code_of(register_carrying(&w, vec![swapped])),
+        codes::common::FORBIDDEN
+    );
+    assert!(
+        w.plane
+            .store()
+            .registered(&w.host_id, None)
+            .unwrap()
+            .is_none(),
+        "nothing registered"
+    );
+    // Below the epoch signing now, and the Host's own space alone: refused by every reader, the
+    // coordinator's decoding included.
+    let operations = RingKey(
+        Arc::clone(&w.ring),
+        permguard_host::composition::HOST_OPERATIONS.as_str(),
+    );
+    let (ahead, _) = earlier_epoch(&w, w.ring.epoch(), &w.host.identity, None);
+    let (mut made, signers) = registration_body(
+        &w.host,
+        &w.own,
+        &[&operations],
+        Generation::Claim(1),
+        None,
+        "c".repeat(43),
+    );
+    made.earlier = vec![ahead];
+    let signers: Vec<&dyn permguard_host::membership::registration::record::Countersigner> =
+        signers.iter().map(AsRef::as_ref).collect();
+    let refused = permguard_host::membership::registration::record::Registration::sign(
+        made,
+        &w.host.identity,
+        &permguard_host::membership::registration::testing::Attests(
+            &w.own.attesting,
+            w.own.key.thumbprint().to_owned(),
+        ),
+        &signers,
+    )
+    .expect_err("an earlier epoch is below the one signing now");
+    assert!(refused.0.contains("below"), "{}", refused.0);
+    let (carried, _) = earlier_epoch(&w, old, &w.host.identity, None);
+    let (mut made, signers) = registration_body(
+        &w.host,
+        &w.billing,
+        &[],
+        Generation::Claim(1),
+        None,
+        "c".repeat(43),
+    );
+    made.earlier = vec![carried];
+    let signers: Vec<&dyn permguard_host::membership::registration::record::Countersigner> =
+        signers.iter().map(AsRef::as_ref).collect();
+    let refused = permguard_host::membership::registration::record::Registration::sign(
+        made,
+        &w.host.identity,
+        &permguard_host::membership::registration::testing::Attests(
+            &w.billing.attesting,
+            w.billing.key.thumbprint().to_owned(),
+        ),
+        &signers,
+    )
+    .expect_err("only the Host's own space carries earlier epochs");
+    assert!(refused.0.contains("own space"), "{}", refused.0);
+}
+
+/// D-892: a restored Authority Plane's export is read by the recovery principal
+/// `auditPlane.recovery` names for its Host, by its certificate and no token: the trails of that
+/// Host's Authority Plane space alone. No certificate, another certificate, or the recovery
+/// principal of another Host is refused; a Host with no Authority Plane registered here has
+/// nothing to read.
+#[test]
+fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() {
+    let fingerprint = "ab".repeat(32);
+    let host = |host_id: &[u8; 16]| {
+        Identifier::parse(&format!(
+            "permguard://localhost/global/local/host/{}",
+            uuid_text(host_id)
+        ))
+        .unwrap()
+    };
+    let probe = world("recovery-probe", AUDIT, record_naming(AUDIT, &[]));
+    let w = world_of(
+        "recovery",
+        AUDIT,
+        record_naming(AUDIT, &[]),
+        Options {
+            recovery: vec![
+                permguard_core::planes::settings::RecoveryPrincipal {
+                    host: host(&probe.host_id),
+                    fingerprint: "cd".repeat(32),
+                },
+                permguard_core::planes::settings::RecoveryPrincipal {
+                    host: host(&[0x11; 16]),
+                    fingerprint: fingerprint.clone(),
+                },
+            ],
+            ..Options::default()
+        },
+        |store| store,
+    );
+    let host_id = uuid_text(&w.host_id);
+    assert_eq!(
+        code_of(w.plane.recovering(None, &host_id)),
+        codes::common::UNAUTHENTICATED,
+        "no certificate shown"
+    );
+    assert_eq!(
+        code_of(w.plane.recovering(Some(&"ef".repeat(32)), &host_id)),
+        codes::common::UNAUTHENTICATED,
+        "a certificate no recovery principal holds"
+    );
+    assert_eq!(
+        code_of(w.plane.recovering(Some(&fingerprint), &host_id)),
+        codes::common::FORBIDDEN,
+        "the recovery principal of another Host"
+    );
+    let w = world_of(
+        "recovery-own",
+        AUDIT,
+        record_naming(AUDIT, &[]),
+        Options {
+            recovery: vec![permguard_core::planes::settings::RecoveryPrincipal {
+                host: host(&probe.host_id),
+                fingerprint: fingerprint.clone(),
+            }],
+            ..Options::default()
+        },
+        |store| store,
+    );
+    // Another world is another Host: its recovery principal reads its own Host only.
+    assert_eq!(
+        code_of(
+            w.plane
+                .recovering(Some(&fingerprint.to_uppercase()), &host_id)
+        ),
+        codes::common::FORBIDDEN
+    );
+    let recovering = w
+        .plane
+        .recovering(
+            Some(&fingerprint.to_uppercase()),
+            &uuid_text(&probe.host_id),
+        )
+        .expect("the recovery principal of the Host named");
+    assert_eq!(
+        code_of(w.plane.recovery_export(&recovering)),
+        codes::common::NOT_FOUND,
+        "a Host with no Authority Plane registered here"
     );
 }

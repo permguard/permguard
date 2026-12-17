@@ -93,6 +93,8 @@ pub struct Listener<'a> {
     public_url: Option<String>,
     /// The spaces' attestations it serves, picked by server name, in place of one certificate.
     attestations: Option<Arc<crate::attestations::Attestations>>,
+    /// The key the Host's custody holds, when the TLS settings name one by its reference.
+    held_key: Option<crate::material::HeldKey>,
 }
 
 impl<'a> Listener<'a> {
@@ -159,6 +161,15 @@ impl<'a> Listener<'a> {
         trust: Option<Arc<dyn permguard_core::tls::ClientTrust>>,
     ) -> Self {
         self.client_trust = trust;
+
+        self
+    }
+
+    /// Signs this listener's handshakes with `held`, the key the Host's custody holds, which its
+    /// TLS settings name by its reference: a Plane's listener serving its own attestation, its
+    /// key in custody (D-961).
+    pub fn held_key(mut self, held: Option<crate::material::HeldKey>) -> Self {
+        self.held_key = held;
 
         self
     }
@@ -234,6 +245,7 @@ impl<'a> Listener<'a> {
             client_trust,
             public_url,
             attestations,
+            held_key,
         } = self;
 
         let parsed: SocketAddr = address
@@ -257,7 +269,11 @@ impl<'a> Listener<'a> {
         let secured = match tls {
             Some(settings) => Some((
                 settings,
-                RustlsConfig::from_config(server_config(settings, client_trust.as_ref())?),
+                RustlsConfig::from_config(server_config(
+                    settings,
+                    client_trust.as_ref(),
+                    held_key.as_ref(),
+                )?),
             )),
             None => None,
         };
@@ -515,7 +531,8 @@ impl<'a> Listener<'a> {
                 let material = Arc::new(
                     reload::Reloadable::new(bound, settings.clone(), config)
                         .measured(surface, metrics.clone())
-                        .trusting(client_trust),
+                        .trusting(client_trust)
+                        .holding(held_key),
                 );
                 reload::register(&material);
 
@@ -563,6 +580,7 @@ impl Surface {
             client_trust: None,
             public_url: None,
             attestations: None,
+            held_key: None,
         }
     }
 

@@ -103,6 +103,15 @@ pub enum AttestationKey {
     },
 }
 
+/// Whether `value` names a key the Host's custody holds, `pkcs11:<label>` or `kms:<name>`, rather
+/// than a file.
+pub fn is_held_reference(value: &str) -> bool {
+    matches!(
+        AttestationKey::parse(value),
+        Ok(AttestationKey::Held { .. })
+    )
+}
+
 impl AttestationKey {
     /// The key `value` names: `pkcs11:<label>` or `kms:<name>` for a held key, a path otherwise.
     fn parse(value: &str) -> Result<Self, String> {

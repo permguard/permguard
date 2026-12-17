@@ -112,6 +112,11 @@ pub struct AuditPlane {
     /// One batch judged and kept at a time in this process: what a trail holds is read and
     /// written under it, and the store refuses a trail another instance moved meanwhile.
     writing: Mutex<()>,
+    /// The recovery principals `auditPlane.recovery` names: each may read a restored Authority
+    /// Plane's export with its certificate, and nothing else (D-892).
+    recovery: Vec<permguard_core::planes::settings::RecoveryPrincipal>,
+    /// Where the reads it must record are recorded: its own trail.
+    audit: Option<permguard_host::composition::AuditHandle<crate::recovery::AuditPlaneAudit>>,
 }
 
 impl std::fmt::Debug for AuditPlane {
@@ -152,7 +157,41 @@ impl AuditPlane {
             registrar,
             revocations,
             writing: Mutex::new(()),
+            recovery: Vec::new(),
+            audit: None,
         }
+    }
+
+    /// This Audit Plane, admitting `recovery`, the recovery principals of its configuration, for
+    /// a restored Authority Plane's export (D-892).
+    #[must_use]
+    pub fn recovering_for(
+        mut self,
+        recovery: Vec<permguard_core::planes::settings::RecoveryPrincipal>,
+    ) -> Self {
+        self.recovery = recovery;
+        self
+    }
+
+    /// This Audit Plane, recording what it must in its own trail through `audit`.
+    #[must_use]
+    pub fn recording(
+        mut self,
+        audit: Option<permguard_host::composition::AuditHandle<crate::recovery::AuditPlaneAudit>>,
+    ) -> Self {
+        self.audit = audit;
+        self
+    }
+
+    /// The recovery principals it admits.
+    pub fn recovery(&self) -> &[permguard_core::planes::settings::RecoveryPrincipal] {
+        &self.recovery
+    }
+
+    pub(crate) fn audit(
+        &self,
+    ) -> Option<&permguard_host::composition::AuditHandle<crate::recovery::AuditPlaneAudit>> {
+        self.audit.as_ref()
     }
 
     /// Key registration's coordinator for this Plane's space.
@@ -829,6 +868,7 @@ impl AuditPlane {
             generation: registration.generation,
             operations,
             epoch,
+            earlier: registration.earlier.clone(),
             at: self.now(),
         })
     }
@@ -903,6 +943,7 @@ pub fn declaration(_config: &Config) -> permguard_host::composition::Declaration
     permguard_host::composition::Declaration::new(crate::PLANE)
         .reads_holds()
         .mutates(registrar::AUDIT_DOMAIN)
+        .audits::<crate::recovery::AuditPlaneAudit>()
 }
 
 /// The Audit Plane's own identifier: the one URI SAN of its attestation's certificate, of the
@@ -980,15 +1021,33 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
                 return None;
             }
         };
+    let recovery = match permguard_core::planes::settings::audit_recovery(config) {
+        Ok(recovery) => recovery,
+        Err(error) => {
+            fail("its recovery principals do not read", &format!("{error:#}"));
+            return None;
+        }
+    };
+    let audit = match registration.audit::<crate::recovery::AuditPlaneAudit>() {
+        Ok(audit) => audit,
+        Err(error) => {
+            fail("it declared no audit schema", &error);
+            return None;
+        }
+    };
     let time = Arc::new(TimeGuard::system(config.time_max_clock_skew()));
-    Some(Arc::new(AuditPlane::new(
-        own,
-        registration.host_id(),
-        store,
-        platform,
-        registration.authorization(),
-        time,
-        Settings::of(config),
-        registrar,
-    )))
+    Some(Arc::new(
+        AuditPlane::new(
+            own,
+            registration.host_id(),
+            store,
+            platform,
+            registration.authorization(),
+            time,
+            Settings::of(config),
+            registrar,
+        )
+        .recovering_for(recovery)
+        .recording(audit),
+    ))
 }

@@ -65,6 +65,13 @@ pub trait Trails: Send + Sync {
         None
     }
 
+    /// The root of the Plane whose space is `plane_id`, `plane/<plane>`: where a record of an
+    /// action rooted at the space that acts ([`super::SPACE`]) is kept. `None` for a space the
+    /// Host does not run, and on a backend that runs no space.
+    fn root_of(&self, _plane_id: &[u8; 16]) -> Option<String> {
+        None
+    }
+
     /// Moves what the trails no longer change to where the backend keeps it for good, outside
     /// every trail's hold and every mutation's transaction; answers how much it moved. The
     /// engine asks at each sweep. A backend that keeps everything in one place moves nothing.
@@ -147,6 +154,8 @@ pub struct FileTrails {
     spaces: BTreeMap<String, ([u8; 16], Root)>,
     /// The trails of each space of a kind the Host runs several Planes of, by plane id.
     apart: BTreeMap<[u8; 16], Arc<FileTrails>>,
+    /// The Plane of each of those spaces, by plane id.
+    apart_planes: BTreeMap<[u8; 16], String>,
 }
 
 fn absent(error: &StorageError) -> bool {
@@ -174,6 +183,7 @@ impl FileTrails {
             held.iter().flat_map(crate::spaces::Spaces::iter).collect();
         let mut spaces = BTreeMap::new();
         let mut apart = BTreeMap::new();
+        let mut apart_planes = BTreeMap::new();
         for space in &held {
             let kind = space.kind().to_string();
             let Some(plane) = kind.strip_suffix("-plane") else {
@@ -197,8 +207,10 @@ impl FileTrails {
                         host: root,
                         spaces: BTreeMap::new(),
                         apart: BTreeMap::new(),
+                        apart_planes: BTreeMap::new(),
                     }),
                 );
+                apart_planes.insert(plane_id, plane.to_owned());
             } else {
                 spaces.insert(plane.to_owned(), (plane_id, root));
             }
@@ -208,6 +220,7 @@ impl FileTrails {
                 host,
                 spaces,
                 apart,
+                apart_planes,
             },
             lost,
         ))
@@ -295,6 +308,15 @@ impl Trails for FileTrails {
             .map(|(plane_id, _)| *plane_id)
     }
 
+    fn root_of(&self, plane_id: &[u8; 16]) -> Option<String> {
+        self.spaces
+            .iter()
+            .find(|(_, (held, _))| held == plane_id)
+            .map(|(plane, _)| plane.as_str())
+            .or_else(|| self.apart_planes.get(plane_id).map(String::as_str))
+            .map(|plane| format!("plane/{plane}"))
+    }
+
     fn apart(&self) -> Result<BTreeMap<[u8; 16], Arc<dyn Trails>>, String> {
         Ok(self
             .apart
@@ -362,6 +384,14 @@ impl Engine {
         pseudonyms: Option<ResourcePseudonyms>,
     ) -> Result<Self, Refused> {
         let engine = Self::with_registry(volume, registry, stamp, time, pseudonyms)?;
+        // Every record names the Audit Plane of the platform record the volume holds, an offline
+        // command's too (`req1-iam-community.md` Audit Plane, Bound): a trail that named one never
+        // names none. None is named while the Host holds no record.
+        if let Ok(Some(record)) = crate::platform::PlatformStore::load(
+            &crate::platform::VolumePlatform::new(volume.root()),
+        ) {
+            engine.name_audit_plane(record.audit().identifier.to_string());
+        }
         engine.record_lost();
         Ok(engine)
     }

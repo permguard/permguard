@@ -956,6 +956,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
         challenge: challenge.clone(),
         issued_at: now(),
         expires_at: now() + LIFETIME,
+        earlier: Vec::new(),
     };
     let registration =
         Registration::sign(body, &identity, &attesting, &[signer.as_ref()]).expect("signed");

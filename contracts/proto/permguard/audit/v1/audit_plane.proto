@@ -8,7 +8,8 @@
 //
 // A call carries its access token as every Plane's does, toward the Audit Plane, under
 // `audit.read`: on `plane/audit/tenant/<tenant>/*` for one tenant's trails, on `plane/audit/*` for
-// the Hosts. A trail's records and seals arrive by `audit.ship`, a membership task of the Peer API,
+// the Hosts; a restored Authority Plane's export alone is read by the recovery principal's
+// certificate, with no token (D-892). A trail's records and seals arrive by `audit.ship`, a membership task of the Peer API,
 // whose CBOR is frozen with its encoder; here they are read back. A record page holds at most
 // 1 000 records, 100 when `limit` is zero, as Host reads do; a list of trails or Hosts is paginated
 // by `page_size`, 100 when zero and at most 1 000, and `page_token`.
@@ -32,6 +33,10 @@ service AuditService {
   rpc ListHosts(ListHostsRequest) returns (ListHostsResponse);
   // `GET /audit/v1/hosts/{host_id}`: one of them.
   rpc GetHost(GetHostRequest) returns (AuditHost);
+  // `GET /audit/v1/recovery/hosts/{host_id}`: every trail of the Authority Plane's space of that
+  // Host, whole, to the recovery principal `auditPlane.recovery` names for it, by the certificate
+  // its connection proves and no token (D-892); the read is recorded.
+  rpc ExportRecovery(ExportRecoveryRequest) returns (RecoveryExport);
 }
 
 // One trail as the Host wrote it, one per class and resource, under the Host and space that
@@ -242,4 +247,18 @@ message ListHostsResponse {
 
 message GetHostRequest {
   string host_id = 1;
+}
+
+message ExportRecoveryRequest {
+  string host_id = 1;
+}
+
+// Every trail of a Host's Authority Plane space, whole, with its seals: what `restore reconcile`
+// reads of a restored Authority Plane, which issues no token until it is reconciled.
+message RecoveryExport {
+  string host_id = 1;
+  string plane_id = 2;
+  // The Authority Plane's identifier, as its registration at this Audit Plane names it.
+  string identifier = 3;
+  repeated TrailExport trails = 4;
 }

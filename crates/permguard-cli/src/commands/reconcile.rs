@@ -20,7 +20,9 @@
 //! | `recovery_uncertain` | still awaiting, unless `--accept-risk` names why and `--operator` who: then `risk_accepted`, a new epoch opened, never shown as reconciled |
 //!
 //! The export is read with the configured credential, which holds `audit.read` on
-//! `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored.
+//! `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored. A restored
+//! Authority Plane issues no token until it is reconciled, so its own space is read with the
+//! recovery principal's certificate, which the Audit Plane admits for that export alone (D-892).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -443,7 +445,17 @@ fn settle_all(
         .filter(|space| marker.awaits(space.plane_id))
         .copied()
         .collect();
-    let fetched = fetch(globals, &host_id, &waiting, trace);
+    // A restored Authority Plane issues no token until it is reconciled: its space is read by the
+    // recovery principal's certificate (D-892), every other space with a token.
+    let authority = |plane_id: PlaneId| {
+        spaces
+            .iter()
+            .any(|space| space.plane_id() == plane_id && space.kind() == Kind::AuthorityPlane)
+    };
+    let (recovering, tokened): (Vec<Awaiting>, Vec<Awaiting>) =
+        waiting.iter().partition(|space| authority(space.plane_id));
+    let fetched = fetch(globals, &host_id, &tokened, trace);
+    let recovered = (!recovering.is_empty()).then(|| recover(globals, &host_id, trace));
     let mut reports = Vec::new();
     for awaiting in waiting {
         // The Host's own space is in no registry: it is the Host.
@@ -471,7 +483,11 @@ fn settle_all(
             },
             |space| space.identifier().to_string(),
         );
-        let outcome = match &fetched {
+        let read = match &recovered {
+            Some(recovered) if authority(awaiting.plane_id) => recovered,
+            _ => &fetched,
+        };
+        let outcome = match read {
             Err(why) => Outcome::Uncertain(why.clone()),
             Ok(fetched) => {
                 let known = known(awaiting.plane_id).map_err(Failure::unavailable)?;
@@ -844,35 +860,146 @@ fn fetch(
             }
         };
         for (plane_id, trail, export) in trails {
-            let name = format!(
-                "{}:{}",
-                trail["class"].as_str().unwrap_or_default(),
-                trail["resource"].as_str().unwrap_or_default()
-            );
-            let decode = |items: &serde_json::Value, field: &str| -> Result<Vec<Vec<u8>>, String> {
-                items
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|item| {
-                        URL_SAFE_NO_PAD
-                            .decode(item[field].as_str().unwrap_or_default())
-                            .map_err(|error| format!("an export of `{name}`: {error}"))
-                    })
-                    .collect()
-            };
-            fetched
-                .entry((plane_id, name.clone()))
-                .or_default()
-                .push(Segment {
-                    audit_plane: identifier.clone(),
-                    records: decode(&export["records"], "record")?,
-                    seals: decode(&export["checkpoints"], "envelope")?,
-                });
+            let (name, segment) = segment_of(identifier, &trail, &export)?;
+            fetched.entry((plane_id, name)).or_default().push(segment);
         }
     }
     Ok(fetched)
+}
+
+/// The trail `trail` exported as `export` at the Audit Plane `audit_plane`: its name, and the
+/// segment of it that Audit Plane holds.
+fn segment_of(
+    audit_plane: &str,
+    trail: &serde_json::Value,
+    export: &serde_json::Value,
+) -> Result<(String, Segment), String> {
+    let name = format!(
+        "{}:{}",
+        trail["class"].as_str().unwrap_or_default(),
+        trail["resource"].as_str().unwrap_or_default()
+    );
+    let decode = |items: &serde_json::Value, field: &str| -> Result<Vec<Vec<u8>>, String> {
+        items
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| {
+                URL_SAFE_NO_PAD
+                    .decode(item[field].as_str().unwrap_or_default())
+                    .map_err(|error| format!("an export of `{name}`: {error}"))
+            })
+            .collect()
+    };
+    let segment = Segment {
+        audit_plane: audit_plane.to_owned(),
+        records: decode(&export["records"], "record")?,
+        seals: decode(&export["checkpoints"], "envelope")?,
+    };
+    Ok((name, segment))
+}
+
+/// The trails of the Host's Authority Plane space, read whole by the recovery principal's
+/// certificate this command line presents, with no token (D-892): at the active Audit Plane, then
+/// at each of its `history`, as [`fetch`] reads the other spaces. The active one not answering
+/// leaves the space uncertain.
+fn recover(globals: &Globals, host_id: &[u8; 16], trace: &Trace) -> Result<Fetched, String> {
+    let planes = recovery_planes(globals, trace).map_err(|failure| {
+        format!(
+            "the Audit Plane cannot be read by the recovery principal: {}",
+            failure.message
+        )
+    })?;
+    let host = permguard_host::identity::record::uuid_text(host_id);
+    let mut fetched = Fetched::new();
+    for (index, (identifier, client)) in planes.iter().enumerate() {
+        let export = match client.recovery_export(&host) {
+            Ok(export) => export,
+            Err(failure) if index == 0 => {
+                return Err(format!(
+                    "the Audit Plane {identifier} did not answer the recovery principal: {}",
+                    failure.detail
+                ));
+            }
+            Err(failure) => {
+                trace.say(format!(
+                    "the Audit Plane {identifier}, before the active one, did not answer the \
+                     recovery principal: {}",
+                    failure.detail
+                ));
+                continue;
+            }
+        };
+        let plane_id = export["plane_id"].as_str().unwrap_or_default().to_owned();
+        for exported in export["trails"].as_array().cloned().unwrap_or_default() {
+            let (name, segment) = segment_of(identifier, &exported["trail"], &exported)?;
+            fetched
+                .entry((plane_id.clone(), name))
+                .or_default()
+                .push(segment);
+        }
+    }
+    Ok(fetched)
+}
+
+/// Every Audit Plane the platform record names, the active one then each of its `history`, each
+/// proved under the platform anchor and asked with the certificate this command line presents,
+/// the recovery principal's, and no token.
+fn recovery_planes(
+    globals: &Globals,
+    trace: &Trace,
+) -> Result<Vec<(String, permguard_client::audit::AuditClient)>, Failure> {
+    use permguard_client::tls::{Credential, ServerTrusted};
+    let store = crate::session::open_store(globals, trace)?;
+    let (record, anchor) = crate::platform::read(globals, &store, trace)?.ok_or_else(|| {
+        Failure::usage(
+            "the Audit Plane is the one the Platform Plane names: reach the Platform Plane at \
+             --platform-endpoint or auth.client.platform_endpoint",
+        )
+    })?;
+    let (certificate, key) =
+        crate::target::attestation_files(globals, &store, trace)?.ok_or_else(|| {
+            Failure::usage(
+                "a restored Authority Plane is reconciled with the recovery principal's \
+                 certificate: --tls-cert-file and --tls-key-file",
+            )
+        })?;
+    let audit = record.audit();
+    let mut planes = vec![(audit.identifier.clone(), audit.url.clone())];
+    for before in &audit.history {
+        planes.push((before.identifier.clone(), before.url.clone()));
+    }
+    let mut clients = Vec::with_capacity(planes.len());
+    for (identifier, url) in planes {
+        let mut tls = crate::target::base_tls(globals, &store, trace)?;
+        if let Some(anchor) = &anchor {
+            tls.server_trust = Some(ServerTrusted(Arc::new(
+                permguard_host::authz::server::UnderAnchor::new(
+                    Arc::clone(&anchor.anchor),
+                    identifier.clone(),
+                ),
+            )));
+        }
+        tls.cert_file = Some(certificate.clone());
+        match &key {
+            crate::client_token::KeyOf::File(file) => tls.key_file = Some(file.clone()),
+            crate::client_token::KeyOf::Pem(pem) => {
+                tls.key_pem = Some(Credential::new(pem.to_vec()));
+            }
+        }
+        trace.say(format!(
+            "the Audit Plane {identifier} at {url}, read by the recovery principal's certificate"
+        ));
+        let client = permguard_client::audit::AuditClient::new(
+            &url,
+            &tls,
+            crate::narrator::for_run(globals.verbose),
+        )
+        .map_err(Failure::usage)?;
+        clients.push((identifier.to_string(), client));
+    }
+    Ok(clients)
 }
 
 /// Settles `settled` in one operation of the mutation transaction: `apply` replays the space's

@@ -677,7 +677,7 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- fail "dataPlane.drainController needs dataPlane.hostListener: a replica without its Host listener holds no membership and issues no drain receipt, so no claim of it could ever be reclaimed." }}
 {{- end }}
 {{- if not $dc.credential.secretName }}
-{{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as a service account, by the key file in the Secret's secret.key." }}
+{{- fail "dataPlane.drainController.credential.secretName names no Secret: the controller acts on the coordinator as an automated operator, a service account proved by the certificate and key of a kubernetes.io/tls Secret (tls.crt, tls.key), never by an access key." }}
 {{- end }}
 {{- if not $dc.tls.secretName }}
 {{- fail "dataPlane.drainController.tls.secretName names no Secret: the controller verifies the coordinator's Host listener against the Secret's ca.crt." }}

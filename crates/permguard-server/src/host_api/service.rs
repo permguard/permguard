@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow, bail};
 use tracing::info;
 
-use permguard_core::tls::ClientTrust;
+use permguard_core::tls::{ClientTrust, ShownCertificate};
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
 use permguard_transport::Surface;
@@ -36,20 +36,6 @@ impl HostApiService {
             .lock()
             .ok()
             .and_then(|running| running.as_ref().map(Surface::address))
-    }
-}
-
-/// What a TLS Operations API asks of a client certificate a caller shows: its key proved in the
-/// handshake and its dates, checked before this; who it names is decided by the token bound to it,
-/// or by the recovery principal's commitment, never by an authority.
-struct ShownCertificate;
-
-impl ClientTrust for ShownCertificate {
-    fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {
-        if chain.is_empty() {
-            return Err("no certificate was shown".to_owned());
-        }
-        Ok(())
     }
 }
 

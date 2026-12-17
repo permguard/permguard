@@ -47,7 +47,7 @@ use permguard_host::membership::registration::host::{
     Coordinator, Destination, Followed, InProcess, RegisteredStore, Registering, RegisteringKey,
     Registrant, RingKey, SharedPeers, Space, key_sets, shared_coordinator,
 };
-use permguard_host::membership::registration::record::Generation;
+use permguard_host::membership::registration::record::{EarlierEpoch, Generation};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
@@ -255,6 +255,90 @@ fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> Reache
     reached
 }
 
+/// The earlier `host.operations` epochs the Host's own registration at `audit` carries (D-942):
+/// those whose records or seals `audit` receives past another Audit Plane's acknowledgement,
+/// below the epoch the Host signs with now, each proved by the identity's binding of it. None for
+/// a space, or while nothing is handed over. An epoch the ring keeps no binding of is said in the
+/// log: its seals go to the quarantine there, kept, never accepted unproved.
+fn earlier_at(
+    driving: &Driving,
+    space: &Registers,
+    audit: Option<&dyn Coordinator>,
+) -> Vec<EarlierEpoch> {
+    let (Registrant::Host, Some(audit), Some(shipped)) =
+        (space.registrant, audit, driving.shipping.as_ref())
+    else {
+        return Vec::new();
+    };
+    let Some(RingKey(ring, _)) = space.keys.first() else {
+        return Vec::new();
+    };
+    let toward = audit.identifier().to_string();
+    let epochs = match shipped.shipping.handed_over_epochs(&toward) {
+        Ok(epochs) => epochs
+            .into_iter()
+            .filter(|epoch| *epoch < ring.epoch())
+            .collect::<std::collections::BTreeSet<u64>>(),
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.registration_earlier_unread",
+                component = "host",
+                audit_plane = %toward,
+                error = %error,
+                "the key epochs of what is handed over could not be read: the Host registers its \
+                 current key alone this pass"
+            );
+            return Vec::new();
+        }
+    };
+    if epochs.is_empty() {
+        return Vec::new();
+    }
+    let proved = match ring.earlier_epochs(&epochs) {
+        Ok(proved) => proved,
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.registration_earlier_unread",
+                component = "host",
+                audit_plane = %toward,
+                error = %error,
+                "the earlier key epochs could not be proved: the Host registers its current key \
+                 alone this pass"
+            );
+            return Vec::new();
+        }
+    };
+    let earlier: Vec<EarlierEpoch> = proved
+        .into_iter()
+        .filter_map(|statement| {
+            Some(EarlierEpoch {
+                epoch: statement.epoch,
+                suite: statement.suite,
+                keys: statement
+                    .keys
+                    .iter()
+                    .filter_map(permguard_host::keys::bundle::public_of)
+                    .map(|(_, public)| public)
+                    .collect(),
+                binding: statement.binding?,
+            })
+        })
+        .collect();
+    for epoch in &epochs {
+        if !earlier.iter().any(|held| held.epoch == *epoch) {
+            tracing::warn!(
+                event.name = "host.registration_earlier_unbound",
+                component = "host",
+                audit_plane = %toward,
+                epoch,
+                "an earlier key epoch signs what is handed over and the ring keeps no binding of \
+                 it: its seals go to the Audit Plane's quarantine"
+            );
+        }
+    }
+    earlier
+}
+
 /// The Host enrolled and its spaces' keys registered at the shared Planes reached, and each space
 /// that follows a Control Plane registered there.
 fn register(
@@ -277,6 +361,7 @@ fn register(
                 .iter()
                 .map(|key| key as &dyn RegisteringKey)
                 .collect(),
+            earlier: earlier_at(driving, space, audit),
         })
         .collect();
     let mut refused = runtime.block_on(registering.at_shared_planes(

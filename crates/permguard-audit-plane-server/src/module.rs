@@ -118,6 +118,36 @@ impl PlaneModule for AuditPlaneModule {
         !listening(config)
     }
 
+    /// Its documents and its gRPC health, which answer nobody in particular: the listener asks a
+    /// certificate without requiring one when it admits a recovery principal, and refuses a caller
+    /// with neither a certificate nor a token everywhere else.
+    fn open_paths(&self) -> Vec<String> {
+        vec![
+            "/".to_owned(),
+            "/version".to_owned(),
+            "/health".to_owned(),
+            "/grpc.health.v1.Health/".to_owned(),
+        ]
+    }
+
+    /// A listener of an Audit Plane that admits recovery principals (`auditPlane.recovery`) asks a
+    /// client certificate without requiring one, its key proved in the handshake, no authority
+    /// checked: who it is, the recovery principal by its fingerprint, is decided by the one route
+    /// that admits it, a restored Authority Plane's export (D-892); a token caller is unchanged.
+    fn client_trust(
+        &self,
+        context: &PlaneContext<'_>,
+    ) -> Option<Arc<dyn permguard_core::tls::ClientTrust>> {
+        let admits = self
+            .composition
+            .plane(context)
+            .is_some_and(|plane| !plane.recovery().is_empty());
+        admits.then(|| {
+            Arc::new(permguard_core::tls::ShownCertificate)
+                as Arc<dyn permguard_core::tls::ClientTrust>
+        })
+    }
+
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
         if !listening(config) {
             return Ok(());

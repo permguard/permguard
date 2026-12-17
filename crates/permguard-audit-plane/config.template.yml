@@ -72,3 +72,13 @@ auditPlane:
       tls:
         cert: /etc/permguard/attestation/audit-plane.pem
         key: /etc/permguard/attestation/audit-plane.key
+  # The recovery principals it admits: a restored Authority Plane issues no token until
+  # `restore reconcile` has run, so its own export is read here over mutual TLS, by the
+  # certificate of the recovery principal of its Host (`permguard host grants bootstrap`), and no
+  # token. Each admits that certificate, by its SHA-256 fingerprint, for the export of that Host's
+  # Authority Plane alone, `GET /audit/v1/recovery/hosts/{host_id}`, and the read is recorded;
+  # every other read still asks a token. With one stated, the listener asks a client certificate
+  # without requiring one.
+  # recovery:
+  #   - host: "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+  #     fingerprint: "sha256:<the SHA-256 of the recovery principal's certificate, in hex>"

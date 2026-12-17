@@ -408,10 +408,13 @@ dataPlane:
   # frontier acknowledges every stream it names. A Job that fails or reaches `jobDeadlineSeconds`
   # (a forced timeout) never authorizes it. Needs the data plane's Host listener, the coordinator's
   # (`coordinator`, or this release's control plane Host listener when empty), and:
-  #   credential.secretName: a Secret whose `secret.key` is the key file of a service account
-  #     scoped `membership.read` and `streams.read` on `host`, as `permguard authority keys create
-  #     --secret-out` writes it (`access_key: pgak_…` and `secret_key: pgsk_…`); mounted read-only,
-  #     root's and readable by the pod's group alone. Its tokens are obtained at the Authority
+  #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
+  #     certificate of an automated operator, a service account
+  #     (`…/authority-plane/tenants/administration/service-account/<name>`) attested by an authority
+  #     the Authority Plane trusts, never an access key (D-962); its own rights entry names
+  #     `membership.read` and `members.revoke` on the groups it drains, which it holds from
+  #     `production` on by its certificate alone; mounted read-only, root's and readable by the
+  #     pod's group alone. Its tokens, bound to that certificate, are obtained at the Authority
   #     Plane the Platform Plane names (`platform`).
   #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
   #     Platform and Authority Planes are proved under `platform.anchor`.

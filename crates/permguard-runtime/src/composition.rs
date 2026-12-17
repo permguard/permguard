@@ -2356,6 +2356,24 @@ impl Composition {
                 .context("opening the audit trails")?,
             )
         };
+        // Every record names the Audit Plane the record held names when it is written
+        // (`req1-iam-community.md` Audit Plane, Bound), from the first record of this start: an
+        // engine on a volume names the one the volume holds as it opens; one on a shared backend
+        // is told here, before any record, the platform record itself followed once the trail
+        // signs (below), so its own records name a key.
+        if let (None, Some(shared)) = (&volume, &shared)
+            && let Ok(Some(record)) =
+                permguard_host::platform::PlatformStore::load(shared.platform.as_ref())
+        {
+            audit_engine.name_audit_plane(record.audit().identifier.to_string());
+        }
+        // The Audit Plane's own space keeps its trail in its own store, never shipped (Audit Plane,
+        // One per Host): the records of its registrations stay there.
+        for placed in &placed {
+            if placed.space.kind() == permguard_core::identifier::Kind::AuditPlane {
+                audit_engine.keep_unshipped(*placed.space.plane_id().as_bytes());
+            }
+        }
         // On a shared backend the cursors of an audit query are issued under one root every
         // instance holds, sealed by the `file` custody's key-encryption key bound to this Host: the
         // next page is answered by whichever instance it reaches (WP-28.6).
@@ -3218,8 +3236,8 @@ impl Composition {
             &audit_engine,
         )?);
         // Every record names the Audit Plane the record held names when it is written
-        // (`req1-iam-community.md` Audit Plane, Bound): told once a record is held, and again at
-        // each one the Host follows.
+        // (`req1-iam-community.md` Audit Plane, Bound): told again at each record the Host
+        // follows.
         {
             let engine = Arc::clone(&audit_engine);
             platform.follow(Box::new(move |record| {

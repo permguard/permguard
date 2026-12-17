@@ -75,8 +75,8 @@ controlPlane:
       enabled: true
       addr: 0.0.0.0:6443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
@@ -85,8 +85,8 @@ controlPlane:
       enabled: true
       addr: 0.0.0.0:6443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.

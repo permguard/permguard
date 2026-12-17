@@ -166,3 +166,52 @@ inventory:
     startup_check(&config, Some(&parsed)).expect("the development partition's own Planes");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// D-961: the Platform Plane's listener takes its attestation's key by reference, held by the
+/// Host's custody (`pkcs11:`, `kms:`), as every Plane's attestation does: its listener names the
+/// reference, which the server signs through, never a file; its SVID stays refused (D-507).
+#[test]
+fn the_platform_planes_listener_takes_its_key_from_the_custody() {
+    let dir = scratch("custody");
+    permguard_host::attestation::testing::write_attestation(
+        &dir.join("platform-plane.pem"),
+        &dir.join("platform-plane.key"),
+        &format!("{PLANES}/platform-plane"),
+    )
+    .expect("the attestation");
+    let held = format!("{}", dir.join("platform-plane.key").display());
+    let text = serde_norway::to_string(&section(&dir))
+        .expect("YAML")
+        .replace(&held, "pkcs11:platform-plane");
+    let value: permguard_core::Value = serde_norway::from_str(&text).expect("YAML");
+    let settings = platform_plane_settings(&value).expect("a custody key is taken");
+    let keys = PlaneSettingKeys::PLATFORM;
+    let setting = |key: &str| {
+        settings
+            .iter()
+            .find(|(held, _)| held == key)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        setting(keys.http().tls.key).as_deref(),
+        Some("pkcs11:platform-plane"),
+        "the listener names the key the custody holds"
+    );
+    assert_eq!(
+        setting(keys.attestation().key).as_deref(),
+        Some("pkcs11:platform-plane")
+    );
+    let listener = permguard_core::planes::settings::tls_for(&config(settings), keys.http().tls)
+        .expect("its listener's TLS")
+        .expect("served over TLS");
+    assert_eq!(listener.held_key(), Some("pkcs11:platform-plane"));
+    let svid: permguard_core::Value = serde_norway::from_str(&text.replace(
+        "attestation:\n  cert:",
+        "attestation:\n  spiffe: { socket: unix:///run/spire.sock, id: spiffe://acme.com/platform }\n  x_cert:",
+    ))
+    .expect("YAML");
+    assert!(
+        platform_plane_settings(&svid).is_err(),
+        "an SVID stays refused"
+    );
+}

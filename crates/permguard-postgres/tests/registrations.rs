@@ -571,6 +571,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
                     identifier: space.identifier.clone(),
                     attestation: attesting,
                     keys: vec![&data],
+                    earlier: Vec::new(),
                 },
                 NOW,
             )
@@ -658,6 +659,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
                 identifier: space.identifier.clone(),
                 attestation: &renewed,
                 keys: vec![&data],
+                earlier: Vec::new(),
             },
             NOW,
         )

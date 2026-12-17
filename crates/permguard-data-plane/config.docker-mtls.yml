@@ -71,8 +71,8 @@ dataPlane:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.
@@ -81,8 +81,8 @@ dataPlane:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
         # mTLS: every caller proves its certificate's key in the handshake, with no authority
         # named here; who it is and what it may do is in its token, which it gets at the
         # Authority Plane's /token for the same certificate.

@@ -186,17 +186,7 @@ impl pb::audit_service_server::AuditService for Served {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let answered = self.plane.export(&actor, &asked.tenant, &asked.trail);
-        self.answer(answered, |export| pb::TrailExport {
-            trail: Some(trail(export.trail)),
-            records: export.records.into_iter().map(record).collect(),
-            checkpoints: export
-                .checkpoints
-                .into_iter()
-                .map(|checkpoint| pb::AuditCheckpoint {
-                    envelope: checkpoint.envelope,
-                })
-                .collect(),
-        })
+        self.answer(answered, trail_export)
     }
 
     async fn query_records(
@@ -243,5 +233,52 @@ impl pb::audit_service_server::AuditService for Served {
         let asked = request.into_inner();
         let answered = self.plane.host(&actor, &asked.host_id);
         self.answer(answered, host)
+    }
+
+    async fn export_recovery(
+        &self,
+        request: Request<pb::ExportRecoveryRequest>,
+    ) -> Result<Response<pb::RecoveryExport>, Status> {
+        let shown = request
+            .extensions()
+            .get::<Arc<permguard_core::PeerIdentity>>()
+            .map(|peer| peer.fingerprint().to_owned());
+        let asked = request.into_inner();
+        let plane = Arc::clone(&self.plane);
+        let read = tokio::task::spawn_blocking(move || {
+            let recovering = plane.recovering(shown.as_deref(), &asked.host_id)?;
+            let export = plane.recovery_export(&recovering)?;
+            Ok::<_, Refusal>((recovering, export))
+        })
+        .await
+        .map_err(|error| Status::internal(format!("the call did not finish: {error}")))?;
+        let answered = match read {
+            Ok((recovering, export)) => self
+                .plane
+                .record_recovery(&recovering, &export)
+                .await
+                .map(|()| export),
+            Err(refusal) => Err(refusal),
+        };
+        self.answer(answered, |export| pb::RecoveryExport {
+            host_id: export.host_id,
+            plane_id: export.plane_id,
+            identifier: export.identifier,
+            trails: export.trails.into_iter().map(trail_export).collect(),
+        })
+    }
+}
+
+fn trail_export(export: permguard_audit_plane::reads::TrailExport) -> pb::TrailExport {
+    pb::TrailExport {
+        trail: Some(trail(export.trail)),
+        records: export.records.into_iter().map(record).collect(),
+        checkpoints: export
+            .checkpoints
+            .into_iter()
+            .map(|checkpoint| pb::AuditCheckpoint {
+                envelope: checkpoint.envelope,
+            })
+            .collect(),
     }
 }

@@ -8,7 +8,7 @@
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
 //! | 1-3  | an access key and its secret; or the certificate the handshake proved, chaining to the one `active` authority whose prefix is the longest for its URI SAN, within its CRL, read in the token's transaction; or an X.509-SVID, chaining to the bundle of the trust domain in its SAN, held within `bundle.max_age`, its SPIFFE ID mapped by exactly one rule of that authority to an identifier whose longest prefix is that authority's |
-//! | 4    | the URI SAN equals `client_id`: it becomes `sub`, or the identifier an SVID's SPIFFE ID maps to; a service account, and for an SVID any principal, is never attested |
+//! | 4    | the URI SAN equals `client_id`: it becomes `sub`, or the identifier an SVID's SPIFFE ID maps to; a service account only when it is held `active` (D-962), and a person never by an SVID |
 //! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector |
 //! | 7    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
 //! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
@@ -412,6 +412,24 @@ impl Authority {
         })
     }
 
+    /// Whether `identifier`, when it is a service account, is one of its tenant held `active`: an
+    /// automated operator proves itself with a certificate or an SVID (D-962), and a suspended or
+    /// deleted account gets no token whatever proves it, as with its access keys.
+    fn account_stands(&self, identifier: &Identifier) -> Result<(), &'static str> {
+        if identifier.principal() != Some(permguard_core::identifier::Principal::ServiceAccount) {
+            return Ok(());
+        }
+        let (Some(tenant), Some(name)) = (identifier.tenant(), identifier.name()) else {
+            return Err("a service account names its tenant and its name");
+        };
+        match self.accounts.get(tenant, name.as_str()) {
+            Ok(Some(account)) if account.status == Status::Active => Ok(()),
+            Ok(Some(_)) => Err("the service account is not active"),
+            Ok(None) => Err("no such service account in its tenant"),
+            Err(_) => Err("the service accounts could not be read"),
+        }
+    }
+
     /// The certificate chain the handshake proved, verified again in the token's transaction
     /// against the authorities read there: the one whose prefix is the longest for the identifier
     /// `client_id` names, `active`, its anchors and CRL in force. `invalid_client` otherwise,
@@ -445,9 +463,6 @@ impl Authority {
             .map_err(|_| refuse("client_id is no identifier"))?;
         if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
             return Err(refuse("an identifier of another trust domain or partition"));
-        }
-        if !authorities::attests(&identifier) {
-            return Err(refuse("a service account proves itself with its key"));
         }
         if identifier.kind() == Kind::AuthorityPlane
             && identifier.principal().is_some()
@@ -486,6 +501,7 @@ impl Authority {
         if proved.identifier != identifier {
             return Err(refuse("the URI SAN is not client_id"));
         }
+        self.account_stands(&identifier).map_err(refuse)?;
         Ok(Proved {
             identifier,
             method: Method::TlsClientAuth,
@@ -554,8 +570,15 @@ impl Authority {
                 last = "it maps to an identifier of another trust domain or partition";
                 continue;
             }
-            if identifier.principal().is_some() {
-                last = "SPIFFE attests workloads, never a principal";
+            // A workload, or the service account an automated operator is (D-962): never a person.
+            if identifier.principal().is_some_and(|principal| {
+                principal != permguard_core::identifier::Principal::ServiceAccount
+            }) {
+                last = "SPIFFE attests workloads and service accounts, never a person";
+                continue;
+            }
+            if let Err(why) = self.account_stands(&identifier) {
+                last = why;
                 continue;
             }
             let longest = authorities::attesting(&held, &identifier).is_some_and(|(by, _)| {

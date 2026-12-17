@@ -148,6 +148,22 @@ pub trait ClientTrust: Send + Sync {
     fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String>;
 }
 
+/// What a listener that asks a client certificate without requiring one checks of a certificate
+/// shown when it names no authority: its key proved in the handshake and its dates, checked
+/// before this. Who the certificate names is decided by the token bound to it, or by the one
+/// route that pins it by its fingerprint: the Operations API's recovery principal, the Audit
+/// Plane's for a restored Authority Plane's export.
+pub struct ShownCertificate;
+
+impl ClientTrust for ShownCertificate {
+    fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {
+        if chain.is_empty() {
+            return Err("no certificate was shown".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// Who a server must prove it is (`req1-iam-community.md` Who the server is): a Host reaches the
 /// Platform Plane and the Planes it names only when each shows the attestation of the identifier
 /// expected, chained to `platform.anchor`, and a peer only when it shows the identifier expected
@@ -236,6 +252,15 @@ impl TlsSettings {
         &self.key
     }
 
+    /// The reference of a key the Host's custody holds, `pkcs11:<label>` or `kms:<name>`, when the
+    /// key is one rather than a file: a listener serving the attestation of its Plane, whose key
+    /// is held (D-961), signs its handshakes through the custody.
+    pub fn held_key(&self) -> Option<&str> {
+        self.key
+            .to_str()
+            .filter(|text| crate::attestation::is_held_reference(text))
+    }
+
     /// Returns the lowest protocol version accepted.
     pub fn min_version(&self) -> TlsVersion {
         self.min_version
@@ -246,9 +271,11 @@ impl TlsSettings {
         self.reload
     }
 
-    /// Returns every file this material is made of, which is what a watcher watches.
+    /// Returns every file this material is made of, which is what a watcher watches: the key too,
+    /// unless the Host's custody holds it.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
-        [self.certificate.as_path(), self.key.as_path()].into_iter()
+        let key = self.held_key().is_none().then_some(self.key.as_path());
+        std::iter::once(self.certificate.as_path()).chain(key)
     }
 
     /// Reports whether a client certificate is demanded: `client_auth: attestation`.
@@ -280,7 +307,12 @@ impl TlsSettings {
 
         Self {
             certificate: resolve(&self.certificate),
-            key: resolve(&self.key),
+            // A key the Host's custody holds is named by its reference, never a path.
+            key: if self.held_key().is_some() {
+                self.key.clone()
+            } else {
+                resolve(&self.key)
+            },
             client_auth: self.client_auth,
             min_version: self.min_version,
             reload: self.reload,
@@ -289,10 +321,11 @@ impl TlsSettings {
 
     /// Checks the settings name files that exist, resolving relative paths against `working_dir`.
     pub fn validate_in(&self, working_dir: &Path) -> Result<()> {
-        for (what, path) in [
-            ("certificate", self.certificate.as_path()),
-            ("private key", self.key.as_path()),
-        ] {
+        for (what, path) in std::iter::once(("certificate", self.certificate.as_path())).chain(
+            self.held_key()
+                .is_none()
+                .then_some(("private key", self.key.as_path())),
+        ) {
             let resolved = if path.is_absolute() {
                 path.to_path_buf()
             } else {

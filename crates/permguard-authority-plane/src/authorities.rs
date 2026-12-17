@@ -10,7 +10,7 @@
 //! | Longest match              | [`attesting`]: the one authority whose prefix is the longest that covers an identifier, whatever its state |
 //! | States                     | [`State`]: only `active` attests; what a disabled or retired one covers is refused, never passed to a shorter one |
 //! | What a tenant's attests    | [`check`]: its prefixes inside its tenant's identifiers (`authority_forbidden`) |
-//! | Service accounts           | never attested: [`attests`]                                  |
+//! | Service accounts           | attested as any principal, when it exists and is active: an automated operator proves itself with a certificate or an SVID, never only an access key (D-962) |
 //!
 //! | Format   | Attests with                                                                  |
 //! | -------- | ----------------------------------------------------------------------------- |
@@ -22,7 +22,7 @@
 //! bundle or a CRL, is the authority's material, [`Fetched`], kept in the same item.
 
 use permguard_core::extension::{AuthorityRef, Owner};
-use permguard_core::identifier::{Identifier, Principal, Tenant};
+use permguard_core::identifier::{Identifier, Tenant};
 use serde::{Deserialize, Serialize};
 
 use crate::key::{self, Key};
@@ -555,12 +555,6 @@ pub fn attesting<'a>(
         .max_by_key(|(_, prefix)| prefix.depth())
 }
 
-/// Whether `identifier` may be attested at all: a service account proves itself with its key,
-/// never with an attestation.
-pub fn attests(identifier: &Identifier) -> bool {
-    identifier.principal() != Some(Principal::ServiceAccount)
-}
-
 /// Every prefix of `authorities` that also names `prefix`, but `of`'s: two authorities never hold
 /// the same prefix.
 pub fn holder_of<'a>(authorities: &'a [Trusted], prefix: &Key, of: &str) -> Option<&'a Trusted> {
@@ -698,20 +692,6 @@ mod tests {
             "taking the prefix away would pass it to the shorter one"
         );
         assert!(holder_of(&both, prefix, &ca.key()).is_some());
-    }
-
-    #[test]
-    fn a_service_account_is_never_attested() {
-        let account = Identifier::parse(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
-        )
-        .expect("an identifier");
-        assert!(!attests(&account));
-        let person = Identifier::parse(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
-        )
-        .expect("an identifier");
-        assert!(attests(&person));
     }
 
     fn spiffe(bundle: Option<BundleEndpoint>, anchors: Vec<String>) -> Trusted {

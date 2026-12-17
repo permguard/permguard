@@ -985,6 +985,7 @@ fn registration_samples() -> Vec<Sample> {
         challenge: CHALLENGE.to_owned(),
         issued_at: 1_797_096_425,
         expires_at: 1_797_182_825,
+        earlier: Vec::new(),
     };
     vec![
         sample(

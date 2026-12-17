@@ -506,13 +506,19 @@ pub fn of_plane(
         .mutations(domain)
         .map_err(|error| error.to_string())?
         .ok_or("the Host composes no mutation transaction")?;
-    Registrar::open_in(domain, space, store, mutations)
+    let kind = registration
+        .space()
+        .ok_or("the Host gives the Plane no space")?
+        .kind();
+    Registrar::open_in(domain, kind, space, store, mutations)
 }
 
 /// The registrations of one coordinating space.
 pub struct Registrar {
     domain: &'static str,
     space: PlaneId,
+    /// The root of the space's Plane, `plane/<plane>`: its trails, where its changes are recorded.
+    root: String,
     store: Arc<dyn RegistrationStore>,
     mutations: MutationHandle,
     /// Serializes this process's changes; the store's revision fences other instances'.
@@ -526,24 +532,32 @@ impl std::fmt::Debug for Registrar {
 }
 
 impl Registrar {
-    /// The registrations of `space` kept by `store`, changed through `mutations`, the domain
-    /// [`DOMAIN`] numbered by the space's `security_seq`; the changes a crash left open resolved
-    /// first.
+    /// The registrations of the Control Plane's space `space` kept by `store`, changed through
+    /// `mutations`, the domain [`DOMAIN`] numbered by the space's `security_seq`; the changes a
+    /// crash left open resolved first.
     pub fn open(
         space: PlaneId,
         store: Arc<dyn RegistrationStore>,
         mutations: MutationHandle,
     ) -> Result<Self, String> {
-        Self::open_in(DOMAIN, space, store, mutations)
+        Self::open_in(DOMAIN, Kind::ControlPlane, space, store, mutations)
     }
 
-    /// The same in the mutation domain `domain`, which `mutations` is the handle of.
+    /// The same for the space of the Plane of `kind`, in the mutation domain `domain`, which
+    /// `mutations` is the handle of: its changes are recorded in that space's own trail, under its
+    /// Plane's root.
     pub fn open_in(
         domain: &'static str,
+        kind: Kind,
         space: PlaneId,
         store: Arc<dyn RegistrationStore>,
         mutations: MutationHandle,
     ) -> Result<Self, String> {
+        let root = kind
+            .as_str()
+            .strip_suffix("-plane")
+            .map(|plane| format!("plane/{plane}"))
+            .ok_or_else(|| format!("a `{kind}` space coordinates no registration"))?;
         mutations
             .recover(&RegistryDomain {
                 name: domain,
@@ -553,6 +567,7 @@ impl Registrar {
         Ok(Self {
             domain,
             space,
+            root,
             store,
             mutations,
             serial: Mutex::new(()),
@@ -781,6 +796,18 @@ impl Registrar {
             registration
                 .verify((suite, &public), attestation)
                 .map_err(forbidden)?;
+            // An earlier `host.operations` epoch is proved by the identity's binding of it, under
+            // the identity the Host enrolled with, never by a key's own signature (D-942).
+            if !body.earlier.is_empty() {
+                let enrollment = URL_SAFE_NO_PAD
+                    .decode(&host.enrollment)
+                    .ok()
+                    .and_then(|bytes| Enrollment::decode(&bytes).ok())
+                    .ok_or_else(|| unavailable("an enrolled Host's enrollment does not read"))?;
+                for earlier in &body.earlier {
+                    earlier.prove(enrollment.identity()).map_err(forbidden)?;
+                }
+            }
             let mut seen = BTreeSet::new();
             for key in &body.keys {
                 if !seen.insert(key.digest()) {
@@ -1128,8 +1155,8 @@ impl Registrar {
     }
 
     /// The record of `change`, whole, with the number `taken` of the space's `security_seq`, in
-    /// the operation `applying` names: written before the registry, so a change its trail does
-    /// not take writes nothing.
+    /// the operation `applying` names, in the space's own trail under its Plane's root, never the
+    /// Host's: written before the registry, so a change its trail does not take writes nothing.
     fn record(
         &self,
         applying: &crate::operations::mutation::Applying<'_>,
@@ -1157,6 +1184,7 @@ impl Registrar {
             .with_outcome(AuditOutcome::Ok)
             .on(target)
             .in_space(*self.space.as_bytes())
+            .in_resource(&self.root)
             .with_facts(&facts);
         self.mutations
             .engine()

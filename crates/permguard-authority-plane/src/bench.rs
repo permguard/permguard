@@ -928,9 +928,11 @@ fn a_workload_gets_a_token_bound_to_its_certificate() {
 }
 
 /// SEC-030: an identifier is attested only by the authority whose prefix is the longest that
-/// covers it, never a shorter one when it is disabled, and never a service account.
+/// covers it, never a shorter one when it is disabled; a service account, an automated operator
+/// proved by its certificate (D-962, which amends SEC-030's "never a service account"), only while
+/// its tenant holds it active.
 #[test]
-fn sec_030_only_the_longest_prefix_attests_and_never_a_service_account() {
+fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held() {
     let bench = bench("sec-030");
     let spire_ca = Ca::new("acme spire", None);
     let payments = "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01";
@@ -977,7 +979,23 @@ fn sec_030_only_the_longest_prefix_attests_and_never_a_service_account() {
             bench.issue(&Bench::attested(&bench.ca, BILLING, None)),
             Err(TokenRefusal::InvalidClient)
         ),
-        "a service account proves itself with its key only"
+        "no certificate attests a service account its tenant does not hold"
+    );
+    account_with_key(&bench, Tenant::Application, "billing", now());
+    bench.seed(entry(
+        BILLING,
+        &[(
+            CP,
+            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+        )],
+    ));
+    let token = bench
+        .issue(&Bench::attested(&bench.ca, BILLING, Some(CP)))
+        .expect("an automated operator, by its certificate");
+    assert_eq!(token["sub"], BILLING);
+    assert_eq!(
+        token["permguard_attestation"]["method"], "tls_client_auth",
+        "{token}"
     );
 }
 

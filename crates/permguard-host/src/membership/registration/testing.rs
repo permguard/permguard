@@ -234,6 +234,7 @@ pub fn body<'k>(
             challenge,
             issued_at: NOW,
             expires_at: NOW + LIFETIME,
+            earlier: Vec::new(),
         },
         signers,
     )

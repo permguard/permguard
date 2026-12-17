@@ -98,6 +98,12 @@ pub const HOST: &str = "host";
 pub const CONTROL: &str = "plane/control";
 pub const DATA: &str = "plane/data";
 pub const AUTHORITY: &str = "plane/authority";
+/// The root of the space that acts, for an action the Host records for whichever of its spaces
+/// does it, such as a coordinating space's registrations: a record of it names its space
+/// (`in_space`) and is kept under that space's own Plane, `plane/<plane>`, in that space's trails,
+/// never in another space's nor in the Host's own (`req1-iam-community.md` Audit Plane: "Kept apart
+/// from each space's trail").
+pub const SPACE: &str = "plane";
 
 /// The action of a trail's handover record (`req1-iam-community.md` Changing the Audit Plane).
 pub const HANDOVER: &str = "audit.handover";
@@ -497,32 +503,32 @@ pub const REGISTRY: &[ActionSchema] = &[
     },
     // Key registration at a coordinating space (`req1-iam-community.md` Key registration): each
     // enrollment, registration, Host revoked, key revoked and report acknowledged, recorded at each
-    // phase, and the change whole with the coordinator space's `security_seq`, which `restore
-    // reconcile` replays.
+    // phase, and the change whole with the coordinator space's `security_seq`, in that space's own
+    // trail, which `restore reconcile` replays.
     mutation(
         crate::membership::registration::registrar::AUDIT_ENROLLED,
-        HOST,
+        SPACE,
     ),
     mutation(
         crate::membership::registration::registrar::AUDIT_REGISTERED,
-        HOST,
+        SPACE,
     ),
     mutation(
         crate::membership::registration::registrar::AUDIT_HOST_REVOKED,
-        HOST,
+        SPACE,
     ),
     mutation(
         crate::membership::registration::registrar::AUDIT_KEY_REVOKED,
-        HOST,
+        SPACE,
     ),
     mutation(
         crate::membership::registration::registrar::AUDIT_REPORTED,
-        HOST,
+        SPACE,
     ),
     ActionSchema {
         action: crate::membership::registration::registrar::AUDIT_RECORDED,
         class: Class::Security,
-        root: HOST,
+        root: SPACE,
         facts: &[
             ("change", FactType::Text(16)),
             ("after", FactType::Text(48 * 1024)),
@@ -531,6 +537,20 @@ pub const REGISTRY: &[ActionSchema] = &[
         ],
         max_bytes: 64 * 1024,
         phases: true,
+    },
+    // A restored Authority Plane's export read at the Audit Plane by the recovery principal's
+    // certificate, with no token (D-892): recorded in the Audit Plane's own trail.
+    ActionSchema {
+        action: "audit.recovery.read",
+        class: Class::Security,
+        root: "plane/audit",
+        facts: &[
+            ("host_id", FactType::Text(36)),
+            ("plane_id", FactType::Text(36)),
+            ("trails", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
     },
     // The platform record (`req1-iam-community.md` Platform Plane): each document the Host
     // follows, with the digests before and after, and each it refuses to follow.
@@ -1020,7 +1040,7 @@ pub fn registry_with(actions: impl IntoIterator<Item = ActionSchema>) -> Arc<[Ac
 }
 
 /// Refuses a registry with an action named twice, an action that is not `<domain>.<verb>`, a
-/// fact named as a forbidden one or a root outside the three the Host assigns.
+/// fact named as a forbidden one or a root outside those the Host assigns.
 pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for schema in registry {
@@ -1050,7 +1070,7 @@ pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
             .strip_prefix("plane/")
             .zip(schema.action.split('.').next())
             .is_some_and(|(root, domain)| root == domain);
-        if ![HOST, CONTROL, DATA, AUTHORITY].contains(&schema.root) && !own_root {
+        if ![HOST, CONTROL, DATA, AUTHORITY, SPACE].contains(&schema.root) && !own_root {
             return Err(format!(
                 "`{}` names the root `{}`, which the Host does not assign",
                 schema.action, schema.root
@@ -1187,6 +1207,8 @@ struct Inner {
     unsealed: Mutex<std::collections::BTreeSet<(Class, String)>>,
     /// The trails the witness left a checkpoint of unanswered: `audit_witness` likewise.
     unwitnessed: Mutex<std::collections::BTreeSet<(Class, String)>>,
+    /// The spaces whose trails the Host keeps and never ships: the Audit Plane's own.
+    unshipped: std::sync::RwLock<std::collections::BTreeSet<[u8; 16]>>,
 }
 
 /// A trail the Host holds, with the plane id of the space it is kept apart in, when it is.
@@ -1399,6 +1421,7 @@ impl Engine {
             shared_cursors: OnceLock::new(),
             unsealed: Mutex::new(std::collections::BTreeSet::new()),
             unwitnessed: Mutex::new(std::collections::BTreeSet::new()),
+            unshipped: std::sync::RwLock::new(std::collections::BTreeSet::new()),
         });
         let (sender, receiver) = std::sync::mpsc::sync_channel::<Box<AuditRecord>>(queue);
         let writer = {
@@ -1566,10 +1589,40 @@ impl Engine {
             .collect()
     }
 
+    /// Keeps the trails of the space `plane_id` out of what the Host ships from now on: the Audit
+    /// Plane's own space, which keeps its trail in its own store (`req1-iam-community.md` Audit
+    /// Plane, One per Host: "but not the Audit Plane's own space").
+    pub fn keep_unshipped(&self, plane_id: [u8; 16]) {
+        self.inner
+            .unshipped
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plane_id);
+    }
+
+    /// What the Host ships to its Audit Plane (`req1-iam-community.md` Audit Plane, One per Host):
+    /// [`Engine::every_trail`] but those of a space that keeps its own ([`Engine::keep_unshipped`]).
+    pub fn shipped_trails(&self) -> Result<Vec<HeldTrail>, Refused> {
+        let unshipped = self
+            .inner
+            .unshipped
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Ok(self
+            .every_trail()?
+            .into_iter()
+            .filter(|(apart, _, resource)| {
+                apart
+                    .or_else(|| self.space_of(resource))
+                    .is_none_or(|space| !unshipped.contains(&space))
+            })
+            .collect())
+    }
+
     /// Every trail the Host holds by class and resource, those a space keeps apart beside another
-    /// Plane of its kind included, each with that space: what the Host ships to its Audit Plane
-    /// (`req1-iam-community.md` Audit Plane, One per Host). A trail whose `META.cbor` cannot be
-    /// read refuses the listing rather than being skipped.
+    /// Plane of its kind included, each with that space. A trail whose `META.cbor` cannot be read
+    /// refuses the listing rather than being skipped.
     pub fn every_trail(&self) -> Result<Vec<HeldTrail>, Refused> {
         self.trails()?
             .into_iter()
@@ -2035,6 +2088,10 @@ impl Inner {
         event: &AuditEvent<'_>,
         policy: Option<&dyn Pseudonymizer>,
     ) -> Result<AuditRecord, Refused> {
+        if schema.root == SPACE {
+            let resource = self.space_root(schema, event)?;
+            return self.assemble(schema, event, resource, policy);
+        }
         let resource = match event.resource() {
             None => schema.root.to_owned(),
             Some(narrowed)
@@ -2057,6 +2114,64 @@ impl Inner {
             }
         };
         self.assemble(schema, event, resource, policy)
+    }
+
+    /// The resource of a record of an action rooted at [`SPACE`]: the root of the Plane whose
+    /// space the record names, `plane/<plane>`, which the event names or the space gives, kept in
+    /// that space's trails; a record naming neither a space nor a resource is the Host's own. A
+    /// record naming a resource and no space, another space's resource, or a Plane whose trails
+    /// are not that space's is refused: no space writes in another's trail. A space the trails do
+    /// not run, beside no space of its Plane, is kept under its resource in the Host's own trail,
+    /// as every record of a Plane the trails run no space for.
+    fn space_root(&self, schema: &ActionSchema, event: &AuditEvent<'_>) -> Result<String, Refused> {
+        let refused = |why: String| Refused::Resource(format!("`{}` {why}", schema.action));
+        // A record naming no space and no resource is the Host's own: a mutation run in no
+        // space, which names no plane id and so stays in the Host's trail.
+        let Some(space) = event.space() else {
+            return match event.resource() {
+                None => Ok(HOST.to_owned()),
+                Some(resource) => Err(refused(format!(
+                    "names `{resource}` and no space: a space's root is recorded in that space"
+                ))),
+            };
+        };
+        // The space's own root when the record narrows none: a phase of a mutation its space's
+        // domain applies.
+        let root = self.trails.root_of(&space);
+        let resource = match (event.resource(), &root) {
+            (Some(resource), _) => resource,
+            (None, Some(root)) => root.as_str(),
+            (None, None) => {
+                return Err(refused(format!(
+                    "names the space {}, which the Host does not run",
+                    crate::spaces::PlaneId::from_bytes(space)
+                )));
+            }
+        };
+        let a_plane = resource
+            .strip_prefix("plane/")
+            .is_some_and(|plane| !plane.is_empty() && !plane.contains('/'));
+        if !a_plane {
+            return Err(refused(format!(
+                "is recorded under its space's Plane, `plane/<plane>`, and names `{resource}`"
+            )));
+        }
+        // A space kept apart beside another Plane of its kind keeps the record in its own trails
+        // by its plane id; any other space is the one the trails keep `plane/<plane>` in. Trails
+        // that run neither the space nor that Plane keep it under `plane/<plane>` in the Host's
+        // own, as they keep every record of a Plane they run no space for: only trails that name
+        // another space, or another root for this one, refuse it.
+        let own = self.apart.contains_key(&space)
+            || match self.trails.space_of(resource) {
+                Some(held) => held == space,
+                None => root.is_none(),
+            };
+        if !own {
+            return Err(refused(format!(
+                "names `{resource}`, whose trails are not those of the space it names"
+            )));
+        }
+        Ok(resource.to_owned())
     }
 
     /// The record of `event` under `schema`, in the trail of `resource`, checked already.
@@ -2093,9 +2208,11 @@ impl Inner {
         }
         let principal = self.principal(event.subject(), &resource, policy)?;
         let component = match schema.root {
-            CONTROL => "control-plane",
-            DATA => "data-plane",
-            _ => "host",
+            CONTROL => "control-plane".to_owned(),
+            DATA => "data-plane".to_owned(),
+            // The Plane whose space acts: `plane/<plane>`, checked already.
+            SPACE => format!("{}-plane", resource.trim_start_matches("plane/")),
+            _ => "host".to_owned(),
         };
         let record = AuditRecord {
             trail: format!("{}:{resource}", schema.class.as_str()),
@@ -2105,7 +2222,7 @@ impl Inner {
             host_id: self.stamp.host_id,
             boot_id: self.stamp.boot_id,
             plane_id: event.space().or_else(|| self.trails.space_of(&resource)),
-            component: component.to_owned(),
+            component,
             action: schema.action.to_owned(),
             principal,
             issuer: event.issuer().map(ToOwned::to_owned),

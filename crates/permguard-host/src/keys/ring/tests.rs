@@ -1698,3 +1698,52 @@ fn sec_027_a_key_document_counts_only_the_keys_the_hosts_identity_attests() {
     .expect("encoded");
     assert!(held.verify(&seal).is_err());
 }
+
+/// D-942: an earlier epoch is proved by what the ring kept of it, the set it published then and
+/// the identity's binding of that set, which a verifier holding only the identity checks; the
+/// epoch signing now is no earlier one, and an epoch the ring never bound proves nothing.
+#[test]
+fn an_earlier_epoch_is_proved_by_the_set_and_the_binding_the_ring_kept_of_it() {
+    let fixture = Fixture::new("earlier");
+    let identity = identity(&fixture);
+    let ring = fixture.ring().with_binder(identity.clone());
+    ring.maintain().expect("first");
+    let first = ring.epoch();
+    let first_set = ring.statement().expect("statement");
+    ring.rotate(&Applying::for_tests(2), first)
+        .expect("rotated");
+    assert!(ring.epoch() > first, "a new epoch");
+
+    let proved = ring
+        .earlier_epochs(&[first, ring.epoch(), first + 100].into_iter().collect())
+        .expect("proved");
+    assert_eq!(proved.len(), 1, "the earlier epoch alone");
+    let earlier = &proved[0];
+    assert_eq!(
+        (earlier.epoch, earlier.key_set_digest, &earlier.keys),
+        (first, first_set.key_set_digest, &first_set.keys),
+        "the set as it was published at that epoch"
+    );
+    let thumbprints: Vec<String> = earlier
+        .keys
+        .iter()
+        .map(|jwk| {
+            permguard_objects::crypto::thumbprint::split_kid(&jwk.kid)
+                .expect("a kid")
+                .1
+                .to_owned()
+        })
+        .collect();
+    let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+    let digest = key_set_digest(DATA_ATTEST, first, earlier.suite, &refs).expect("digest");
+    let public = identity.public_key();
+    let binding = attested_binding(
+        earlier.binding.as_deref().expect("bound"),
+        public.suite,
+        &public.bytes,
+        &identity.host_id(),
+        DATA_ATTEST,
+    )
+    .expect("the identity's binding");
+    assert_eq!((binding.epoch, binding.key_set_digest), (first, digest));
+}

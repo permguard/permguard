@@ -248,11 +248,11 @@ impl AuditPlane for Registering<'_> {
     }
 }
 
-/// Every trail of the Host, its own and its spaces', by space then trail, with its last record
+/// Every trail the Host ships, its own and its spaces', by space then trail, with its last record
 /// and its last checkpoint: what a heartbeat states.
 pub fn heads(engine: &Engine) -> Result<Vec<TrailHead>, String> {
     let mut heads = Vec::new();
-    for (apart, class, resource) in engine.every_trail().map_err(|error| error.to_string())? {
+    for (apart, class, resource) in engine.shipped_trails().map_err(|error| error.to_string())? {
         let plane_id = apart.or_else(|| engine.space_of(&resource));
         let Some(store) = engine.trail_view_in(apart, class, &resource)? else {
             continue;
@@ -544,6 +544,7 @@ mod tests {
         let made = Made {
             attestation: "a".to_owned(),
             keys: Vec::new(),
+            earlier: Vec::new(),
             boot_id: uuid_text(&BOOT),
             generation_kind: "claim".to_owned(),
             generation: 1,

@@ -30,13 +30,31 @@ use permguard_core::{ClientAuth, TlsSettings, TlsVersion};
 use crate::digest::digest;
 pub use permguard_tls::{load_certificates, load_key};
 
+/// A key the Host's custody holds, which a listener's handshake signs through (D-961).
+pub type HeldKey = Arc<dyn rustls::sign::SigningKey>;
+
 /// Builds the TLS configuration a listener serves with: `trust`, when given, is what the
-/// Authority Plane's own listener verifies a presented client certificate against.
+/// Authority Plane's own listener verifies a presented client certificate against; `held`, the
+/// key the Host's custody holds when the settings name one by its reference.
 pub fn server_config(
     settings: &TlsSettings,
     trust: Option<&Arc<dyn ClientTrust>>,
+    held: Option<&HeldKey>,
 ) -> Result<Arc<ServerConfig>> {
-    Ok(build(settings, trust)?.config)
+    Ok(build(settings, trust, held)?.config)
+}
+
+/// The one certificate a listener serves, its key held by the Host's custody.
+#[derive(Debug)]
+struct HeldCertificate(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for HeldCertificate {
+    fn resolve(
+        &self,
+        _hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(Arc::clone(&self.0))
+    }
 }
 
 /// The configuration of a listener that serves `attestations`, each picked by its server name: TLS
@@ -72,7 +90,11 @@ pub(crate) struct Built {
 ///
 /// The fingerprint is what makes a reload verifiable: a log record saying material was re-read, with
 /// no way to tell whether it is the same material, is a record that answers nothing.
-pub(crate) fn build(settings: &TlsSettings, trust: Option<&Arc<dyn ClientTrust>>) -> Result<Built> {
+pub(crate) fn build(
+    settings: &TlsSettings,
+    trust: Option<&Arc<dyn ClientTrust>>,
+    held: Option<&HeldKey>,
+) -> Result<Built> {
     // rustls asks for a process-wide provider; installing it more than once is not an error worth
     // reporting, because the second caller wanted exactly what the first one installed.
     // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
@@ -80,7 +102,6 @@ pub(crate) fn build(settings: &TlsSettings, trust: Option<&Arc<dyn ClientTrust>>
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let certificates = load_certificates(settings.certificate())?;
-    let key = load_key(settings.key())?;
 
     let leaf = certificates
         .first()
@@ -103,18 +124,29 @@ pub(crate) fn build(settings: &TlsSettings, trust: Option<&Arc<dyn ClientTrust>>
         }
         (ClientAuth::None, None) => None,
     };
-    let mut config = match verifier {
+    let builder = match verifier {
         Some(verifier) => builder.with_client_cert_verifier(verifier),
         None => builder.with_no_client_auth(),
-    }
-    .with_single_cert(certificates, key)
-    .with_context(|| {
-        format!(
-            "using the certificate {} with the key {}",
-            settings.certificate().display(),
-            settings.key().display()
-        )
-    })?;
+    };
+    let mut config = match (settings.held_key(), held) {
+        // The key the custody holds signs every handshake; the certificate is read as a file's is.
+        (Some(_), Some(held)) => builder.with_cert_resolver(Arc::new(HeldCertificate(Arc::new(
+            rustls::sign::CertifiedKey::new(certificates, Arc::clone(held)),
+        )))),
+        (Some(reference), None) => anyhow::bail!(
+            "the listener's key is `{reference}`, which the Host's custody holds, and no key of the \
+             custody was opened for it"
+        ),
+        (None, _) => builder
+            .with_single_cert(certificates, load_key(settings.key())?)
+            .with_context(|| {
+                format!(
+                    "using the certificate {} with the key {}",
+                    settings.certificate().display(),
+                    settings.key().display()
+                )
+            })?,
+    };
 
     if settings.is_mutual() {
         // Every connection proves the key in a full handshake: no session resumed, by its id or

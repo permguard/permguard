@@ -114,7 +114,7 @@ platformPlane:
   inventory:
     identifier: "permguard://localhost/global/local/inventory-plane"
     peer: "https://inventory-plane.localhost:5445"
-    url: "https://localhost:10443"
+    url: "https://inventory-plane.localhost:10443"
     history: []
 
 # The Audit Plane: where every Host of the partition ships its trails, its own and each space's, by
@@ -141,23 +141,23 @@ auditPlane:
 # The Inventory Plane: where every Host of the partition reports what it runs, by `inventory.report`
 # with its own token, and where administrators read the partition under `inventory.read`, a platform
 # operation. Not ready unless the Platform Plane names it; one in the record's `history` serves reads
-# only. Advisory: nothing reads it to authorize. Its readers trust its listener by its DNS name, the
-# `url` the Platform Plane publishes.
+# only. Advisory: nothing reads it to authorize. Its listener serves its attestation,
+# `…/inventory-plane`, which a reader proves under the platform anchor before it sends anything.
 inventoryPlane:
   public:
     http:
       enabled: true
       addr: 0.0.0.0:10443
-      public_url: "https://localhost:10443"
+      public_url: "https://inventory-plane.localhost:10443"
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/inventory-plane.pem
+        key: tls/inventory-plane.key
     grpc:
       enabled: true
       addr: 0.0.0.0:10443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/inventory-plane.pem
+        key: tls/inventory-plane.key
 
 # The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
 # Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on

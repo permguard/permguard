@@ -51,22 +51,22 @@ inventoryPlane:
     cert: /etc/permguard/attestation/inventory-plane.pem
     key: /etc/permguard/attestation/inventory-plane.key
     chain: /etc/permguard/attestation/chain.pem
-  # Its public listener, `10443`, where readers read: the `url` the Platform Plane publishes, its
-  # certificate the DNS name readers trust it by.
+  # Its public listener, `10443`, where readers read: the `url` the Platform Plane publishes. It
+  # serves its attestation, `…/inventory-plane`, which a reader proves under the platform anchor.
   public:
     http:
       enabled: true
       addr: 0.0.0.0:10443
       public_url: "https://inventory.acme.com:10443"
       tls:
-        cert: /etc/permguard/tls/server.pem
-        key: /etc/permguard/tls/server.key
+        cert: /etc/permguard/attestation/inventory-plane.pem
+        key: /etc/permguard/attestation/inventory-plane.key
     grpc:
       enabled: true
       addr: 0.0.0.0:10443
       tls:
-        cert: /etc/permguard/tls/server.pem
-        key: /etc/permguard/tls/server.key
+        cert: /etc/permguard/attestation/inventory-plane.pem
+        key: /etc/permguard/attestation/inventory-plane.key
 
 # Each Host's liveness, from its reports and heartbeats: `live`; `stale` after three
 # `report_interval` without one; `dead` after `host_dead_after`, which is longer.

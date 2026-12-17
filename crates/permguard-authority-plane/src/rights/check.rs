@@ -393,15 +393,21 @@ impl Rules<'_> {
                 ));
             }
         }
+        // An automated operator is a service account proved by a certificate or an SVID, which
+        // in `production` holds the narrow privileged operations its own entry names, its access
+        // keys none (D-962): a prefix reaching service accounts gives none to all of them.
         if self.profile.at_least(AssuranceProfile::Production)
+            && matches!(key, Key::Prefix(_))
             && key.reaches_service_accounts()
             && privileged(operation)
         {
             return Err(Refused::Forbidden(
                 codes::iam::ROLE_FORBIDDEN,
                 format!(
-                    "in `production` no access key holds `{operation}`: {key} names service \
-                     accounts; the first person's rights come from `authority rights bootstrap`"
+                    "in `production` `{operation}` is given to an automated operator by its own \
+                     entry only, a service account proved by its certificate: {key} reaches every \
+                     service account below it; the first person's rights come from `authority \
+                     rights bootstrap`"
                 ),
             ));
         }

@@ -6,8 +6,14 @@
 //! | Message                | Envelope                                         | Body labels |
 //! | ---------------------- | ------------------------------------------------ | ----------- |
 //! | Host enrollment        | COSE_Sign1 `permguard.host.enrollment.v1`, by the identity key, its epoch the kid | {1 version, 2 host_id, 3 document, 4 successions, 5 first_public_key, 6 challenge, 7 issued_at, 8 expires_at} |
-//! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `attestation`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 attestation, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at} |
+//! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `attestation`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 attestation, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at, 15? earlier} |
 //! | A registered key       | an item of label 10                              | {1 set, 2 purpose, 3 epoch, 4 suite, 5 public} |
+//! | An earlier epoch       | an item of label 15, the Host's own space only    | {1 epoch, 2 suite, 3 keys [public], 4 binding} |
+//!
+//! An earlier epoch (D-942) is a `host.operations` key set the Host no longer signs with, carried
+//! to an Audit Plane that receives seals of it past its predecessor's last checkpoint: proved by
+//! the identity's binding of that epoch (`binding.cose`), never by the key's own signature, whose
+//! private half is destroyed, and kept to verify what it signed before, never as a signer.
 //!
 //! Exactly one generation is present: `claim_generation` for a Host on a volume, `lease_generation`
 //! for a shared Host. A registration carries exactly the signatures of the Host's identity, of the
@@ -134,6 +140,104 @@ impl RegisteredKey {
     }
 }
 
+/// An earlier epoch of the Host's `host.operations` key set, carried for verification only
+/// (D-942): its published keys, which digest to the set the binding names, and the identity's
+/// binding of that epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierEpoch {
+    pub epoch: u64,
+    pub suite: Suite,
+    /// The raw public key of each key the set published at that epoch.
+    pub keys: Vec<Vec<u8>>,
+    /// The identity's `binding.cose` of that epoch, a COSE_Sign1.
+    pub binding: Vec<u8>,
+}
+
+impl EarlierEpoch {
+    fn encode(&self) -> Result<Value, RecordError> {
+        Ok(Value::Map(vec![
+            (Value::Int(1), uint(self.epoch)?),
+            (Value::Int(2), Value::Text(self.suite.name().to_owned())),
+            (
+                Value::Int(3),
+                Value::Array(self.keys.iter().cloned().map(Value::Bytes).collect()),
+            ),
+            (Value::Int(4), Value::Bytes(self.binding.clone())),
+        ]))
+    }
+
+    fn decode(value: Value) -> Result<Self, RecordError> {
+        let mut map = Labelled::from_value(value, "an earlier epoch")?;
+        let earlier = Self {
+            epoch: map.uint(1)?,
+            suite: map.suite(2)?,
+            keys: map.byte_strings(3)?,
+            binding: map.bytes(4)?,
+        };
+        map.finish()?;
+        if earlier.keys.is_empty() || earlier.keys.len() > MAX_KEYS {
+            return Err(RecordError(
+                "an earlier epoch publishes 1 to 16 keys".to_owned(),
+            ));
+        }
+        if earlier
+            .keys
+            .iter()
+            .any(|key| key.len() != earlier.suite.public_key_len())
+        {
+            return Err(RecordError(
+                "an earlier epoch's public bytes are not of its suite".to_owned(),
+            ));
+        }
+        Ok(earlier)
+    }
+
+    /// Its keys, each with the RFC 7638 thumbprint it is published by.
+    pub fn thumbprints(&self) -> Result<Vec<String>, String> {
+        self.keys
+            .iter()
+            .map(|public| {
+                permguard_objects::crypto::thumbprint::jwk_thumbprint(self.suite, public)
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
+    }
+
+    /// Proves it under the Host identity `identity`: its binding signed by an epoch of that
+    /// identity, for the Host's `host.operations` ring at this epoch, naming the digest its keys
+    /// make. Its validity window is not checked: it vouches for what the set signed before.
+    pub fn prove(&self, identity: &crate::identity::Verified) -> Result<(), String> {
+        let thumbprints = self.thumbprints()?;
+        let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+        let digest = crate::keys::ring::key_set_digest(
+            crate::keys::ring::HOST_OPERATIONS,
+            self.epoch,
+            self.suite,
+            &refs,
+        )?;
+        let proved = identity.public_keys.iter().any(|public| {
+            crate::keys::ring::attested_binding(
+                &self.binding,
+                identity.suite,
+                public,
+                &identity.host_id,
+                crate::keys::ring::HOST_OPERATIONS,
+            )
+            .is_ok_and(|binding| binding.epoch == self.epoch && binding.key_set_digest == digest)
+        });
+        if proved {
+            Ok(())
+        } else {
+            Err(format!(
+                "the earlier `{}` epoch {} is bound by no binding of the Host's identity to the \
+                 keys it carries",
+                crate::keys::ring::HOST_OPERATIONS,
+                self.epoch
+            ))
+        }
+    }
+}
+
 /// The body of a space's key registration: what ties the identifier, the Host, the space and its
 /// keys together.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +260,9 @@ pub struct Body {
     pub challenge: String,
     pub issued_at: u64,
     pub expires_at: u64,
+    /// The Host's own space only: earlier `host.operations` epochs, carried to verify what they
+    /// signed before, never to sign (D-942).
+    pub earlier: Vec<EarlierEpoch>,
 }
 
 impl Body {
@@ -188,6 +295,17 @@ impl Body {
         pairs.push((Value::Int(12), Value::Text(self.challenge.clone())));
         pairs.push((Value::Int(13), uint(self.issued_at)?));
         pairs.push((Value::Int(14), uint(self.expires_at)?));
+        if !self.earlier.is_empty() {
+            pairs.push((
+                Value::Int(15),
+                Value::Array(
+                    self.earlier
+                        .iter()
+                        .map(EarlierEpoch::encode)
+                        .collect::<Result<_, _>>()?,
+                ),
+            ));
+        }
         encode(pairs)
     }
 
@@ -225,6 +343,19 @@ impl Body {
         let challenge = map.text(12)?;
         let issued_at = map.uint(13)?;
         let expires_at = map.uint(14)?;
+        let earlier = match map.optional_array(15)? {
+            // Present only when it carries one: an empty list is written as none.
+            Some(items) if items.is_empty() => {
+                return Err(RecordError(
+                    "a key registration's earlier epochs, when present, carry one".to_owned(),
+                ));
+            }
+            Some(items) => items
+                .into_iter()
+                .map(EarlierEpoch::decode)
+                .collect::<Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
         map.finish()?;
         let body = Self {
             identifier,
@@ -239,6 +370,7 @@ impl Body {
             challenge,
             issued_at,
             expires_at,
+            earlier,
         };
         body.check()?;
         Ok(body)
@@ -272,6 +404,36 @@ impl Body {
         let host = self.plane_id == [0; 16];
         if host != (self.identifier.kind() == Kind::Host) {
             return refused("the Host's own space registers the Host's identifier, and only it");
+        }
+        // Earlier epochs: the Host's own `host.operations` only, each once, each below the epoch it
+        // registers as the one that signs now.
+        if !self.earlier.is_empty() {
+            if !host {
+                return refused("only the Host's own space carries earlier epochs");
+            }
+            let active = self
+                .keys
+                .iter()
+                .filter(|key| key.purpose == crate::keys::ring::HOST_OPERATIONS)
+                .map(|key| key.epoch)
+                .max();
+            let Some(active) = active else {
+                return refused("earlier epochs go with the `host.operations` key that signs now");
+            };
+            if self.earlier.len() > MAX_KEYS {
+                return refused("it carries at most 16 earlier epochs");
+            }
+            let mut epochs = std::collections::BTreeSet::new();
+            for earlier in &self.earlier {
+                if earlier.epoch >= active {
+                    return refused(
+                        "an earlier epoch is below the `host.operations` epoch it registers",
+                    );
+                }
+                if !epochs.insert(earlier.epoch) {
+                    return refused("it carries each earlier epoch once");
+                }
+            }
         }
         Ok(())
     }

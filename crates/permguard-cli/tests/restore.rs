@@ -1072,6 +1072,7 @@ fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
                 generation: 1,
                 operations: Some("{}".to_owned()),
                 epoch: 0,
+                earlier: None,
                 at: 1_800_000_000,
             },
             &|| Ok(()),

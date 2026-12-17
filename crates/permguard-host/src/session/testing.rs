@@ -211,6 +211,7 @@ pub fn register(
         challenge,
         issued_at: now,
         expires_at: now + LIFETIME,
+        earlier: Vec::new(),
     };
     let signers: Vec<&dyn Countersigner> = signers.iter().map(AsRef::as_ref).collect();
     let registration = Registration::sign(

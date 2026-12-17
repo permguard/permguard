@@ -1214,6 +1214,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         identifier: space.identifier.clone(),
         attestation: &space.attesting,
         keys: vec![&data],
+        earlier: Vec::new(),
     };
     let first = registering
         .register(&link, &registered, NOW)
@@ -1312,6 +1313,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         identifier: host.host_identifier(),
         attestation: &host_space.attesting,
         keys: vec![&operations],
+        earlier: Vec::new(),
     };
     let refused = registering
         .at_shared_planes(
@@ -1379,6 +1381,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
             identifier: space.identifier.clone(),
             attestation: &space.attesting,
             keys: vec![&data],
+            earlier: Vec::new(),
         };
         registering
             .register(&link, &registered, NOW)
@@ -1402,6 +1405,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
         identifier: space.identifier.clone(),
         attestation: &space.attesting,
         keys: vec![&data],
+        earlier: Vec::new(),
     };
     // While the boot before still has a live session, the new one is beside it.
     let session = |boot: [u8; 16]| (*space.plane_id.as_bytes(), boot);
@@ -1595,6 +1599,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         identifier: space.identifier.clone(),
         attestation: &space.attesting,
         keys: vec![&data],
+        earlier: Vec::new(),
     };
     let lost = registering
         .register(&link, &registered, NOW)

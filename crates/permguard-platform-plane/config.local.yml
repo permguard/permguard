@@ -58,7 +58,7 @@ platformPlane:
   inventory:
     identifier: "permguard://localhost/global/local/inventory-plane"
     peer: "https://inventory-plane.localhost:5445"
-    url: "https://localhost:10443"
+    url: "https://inventory-plane.localhost:10443"
     history: []
 
 operations:

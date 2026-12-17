@@ -82,8 +82,13 @@ impl Refusal {
 impl Registration {
     /// What the Audit Plane keeps of a registration's `body`: the Host's own, with its
     /// `host.operations` keys added to those `held` already lists, so a seal of an earlier epoch
-    /// still verifies; a space's, bound to its Host.
-    pub(crate) fn of_body(body: &Body, held: Option<&str>) -> Result<Self, String> {
+    /// still verifies, and the earlier epochs it carries added to those `carried` holds, apart,
+    /// for verification only (D-942); a space's, bound to its Host.
+    pub(crate) fn of_body(
+        body: &Body,
+        held: Option<&str>,
+        carried: Option<&crate::store::Earlier>,
+    ) -> Result<Self, String> {
         let plane_id = (body.plane_id != *PlaneId::HOST.as_bytes()).then_some(body.plane_id);
         let operations = match plane_id {
             Some(_) => None,
@@ -121,6 +126,10 @@ impl Registration {
                 Some((document, key.epoch))
             }
         };
+        let earlier = match plane_id {
+            Some(_) => None,
+            None => earlier_of(body, carried)?,
+        };
         Ok(Self {
             identifier: body.identifier.clone(),
             host_id: body.host_id,
@@ -130,8 +139,51 @@ impl Registration {
             boot_id: body.boot_id,
             generation: body.generation.value(),
             operations,
+            earlier,
         })
     }
+}
+
+/// The earlier epochs `body` carries, added to those `carried` holds already: their keys, by the
+/// kid each is published under, and their epochs; `None` when there are none.
+fn earlier_of(
+    body: &Body,
+    carried: Option<&crate::store::Earlier>,
+) -> Result<Option<crate::store::Earlier>, String> {
+    let (mut epochs, mut keys) = match carried {
+        Some(carried) => (
+            carried.epochs.clone(),
+            serde_json::from_str::<JwkSet>(&carried.keys)
+                .map_err(|error| format!("the earlier keys held do not read: {error}"))?
+                .keys,
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    for earlier in &body.earlier {
+        if !epochs.contains(&earlier.epoch) {
+            epochs.push(earlier.epoch);
+        }
+        for (public, print) in earlier.keys.iter().zip(earlier.thumbprints()?) {
+            let kid = thumbprint::kid(HOST_OPERATIONS, &print);
+            if !keys.iter().any(|held| held.kid == kid) {
+                keys.push(jwk_of(
+                    &kid,
+                    &PublicKey {
+                        suite: earlier.suite,
+                        bytes: public.clone(),
+                    },
+                ));
+            }
+        }
+    }
+    if epochs.is_empty() {
+        return Ok(None);
+    }
+    epochs.sort_unstable();
+    Ok(Some(crate::store::Earlier {
+        epochs,
+        keys: serde_json::to_string(&JwkSet::new(keys)).map_err(|error| error.to_string())?,
+    }))
 }
 
 impl AuditPlane {
@@ -197,11 +249,15 @@ impl AuditPlane {
             self.store()
                 .registered(&body.host_id, None)
                 .map_err(Refusal::unavailable)?
-                .and_then(|host| host.operations)
         } else {
             None
         };
-        let kept = Registration::of_body(body, held.as_deref()).map_err(invalid)?;
+        let kept = Registration::of_body(
+            body,
+            held.as_ref().and_then(|host| host.operations.as_deref()),
+            held.as_ref().and_then(|host| host.earlier.as_ref()),
+        )
+        .map_err(invalid)?;
         let prepared = self.prepare(&call, &kept)?;
         let principal = principal_of(actor)?;
         let stands = || {

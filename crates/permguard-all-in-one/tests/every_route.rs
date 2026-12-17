@@ -6,9 +6,10 @@
 //! reads anything, a body it cannot parse included; a token that does not verify is refused `401`
 //! on every route, the open ones too; and the administrator is never refused for who it is: a route
 //! whose operation the built-in `admin` entry gives (`platform-admin`) admits it, any other refuses
-//! its verified token `403`, never `401`. A
-//! route added without authorizing, or one that reads its body before it knows the caller, fails
-//! here. The Host API's routes have the same walk on both bindings in `permguard-server`.
+//! its verified token `403`, never `401`. The one route a certificate opens rather than a token,
+//! the Audit Plane's recovery read, answers any token `401`. A route added without authorizing,
+//! or one that reads its body before it knows the caller, fails here. The Host API's routes have
+//! the same walk on both bindings in `permguard-server`.
 
 #![allow(clippy::expect_used)]
 
@@ -185,6 +186,9 @@ struct Route {
     open: bool,
     /// The token endpoint proves a client by its key, never by a token.
     by_key: bool,
+    /// A recovery read proves its caller by the recovery principal's certificate, over mutual
+    /// TLS, never by a token: a token alone, the administrator's too, is nobody there (D-892).
+    by_certificate: bool,
     /// What the route requires, `a + b` or `a | b`; empty for one that takes no token.
     operation: String,
     content_type: Option<String>,
@@ -272,6 +276,7 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
                 plane: endpoint["plane"].as_str().unwrap_or_default().to_owned(),
                 open: endpoint["credential"] == "no",
                 by_key: endpoint["credential"] == "access key and secret key",
+                by_certificate: endpoint["credential"] == "recovery certificate",
                 operation: endpoint["operation"]
                     .as_str()
                     .unwrap_or_default()
@@ -520,7 +525,13 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                             }
                         }
                     }
-                    if !route.by_key && !held_by_admin(&route.operation) {
+                    if route.by_certificate {
+                        if administrator != 401 {
+                            offences.push(format!(
+                                "{name}: a route only a certificate opens answered the administrator's token {administrator} {answered}"
+                            ));
+                        }
+                    } else if !route.by_key && !held_by_admin(&route.operation) {
                         if administrator != 403 {
                             offences.push(format!(
                                 "{name}: an operation the administrator does not hold answered {administrator} {answered}"

@@ -276,6 +276,7 @@ pub fn the_store_keeps_the_contract(store: &dyn Store) {
         generation,
         operations: None,
         epoch: 0,
+        earlier: None,
         at: 40,
     };
     store

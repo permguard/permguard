@@ -229,8 +229,8 @@ controlPlane:
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
       # HTTP and gRPC share this address, so they state the same block.
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: /etc/permguard/attestation/control-plane.pem
+        key: /etc/permguard/attestation/control-plane.key
         # client_auth: attestation        # mTLS: a certificate required, its key proved, no authority;
         #                                  # `none`, TLS, when absent: what a caller may do is in its token
         # min_version: "1.3"
@@ -242,8 +242,8 @@ controlPlane:
       enabled: true
       addr: 0.0.0.0:6443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: /etc/permguard/attestation/control-plane.pem
+        key: /etc/permguard/attestation/control-plane.key
 
   # ── Keeping the store from growing forever ───────────────────────────────────────────────────
   # A content-addressed store only ever adds. A push uploads its objects and *then* commits, so a

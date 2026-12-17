@@ -639,6 +639,21 @@ impl Trails for PostgresTrails {
             .filter(|plane_id| *plane_id != HOST)
     }
 
+    fn root_of(&self, plane_id: &[u8; 16]) -> Option<String> {
+        let rows = self
+            .database
+            .write(|unit| {
+                unit.query(
+                    "SELECT kind FROM permguard_spaces WHERE plane_id = $1",
+                    &[&plane_id.to_vec()],
+                )
+            })
+            .ok()?;
+        let kind: String = rows.first()?.get(0);
+        kind.strip_suffix("-plane")
+            .map(|plane| format!("plane/{plane}"))
+    }
+
     fn apart(&self) -> Result<BTreeMap<[u8; 16], Arc<dyn Trails>>, String> {
         if self.pinned.is_some() {
             return Ok(BTreeMap::new());

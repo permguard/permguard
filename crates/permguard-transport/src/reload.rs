@@ -67,6 +67,8 @@ pub struct Reloadable {
     /// What the Authority Plane's own listener verifies a client certificate against, kept
     /// across a reload of its material.
     trust: Option<Arc<dyn ClientTrust>>,
+    /// The key the Host's custody holds, kept across a reload of the certificate.
+    held: Option<crate::material::HeldKey>,
 }
 
 impl Reloadable {
@@ -82,7 +84,15 @@ impl Reloadable {
             surface: "surface",
             metrics: Metrics::none(),
             trust: None,
+            held: None,
         }
+    }
+
+    /// Builds every reload of the certificate with `held`, the key the custody holds.
+    pub(crate) fn holding(mut self, held: Option<crate::material::HeldKey>) -> Self {
+        self.held = held;
+
+        self
     }
 
     /// Builds every reload of the material with `trust`, as the surface was built.
@@ -234,7 +244,11 @@ pub async fn watch(surface: Weak<Reloadable>, interval: Duration) {
 /// Builds the material afresh and installs it, leaving the live configuration alone if it cannot.
 /// Returns the fingerprint now served.
 fn reload(surface: &Reloadable) -> anyhow::Result<String> {
-    let built = crate::material::build(&surface.settings, surface.trust.as_ref())?;
+    let built = crate::material::build(
+        &surface.settings,
+        surface.trust.as_ref(),
+        surface.held.as_ref(),
+    )?;
 
     surface.config.reload_from_config(built.config);
     crate::measure::record_certificate_expiry(surface.surface, &surface.metrics, &surface.settings);

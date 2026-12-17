@@ -2347,6 +2347,165 @@ fn sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Audit Plane ("The Host's trail: kept apart from each space's trail"; "One per Host": "but not
+/// the Audit Plane's own space"): a coordinating space's registration record, an action the Host
+/// records for whichever space does it, is kept in that space's own trail under its Plane's root,
+/// naming its plane id, never in the Host's trail; one naming another space's Plane, no Plane or
+/// no space is refused. The Audit Plane's own space keeps its trail, never shipped: the Host
+/// ships its own trail and every other space's.
+#[test]
+fn a_coordinating_spaces_registration_is_recorded_in_its_own_trail_never_the_hosts() {
+    let root = scratch("space-root");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let identifier = |path: &str| {
+        permguard_core::identifier::Identifier::parse(&format!(
+            "permguard://localhost/global/local/{path}"
+        ))
+        .expect("an identifier")
+    };
+    let (control, audit) = (
+        identifier("control-plane/billing"),
+        identifier("audit-plane"),
+    );
+    let opened = crate::spaces::open(
+        &crate::spaces::VolumeSpaces::new(&volume),
+        &[control.clone(), audit.clone()],
+        1_800_000_000_000,
+    )
+    .expect("the registry");
+    let control = *opened
+        .spaces
+        .of(&control)
+        .expect("its space")
+        .plane_id()
+        .as_bytes();
+    let audit = *opened
+        .spaces
+        .of(&audit)
+        .expect("its space")
+        .plane_id()
+        .as_bytes();
+    let (_, time) = guard();
+    let engine = open_engine(&volume, time);
+    let recorded = |space: Option<[u8; 16]>, resource: Option<&str>| {
+        let facts = [
+            ("change", Fact::Text("registered")),
+            ("after", Fact::Text("{}")),
+            ("security_epoch", Fact::Uint(1)),
+            ("security_number", Fact::Uint(1)),
+        ];
+        let mut event = AuditEvent::new(
+            crate::membership::registration::registrar::AUDIT_RECORDED,
+            Subject::System("registrar"),
+        )
+        .in_operation(&[7; 16], AuditPhase::Intent)
+        .with_facts(&facts);
+        if let Some(space) = space {
+            event = event.in_space(space);
+        }
+        if let Some(resource) = resource {
+            event = event.in_resource(resource);
+        }
+        engine.record(&event, None)
+    };
+    let kept = recorded(Some(control), Some(CONTROL))
+        .expect("kept in the Control Plane's space")
+        .expect("a security record");
+    assert_eq!(kept.trail, format!("security:{CONTROL}"));
+    recorded(Some(audit), Some("plane/audit")).expect("kept in the Audit Plane's space");
+    // A phase names its space and no resource: its space's own root.
+    let phase = recorded(Some(control), None)
+        .expect("kept under its space's root")
+        .expect("a security record");
+    assert_eq!(phase.trail, format!("security:{CONTROL}"));
+    for (space, resource) in [
+        (Some(control), Some("plane/audit")),
+        (Some(audit), Some(CONTROL)),
+        (Some(control), Some(HOST)),
+        (Some(control), Some("plane/control/tenant/application")),
+        (Some([0x77; 16]), None),
+        (None, Some(CONTROL)),
+    ] {
+        assert!(
+            matches!(recorded(space, resource), Err(Refused::Resource(_))),
+            "{space:?} {resource:?}: refused"
+        );
+    }
+    // A mutation run in no space is the Host's own: it names no plane id, in the Host's trail.
+    let own = recorded(None, None)
+        .expect("the Host's own")
+        .expect("a security record");
+    assert_eq!(own.trail, format!("security:{HOST}"));
+    let page = engine
+        .read(Class::Security, CONTROL, &query::Query::default())
+        .expect("read where it is");
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(
+        page.records[0].plane_id,
+        Some(control),
+        "it names its space"
+    );
+    assert_eq!(page.records[0].component, "control-plane");
+    let host = engine
+        .read(Class::Security, HOST, &query::Query::default())
+        .expect("read");
+    assert!(
+        host.records.iter().all(|record| record.plane_id.is_none()),
+        "the Host's trail holds no space's record"
+    );
+    engine
+        .append(
+            &AuditEvent::new("server.start", Subject::System("host")),
+            None,
+        )
+        .expect("the Host's own record");
+    engine.keep_unshipped(audit);
+    let mut shipped: Vec<(Option<[u8; 16]>, String)> = engine
+        .shipped_trails()
+        .expect("listed")
+        .into_iter()
+        .map(|(apart, class, resource)| {
+            (
+                apart.or_else(|| engine.space_of(&resource)),
+                format!("{}:{resource}", class.as_str()),
+            )
+        })
+        .collect();
+    shipped.sort();
+    assert_eq!(
+        shipped,
+        vec![
+            (None, format!("operations:{HOST}")),
+            (None, format!("security:{HOST}")),
+            (Some(control), format!("security:{CONTROL}")),
+        ],
+        "the Host's trails and the Control Plane's ship; the Audit Plane's own stays"
+    );
+    assert_eq!(engine.every_trail().expect("listed").len(), 4);
+    // A space the trails do not run, of a Plane they run no space for, is kept under its Plane's
+    // root where every record of that Plane is, the Host's own trail, naming its plane id; the
+    // same space naming a Plane the trails keep for another space stays refused.
+    let unrun = recorded(Some([0x77; 16]), Some("plane/data"))
+        .expect("kept under its Plane's root")
+        .expect("a security record");
+    assert_eq!(unrun.trail, "security:plane/data");
+    let kept = engine
+        .read(Class::Security, "plane/data", &query::Query::default())
+        .expect("read where it is");
+    assert_eq!(kept.records.len(), 1);
+    assert_eq!(
+        kept.records[0].plane_id,
+        Some([0x77; 16]),
+        "it names its space"
+    );
+    assert!(matches!(
+        recorded(Some([0x77; 16]), Some(CONTROL)),
+        Err(Refused::Resource(_))
+    ));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Host Space Capabilities, Audit (`req1-iam-community.md`): two Planes of one kind on one Host,
 /// `control-plane/billing` and `control-plane/payments`, each keep their own trails in their own
 /// space, reached by the plane id their records name, since their resources, `plane/control/…`,
@@ -2952,6 +3111,78 @@ mod shipping {
                 None,
             )
             .expect("a record");
+    }
+
+    /// Audit Plane, ordered: a record the Host wrote before its trail signed names no key, which
+    /// the Audit Plane keeps past a batch's last seal only when a key it registered verifies it;
+    /// the shipper holds such a record back, seals the trail once it signs, and sends the record
+    /// with the seal that covers it, never a batch the Audit Plane would refuse `forged`.
+    #[test]
+    fn a_record_that_names_no_key_leaves_only_with_the_seal_that_covers_it() {
+        const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+        let root = scratch("ship-keyless");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let control = identifier("control-plane/billing");
+        let opened = crate::spaces::open(
+            &crate::spaces::VolumeSpaces::new(&volume),
+            std::slice::from_ref(&control),
+            1_800_000_000_000,
+        )
+        .expect("the registry");
+        let space = *opened
+            .spaces
+            .of(&control)
+            .expect("its space")
+            .plane_id()
+            .as_bytes();
+        let (_, time) = guard();
+        let engine = Arc::new(
+            Engine::with_registry(&volume, REGISTRY, stamp(), Arc::clone(&time), None)
+                .expect("opens"),
+        );
+        let shipping = Shipping::new(
+            Arc::clone(&engine),
+            Arc::new(VolumeShipped::new(&root)) as Arc<dyn ShippedStore>,
+            stamp().host_id,
+        );
+        let ring = operations_ring(&volume, Arc::clone(&time));
+        let record = record_naming("audit-plane", &[]);
+        let trail = format!("security:{ZONE_ONE}");
+        // Written before the trail signs: no key.
+        plain(&engine, ZONE_ONE);
+        let audit = StandIn::new(AUDIT, keys_of(&volume));
+        block_on(shipping.pass(&record, &audit)).expect("a pass");
+        assert!(
+            audit
+                .received()
+                .iter()
+                .all(|(_, batch)| batch.trail != trail),
+            "a record no key verifies waits for its seal"
+        );
+        // The trail signs: the pass that holds the record back seals it, and the next one sends
+        // it with the seal covering it.
+        engine.seal_with(ring);
+        block_on(shipping.pass(&record, &audit)).expect("a pass");
+        assert!(
+            audit
+                .received()
+                .iter()
+                .all(|(_, batch)| batch.trail != trail),
+            "held back until its seal is written"
+        );
+        block_on(shipping.pass(&record, &audit)).expect("a pass");
+        let sent: Vec<Batch> = audit
+            .received()
+            .into_iter()
+            .filter(|(_, batch)| batch.trail == trail)
+            .map(|(_, batch)| batch)
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].records.len(), 1);
+        assert_eq!(sent[0].seals.len(), 1, "its seal leaves with it");
+        assert_eq!(audit.kept_records(Some(space), &trail), vec![0]);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Restore and clone (`audit_rollback`): an Audit Plane restored from an older backup refuses

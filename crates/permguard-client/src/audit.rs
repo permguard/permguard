@@ -107,6 +107,15 @@ impl AuditClient {
         ))
     }
 
+    /// `GET /audit/v1/recovery/hosts/{host_id}`: every trail of that Host's Authority Plane space,
+    /// to the recovery principal whose certificate this client shows, with no token (D-892).
+    pub fn recovery_export(&self, host_id: &str) -> Result<Value, Failure> {
+        self.get(&format!(
+            "/audit/v1/recovery/hosts/{}",
+            crate::encode::value(host_id)
+        ))
+    }
+
     /// `GET /audit/v1/hosts`, or one Host's.
     pub fn hosts(
         &self,

@@ -248,7 +248,7 @@ fn invalid(why: impl Into<String>) -> Refusal {
     Refusal::api(ErrorClass::Validation, codes::common::INVALID_ARGUMENT, why)
 }
 
-fn not_found(why: impl Into<String>) -> Refusal {
+pub(crate) fn not_found(why: impl Into<String>) -> Refusal {
     Refusal::api(ErrorClass::NotFound, codes::common::NOT_FOUND, why)
 }
 
@@ -284,7 +284,7 @@ fn trail_digest(text: &str) -> Result<&str, Refusal> {
     Ok(text)
 }
 
-fn host_id_of(text: &str) -> Result<[u8; 16], Refusal> {
+pub(crate) fn host_id_of(text: &str) -> Result<[u8; 16], Refusal> {
     parse_uuid(text).ok_or_else(|| invalid(format!("`{text}` is not a Host's id")))
 }
 
@@ -419,6 +419,11 @@ impl AuditPlane {
     pub fn export(&self, actor: &Actor, tenant: &str, trail: &str) -> Result<TrailExport, Refusal> {
         let tenant = self.read_tenant(actor, tenant)?;
         let trail = self.trail_of(&tenant, trail)?;
+        self.export_of(&trail)
+    }
+
+    /// `trail` whole, with its checkpoints.
+    pub(crate) fn export_of(&self, trail: &Trail) -> Result<TrailExport, Refusal> {
         let digest = trail.digest();
         let records = self
             .store()
@@ -426,10 +431,10 @@ impl AuditPlane {
             .map_err(Refusal::unavailable)?;
         let seals = self.store().seals(&digest).map_err(Refusal::unavailable)?;
         Ok(TrailExport {
-            trail: TrailView::of(&trail),
+            trail: TrailView::of(trail),
             records: records
                 .iter()
-                .map(|record| RecordView::of(&trail, record))
+                .map(|record| RecordView::of(trail, record))
                 .collect(),
             checkpoints: seals
                 .iter()

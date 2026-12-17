@@ -4,7 +4,7 @@
   "info": {
     "title": "Permguard Audit Plane API",
     "version": "1",
-    "description": "The Audit Plane's reads (`req1-iam-community.md`, Audit reads): `/audit/v1` and `permguard.audit.v1` on its public listener, `9443`. The trails every Host of the partition ships by `audit.ship`, a membership task of the Peer API whose CBOR is frozen with its encoder, read back by tenant, whole and with their seals, and each Host's liveness. Every route decides by the caller's access token toward the Audit Plane, `audit.read`. A Control or Data Plane resource in a record is in the native form, `plane/<plane>/tenant/<tenant>/profile/native/zone/<zone id>[/ledger/<ledger id>]`."
+    "description": "The Audit Plane's reads (`req1-iam-community.md`, Audit reads): `/audit/v1` and `permguard.audit.v1` on its public listener, `9443`. The trails every Host of the partition ships by `audit.ship`, a membership task of the Peer API whose CBOR is frozen with its encoder, read back by tenant, whole and with their seals, and each Host's liveness. Every route decides by the caller's access token toward the Audit Plane, `audit.read`, but a restored Authority Plane's export, which the recovery principal `auditPlane.recovery` names reads by its certificate alone (D-892). A Control or Data Plane resource in a record is in the native form, `plane/<plane>/tenant/<tenant>/profile/native/zone/<zone id>[/ledger/<ledger id>]`."
   },
   "paths": {
     "/audit/v1/tenants/{tenant}/trails": {
@@ -749,6 +749,95 @@
           "target": "plane/audit/*"
         }
       }
+    },
+    "/audit/v1/recovery/hosts/{host_id}": {
+      "get": {
+        "operationId": "exportAuditPlaneRecovery",
+        "summary": "A restored Authority Plane's export",
+        "description": "By the recovery principal `auditPlane.recovery` names for the Host, the certificate its connection proves and no token (D-892): every trail of that Host's Authority Plane space, whole, with its checkpoints, which `restore reconcile` reads of an Authority Plane that, restored, issues no token until it is reconciled. Recorded in the Audit Plane's own trail. It is the one read that certificate is admitted for: every other route asks a token.",
+        "parameters": [
+          {
+            "name": "host_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The Host's `host_id`, a UUID.",
+            "x-grpc-field": "host_id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every trail of the Host's Authority Plane space, whole.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a host id, a time range, a cursor or a page out of its grammar (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No certificate shown, or one no recovery principal of this Audit Plane holds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recovery principal of another Host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The Host registered no Authority Plane here (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Plane cannot answer now, or records nothing (`unavailable`), or is not ready (`plane_not_ready`): not named by the platform record, nor in its `history` (`infrastructure_mismatch` in its health).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.audit.v1.AuditService/ExportRecovery",
+        "x-permguard-endpoint": {
+          "plane": "audit",
+          "category": "recovery",
+          "credential": "recovery certificate",
+          "operation": "recovery read",
+          "target": "plane/audit/hosts/<host_id>"
+        }
+      }
     }
   },
   "components": {
@@ -1332,6 +1421,40 @@
         "additionalProperties": false,
         "description": "A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged to it (`audit_rollback`).",
         "x-grpc-message": "permguard.audit.v1.TrailRollback"
+      },
+      "RecoveryExport": {
+        "type": "object",
+        "properties": {
+          "host_id": {
+            "type": "string",
+            "x-grpc-field": "host_id"
+          },
+          "plane_id": {
+            "type": "string",
+            "x-grpc-field": "plane_id"
+          },
+          "identifier": {
+            "type": "string",
+            "description": "The Authority Plane's identifier, as its registration at this Audit Plane names it.",
+            "x-grpc-field": "identifier"
+          },
+          "trails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailExport"
+            },
+            "x-grpc-field": "trails"
+          }
+        },
+        "required": [
+          "host_id",
+          "plane_id",
+          "identifier",
+          "trails"
+        ],
+        "additionalProperties": false,
+        "description": "Every trail of a Host's Authority Plane space, whole, with its seals.",
+        "x-grpc-message": "permguard.audit.v1.RecoveryExport"
       }
     }
   }

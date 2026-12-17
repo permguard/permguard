@@ -68,14 +68,14 @@ dataPlane:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
     grpc:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
 
   # Mirroring over TLS, in a container. Off until the authority is here: each plane has its own
   # Docker volume, so the control plane's tls/ca.pem is not readable from this one. Mount or copy it

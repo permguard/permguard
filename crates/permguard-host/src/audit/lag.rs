@@ -67,7 +67,7 @@ impl ShipLag {
         let mut oldest_seal: Option<u64> = None;
         for (apart, class, resource) in self
             .engine
-            .every_trail()
+            .shipped_trails()
             .map_err(|error| error.to_string())?
         {
             let shipper = apart

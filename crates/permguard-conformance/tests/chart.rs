@@ -2330,9 +2330,9 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
         "app.kubernetes.io/instance=permguard,app.kubernetes.io/component=data-plane,permguard.com/group=billing"
     );
     assert!(args.windows(2).any(|pair| pair == ["reclaim", "run"]));
-    // A service account on the coordinator: its key file, its tokens from the Authority Plane the
-    // Platform Plane names, proved under the platform's anchor, and no client certificate, which
-    // grants nothing there.
+    // An automated operator on the coordinator (D-962): a service account proved by its
+    // certificate, never an access key, its tokens from the Authority Plane the Platform Plane
+    // names, proved under the platform's anchor.
     assert_eq!(
         after("--platform-endpoint"),
         "https://platform.example:11443"
@@ -2344,11 +2344,18 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     assert_eq!(after("--platform-anchor"), "/etc/permguard-platform/ca.crt");
     assert!(!args.contains(&"--authority-endpoint"));
     assert_eq!(
-        after("--secret-key-file"),
-        "/etc/permguard-reclaim-key/secret.key"
+        after("--tls-cert-file"),
+        "/etc/permguard-reclaim-credential/tls.crt"
+    );
+    assert_eq!(
+        after("--tls-key-file"),
+        "/etc/permguard-reclaim-credential/tls.key"
     );
     assert_eq!(after("--tls-ca-file"), "/etc/permguard-reclaim-tls/ca.crt");
-    assert!(!args.contains(&"--tls-cert-file") && !args.contains(&"--tls-key-file"));
+    assert!(
+        !args.contains(&"--secret-key-file"),
+        "no access key: an automated operator holds no privileged operation by one"
+    );
     let volumes = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["volumes"]
         .as_array()
         .unwrap();
@@ -2358,13 +2365,17 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
             .find(|volume| volume["name"] == name)
             .unwrap()
     };
-    // The key file root's and its group's to read alone, 0440: what the command line accepts.
+    // The certificate and its key root's and its group's to read alone, 0440: what the command
+    // line accepts.
     assert_eq!(
         named("credential")["secret"],
         json!({
             "secretName": "reclaim-key",
             "defaultMode": 288,
-            "items": [{ "key": "secret.key", "path": "secret.key" }]
+            "items": [
+                { "key": "tls.crt", "path": "tls.crt" },
+                { "key": "tls.key", "path": "tls.key" }
+            ]
         })
     );
     assert_eq!(
