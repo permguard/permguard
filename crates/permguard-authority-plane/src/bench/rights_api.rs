@@ -536,6 +536,65 @@ fn sec_022_and_sec_046_a_tenant_entry_holds_zone_roles_inside_its_tenant() {
     );
 }
 
+/// SEC-022: which tenants exist is the tenant directory's, so `rights set` and `apply` refuse an
+/// entry of a principal of a tenant it does not hold, `tenant_unknown`, `400`, and write nothing.
+#[test]
+fn sec_022_rights_set_for_a_tenant_the_directory_does_not_hold_is_tenant_unknown() {
+    let bench = bench("rights-sec-022-unknown");
+    let stranger = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/0198f2aa-0000-7000-8000-0000000000aa/identity/x";
+    let scope =
+        "ledger-reader@plane/control/tenant/0198f2aa-0000-7000-8000-0000000000aa/profile/native/*";
+    let table = bench.authority.rights().table();
+    let before = table.revision().expect("read");
+    let unknown = |refusal: Refusal| match refusal {
+        Refusal::Api(error) => {
+            assert_eq!(error.code(), codes::iam::TENANT_UNKNOWN, "{error:?}");
+            assert_eq!(error.http_status(), 400, "{error:?}");
+        }
+        Refusal::Denied(denial) => panic!("a refusal, not a denial: {denial:?}"),
+    };
+    unknown(
+        bench
+            .authority
+            .set_grant(&admin(), set(stranger, CP, &[scope]))
+            .expect_err("no such tenant"),
+    );
+    let document = RightsDocument {
+        version: 1,
+        revision: before,
+        rights: vec![crate::authority::EntryBody {
+            identifier: stranger.to_owned(),
+            grants: vec![crate::authority::GrantBody {
+                resource: CP.to_owned(),
+                scopes: vec![scope.to_owned()],
+            }],
+        }],
+    };
+    for dry_run in [true, false] {
+        unknown(
+            bench
+                .authority
+                .apply_rights(
+                    &admin(),
+                    ApplyRights {
+                        document: document.clone(),
+                        prune: false,
+                        dry_run,
+                        allow_widen: false,
+                        idempotency: Idempotency::none(),
+                    },
+                )
+                .expect_err("no such tenant"),
+        );
+    }
+    assert_eq!(table.revision().expect("read"), before, "nothing written");
+    assert_eq!(
+        refused(bench.authority.get_rights(&admin(), stranger)),
+        codes::common::NOT_FOUND,
+        "no entry keyed by it"
+    );
+}
+
 /// SEC-048: a zone operation on a selector above the profile only for `administration` and the
 /// management entry; another profile refused.
 #[test]

@@ -358,6 +358,7 @@ pub(crate) struct Extensions {
     pub directory: Arc<dyn permguard_core::extension::TenantDirectory>,
     pub policy: Arc<dyn permguard_core::extension::RolePolicy>,
     pub admission: Arc<dyn permguard_core::extension::Admission>,
+    pub credentials: Vec<Arc<dyn permguard_core::extension::CredentialVerifier>>,
 }
 
 impl Extensions {
@@ -366,6 +367,7 @@ impl Extensions {
             directory: Arc::new(permguard_core::extension::FixedTenants),
             policy: Arc::new(permguard_core::extension::TenantBound),
             admission: Arc::new(permguard_core::extension::AdmitAll),
+            credentials: Vec::new(),
         }
     }
 }
@@ -531,6 +533,7 @@ fn open_bench(
         directory: extensions.directory,
         policy: extensions.policy,
         admission: extensions.admission,
+        credentials: extensions.credentials,
         platform: None,
         successions: Some(successions_table),
         restored: None,
@@ -1995,8 +1998,12 @@ fn a_refused_token_request_is_logged_with_its_source() {
         .collect();
     assert_eq!(lines.len(), 3, "{said}");
     for (line, (reason, client, source)) in lines.iter().zip([
-        ("invalid_client", access_key.as_str(), "198.51.100.7"),
-        ("invalid_client", "unknown", "2001:db8::1"),
+        (
+            codes::iam::INVALID_CLIENT,
+            access_key.as_str(),
+            "198.51.100.7",
+        ),
+        (codes::iam::INVALID_CLIENT, "unknown", "2001:db8::1"),
         (codes::iam::TENANT_FORBIDDEN, LUCIA, "2001:db8::2"),
     ]) {
         assert!(line.contains(&format!("reason=\"{reason}\"")), "{line}");
@@ -2005,6 +2012,30 @@ fn a_refused_token_request_is_logged_with_its_source() {
     }
     assert!(!said.contains(wrong.as_str()), "{said}");
     assert!(!said.contains("not-a-key"), "{said}");
+}
+
+/// CL Contracts: `/token` answers the registry's codes, `invalid_client` `401` for a credential it
+/// cannot prove and `invalid_scope` `400` for an operation the rights do not give.
+#[test]
+fn the_token_endpoint_answers_the_registered_oauth_codes() {
+    let bench = bench("oauth-codes");
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &Zeroizing::new("pgsk_wrong".to_owned()));
+    asked.resource = Some(DP.to_owned());
+    let refused = bench.issue(&asked).expect_err("no such secret");
+    assert_eq!(
+        (refused.error(), refused.status()),
+        (codes::iam::INVALID_CLIENT, 401)
+    );
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
+    asked.scope = Some("policy.push".to_owned());
+    let refused = bench.issue(&asked).expect_err("beyond the rights");
+    assert_eq!(
+        (refused.error(), refused.status()),
+        (codes::iam::INVALID_SCOPE, 400)
+    );
 }
 
 /// The metadata names the methods, the element type and the operations a token may carry.
@@ -2022,6 +2053,160 @@ fn the_metadata_publishes_the_authorization_details_type() {
             .contains("tls_client_auth")
     );
     assert!(metadata["scopes_supported"].to_string().contains(EDGE_READ));
+}
+
+/// A credential verifier Enterprise adds: a federated provider's client, `idp:<provider>/<name>`,
+/// proved by the secret it shares with the provider, resolved to a person of the tenant
+/// `application` by the pair (provider, subject).
+struct Federated;
+
+impl permguard_core::extension::CredentialVerifier for Federated {
+    fn methods(&self) -> &'static [&'static str] {
+        &["private_key_jwt"]
+    }
+
+    fn reads(&self, credential: &permguard_core::extension::Presented<'_>) -> bool {
+        credential.client_id.starts_with("idp:") && !credential.secret.is_empty()
+    }
+
+    fn precheck(
+        &self,
+        credential: &permguard_core::extension::Presented<'_>,
+        _now: u64,
+    ) -> Result<(), permguard_core::extension::Unproved> {
+        (credential.secret == "the-provider's")
+            .then_some(())
+            .ok_or(permguard_core::extension::Unproved::InvalidClient)
+    }
+
+    fn verify(
+        &self,
+        credential: &permguard_core::extension::Presented<'_>,
+        _now: u64,
+    ) -> Result<permguard_core::extension::Attested, permguard_core::extension::Unproved> {
+        let tenant = match credential.client_id {
+            "idp:corporate/lucia" => "application",
+            "idp:corporate/stranger" => "0198f2aa-0000-7000-8000-0000000000aa",
+            _ => return Err(permguard_core::extension::Unproved::InvalidClient),
+        };
+        let name = credential.client_id.rsplit('/').next().unwrap_or_default();
+        Ok(permguard_core::extension::Attested {
+            identifier: identifier(&format!(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/identity/{name}"
+            )),
+            method: "private_key_jwt",
+            authority: Some(permguard_core::extension::AuthorityRef {
+                owner: permguard_core::extension::Owner::Platform,
+                id: "corporate-idp".to_owned(),
+            }),
+            subject: Some(credential.client_id.to_owned()),
+            access_key: None,
+            certificate: None,
+            not_after: None,
+        })
+    }
+}
+
+/// ARCH-002, the credential verifiers: Community's access keys, certificates and SVIDs are
+/// verifiers of the extension point, and one Enterprise composes beside them proves its own
+/// callers with no change to the token endpoint, its `Attested` going through steps 5 to 8 as
+/// Community's does: the rights of the identifier it resolves, the tenant directory, the tenant
+/// claim; every other credential still meets the verifier that reads it, and one no verifier reads
+/// is `invalid_client`.
+#[test]
+fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s() {
+    let bench = bench("federated");
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    bench.seed(entry(
+        LUCIA,
+        &[(
+            CP,
+            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
+        )],
+    ));
+    let community = bench.authority.metadata()["token_endpoint_auth_methods_supported"].clone();
+    assert_eq!(
+        community,
+        serde_json::json!([
+            "client_secret_basic",
+            "client_secret_post",
+            "tls_client_auth"
+        ])
+    );
+    let bench = bench.reopen(
+        Authorization::permissive(),
+        Extensions {
+            credentials: vec![Arc::new(Federated)],
+            ..Extensions::community()
+        },
+    );
+    assert_eq!(
+        bench.authority.metadata()["token_endpoint_auth_methods_supported"],
+        serde_json::json!([
+            "client_secret_basic",
+            "client_secret_post",
+            "tls_client_auth",
+            "private_key_jwt"
+        ])
+    );
+    let federated = |client_id: &str, secret: &str| TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: client_id.to_owned(),
+        client_secret: Zeroizing::new(secret.to_owned()),
+        resource: Some(CP.to_owned()),
+        ..TokenRequest::default()
+    };
+    let token = bench
+        .issue(&federated("idp:corporate/lucia", "the-provider's"))
+        .expect("issued");
+    assert_eq!(token["sub"], LUCIA);
+    assert_eq!(token["aud"], CP);
+    assert_eq!(
+        token["permguard_tenant"],
+        serde_json::json!({"id": "application", "type": "application"})
+    );
+    assert_eq!(
+        token["permguard_attestation"],
+        serde_json::json!({
+            "method": "private_key_jwt",
+            "authority": "corporate-idp",
+            "owner": "platform",
+            "subject": "idp:corporate/lucia",
+        })
+    );
+    assert_eq!(
+        token["authorization_details"],
+        serde_json::json!([{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "selector": "plane/control/tenant/application/profile/native/*",
+            "actions": ["catalog.read"],
+        }])
+    );
+    // Step 8 unchanged: a tenant the directory does not hold.
+    assert!(matches!(
+        bench.issue(&federated("idp:corporate/stranger", "the-provider's")),
+        Err(TokenRefusal::TenantUnknown(_))
+    ));
+    // Its own refusal, and a credential no verifier reads, are `invalid_client`.
+    assert!(matches!(
+        bench.issue(&federated("idp:corporate/lucia", "another")),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    assert!(matches!(
+        bench.issue(&federated("other:corporate/lucia", "the-provider's")),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    // Community's own still prove their callers, each through its verifier.
+    let mut by_key = request(&access_key, &secret);
+    by_key.resource = Some(DP.to_owned());
+    assert_eq!(bench.issue(&by_key).expect("an access key")["sub"], BILLING);
+    assert_eq!(
+        bench
+            .issue(&Bench::attested(&bench.ca, LUCIA, Some(CP)))
+            .expect("a certificate")["permguard_attestation"],
+        serde_json::json!({"method": "tls_client_auth", "authority": "acme-ca", "owner": "platform"})
+    );
 }
 
 /// The key sets `/authority/v1/keys` publishes: `tokens` and `trust`, each bound to the Authority

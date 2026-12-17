@@ -98,13 +98,7 @@ pub use metrics::{Aggregate, Kind, Label, Metric, Metrics, Reading, Recorder, Sa
 pub use peer::{ChannelBinding, PeerIdentity, PeerSessions, PeerSessionsReport};
 pub use plane::{PlaneContext, PlaneHealth, PlaneTask};
 pub use pseudonym::Pseudonymizer;
-pub use realm::{
-    ClaimMapping, EXCHANGE_ON_UNMATCHED_SCOPE_REJECT, EXCHANGE_SOURCE_FORMAT_JWT,
-    EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileClaims, ExchangeProfileConfig,
-    ExchangeProfilePrivileges, ExchangeProfileSource, ExchangeTokenValidation,
-    OAUTH_ACCESS_TOKEN_TYPE, PIC_PROFILE, PrivilegeEmit, PrivilegeRule, Realm, RealmConfig,
-    RealmInput, Realms, TokenInitialExpiryPolicy, TrustedAttesterConfig,
-};
+pub use realm::{PIC_PROFILE, Realm, RealmConfig, RealmInput, Realms, TrustedAttesterConfig};
 pub use redact::Masked;
 pub use secrets::{Secret, SecretProvider, SecretRef, SecretStore};
 pub use server::{

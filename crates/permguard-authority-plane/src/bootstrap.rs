@@ -100,6 +100,7 @@ pub fn run(
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
+        credentials: Vec::new(),
         platform: None,
         successions: None,
         restored: None,

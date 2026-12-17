@@ -603,7 +603,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 29] = [
+    let table: [Row; 32] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -678,6 +678,24 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             "INVALID_AUTHORIZATION_DETAILS",
             iam::INVALID_AUTHORIZATION_DETAILS,
             Some((400, GrpcCode::InvalidArgument)),
+        ),
+        // The OAuth words the specification names: `invalid_client` at `/token`, reused (CL
+        // Contracts), `invalid_scope` beyond the rights (Roles), `invalid_token` a token a Plane
+        // refuses (Tenants, Token verification).
+        (
+            "INVALID_CLIENT",
+            iam::INVALID_CLIENT,
+            Some((401, GrpcCode::Unauthenticated)),
+        ),
+        (
+            "INVALID_SCOPE",
+            iam::INVALID_SCOPE,
+            Some((400, GrpcCode::InvalidArgument)),
+        ),
+        (
+            "INVALID_TOKEN",
+            iam::INVALID_TOKEN,
+            Some((401, GrpcCode::Unauthenticated)),
         ),
         (
             "IDEMPOTENCY_CONFLICT",
@@ -764,6 +782,61 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
         registered,
         table.len(),
         "every code of the module is in the table"
+    );
+}
+
+/// CL Contracts, the codes reused: the OAuth words the specification names are the registry's, and
+/// are what the routes answer: `invalid_client` and `invalid_scope` among the token endpoint's
+/// errors, `invalid_token` the error of the challenge of a `401` that refused a token.
+#[test]
+fn the_oauth_words_the_specification_names_are_registered_and_answered() {
+    let doc = Document::load("authority.json");
+    let value = doc.value();
+    let errors: BTreeSet<&str> =
+        value["components"]["schemas"]["OAuthError"]["properties"]["error"]["enum"]
+            .as_array()
+            .expect("the token endpoint's errors")
+            .iter()
+            .map(|word| word.as_str().expect("a word"))
+            .collect();
+    for code in [iam::INVALID_CLIENT, iam::INVALID_SCOPE] {
+        assert!(permguard_core::codes::is_registered(code), "{code}");
+        assert!(errors.contains(code), "the token endpoint answers {code}");
+    }
+    // Every word of the token endpoint that the registry holds is one of the specification's, and
+    // the others are RFC 6749's and RFC 8628's own.
+    for word in &errors {
+        let registered = permguard_core::codes::all()
+            .into_iter()
+            .find(|(_, code)| code == word);
+        match registered {
+            Some((name, _)) => assert!(name.starts_with("iam."), "{word}: {name}"),
+            None => assert!(
+                [
+                    "invalid_request",
+                    "unsupported_grant_type",
+                    "access_denied",
+                    "slow_down",
+                    "temporarily_unavailable",
+                ]
+                .contains(word),
+                "{word}: neither registered nor an OAuth word of its own"
+            ),
+        }
+    }
+    let challenge = format!("error=\"{}\"", iam::INVALID_TOKEN);
+    for (scheme, said) in [
+        ("Bearer", permguard_core::api::BEARER_CHALLENGE),
+        ("DPoP", permguard_core::api::DPOP_TOKEN_CHALLENGE),
+    ] {
+        assert!(
+            said.starts_with(scheme) && said.ends_with(&challenge),
+            "{said}"
+        );
+    }
+    assert!(
+        value.to_string().contains(&challenge.replace('"', "\\\"")),
+        "the contract says the challenge a refused token carries"
     );
 }
 

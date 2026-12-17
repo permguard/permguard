@@ -7,8 +7,7 @@
 //!
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
-//! | 1-3  | an access key and its secret; or the certificate the handshake proved, chaining to the one `active` authority whose prefix is the longest for its URI SAN, within its CRL, read in the token's transaction; or an X.509-SVID, chaining to the bundle of the trust domain in its SAN, held within `bundle.max_age`, its SPIFFE ID mapped by exactly one rule of that authority to an identifier whose longest prefix is that authority's |
-//! | 4    | the URI SAN equals `client_id`: it becomes `sub`, or the identifier an SVID's SPIFFE ID maps to; a service account only when it is held `active` (D-962), and a person never by an SVID |
+//! | 1-4  | the credential, proved by the one verifier that reads it (`super::credentials`, Community's, and any Enterprise composes beside them), in the token's transaction: an access key and its secret; a certificate chaining to the one `active` authority whose prefix is the longest for its URI SAN, which equals `client_id` and becomes `sub`; an X.509-SVID mapped to its identifier |
 //! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector |
 //! | 7    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
 //! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
@@ -22,7 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{ATTESTATION, AUTHORIZATION_DETAILS, TENANT, TenantClaim};
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
-use permguard_core::extension::{AdmissionRequest, Owner, TenantState};
+use permguard_core::extension::{
+    AdmissionRequest, Attested, AuthorityRef, Presented, TenantState, Unproved,
+};
 use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_host::authz::dpop;
 use permguard_host::composition::{AccessTokenV1, Jws};
@@ -31,12 +32,9 @@ use super::{
     Authority, CLIENT_CREDENTIALS, DpopProof, Issued, SOURCE_REQUESTS_PER_MINUTE, TokenAnswer,
     TokenRefusal, TokenRequest, max_lifetime, source_key,
 };
-use crate::access_keys;
-use crate::accounts::{self, Status};
-use crate::authorities::{self, State};
+use crate::authorities;
 use crate::rights;
 use crate::tokens::{IssuedToken, TokenDraft, status};
-use permguard_host::x509;
 
 /// A workload's token: ten minutes, never past its attestation's `notAfter`.
 pub const WORKLOAD_LIFETIME: u64 = 600;
@@ -47,34 +45,13 @@ pub const DPOP: &str = "DPoP";
 /// The `token_type` of a bearer token, or of one bound to a certificate (RFC 8705).
 pub const BEARER: &str = "Bearer";
 
-/// How a caller proved who it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Method {
-    ClientSecretBasic,
-    ClientSecretPost,
-    TlsClientAuth,
-}
-
-impl Method {
-    /// The method as `permguard_attestation.method` names it (RFC 8705, RFC 6749).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ClientSecretBasic => "client_secret_basic",
-            Self::ClientSecretPost => "client_secret_post",
-            Self::TlsClientAuth => "tls_client_auth",
-        }
+/// The refusal a verifier's answer is.
+fn refusal(unproved: Unproved) -> TokenRefusal {
+    match unproved {
+        Unproved::InvalidClient => TokenRefusal::InvalidClient,
+        Unproved::InvalidRequest(detail) => TokenRefusal::InvalidRequest(detail),
+        Unproved::Unavailable(detail) => TokenRefusal::Unavailable(detail),
     }
-}
-
-/// Who the credential proved, in the token's transaction.
-struct Proved {
-    identifier: Identifier,
-    method: Method,
-    access_key: String,
-    /// The authority that attested it, with what the chain proved; none for an access key.
-    attested: Option<(authorities::Trusted, x509::Proved)>,
-    /// The SPIFFE ID of an X.509-SVID, which `permguard_attestation.subject` names.
-    subject: Option<String>,
 }
 
 /// The resource a token is for: the Authority Plane itself when left out (RFC 8707).
@@ -221,45 +198,38 @@ impl Authority {
         self.limiter
             .admit(&source_key(source), SOURCE_REQUESTS_PER_MINUTE, now)?;
         let resource = destination(&self.own, request.resource.as_deref())?;
-        // An access key is proved before the row is taken: the hash is the slow part, and only a
-        // caller naming a held key makes the endpoint spend it.
-        let by_key = if request.client_secret.is_empty() {
-            None
-        } else {
-            // Without a DPoP proof an access key's token is a bearer: under `regulated` every
-            // token is bound, so it gets none without one (iteration 06, D17). The refusal names
-            // the missing proof, which a client answers by binding a key of its own, before the
-            // secret is read: it tells nothing of the key or its secret.
-            if self.profile == AssuranceProfile::Regulated && request.dpop.is_none() {
-                return Err(TokenRefusal::Dpop(
-                    permguard_host::authz::dpop::Refusal::Invalid(
-                        "under `regulated` an access key's token is bound to a key: send a DPoP \
-                         proof to the token endpoint",
-                    ),
-                ));
-            }
-            if !access_keys::is_access_key(&request.client_id)
-                || !access_keys::is_secret_key(&request.client_secret)
-            {
-                return Err(TokenRefusal::InvalidClient);
-            }
-            let (_, key) = self
-                .accounts
-                .by_access_key(&request.client_id)
-                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
-                .ok_or(TokenRefusal::InvalidClient)?;
-            if !access_keys::verify(&request.client_secret, &key.secret_hash) {
-                return Err(TokenRefusal::InvalidClient);
-            }
-            // Only a request that proved the key counts against it (BUG-0334).
+        let by_key = !request.client_secret.is_empty();
+        // Without a DPoP proof a secret's token is a bearer: under `regulated` every token is
+        // bound, so it gets none without one (iteration 06, D17). The refusal names the missing
+        // proof, which a client answers by binding a key of its own, before the secret is read: it
+        // tells nothing of the key or its secret.
+        if by_key && self.profile == AssuranceProfile::Regulated && request.dpop.is_none() {
+            return Err(TokenRefusal::Dpop(
+                permguard_host::authz::dpop::Refusal::Invalid(
+                    "under `regulated` an access key's token is bound to a key: send a DPoP proof \
+                     to the token endpoint",
+                ),
+            ));
+        }
+        // The one verifier that reads the credential proves it; none reads it, no client.
+        let presented = Presented {
+            client_id: &request.client_id,
+            secret: &request.client_secret,
+            basic: request.basic,
+            chain: &request.chain,
+        };
+        let verifier = self
+            .credentials
+            .iter()
+            .find(|verifier| verifier.reads(&presented))
+            .ok_or(TokenRefusal::InvalidClient)?;
+        // What costs, a secret's hash, is checked before the row is taken, once.
+        verifier.precheck(&presented, now).map_err(refusal)?;
+        if by_key {
+            // Only a request that proved its secret counts against its client (BUG-0334).
             self.limiter
                 .admit(&request.client_id, super::CLIENT_REQUESTS_PER_MINUTE, now)?;
-            Some(if request.basic {
-                Method::ClientSecretBasic
-            } else {
-                Method::ClientSecretPost
-            })
-        };
+        }
         let requested_lifetime = match request.requested_lifetime {
             Some(0) => {
                 return Err(TokenRefusal::InvalidRequest(
@@ -288,17 +258,14 @@ impl Authority {
         let jkt = request
             .dpop
             .as_ref()
-            .map(|proof| self.proved_key(proof, request, by_key.is_some(), now))
+            .map(|proof| self.proved_key(proof, request, by_key, now))
             .transpose()?;
         let issued = self
             .issuing
             .share(|| {
-                let proved = match by_key {
-                    Some(method) => self.proved_by_key(&request.client_id, method, now)?,
-                    None => self.proved_by_certificate(request, now)?,
-                };
+                let attested = verifier.verify(&presented, now).map_err(refusal)?;
                 self.record_token(
-                    &proved,
+                    &attested,
                     jkt.as_deref(),
                     &resource,
                     request,
@@ -321,10 +288,10 @@ impl Authority {
             "jti": token.jti_text(),
             "status": {"status_list": {"idx": token.index, "uri": self.list_uri(&token.list_id)}},
         });
-        let mut attestation = serde_json::json!({ "method": proved_method.as_str() });
+        let mut attestation = serde_json::json!({ "method": proved_method });
         if let Some(authority) = &attested {
             attestation["authority"] = serde_json::json!(authority.id);
-            attestation["owner"] = serde_json::json!(authority.owner);
+            attestation["owner"] = serde_json::json!(authorities::owner_name(authority.owner));
         }
         if let Some(subject) = &subject {
             attestation["subject"] = serde_json::json!(subject);
@@ -385,232 +352,6 @@ impl Authority {
         })
     }
 
-    /// The account holding `access_key`, read again in the token's transaction: no token for an
-    /// account, a key or a tenant a change that has ended its tokens took away.
-    fn proved_by_key(
-        &self,
-        access_key: &str,
-        method: Method,
-        now: u64,
-    ) -> Result<Proved, TokenRefusal> {
-        let (account, key) = self
-            .accounts
-            .by_access_key(access_key)
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
-            .ok_or(TokenRefusal::InvalidClient)?;
-        if account.status != Status::Active || !key.is_live(now) {
-            return Err(TokenRefusal::InvalidClient);
-        }
-        let identifier = accounts::identifier_of(&self.own, account.tenant, &account.name)
-            .map_err(TokenRefusal::Unavailable)?;
-        Ok(Proved {
-            identifier,
-            method,
-            access_key: key.access_key,
-            attested: None,
-            subject: None,
-        })
-    }
-
-    /// Whether `identifier`, when it is a service account, is one of its tenant held `active`: an
-    /// automated operator proves itself with a certificate or an SVID (D-962), and a suspended or
-    /// deleted account gets no token whatever proves it, as with its access keys.
-    fn account_stands(&self, identifier: &Identifier) -> Result<(), &'static str> {
-        if identifier.principal() != Some(permguard_core::identifier::Principal::ServiceAccount) {
-            return Ok(());
-        }
-        let (Some(tenant), Some(name)) = (identifier.tenant(), identifier.name()) else {
-            return Err("a service account names its tenant and its name");
-        };
-        match self.accounts.get(tenant, name.as_str()) {
-            Ok(Some(account)) if account.status == Status::Active => Ok(()),
-            Ok(Some(_)) => Err("the service account is not active"),
-            Ok(None) => Err("no such service account in its tenant"),
-            Err(_) => Err("the service accounts could not be read"),
-        }
-    }
-
-    /// The certificate chain the handshake proved, verified again in the token's transaction
-    /// against the authorities read there: the one whose prefix is the longest for the identifier
-    /// `client_id` names, `active`, its anchors and CRL in force. `invalid_client` otherwise,
-    /// naming no authority.
-    fn proved_by_certificate(
-        &self,
-        request: &TokenRequest,
-        now: u64,
-    ) -> Result<Proved, TokenRefusal> {
-        let refuse = |why: &str| {
-            tracing::info!(
-                event.name = "authority.attestation_refused",
-                component = crate::COMPONENT,
-                reason = why,
-                "an attestation was refused at the token endpoint"
-            );
-            TokenRefusal::InvalidClient
-        };
-        if request.client_id.trim().is_empty() {
-            return Err(TokenRefusal::InvalidRequest(
-                "`client_id` names the identifier the certificate attests (RFC 8705)".to_owned(),
-            ));
-        }
-        if request
-            .client_id
-            .starts_with(permguard_host::spiffe::SCHEME)
-        {
-            return self.proved_by_svid(request, now);
-        }
-        let identifier = Identifier::parse(&request.client_id)
-            .map_err(|_| refuse("client_id is no identifier"))?;
-        if identifier.org() != self.own.org() || identifier.partition() != self.own.partition() {
-            return Err(refuse("an identifier of another trust domain or partition"));
-        }
-        if identifier.kind() == Kind::AuthorityPlane
-            && identifier.principal().is_some()
-            && identifier.region() != self.own.region()
-        {
-            return Err(refuse("a principal of another Authority Plane"));
-        }
-        let held = self
-            .authorities
-            .matching(&authorities::terms_of(&identifier))
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        let (authority, _) =
-            authorities::attesting(&held, &identifier).ok_or_else(|| refuse("no authority"))?;
-        if authority.state != State::Active {
-            return Err(refuse("the authority for its prefix is not active"));
-        }
-        if authority.format != authorities::X509 {
-            return Err(refuse(
-                "the authority for its prefix is a SPIFFE trust domain's: it attests SVIDs only",
-            ));
-        }
-        if let Owner::Tenant(tenant) = authority.owner_ref()
-            && !crate::key::Key::Identifier(identifier.clone()).within_tenant(&self.own, tenant)
-        {
-            return Err(refuse("a tenant's authority outside its tenant"));
-        }
-        let anchors = authority.roots_der().map_err(TokenRefusal::Unavailable)?;
-        let crl = match (&authority.crl, authority.crl_pem()) {
-            (None, _) => None,
-            (Some(_), Some(pem)) => Some(x509::pem_crl(pem).map_err(TokenRefusal::Unavailable)?),
-            // A CRL to fetch, which the fetcher has not read: no token under it.
-            (Some(_), None) => return Err(refuse("the authority's CRL has not been read")),
-        };
-        let proved = x509::verify(&request.chain, &anchors, crl.as_deref(), now)
-            .map_err(|refused| refuse(&refused.0))?;
-        if proved.identifier != identifier {
-            return Err(refuse("the URI SAN is not client_id"));
-        }
-        self.account_stands(&identifier).map_err(refuse)?;
-        Ok(Proved {
-            identifier,
-            method: Method::TlsClientAuth,
-            access_key: String::new(),
-            attested: Some((authority.clone(), proved)),
-            subject: None,
-        })
-    }
-
-    /// The X.509-SVID the handshake proved, verified again in the token's transaction against the
-    /// authorities read there (`req1-iam-community.md` Authority Plane and SPIFFE): `client_id` its
-    /// SPIFFE ID; the chain verified only with the bundle of the trust domain in its SAN, held
-    /// within `bundle.max_age`, or its fixed root; the SPIFFE ID mapped by exactly one rule of that
-    /// authority to an identifier of this partition, a workload's, whose longest prefix is that
-    /// authority's, `active`. Of the authorities of that trust domain, one owner's each, exactly
-    /// one attests it; `invalid_client` otherwise, naming no authority and no owner.
-    fn proved_by_svid(&self, request: &TokenRequest, now: u64) -> Result<Proved, TokenRefusal> {
-        let refuse = |why: &str| {
-            tracing::info!(
-                event.name = "authority.attestation_refused",
-                component = crate::COMPONENT,
-                reason = why,
-                "an attestation was refused at the token endpoint"
-            );
-            TokenRefusal::InvalidClient
-        };
-        let asked = permguard_host::spiffe::SpiffeId::parse(&request.client_id)
-            .map_err(|_| refuse("client_id is no SPIFFE ID"))?;
-        let held = self
-            .authorities
-            .all()
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        let mut attested = Vec::new();
-        let mut last = "no authority of its trust domain";
-        for authority in held.iter().filter(|authority| {
-            authority.state == State::Active
-                && authority
-                    .spiffe
-                    .as_ref()
-                    .is_some_and(|spiffe| spiffe.trust_domain == asked.trust_domain())
-        }) {
-            let Some(spiffe) = &authority.spiffe else {
-                continue;
-            };
-            if !authority.material_in_force(now) {
-                last = "the bundle of its trust domain is past its max_age, or not read yet";
-                continue;
-            }
-            let roots = authority.roots_der().map_err(TokenRefusal::Unavailable)?;
-            let svid = match x509::verify_svid(&request.chain, &roots, now) {
-                Ok(svid) => svid,
-                Err(_) => {
-                    last = "it chains to no root of the bundle of its trust domain";
-                    continue;
-                }
-            };
-            if svid.spiffe_id != asked {
-                return Err(refuse("the URI SAN is not client_id"));
-            }
-            let Ok(identifier) = permguard_host::spiffe::map(&spiffe.map, &asked) else {
-                last = "no rule, or two, map its SPIFFE ID";
-                continue;
-            };
-            if identifier.org() != self.own.org() || identifier.partition() != self.own.partition()
-            {
-                last = "it maps to an identifier of another trust domain or partition";
-                continue;
-            }
-            // A workload, or the service account an automated operator is (D-962): never a person.
-            if identifier.principal().is_some_and(|principal| {
-                principal != permguard_core::identifier::Principal::ServiceAccount
-            }) {
-                last = "SPIFFE attests workloads and service accounts, never a person";
-                continue;
-            }
-            if let Err(why) = self.account_stands(&identifier) {
-                last = why;
-                continue;
-            }
-            let longest = authorities::attesting(&held, &identifier).is_some_and(|(by, _)| {
-                crate::state::Item::key(by) == crate::state::Item::key(authority)
-            });
-            if !longest {
-                last = "the identifier it maps to is not under that authority's longest prefix";
-                continue;
-            }
-            if let Owner::Tenant(tenant) = authority.owner_ref()
-                && !crate::key::Key::Identifier(identifier.clone()).within_tenant(&self.own, tenant)
-            {
-                last = "a tenant's authority outside its tenant";
-                continue;
-            }
-            let proved = svid.proved(identifier.clone());
-            attested.push((authority, identifier, proved));
-        }
-        let mut attested = attested.into_iter();
-        let (Some((authority, identifier, proved)), None) = (attested.next(), attested.next())
-        else {
-            return Err(refuse(last));
-        };
-        Ok(Proved {
-            identifier,
-            method: Method::TlsClientAuth,
-            access_key: String::new(),
-            attested: Some((authority.clone(), proved)),
-            subject: Some(asked.to_string()),
-        })
-    }
-
     /// The key a DPoP proof sent to `/token` proves (RFC 9449, section 5): checked as a Plane checks
     /// one, with no access token and no `cnf.jkt` to match, its `jti` spent under the share of the
     /// caller its credential proved: the access key, its secret verified, or the key of the
@@ -657,11 +398,12 @@ impl Authority {
         Ok(accepted.jkt)
     }
 
-    /// Steps 5 to 8 and the record, in the token's transaction.
+    /// Steps 5 to 8 and the record, in the token's transaction, on what the credential proved,
+    /// whichever verifier proved it.
     #[allow(clippy::type_complexity)]
     fn record_token(
         &self,
-        proved: &Proved,
+        proved: &Attested,
         jkt: Option<&str>,
         resource: &Identifier,
         request: &TokenRequest,
@@ -671,8 +413,8 @@ impl Authority {
         (
             IssuedToken,
             Option<TenantClaim>,
-            Method,
-            Option<authorities::Trusted>,
+            &'static str,
+            Option<AuthorityRef>,
             Option<String>,
         ),
         TokenRefusal,
@@ -681,9 +423,9 @@ impl Authority {
         // A Host revoked, and a key denied, get no token, whatever certificate or proof carries
         // them (Revocation).
         let keys: Vec<&str> = proved
-            .attested
+            .certificate
             .as_ref()
-            .and_then(|(_, chain)| chain.key.as_deref())
+            .and_then(|certificate| certificate.key.as_deref())
             .into_iter()
             .chain(jkt)
             .collect();
@@ -738,8 +480,7 @@ impl Authority {
         })?;
         // In `production` no access key holds a privileged operation, through any role, `admin`
         // included (Configure): its token carries what is left.
-        let access_key = proved.attested.is_none();
-        let keyless = access_key
+        let keyless = proved.access_key.is_some()
             && self
                 .profile
                 .at_least(permguard_core::assurance::AssuranceProfile::Production);
@@ -794,7 +535,7 @@ impl Authority {
                 operation: None,
             })
             .map_err(|refusal| TokenRefusal::Admission(refusal.message().to_owned()))?;
-        let workload = proved.access_key.is_empty()
+        let workload = proved.access_key.is_none()
             && !(identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
         let mut lifetime = requested_lifetime.unwrap_or(if workload {
             WORKLOAD_LIFETIME
@@ -804,45 +545,33 @@ impl Authority {
         if workload || shared_write {
             lifetime = lifetime.min(WORKLOAD_LIFETIME);
         }
+        // The credential's end bounds its tokens: a certificate's `notAfter`, an access key's
+        // expiry.
         let mut expires_at = now.saturating_add(lifetime);
-        if let Some((_, chain)) = &proved.attested {
-            expires_at = expires_at.min(chain.not_after);
-        }
-        if proved.attested.is_none() {
-            // An access key that expires bounds its tokens.
-            let (_, key) = self
-                .accounts
-                .by_access_key(&proved.access_key)
-                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
-                .ok_or(TokenRefusal::InvalidClient)?;
-            if let Some(end) = key.expires_at {
-                expires_at = expires_at.min(end);
-            }
+        if let Some(end) = proved.not_after {
+            expires_at = expires_at.min(end);
         }
         if expires_at <= now {
             return Err(TokenRefusal::InvalidClient);
         }
-        let (authority, chain) = match &proved.attested {
-            Some((authority, chain)) => (Some(authority.clone()), Some(chain)),
-            None => (None, None),
-        };
+        let certificate = proved.certificate.as_ref();
         let token = self
             .registry
             .issue(
                 TokenDraft {
                     subject: identifier.to_string(),
-                    access_key: proved.access_key.clone(),
+                    access_key: proved.access_key.clone().unwrap_or_default(),
                     audience: resource.to_string(),
                     details,
-                    authority: authority.as_ref().map(crate::state::Item::key),
-                    anchor: chain.map(|chain| chain.anchor.clone()),
-                    certificate: chain.map(|chain| chain.certificate.clone()),
+                    authority: proved.authority.as_ref().map(authorities::key_of),
+                    anchor: certificate.map(|certificate| certificate.anchor.clone()),
+                    certificate: certificate.map(|certificate| certificate.thumbprint.clone()),
                     // The key's thumbprint whichever confirmation the token carries: a revocation
                     // of the key reaches it in both profiles.
                     key: jkt
                         .map(str::to_owned)
-                        .or_else(|| chain.and_then(|chain| chain.key.clone())),
-                    serial: chain.map(|chain| chain.serial.clone()),
+                        .or_else(|| certificate.and_then(|certificate| certificate.key.clone())),
+                    serial: certificate.map(|certificate| certificate.serial.clone()),
                     spiffe_id: proved.subject.clone(),
                     expires_at,
                 },
@@ -853,7 +582,7 @@ impl Authority {
             token,
             tenant,
             proved.method,
-            authority,
+            proved.authority.clone(),
             proved.subject.clone(),
         ))
     }

@@ -96,10 +96,12 @@ pub mod operations {
     /// Rotate and revoke the Host's key rings, `host.identity` excepted: the "key grant" of the
     /// blueprint, granted only explicitly (WP-3.1, owner decision of 2026-10-08).
     pub const KEYS_ADMIN: &str = "keys.admin";
-    /// List and read the memberships and their invitations (WP-4.1).
+    /// List and read the memberships, their grants, requests and sessions (WP-4.1).
     pub const MEMBERSHIP_READ: &str = "membership.read";
-    /// Invite, approve, reject, suspend, resume, fence and revoke memberships, and join a
-    /// coordinator: the "membership grant" of the blueprint, granted only explicitly (WP-4.1).
+    /// Administer the Host's memberships: synchronise one, replace or retire a coordinator, accept
+    /// an import's gaps; the "membership grant" of the blueprint, granted only explicitly (WP-4.1).
+    /// Grants, approvals and revocations take `members.grant`, `members.approve` and
+    /// `members.revoke`.
     pub const MEMBERSHIP_ADMIN: &str = "membership.admin";
     /// Read the audit trails of a resource: their records, checkpoints and exports (WP-3.7,
     /// owner decision of 2026-10-11).

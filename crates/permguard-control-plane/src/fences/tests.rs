@@ -650,3 +650,158 @@ fn arch_003_arch_005_a_fence_is_state_read_the_same_by_another_composition() {
             .is_err()
     );
 }
+
+/// What the trail of a test receives: each record's action and target.
+#[derive(Default)]
+struct Trail(std::sync::Mutex<Vec<(String, String)>>);
+
+impl permguard_core::AuditSink for Trail {
+    fn name(&self) -> &'static str {
+        "trail"
+    }
+
+    fn record<'a>(
+        &'a self,
+        event: &'a permguard_core::AuditEvent<'a>,
+        _policy: Option<&'a dyn permguard_core::Pseudonymizer>,
+    ) -> permguard_core::BoxFuture<'a, Result<(), permguard_core::AuditError>> {
+        self.0.lock().expect("the trail").push((
+            event.action().to_owned(),
+            event.target().unwrap_or_default().to_owned(),
+        ));
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+/// How many times `permguard_fence_unacknowledged_total` was counted.
+#[derive(Debug, Default)]
+struct Late(std::sync::atomic::AtomicU64);
+
+impl permguard_core::Recorder for Late {
+    fn record(&self, metric: &Metric, _labels: &[permguard_core::Label<'_>], value: f64) {
+        if metric.name() == "permguard_fence_unacknowledged_total" {
+            // A counter is counted by one at a time.
+            assert!((value - 1.0).abs() < f64::EPSILON, "counted by one");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn snapshot(&self) -> Vec<permguard_core::Sample> {
+        Vec::new()
+    }
+}
+
+/// SEC-038, Tenants: a participant replica that has not acknowledged a fence's generation within
+/// `tenants.fence.ack_timeout` is listed by the status, `overdue` at that generation, counted and
+/// recorded in the trail, once a generation: a second read does neither again, a replica that
+/// acknowledged is never listed, and within the timeout nobody is.
+#[tokio::test]
+async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_once() {
+    let root = scratch("late");
+    let patient = fences(&root);
+    let admin = administrator();
+    let host = |at: u8| format!("{at:032x}");
+    for (at, plane) in [(1, "p1"), (2, "p2")] {
+        patient
+            .round(&host(at), &report(plane, Vec::new()), &application())
+            .expect("a round");
+    }
+    patient
+        .set(
+            &admin,
+            Tenant::Application,
+            FenceState::Suspended,
+            None,
+            &Idempotency::keyed("late"),
+        )
+        .expect("suspended");
+    patient
+        .round(
+            &host(1),
+            &report("p1", vec![(Tenant::Application, 1, false)]),
+            &application(),
+        )
+        .expect("p1 acknowledges");
+
+    // Within `tenants.fence.ack_timeout`, five minutes by default, nobody is late.
+    let within = patient
+        .status(&admin, Tenant::Application)
+        .await
+        .expect("the status");
+    assert!(within.record.participants.iter().all(|p| p.overdue == 0));
+
+    // The same fences, read once the timeout has passed.
+    let trail = Arc::new(Trail::default());
+    let late = Arc::new(Late::default());
+    let past = Arc::new(Fences {
+        store: Arc::clone(&patient.store),
+        ack_timeout: std::time::Duration::ZERO,
+        max_clock_skew: patient.max_clock_skew,
+        dual_control: false,
+        metrics: permguard_core::Metrics::new(
+            Arc::clone(&late) as Arc<dyn permguard_core::Recorder>
+        ),
+        recorder: Some(crate::handles::audit_for_tests(
+            permguard_core::AuditRecorder::new(
+                Arc::clone(&trail) as Arc<dyn permguard_core::AuditSink>
+            ),
+        )),
+        mutations: None,
+        authorization: Arc::clone(&patient.authorization),
+        catalog: None,
+    });
+    let overdue = |status: &FenceStatus, plane: &str| {
+        status
+            .record
+            .participants
+            .iter()
+            .find(|participant| participant.plane_id == plane)
+            .expect("a participant")
+            .overdue
+    };
+    let listed = past
+        .status(&admin, Tenant::Application)
+        .await
+        .expect("the status");
+    assert_eq!(
+        overdue(&listed, "p2"),
+        1,
+        "listed at the generation it missed"
+    );
+    assert_eq!(overdue(&listed, "p1"), 0, "it acknowledged");
+    assert_eq!(late.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let recorded = trail.0.lock().expect("the trail").clone();
+    assert_eq!(
+        recorded,
+        vec![(
+            UNACKNOWLEDGED.to_owned(),
+            format!(
+                "fence/application/permguard://localhost/global/local/data-plane/dp-01 {}/p2",
+                host(2)
+            )
+        )]
+    );
+    // Kept with the fence: a later read lists it again, and neither counts nor records it again.
+    let again = past
+        .status(&admin, Tenant::Application)
+        .await
+        .expect("the status");
+    assert_eq!(overdue(&again, "p2"), 1);
+    assert_eq!(late.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(trail.0.lock().expect("the trail").len(), 1);
+
+    // Once it acknowledges, the fence is in force and nothing more is noted.
+    past.round(
+        &host(2),
+        &report("p2", vec![(Tenant::Application, 1, false)]),
+        &application(),
+    )
+    .expect("p2 acknowledges");
+    let acknowledged = past
+        .status(&admin, Tenant::Application)
+        .await
+        .expect("the status");
+    assert!(acknowledged.record.in_force());
+    assert_eq!(late.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(trail.0.lock().expect("the trail").len(), 1);
+}

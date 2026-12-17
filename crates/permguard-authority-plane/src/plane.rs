@@ -608,6 +608,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
+        credentials: Vec::new(),
         // The platform record its Host holds, and the restore its volume records.
         platform: context.extension::<permguard_host::platform::HeldPlatform>(),
         successions: Some(successions),

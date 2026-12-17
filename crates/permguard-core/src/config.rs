@@ -17,11 +17,7 @@ use crate::keys::KEY_SET_MAX_AGE;
 use crate::limits::{Limits, PeerBlock};
 use crate::logging::{LogFormat, LogLevel};
 use crate::peer::{CoordinatorEndpoints, PeerSessions, PeerSessionsReport};
-use crate::realm::{
-    EXCHANGE_ON_UNMATCHED_SCOPE_REJECT, EXCHANGE_SOURCE_FORMAT_JWT,
-    EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileConfig, RealmConfig, RealmInput,
-    TokenInitialExpiryPolicy, TrustedAttesterConfig,
-};
+use crate::realm::{RealmConfig, RealmInput, TrustedAttesterConfig};
 use crate::secrets::{SecretProvider, SecretRef};
 use crate::tls::TlsSettings;
 
@@ -2401,12 +2397,6 @@ impl Config {
                 "the realm `{name}` issues tokens but declares no `token_lifetime`: how long issued authority stays valid is a deployment decision, and this build does not default one. Set the realm's `token_lifetime`, or `keys.enabled: false` if it issues nothing"
             ),
         };
-        let token_initial_expiry_policy = match input.token_initial_expiry_policy {
-            Some(value) => parse_token_initial_expiry_policy(&value).with_context(|| {
-                format!("the realm `{name}` has an invalid `token_initial_expiry_policy`")
-            })?,
-            None => TokenInitialExpiryPolicy::Later,
-        };
         let key_cache_stale_for = match input.key_cache_stale_for {
             Some(value) => parse_duration_allow_zero(&value).with_context(|| {
                 format!("the realm `{name}` has an invalid `key_cache_stale_for`")
@@ -2437,7 +2427,6 @@ produce: use `EdDSA` or `ES256`"
             token_keys_rotate_every,
             token_keys_retain,
             token_lifetime,
-            token_initial_expiry_policy,
             key_cache_stale_for,
             // The operations ring inherits the shared `operations` block unless the realm overrides it.
             operations_keys_enabled: inherit_bool(
@@ -2498,7 +2487,6 @@ produce: use `EdDSA` or `ES256`"
                     name.to_uppercase().replace('-', "_")
                 )
             }),
-            exchange_profiles: input.exchange_profiles,
             trusted_attesters: input.trusted_attesters,
             name,
         })
@@ -3381,7 +3369,6 @@ produce: use `EdDSA` or `ES256`"
                 }
             }
 
-            self.validate_exchange_profiles(realm.exchange_profiles(), name)?;
             self.validate_trusted_attesters(realm.trusted_attesters(), name)?;
         }
 
@@ -3432,171 +3419,6 @@ produce: use `EdDSA` or `ES256`"
             if !attester.formats.iter().any(|value| value == "sd-jwt") {
                 bail!(
                     "the attester `{id}` in realm `{realm}` does not publish Profile 0.2 format `sd-jwt`"
-                );
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Refuses Exchange Profiles whose stated validation or mapping cannot be applied safely.
-    fn validate_exchange_profiles(
-        &self,
-        profiles: &[ExchangeProfileConfig],
-        realm: &str,
-    ) -> Result<()> {
-        let mut seen = BTreeSet::new();
-
-        for profile in profiles {
-            let id = profile.id.trim();
-            if id.is_empty() {
-                bail!("the realm `{realm}` declares an exchange profile with an empty id");
-            }
-            if !seen.insert(id.to_owned()) {
-                bail!("the realm `{realm}` declares the exchange profile `{id}` twice");
-            }
-
-            if profile.source.token_type != EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported source token \
-                     type `{}`; this build supports `{EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN}` for \
-                     initialization",
-                    profile.source.token_type
-                );
-            }
-            if profile.source.format != EXCHANGE_SOURCE_FORMAT_JWT {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported source format \
-                     `{}`; this build supports `{EXCHANGE_SOURCE_FORMAT_JWT}`",
-                    profile.source.format
-                );
-            }
-            if profile.source.issuer.trim().is_empty() {
-                bail!("the exchange profile `{id}` in realm `{realm}` has an empty source issuer");
-            }
-            if profile.source.audience.trim().is_empty() {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has an empty source audience"
-                );
-            }
-            if profile.source.validation.allowed_algorithms.is_empty() {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` declares no allowed source JWT \
-                     algorithms"
-                );
-            }
-            if !profile.source.validation.require_expiration {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must require expiration on \
-                     incoming access tokens"
-                );
-            }
-            if profile
-                .source
-                .validation
-                .require_token_type
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must require an explicit source \
-                     JWT `typ`"
-                );
-            }
-
-            for (claim, mapping) in &profile.claims.identity_context {
-                let has_from = mapping
-                    .from
-                    .as_ref()
-                    .is_some_and(|value| !value.trim().is_empty());
-                let has_value = mapping
-                    .value
-                    .as_ref()
-                    .is_some_and(|value| !value.trim().is_empty());
-                if has_from == has_value {
-                    bail!(
-                        "the identity-context mapping `{claim}` in exchange profile `{id}` of realm \
-                         `{realm}` must declare exactly one of `from` or `value`"
-                    );
-                }
-            }
-
-            if profile
-                .claims
-                .scopes
-                .from
-                .as_deref()
-                .is_none_or(|value| value.is_empty())
-            {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must map `claims.scopes.from`"
-                );
-            }
-            if profile.claims.scopes.value_type.as_deref() != Some("set") {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must map `claims.scopes.type: set`"
-                );
-            }
-            if profile.privileges.source != "scopes" {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported privileges source \
-                     `{}`; use `scopes`",
-                    profile.privileges.source
-                );
-            }
-            if profile.privileges.rules.is_empty() {
-                bail!("the exchange profile `{id}` in realm `{realm}` declares no privilege rules");
-            }
-
-            let mut priorities = BTreeSet::new();
-            let mut names = BTreeSet::new();
-            for rule in &profile.privileges.rules {
-                if rule.name.trim().is_empty() {
-                    bail!(
-                        "an exchange profile rule in `{id}` of realm `{realm}` has an empty name"
-                    );
-                }
-                if !names.insert(rule.name.as_str()) {
-                    bail!(
-                        "the exchange profile `{id}` in realm `{realm}` declares rule `{}` twice",
-                        rule.name
-                    );
-                }
-                if !priorities.insert(rule.priority) {
-                    bail!(
-                        "the exchange profile `{id}` in realm `{realm}` reuses priority {}; rules \
-                         with equal priority have unspecified order",
-                        rule.priority
-                    );
-                }
-                if rule.pattern.trim().is_empty() {
-                    bail!(
-                        "the exchange profile `{id}` in realm `{realm}` has an empty pattern for \
-                         rule `{}`",
-                        rule.name
-                    );
-                }
-                for (field, template) in [
-                    ("scope", &rule.emit.scope),
-                    ("operation", &rule.emit.operation),
-                    ("resource_type", &rule.emit.resource_type),
-                    ("resource_id", &rule.emit.resource_id),
-                ] {
-                    if template.trim().is_empty() {
-                        bail!(
-                            "the exchange profile `{id}` in realm `{realm}` emits an empty `{field}` \
-                             from rule `{}`",
-                            rule.name
-                        );
-                    }
-                }
-            }
-
-            if profile.on_unmatched_scope != EXCHANGE_ON_UNMATCHED_SCOPE_REJECT {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported \
-                     on_unmatched_scope `{}`; use `{EXCHANGE_ON_UNMATCHED_SCOPE_REJECT}`",
-                    profile.on_unmatched_scope
                 );
             }
         }
@@ -7322,17 +7144,6 @@ fn parse_duration_allow_zero(value: &str) -> Result<Duration> {
         return Ok(Duration::ZERO);
     }
     parse_duration(trimmed)
-}
-
-fn parse_token_initial_expiry_policy(value: &str) -> Result<TokenInitialExpiryPolicy> {
-    match value.trim() {
-        "later" => Ok(TokenInitialExpiryPolicy::Later),
-        "pic" => Ok(TokenInitialExpiryPolicy::Pic),
-        "oauth" => Ok(TokenInitialExpiryPolicy::OAuth),
-        other => {
-            bail!("`{other}` is not an initial token expiry policy: expected later, pic or oauth")
-        }
-    }
 }
 
 /// Refuses a listen address that is not a host and a port: the Peer API's and the Platform Plane's.

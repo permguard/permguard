@@ -11,11 +11,7 @@ use std::time::Duration;
 
 use permguard_core::config::*;
 use permguard_core::{
-    BuildSettings, ClaimMapping, Config, EXCHANGE_ON_UNMATCHED_SCOPE_REJECT,
-    EXCHANGE_SOURCE_FORMAT_JWT, EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileClaims,
-    ExchangeProfileConfig, ExchangeProfilePrivileges, ExchangeProfileSource,
-    ExchangeTokenValidation, LogFormat, LogLevel, PrivilegeEmit, PrivilegeRule, RealmInput,
-    TlsVersion, TokenInitialExpiryPolicy, TrustedAttesterConfig,
+    BuildSettings, Config, LogFormat, LogLevel, RealmInput, TlsVersion, TrustedAttesterConfig,
 };
 
 /// The extra-settings layer of a build that declares none.
@@ -837,79 +833,6 @@ fn realm(name: &str) -> RealmInput {
     }
 }
 
-fn exchange_profile() -> ExchangeProfileConfig {
-    ExchangeProfileConfig {
-        id: "corporate-oauth-to-pic".to_owned(),
-        source: ExchangeProfileSource {
-            token_type: EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN.to_owned(),
-            format: EXCHANGE_SOURCE_FORMAT_JWT.to_owned(),
-            issuer: "https://idp.example.com".to_owned(),
-            discovery_url: None,
-            audience: "permguard".to_owned(),
-            validation: ExchangeTokenValidation {
-                allowed_algorithms: vec!["ES256".to_owned()],
-                require_expiration: true,
-                require_token_type: Some("at+jwt".to_owned()),
-            },
-        },
-        claims: ExchangeProfileClaims {
-            identity_context: [
-                (
-                    "type".to_owned(),
-                    ClaimMapping {
-                        value: Some("user".to_owned()),
-                        ..ClaimMapping::default()
-                    },
-                ),
-                (
-                    "id".to_owned(),
-                    ClaimMapping {
-                        from: Some("sub".to_owned()),
-                        ..ClaimMapping::default()
-                    },
-                ),
-            ]
-            .into_iter()
-            .collect(),
-            scopes: ClaimMapping {
-                from: Some("scope".to_owned()),
-                value_type: Some("set".to_owned()),
-                encoding: Some("space-delimited".to_owned()),
-                ..ClaimMapping::default()
-            },
-        },
-        privileges: ExchangeProfilePrivileges {
-            source: "scopes".to_owned(),
-            rules: vec![
-                PrivilegeRule {
-                    name: "resource-instance".to_owned(),
-                    priority: 10,
-                    pattern: "^(?<resourceType>[a-z][a-z0-9_-]*):(?<operation>[a-z][a-z0-9_-]*):(?<resourceId>[a-zA-Z0-9_-]+)$".to_owned(),
-                    emit: PrivilegeEmit {
-                        scope: "${raw}".to_owned(),
-                        operation: "${operation}".to_owned(),
-                        resource_type: "${resourceType}".to_owned(),
-                        resource_id: "${resourceId}".to_owned(),
-                    },
-                },
-                PrivilegeRule {
-                    name: "resource-collection".to_owned(),
-                    priority: 1,
-                    pattern: "^(?<resourceType>[a-z][a-z0-9_-]*):(?<operation>[a-z][a-z0-9_-]*)$"
-                        .to_owned(),
-                    emit: PrivilegeEmit {
-                        scope: "${raw}".to_owned(),
-                        operation: "${operation}".to_owned(),
-                        resource_type: "${resourceType}".to_owned(),
-                        resource_id: "*".to_owned(),
-                    },
-                },
-            ],
-        },
-        on_unmatched_scope: EXCHANGE_ON_UNMATCHED_SCOPE_REJECT.to_owned(),
-    }
-}
-
 fn trusted_attester() -> TrustedAttesterConfig {
     TrustedAttesterConfig {
         id: "corporate-por-attester".to_owned(),
@@ -954,47 +877,6 @@ fn test_a_realm_gets_its_own_resource_directories_under_the_volume() {
     );
     // And the mount path is derived, not configured.
     assert_eq!(config.realms()[0].mount_path(), "/realms/acme");
-}
-
-#[test]
-fn test_a_realm_keeps_its_exchange_profiles_in_the_resolved_config() {
-    let mut input = realm("acme");
-    input.exchange_profiles = vec![exchange_profile()];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-
-    let profiles = config.realms()[0].exchange_profiles();
-    assert_eq!(profiles.len(), 1);
-    assert_eq!(profiles[0].id, "corporate-oauth-to-pic");
-    config
-        .validate()
-        .expect("a complete exchange profile is valid");
-}
-
-#[test]
-fn test_invalid_exchange_profiles_are_refused() {
-    let mut missing_algorithms = exchange_profile();
-    missing_algorithms
-        .source
-        .validation
-        .allowed_algorithms
-        .clear();
-    let mut input = realm("acme");
-    input.exchange_profiles = vec![missing_algorithms];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-    let error = config
-        .validate()
-        .expect_err("a profile without allowed algorithms is refused");
-    assert!(format!("{error}").contains("algorithms"), "{error}");
-
-    let mut duplicate_priorities = exchange_profile();
-    duplicate_priorities.privileges.rules[1].priority = 10;
-    let mut input = realm("beta");
-    input.exchange_profiles = vec![duplicate_priorities];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-    let error = config
-        .validate()
-        .expect_err("ambiguous rule order is refused");
-    assert!(format!("{error}").contains("priority"), "{error}");
 }
 
 #[test]
@@ -1082,49 +964,6 @@ fn test_a_realm_inherits_the_servers_policy_and_overrides_only_what_it_states() 
     assert_eq!(
         globex.key_cache_stale_for(),
         std::time::Duration::from_secs(3_600)
-    );
-    assert_eq!(
-        globex.token_initial_expiry_policy(),
-        TokenInitialExpiryPolicy::Later
-    );
-}
-
-#[test]
-fn test_a_realm_may_configure_the_token_initial_expiry_policy() {
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            token_initial_expiry_policy: Some("oauth".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    assert_eq!(
-        config.realms()[0].token_initial_expiry_policy(),
-        TokenInitialExpiryPolicy::OAuth
-    );
-}
-
-#[test]
-fn test_an_unknown_token_initial_expiry_policy_is_refused() {
-    let error = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            token_initial_expiry_policy: Some("tomorrowish".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect_err("an unknown expiry policy is refused");
-    assert!(
-        format!("{error:#}").contains("later, pic or oauth"),
-        "{error:#}"
     );
 }
 

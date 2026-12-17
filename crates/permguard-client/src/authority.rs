@@ -848,7 +848,7 @@ fn printable(text: &str) -> String {
 /// Why no token was issued, the error's code left to the failure's reason. `invalid_client`
 /// never says which of its causes holds, so all are named, for the credential `ask` presented.
 fn refused_token(error: &str, description: &str, ask: &TokenAsk) -> String {
-    if error == "invalid_client" {
+    if error == permguard_core::codes::iam::INVALID_CLIENT {
         let client_id = &ask.client_id;
         if ask.secret_key.trim().is_empty() {
             return format!(

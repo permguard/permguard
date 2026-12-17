@@ -50,124 +50,6 @@ use crate::secrets::{SecretProvider, SecretRef};
 /// section — is an added entry rather than a breaking change, but the code here knows exactly one.
 pub const PIC_PROFILE: &str = "https://pic-protocol.org/profiles/0.2";
 
-/// OAuth RFC 8693 subject-token type for an access token.
-pub const OAUTH_ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
-
-/// The source token kind an Exchange Profile accepts.
-pub const EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN: &str = "oauth-access-token";
-
-/// The JWT source format named by the Exchange Profile article.
-pub const EXCHANGE_SOURCE_FORMAT_JWT: &str = "jwt";
-
-/// The only unmatched-scope policy implemented by Profile 0.2 Permguard exchange.
-pub const EXCHANGE_ON_UNMATCHED_SCOPE_REJECT: &str = "reject";
-
-/// How initial PIC Token expiration is chosen when the source token also has an expiration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenInitialExpiryPolicy {
-    /// Use whichever absolute expiration is later.
-    Later,
-    /// Use the realm's configured PIC Token lifetime.
-    Pic,
-    /// Use the OAuth source token expiration when it exists.
-    OAuth,
-}
-
-impl TokenInitialExpiryPolicy {
-    /// Stable configuration spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Later => "later",
-            Self::Pic => "pic",
-            Self::OAuth => "oauth",
-        }
-    }
-}
-
-/// A realm-scoped Exchange Profile: validation and mapping rules for one upstream token source.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExchangeProfileConfig {
-    pub id: String,
-    pub source: ExchangeProfileSource,
-    pub claims: ExchangeProfileClaims,
-    pub privileges: ExchangeProfilePrivileges,
-    pub on_unmatched_scope: String,
-}
-
-/// The upstream token shape and validation policy a profile accepts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExchangeProfileSource {
-    pub token_type: String,
-    pub format: String,
-    /// The identity the provider puts in `iss`, and what an access token is matched against.
-    pub issuer: String,
-    /// Where this deployment reaches that provider's OpenID Connect discovery, when it is not the
-    /// issuer URL itself.
-    ///
-    /// The two differ whenever the provider is addressed differently from inside: a service mesh, a
-    /// container network, a NAT. Keeping them apart is the same separation the trusted-attester
-    /// configuration already makes between `issuer` and `jwks_uri` — identity is not an address.
-    pub discovery_url: Option<String>,
-    pub audience: String,
-    pub validation: ExchangeTokenValidation,
-}
-
-impl ExchangeProfileSource {
-    /// Where OpenID Connect discovery is fetched from for this provider.
-    pub fn discovery_base(&self) -> &str {
-        self.discovery_url.as_deref().unwrap_or(&self.issuer)
-    }
-}
-
-/// Header and claim checks applied before any upstream claim is mapped.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExchangeTokenValidation {
-    pub allowed_algorithms: Vec<String>,
-    pub require_expiration: bool,
-    pub require_token_type: Option<String>,
-}
-
-/// Claim mappings used to build the logical PIC authority input.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExchangeProfileClaims {
-    pub identity_context: BTreeMap<String, ClaimMapping>,
-    pub scopes: ClaimMapping,
-}
-
-/// One source or literal mapping from an upstream JWT to a PIC logical value.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ClaimMapping {
-    pub from: Option<String>,
-    pub value: Option<String>,
-    pub value_type: Option<String>,
-    pub encoding: Option<String>,
-}
-
-/// Scope-to-privilege mapping rules.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExchangeProfilePrivileges {
-    pub source: String,
-    pub rules: Vec<PrivilegeRule>,
-}
-
-/// One ordered regular-expression rule over an upstream scope value.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PrivilegeRule {
-    pub name: String,
-    pub priority: i32,
-    pub pattern: String,
-    pub emit: PrivilegeEmit,
-}
-
-/// The invariant fields emitted when a scope rule matches.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PrivilegeEmit {
-    pub scope: String,
-    pub operation: String,
-    pub resource_type: String,
-    pub resource_id: String,
-}
-
 /// A trusted Proof-of-Relationship attestation issuer configured for one realm.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedAttesterConfig {
@@ -209,13 +91,10 @@ pub struct RealmInput {
     pub secrets_env_prefix: Option<String>,
     /// How long a PIC Token this realm issues is valid, when the caller asks for nothing else.
     pub token_lifetime: Option<String>,
-    /// How initial PIC Token expiration is chosen against OAuth source expiration.
-    pub token_initial_expiry_policy: Option<String>,
     /// How long to serve cached IdP/attester JWKS after refresh starts failing.
     pub key_cache_stale_for: Option<String>,
     /// Which algorithm this realm signs its tokens and COSE artifacts with.
     pub token_signing_algorithm: Option<String>,
-    pub exchange_profiles: Vec<ExchangeProfileConfig>,
     pub trusted_attesters: Vec<TrustedAttesterConfig>,
 }
 
@@ -240,8 +119,6 @@ pub struct RealmConfig {
     pub(crate) token_keys_retain: Duration,
     /// The default lifetime of a PIC Token this realm issues.
     pub(crate) token_lifetime: Duration,
-    /// How the initial PIC Token expiration is chosen during OAuth-to-PIC exchange.
-    pub(crate) token_initial_expiry_policy: TokenInitialExpiryPolicy,
     /// How long cached IdP/attester JWKS stay usable after refresh starts failing.
     pub(crate) key_cache_stale_for: Duration,
     /// The JOSE algorithm this realm signs with, e.g. `EdDSA` or `ES256`.
@@ -258,7 +135,6 @@ pub struct RealmConfig {
     pub(crate) audit_pseudonym_key_version: String,
     pub(crate) secrets_provider: SecretProvider,
     pub(crate) secrets_env_prefix: String,
-    pub(crate) exchange_profiles: Vec<ExchangeProfileConfig>,
     pub(crate) trusted_attesters: Vec<TrustedAttesterConfig>,
 }
 
@@ -305,11 +181,6 @@ impl RealmConfig {
     /// deployment decision, and a build that guesses it is a build that guesses wrong somewhere.
     pub fn token_lifetime(&self) -> Duration {
         self.token_lifetime
-    }
-
-    /// How the initial PIC Token expiration is chosen during OAuth-to-PIC exchange.
-    pub fn token_initial_expiry_policy(&self) -> TokenInitialExpiryPolicy {
-        self.token_initial_expiry_policy
     }
 
     /// How long cached upstream JWKS stay usable after refresh starts failing.
@@ -381,11 +252,6 @@ impl RealmConfig {
         &self.secrets_env_prefix
     }
 
-    /// The Exchange Profiles this realm accepts, in configuration order.
-    pub fn exchange_profiles(&self) -> &[ExchangeProfileConfig] {
-        &self.exchange_profiles
-    }
-
     /// The trusted PoR attestation issuers this realm advertises.
     pub fn trusted_attesters(&self) -> &[TrustedAttesterConfig] {
         &self.trusted_attesters
@@ -406,12 +272,9 @@ pub struct Realm {
     token_keys: Option<Arc<dyn KeyManager>>,
     audit: Arc<dyn AuditSink>,
     pseudonymizer: Option<Arc<dyn Pseudonymizer>>,
-    exchange_profiles: Vec<ExchangeProfileConfig>,
     trusted_attesters: Vec<TrustedAttesterConfig>,
     /// How long the PIC Tokens this realm issues stay valid.
     token_lifetime: Duration,
-    /// How the initial PIC Token expiration is chosen during OAuth-to-PIC exchange.
-    token_initial_expiry_policy: TokenInitialExpiryPolicy,
     /// How long cached IdP/attester JWKS stay usable after refresh starts failing.
     key_cache_stale_for: Duration,
     /// The JOSE algorithm this realm signs with.
@@ -449,10 +312,8 @@ impl Realm {
             token_keys,
             audit,
             pseudonymizer,
-            exchange_profiles: Vec::new(),
             trusted_attesters: Vec::new(),
             token_lifetime: DEFAULT_TOKEN_LIFETIME,
-            token_initial_expiry_policy: TokenInitialExpiryPolicy::Later,
             key_cache_stale_for: DEFAULT_KEY_CACHE_STALE_FOR,
             token_signing_algorithm: DEFAULT_SIGNING_ALGORITHM.to_owned(),
         }
@@ -461,13 +322,6 @@ impl Realm {
     /// Sets how long the PIC Tokens this realm issues stay valid.
     pub fn with_token_lifetime(mut self, lifetime: Duration) -> Self {
         self.token_lifetime = lifetime;
-
-        self
-    }
-
-    /// Sets how initial PIC Token expiration is chosen during OAuth-to-PIC exchange.
-    pub fn with_token_initial_expiry_policy(mut self, policy: TokenInitialExpiryPolicy) -> Self {
-        self.token_initial_expiry_policy = policy;
 
         self
     }
@@ -483,15 +337,6 @@ impl Realm {
     pub fn with_token_signing_algorithm(mut self, algorithm: impl Into<String>) -> Self {
         self.token_signing_algorithm = algorithm.into();
 
-        self
-    }
-
-    /// Attaches the Exchange Profiles loaded for this realm.
-    pub fn with_exchange_profiles(
-        mut self,
-        profiles: impl IntoIterator<Item = ExchangeProfileConfig>,
-    ) -> Self {
-        self.exchange_profiles = profiles.into_iter().collect();
         self
     }
 
@@ -555,24 +400,14 @@ impl Realm {
         self.pseudonymizer.as_ref()
     }
 
-    /// The Exchange Profiles this realm accepts.
-    pub fn exchange_profiles(&self) -> &[ExchangeProfileConfig] {
-        &self.exchange_profiles
-    }
-
     /// The trusted PoR attestation issuers this realm advertises.
     pub fn trusted_attesters(&self) -> &[TrustedAttesterConfig] {
         &self.trusted_attesters
     }
 
-    /// How long the PIC Tokens this realm issues stay valid, unless the exchange asks for less.
+    /// How long the PIC Tokens this realm issues stay valid.
     pub fn token_lifetime(&self) -> Duration {
         self.token_lifetime
-    }
-
-    /// How the initial PIC Token expiration is chosen during OAuth-to-PIC exchange.
-    pub fn token_initial_expiry_policy(&self) -> TokenInitialExpiryPolicy {
-        self.token_initial_expiry_policy
     }
 
     /// How long cached upstream JWKS stay usable after refresh starts failing.

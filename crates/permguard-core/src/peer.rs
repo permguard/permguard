@@ -224,7 +224,7 @@ fn host_id_text(host_id: &[u8; 16]) -> String {
 /// Where a member reaches its coordinator, in its one canonical form, `https://<host>:<port>`,
 /// or what is wrong with `address` (BUG-0290, DEC-0017): a `grpcs://` endpoint is the same
 /// listener; an empty host, a missing port, a path, a query, a fragment or user info names no
-/// listener a member could join, and is refused before an invitation's handoff carries it.
+/// listener a member could join, and is refused before it is used.
 pub fn peer_address(address: &str) -> Result<String, String> {
     let refused = |why: &str| {
         format!(
@@ -265,8 +265,8 @@ pub fn peer_address(address: &str) -> Result<String, String> {
         }
         // An IPv4 address, or a DNS name as the member's TLS client reads one: labels of 1 to 63
         // letters, digits and inner hyphens, the last not all digits. `999.1.1.1`, `127.1` or
-        // `1.2.3.4.5` is neither, and is refused here, where the invitation is written, rather
-        // than at the join it could never complete (BUG-0370).
+        // `1.2.3.4.5` is neither, and is refused here, where the address is given, rather than at
+        // the join it could never complete (BUG-0370).
         None if host.parse::<std::net::Ipv4Addr>().is_ok() => {}
         None => {
             let label = |label: &str| {

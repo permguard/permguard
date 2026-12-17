@@ -365,6 +365,12 @@ pub fn owner_name(owner: Owner) -> String {
     }
 }
 
+/// The key of the authority `reference` names, as the state keeps it and every token issued under
+/// it records it.
+pub fn key_of(reference: &AuthorityRef) -> String {
+    format!("{}/{}", owner_name(reference.owner), reference.id)
+}
+
 /// Why an authority cannot be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invalid {

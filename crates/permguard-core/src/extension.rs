@@ -168,29 +168,101 @@ pub struct AuthorityRef {
     pub id: String,
 }
 
-/// What a credential proved at `/token`: the canonical identifier, and the authority that attested
-/// it, when one did; an access key is the Authority Plane's own.
+/// A credential as the token endpoint received it, what each verifier reads: the client the request
+/// names, the secret it sent, and the certificate chain its TLS handshake proved.
+#[derive(Clone, Copy)]
+pub struct Presented<'a> {
+    /// `client_id`: an access key, the identifier a certificate attests, or an SVID's SPIFFE ID.
+    pub client_id: &'a str,
+    /// The client's secret; empty when none came.
+    pub secret: &'a str,
+    /// Whether the secret came in `Authorization: Basic` (`client_secret_basic`).
+    pub basic: bool,
+    /// The certificate chain the handshake proved the key of, end entity first, DER; empty when
+    /// none came. Never one a proxy asserted.
+    pub chain: &'a [Vec<u8>],
+}
+
+impl std::fmt::Debug for Presented<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Presented")
+            .field("client_id", &self.client_id)
+            .field("secret", &!self.secret.is_empty())
+            .field("basic", &self.basic)
+            .field("certificates", &self.chain.len())
+            .finish()
+    }
+}
+
+/// What a certificate the handshake proved is, as every token issued on it keeps it, so that a
+/// revocation of the certificate, its key or its anchor reaches the token (Revocation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateProof {
+    /// `x5t#S256`: the SHA-256 of the end entity's DER, unpadded base64url (RFC 8705).
+    pub thumbprint: String,
+    /// The RFC 7638 thumbprint of its public key: what `cnf.jkt` names for the same key.
+    pub key: Option<String>,
+    /// The SHA-256 of the anchor the chain ends at, lower-case hex.
+    pub anchor: String,
+    /// The end entity's serial number, lower-case hex, as its anchor's CRL names it.
+    pub serial: String,
+}
+
+/// What a credential proved at `/token`, read by its steps 5 to 8 whichever verifier proved it:
+/// the canonical identifier, how it was proved and by which authority, and what bounds and binds
+/// the token issued on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attested {
     pub identifier: Identifier,
+    /// The method that proved the caller, as `permguard_attestation.method` names it.
+    pub method: &'static str,
+    /// The authority that attested it; none for an access key, the Authority Plane's own.
     pub authority: Option<AuthorityRef>,
     /// The credential's own subject when it differs from the identifier: a SPIFFE ID.
     pub subject: Option<String>,
+    /// The access key that proved the caller: in `production` it holds no privileged operation,
+    /// and its tokens are bound only to a key a DPoP proof proves.
+    pub access_key: Option<String>,
+    /// The certificate that proved the caller, when one did.
+    pub certificate: Option<CertificateProof>,
+    /// When the credential ends, seconds since the epoch: no token outlives it.
+    pub not_after: Option<u64>,
+}
+
+/// Why a credential gives no identity at `/token`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unproved {
+    /// No verifier reads it, or the one that reads it refuses it: `invalid_client`, which names no
+    /// authority, account or key.
+    InvalidClient,
+    /// The request does not carry what the credential needs: `invalid_request`.
+    InvalidRequest(String),
+    /// The state it is checked against could not be read: answered `503`, said in the log.
+    Unavailable(String),
 }
 
 /// Proves who a caller is from one kind of credential at the token endpoint, the only place a
 /// credential gives an identity, and resolves it to its canonical identifier. Community verifies
-/// X.509 certificates, SPIFFE SVIDs and access keys; Enterprise adds its own, OIDC or SAML,
-/// resolving a federated identity by its provider and subject, never by an address.
+/// access keys, X.509 certificates and SPIFFE SVIDs; Enterprise adds its own beside them, OIDC or
+/// SAML, resolving a federated identity by its provider and subject, never by an address. The
+/// token endpoint asks the verifiers in turn: the first that reads a credential alone decides, and
+/// one that none reads is `invalid_client`.
 pub trait CredentialVerifier: Send + Sync {
-    /// What the verifier reads: a certificate chain, an SVID, an access key and its secret.
-    type Credential: ?Sized;
+    /// The methods it proves a caller by, as the token endpoint's metadata lists them
+    /// (`token_endpoint_auth_methods_supported`).
+    fn methods(&self) -> &'static [&'static str];
 
-    /// The method that proves a caller with it, as `permguard_attestation.method` names it:
-    /// `tls_client_auth`, `client_secret_basic`, `client_secret_post`.
-    fn method(&self) -> &'static str;
+    /// Whether `credential` is of the form this verifier reads.
+    fn reads(&self, credential: &Presented<'_>) -> bool;
 
-    /// What `credential` proves, under the authorities in force; refused `invalid_client`, naming
-    /// no authority, when none verifies it.
-    fn verify(&self, credential: &Self::Credential) -> Result<Attested, ApiError>;
+    /// What can be checked before the token's transaction, once a request: the slow part, a
+    /// secret's hash, which a transaction run again must not repeat. Nothing by default.
+    fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
+        Ok(())
+    }
+
+    /// What `credential` proves, in the token's transaction, under the authorities, accounts and
+    /// keys read there: a credential they no longer accept gives no token, whatever connection
+    /// carried it.
+    fn verify(&self, credential: &Presented<'_>, now: u64) -> Result<Attested, Unproved>;
 }

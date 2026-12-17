@@ -521,7 +521,7 @@ pub mod host {
     pub const MEMBERSHIP_UNKNOWN: &str = "membership_unknown";
     /// The membership's status does not move to the one asked: the state table, or a terminal status (WP-4.1).
     pub const MEMBERSHIP_TRANSITION_REFUSED: &str = "membership_transition_refused";
-    /// An approval asked for more than the request or the invitation offered: it may narrow, never widen (WP-4.1).
+    /// An approval asked for more than the request or its grant offered: it may narrow, never widen (WP-4.1).
     pub const MEMBERSHIP_WIDENED: &str = "membership_widened";
     /// No Plane of this Host acts in the task's role: the capability check at approval (WP-4.1, WP-4.4).
     pub const TASK_UNSERVED: &str = "task_unserved";
@@ -564,7 +564,7 @@ pub mod host {
     pub const REPORT_OUT_OF_ORDER: &str = "report_out_of_order";
     /// A watch whose queue overflowed: the session ends, and the member runs an ordinary round (WP-4.4).
     pub const WATCH_OVERFLOW: &str = "watch_overflow";
-    /// An enrollment is refused: the invitation, its proof, the expected member or the request; the peer is told no more (WP-4.1).
+    /// A join is refused: no grant admits the member, its Host is revoked, or its presentation is not the identity its session proved; the peer is told no more (WP-4.1).
     pub const ENROLLMENT_REFUSED: &str = "enrollment_refused";
     /// A membership manifest with the epoch held and another digest: equivocation (WP-4.1).
     pub const MANIFEST_EQUIVOCATION: &str = "manifest_equivocation";
@@ -638,6 +638,20 @@ pub mod iam {
     /// A token request whose `authorization_details` is malformed, of another `type` than the
     /// scope type, or asks a selector or an operation its rights do not give (RFC 9396). `400`.
     pub const INVALID_AUTHORIZATION_DETAILS: &str = "invalid_authorization_details";
+    /// A credential `/token` cannot prove: no verifier reads it, or the one that reads it refuses
+    /// it, an access key of no live account, a certificate no `active` authority attests, a Host
+    /// revoked or a key denied; it names no authority, account or key (RFC 6749, section 5.2).
+    /// `401`.
+    pub const INVALID_CLIENT: &str = "invalid_client";
+    /// A token request that asks an operation its rights do not give toward the destination, or
+    /// whose token would allow nothing (RFC 6749, section 5.2). `400`.
+    pub const INVALID_SCOPE: &str = "invalid_scope";
+    /// A token a Plane refuses: its signature, issuer, audience, times or status, a claim of
+    /// `permguard_crit` it does not know, or a scope element with a field it does not define. The
+    /// `error` of the `401`'s `WWW-Authenticate` challenge (RFC 6750, section 3.1; RFC 9449,
+    /// section 7.1), [`crate::api::BEARER_CHALLENGE`] and [`crate::api::DPOP_TOKEN_CHALLENGE`],
+    /// beside the body's `unauthenticated`, on which clients renew the token. `401`.
+    pub const INVALID_TOKEN: &str = "invalid_token";
     /// An idempotency key used again by the same caller with another request: another method,
     /// path, query or canonical body. `409`.
     pub const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
@@ -1056,6 +1070,9 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         iam::INFRASTRUCTURE_MISMATCH,
         iam::INVALID_TARGET,
         iam::INVALID_AUTHORIZATION_DETAILS,
+        iam::INVALID_CLIENT,
+        iam::INVALID_SCOPE,
+        iam::INVALID_TOKEN,
         iam::IDEMPOTENCY_CONFLICT,
         iam::TENANT_FENCED,
         iam::FENCE_TRANSITION,

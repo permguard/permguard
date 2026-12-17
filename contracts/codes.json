@@ -803,17 +803,35 @@
       "kind": "refusal",
       "class": "validation"
     },
+    "iam.INVALID_CLIENT": {
+      "code": "invalid_client",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
+    },
     "iam.INVALID_DPOP_PROOF": {
       "code": "invalid_dpop_proof",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 401
     },
+    "iam.INVALID_SCOPE": {
+      "code": "invalid_scope",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
     "iam.INVALID_TARGET": {
       "code": "invalid_target",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "validation"
+    },
+    "iam.INVALID_TOKEN": {
+      "code": "invalid_token",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
     },
     "iam.OWNER_FORBIDDEN": {
       "code": "owner_forbidden",

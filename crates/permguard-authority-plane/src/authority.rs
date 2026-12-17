@@ -18,6 +18,7 @@
 //! | revocations      | a Host revoked, keys denied; every revocation a security mutation (`revocations`) |
 
 mod attestations;
+mod credentials;
 mod deletion;
 mod fetched;
 mod plans;
@@ -50,7 +51,7 @@ pub use rights::{
     OperationRoles, RightsAnswer, RightsChange, RightsDocument, RightsGot, RightsList, RoleList,
     RoleView, SetAnswer, SetGrant,
 };
-pub use token::{DEFAULT_LIFETIME, Method, WORKLOAD_LIFETIME, scope_words};
+pub use token::{DEFAULT_LIFETIME, WORKLOAD_LIFETIME, scope_words};
 
 use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -58,7 +59,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
-use permguard_core::extension::{Admission, RolePolicy, TenantDirectory};
+use permguard_core::extension::{Admission, CredentialVerifier, RolePolicy, TenantDirectory};
 use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
@@ -305,8 +306,8 @@ impl TokenRefusal {
     pub fn error(&self) -> &'static str {
         match self {
             Self::InvalidRequest(_) => "invalid_request",
-            Self::InvalidClient => "invalid_client",
-            Self::InvalidScope(_) => "invalid_scope",
+            Self::InvalidClient => codes::iam::INVALID_CLIENT,
+            Self::InvalidScope(_) => codes::iam::INVALID_SCOPE,
             Self::InvalidTarget(_) => codes::iam::INVALID_TARGET,
             Self::InvalidAuthorizationDetails(_) => codes::iam::INVALID_AUTHORIZATION_DETAILS,
             Self::UnsupportedGrantType(_) => "unsupported_grant_type",
@@ -832,6 +833,9 @@ pub struct Parts {
     pub directory: Arc<dyn TenantDirectory>,
     pub policy: Arc<dyn RolePolicy>,
     pub admission: Arc<dyn Admission>,
+    /// The credential verifiers `/token` asks after Community's own, access keys, certificates and
+    /// SVIDs: the ones Enterprise adds, none in Community.
+    pub credentials: Vec<Arc<dyn CredentialVerifier>>,
     /// The platform record the Authority Plane's Host holds: none on a Host that reads none, a
     /// test or an offline command, so no token toward an Audit or Inventory Plane.
     pub platform: Option<Arc<permguard_host::platform::HeldPlatform>>,
@@ -886,6 +890,8 @@ pub struct Authority {
     directory: Arc<dyn TenantDirectory>,
     policy: Arc<dyn RolePolicy>,
     admission: Arc<dyn Admission>,
+    /// Every credential verifier `/token` asks, in order: Community's, then those composed.
+    credentials: Vec<Arc<dyn CredentialVerifier>>,
     platform: Option<Arc<permguard_host::platform::HeldPlatform>>,
     successions: Option<Arc<dyn Table<crate::successions::Held>>>,
     restored: Option<u64>,
@@ -935,7 +941,11 @@ impl Authority {
             .as_ref()
             .map(|store| store.held())
             .unwrap_or_default();
+        let mut credentials =
+            credentials::community(&parts.own, &parts.accounts, &parts.authorities);
+        credentials.extend(parts.credentials);
         Ok(Self {
+            credentials,
             inherited,
             marks: Mutex::new(marks),
             mark_store: parts.marks,
@@ -1236,6 +1246,22 @@ impl Authority {
         )
     }
 
+    /// The methods the token endpoint proves a caller by: every composed verifier's, once each, in
+    /// the order they are asked.
+    fn methods(&self) -> Vec<&'static str> {
+        let mut methods: Vec<&'static str> = Vec::new();
+        for method in self
+            .credentials
+            .iter()
+            .flat_map(|verifier| verifier.methods().iter().copied())
+        {
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+        methods
+    }
+
     /// The RFC 8414 authorization server metadata.
     pub fn metadata(&self) -> serde_json::Value {
         serde_json::json!({
@@ -1243,11 +1269,7 @@ impl Authority {
             "token_endpoint": format!("{}/authority/v1/token", self.issuer),
             "jwks_uri": format!("{}/authority/v1/keys", self.issuer),
             "grant_types_supported": [CLIENT_CREDENTIALS],
-            "token_endpoint_auth_methods_supported": [
-                token::Method::ClientSecretBasic.as_str(),
-                token::Method::ClientSecretPost.as_str(),
-                token::Method::TlsClientAuth.as_str(),
-            ],
+            "token_endpoint_auth_methods_supported": self.methods(),
             "tls_client_certificate_bound_access_tokens": true,
             "dpop_signing_alg_values_supported": permguard_host::authz::dpop::ALGORITHMS,
             "authorization_details_types_supported": [permguard_core::authz::SCOPE_TYPE],

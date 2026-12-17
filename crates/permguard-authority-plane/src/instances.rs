@@ -210,6 +210,7 @@ fn parts(
         directory: Arc::new(permguard_core::extension::FixedTenants),
         policy: Arc::new(permguard_core::extension::TenantBound),
         admission: Arc::new(permguard_core::extension::AdmitAll),
+        credentials: Vec::new(),
         platform: None,
         successions: None,
         restored: None,
@@ -700,6 +701,132 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
         registry.token(&jti).expect("read").expect("held").status,
         status::INVALID
     );
+}
+
+/// SEC-008 and SEC-042 on PostgreSQL, Revocation, Access key deleted: an access key one instance
+/// deletes ends every token the other issued under it, and gets no token from either again; a
+/// token of another key of the same account stays valid.
+#[test]
+fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
+    use permguard_core::authz::operations;
+    use permguard_core::identifier::Tenant;
+    use zeroize::Zeroizing;
+
+    use crate::access_keys;
+    use crate::accounts::{AccessKey, Account};
+    use crate::authority::{CLIENT_CREDENTIALS, Change, TokenRefusal, TokenRequest};
+
+    let Some(server) = server("sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-instances-key-{}", std::process::id())),
+    );
+    let (one, other) = (writer(&database, &rings), instance(&database, &rings));
+    let now = permguard_core::time::unix_now();
+    let drawn = || {
+        let access_key = access_keys::draw_access_key().expect("an access key");
+        let secret = access_keys::draw_secret_key().expect("a secret");
+        let key = AccessKey {
+            access_key: access_key.clone(),
+            secret_hash: access_keys::hash(&secret).expect("hashed"),
+            created_at: now,
+            expires_at: None,
+        };
+        (access_key, secret, key)
+    };
+    let (deleted_key, deleted_secret, first) = drawn();
+    let (kept_key, kept_secret, second) = drawn();
+    let mut account = Account::new(Tenant::Application, "billing", "", now);
+    account.keys = vec![first, second];
+    one.accounts()
+        .create(None, account, "test", now)
+        .expect("the account is written");
+    one.rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse(
+                    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+                )
+                .expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(
+                        "permguard://acme.com/global/eu-west-1/data-plane/",
+                    )
+                    .expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse(
+                            "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+                        )
+                        .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let asked = |access_key: &str, secret: &Zeroizing<String>| TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: access_key.to_owned(),
+        client_secret: secret.clone(),
+        resource: Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()),
+        ..TokenRequest::default()
+    };
+    let ended = [
+        other
+            .issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1")
+            .expect("issued"),
+        one.issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1")
+            .expect("issued"),
+    ];
+    let untouched = other
+        .issue_token(&asked(&kept_key, &kept_secret), "192.0.2.1")
+        .expect("issued");
+
+    let admin = crate::bench::bearer(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        &[(&[operations::ACCOUNTS_WRITE], "plane/authority")],
+    );
+    let deleted = one
+        .delete_key(
+            &admin,
+            Tenant::Application,
+            "billing",
+            &deleted_key,
+            Change {
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "pg-delete-key".to_owned(),
+                ),
+                expected_revision: None,
+            },
+        )
+        .expect("deleted");
+    assert_eq!(deleted.answer.tokens_revoked, 2);
+    let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
+    let status_of = |jti: &str| {
+        registry
+            .token(&crate::tokens::parse_id(jti).expect("a jti"))
+            .expect("read")
+            .expect("held")
+            .status
+    };
+    for issued in &ended {
+        assert_eq!(status_of(&issued.jti), status::INVALID, "{}", issued.jti);
+    }
+    assert_eq!(status_of(&untouched.jti), status::VALID);
+    for instance in [&one, &other] {
+        assert!(matches!(
+            instance.issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1"),
+            Err(TokenRefusal::InvalidClient)
+        ));
+    }
+    other
+        .issue_token(&asked(&kept_key, &kept_secret), "192.0.2.1")
+        .expect("the other key still gets one");
 }
 
 /// SEC-023 and SEC-042 on `postgresql-s3`: the Authority Plane's state is kept by its space, as a

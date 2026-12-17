@@ -564,6 +564,90 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
     assert!(matches!(replayed(&key_record[0]), Revocation::Key { .. }));
 }
 
+/// The status `jti` holds in the list every Plane reads.
+fn listed(bench: &Bench, jti: &str) -> u8 {
+    let kept = bench
+        .tokens
+        .token(&crate::tokens::parse_id(jti).expect("a jti"))
+        .expect("read")
+        .expect("held");
+    let list = bench
+        .tokens
+        .list(&kept.list_id)
+        .expect("read")
+        .expect("the list");
+    list.list
+        .get(usize::try_from(kept.index).expect("an index"))
+        .expect("in range")
+}
+
+/// SEC-008 and Revocation, Access key deleted: deleting an access key marks every token it got
+/// revoked, whichever confirmation it carries, in the list every Plane reads, and the key gets no
+/// token again; a token of another key of the same account stays valid.
+#[test]
+fn sec_008_a_deleted_access_key_ends_every_token_it_got() {
+    use crate::authority::CreateKey;
+
+    let bench = bench("revoke-access-key");
+    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    bench.seed(billing_entry());
+    let mut asked = request(&access_key, &secret);
+    asked.resource = Some(DP.to_owned());
+    let bearer = bench
+        .authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued");
+    assert_eq!(bearer.answer.token_type, "Bearer");
+    let bound = bench
+        .authority
+        .issue_token(&Prover::new().proving(&bench, &asked), "192.0.2.1")
+        .expect("issued");
+    assert_eq!(bound.answer.token_type, "DPoP");
+    let made = bench
+        .authority
+        .create_key(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            CreateKey {
+                idempotency: Idempotency::none(),
+                expires_at: None,
+            },
+        )
+        .expect("another key");
+    let mut by_other = request(&made.key.access_key, &Zeroizing::new(made.secret_key));
+    by_other.resource = Some(DP.to_owned());
+    let other = bench
+        .authority
+        .issue_token(&by_other, "192.0.2.1")
+        .expect("issued");
+
+    let deleted = bench
+        .authority
+        .delete_key(
+            &operator(),
+            Tenant::Application,
+            "billing",
+            &access_key,
+            change(1),
+        )
+        .expect("deleted");
+    assert_eq!(deleted.answer.tokens_revoked, 2);
+    for jti in [&bearer.jti, &bound.jti] {
+        assert_eq!(status_of(&bench, jti), status::INVALID, "{jti}");
+        assert_eq!(listed(&bench, jti), status::INVALID, "{jti}: in the list");
+    }
+    assert_eq!(status_of(&bench, &other.jti), status::VALID);
+    assert_eq!(listed(&bench, &other.jti), status::VALID);
+    assert!(matches!(
+        bench.issue(&asked),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    bench
+        .issue(&by_other)
+        .expect("the other key still gets one");
+}
+
 /// SEC-027, the Authority Plane's records: every revocation, of a token or a Host, and every
 /// change under `accounts.write` that ends tokens, an access key or an account deleted, is a
 /// security mutation that takes the next number of the space's `security_seq`, recorded whole in

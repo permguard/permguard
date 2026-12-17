@@ -66,10 +66,6 @@ pub mod digest {
     pub const HOST_IDENTITY_WITNESS: &str = "permguard.host.identity.witness.v1\n";
     /// A Host succession record, as the next record and the identity document cite it (WP-2.2).
     pub const HOST_SUCCESSION: &str = "permguard.host.succession.v1\n";
-    /// What an enrollment's token signature signs, before both Host ids and the exporter (WP-4.1).
-    pub const MEMBERSHIP_ENROLL: &str = "permguard.membership.enroll.v1\n";
-    /// The seed of an invitation's Ed25519 key pair, derived from its token (WP-4.1).
-    pub const MEMBERSHIP_TOKEN_KEY: &str = "permguard.membership.token-key.v1\n";
     /// A signed membership manifest, as its successor and the history cite it (WP-4.1).
     pub const MEMBERSHIP_MANIFEST: &str = "permguard.membership.manifest.v1\n";
     /// The hash chain of the membership journal (WP-4.1).
@@ -440,8 +436,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             digest::HOST_IDENTITY_WITNESS,
         ),
         ("digest.HOST_SUCCESSION", digest::HOST_SUCCESSION),
-        ("digest.MEMBERSHIP_ENROLL", digest::MEMBERSHIP_ENROLL),
-        ("digest.MEMBERSHIP_TOKEN_KEY", digest::MEMBERSHIP_TOKEN_KEY),
         ("digest.MEMBERSHIP_MANIFEST", digest::MEMBERSHIP_MANIFEST),
         ("digest.MEMBERSHIP_JOURNAL", digest::MEMBERSHIP_JOURNAL),
         ("digest.STREAM_RUN", digest::STREAM_RUN),
