@@ -678,7 +678,8 @@ message ExplainRightRequest {
 message ExplainRightResponse {
   // The key of the entry that applies: the longest match.
   string entry = 1;
-  // Its destination that covers `resource`: the longest destination.
+  // Its destination that covers `resource`: the longest destination; empty when none does, with
+  // no scope and nothing a token would carry.
   string destination = 2;
   repeated string scopes = 3;
   // The elements a token for `resource` would carry, one per selector.

@@ -2875,3 +2875,203 @@ fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
             .is_some()
     );
 }
+
+/// `req1-iam-community.md` Rights (Its own entry, No entry no grant) and Roles (Who reads the
+/// role): a principal whose entry gives it nothing toward the Authority Plane gets there, asking
+/// nothing, a token of one element no route asks, inside its tenant; with it, it reads its own
+/// entry, and nothing else: no other entry, no listing, no role, no token, not even its own
+/// token's revocation. Asking anything there is `invalid_target`, as is any token with no entry.
+#[test]
+fn a_principal_with_no_destination_at_the_authority_plane_reads_only_its_own_entry() {
+    use permguard_core::authz::{SCOPE_TYPE, WHOAMI};
+
+    let bench = bench_with(
+        "rights-own-entry",
+        AssuranceProfile::Development,
+        Authorization::closed(),
+    );
+    let reader = format!("ledger-reader@{NATIVE}");
+    bench
+        .authority
+        .set_grant(&admin(), set(LUCIA, CP, &[&reader]))
+        .expect("lucia, toward billing alone");
+    with_mario(&bench);
+
+    let claims = bench
+        .issue(&Bench::attested(&bench.ca, LUCIA, None))
+        .expect("a token toward the Authority Plane");
+    assert_eq!(claims["aud"], AP);
+    assert_eq!(
+        claims["authorization_details"],
+        serde_json::json!([{
+            "type": SCOPE_TYPE,
+            "selector": "plane/authority/tenant/application",
+            "actions": [WHOAMI],
+        }]),
+        "one element, inside lucia's tenant, no right of her entry"
+    );
+    assert_eq!(claims["scope"], WHOAMI);
+    assert_eq!(claims["permguard_tenant"]["id"], "application");
+
+    // Asking anything toward a destination the entry does not give, and having no entry.
+    let mut asking = Bench::attested(&bench.ca, LUCIA, None);
+    asking.scope = Some(operations::RIGHTS_READ.to_owned());
+    assert!(matches!(
+        bench.issue(&asking),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+    let mut detailed = Bench::attested(&bench.ca, LUCIA, None);
+    detailed.authorization_details = Some(
+        serde_json::json!([{
+            "type": SCOPE_TYPE,
+            "selector": "plane/authority/tenant/application",
+            "actions": [WHOAMI],
+        }])
+        .to_string(),
+    );
+    assert!(matches!(
+        bench.issue(&detailed),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+    let nobody = "permguard://acme.com/global/eu-west-1/application/nobody";
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, nobody, None)),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+    // An application of no tenant reads its own entry too, as a CLI in its pod does (CLI,
+    // `whoami --resource`); a Plane's credential, held to its memberships, gets nothing there.
+    let orders = "permguard://acme.com/global/eu-west-1/application/orders";
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(
+                orders,
+                "permguard://acme.com/global/eu-west-1/data-plane/",
+                &[&format!("evaluator@{}", zone("data"))],
+            ),
+        )
+        .expect("orders, toward every Data Plane");
+    let workload = bench
+        .issue(&Bench::attested(&bench.ca, orders, None))
+        .expect("the application's token toward the Authority Plane");
+    assert_eq!(
+        workload["authorization_details"][0]["selector"],
+        "plane/authority"
+    );
+    assert_eq!(actions(&workload), BTreeSet::from([WHOAMI.to_owned()]));
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(DP, CP, &[&format!("data-plane-member@{}", zone("control"))]),
+        )
+        .expect("a Data Plane toward its Control Plane");
+    assert!(matches!(
+        bench.issue(&Bench::attested(&bench.ca, DP, None)),
+        Err(TokenRefusal::InvalidTarget(_))
+    ));
+    // An entry that names the Authority Plane gives its own rights there, never this element.
+    let mario = bench
+        .issue(&Bench::attested(&bench.ca, MARIO, None))
+        .expect("mario's token");
+    assert!(actions(&mario).contains(operations::RIGHTS_READ));
+    assert!(!actions(&mario).contains(WHOAMI));
+
+    // What the token reads: its own entry, toward any destination, and no destination here.
+    let itself = bearer(LUCIA, &[(&[WHOAMI], "plane/authority/tenant/application")]);
+    let own = bench
+        .authority
+        .explain_right(&itself, LUCIA, AP)
+        .expect("its own entry toward the Authority Plane");
+    assert_eq!(own.entry, LUCIA);
+    assert!(own.destination.is_empty() && own.scopes.is_empty());
+    assert!(own.authorization_details.is_empty());
+    let billing = bench
+        .authority
+        .explain_right(&itself, LUCIA, CP)
+        .expect("its own entry toward billing");
+    assert_eq!(billing.destination, CP);
+    assert_eq!(billing.scopes, vec![reader.clone()]);
+    let got = bench
+        .authority
+        .get_rights(&itself, LUCIA)
+        .expect("its own entry by its key");
+    assert_eq!(got.entry.identifier, LUCIA);
+
+    // Nothing else.
+    let denied = |result: Result<(), Refusal>, what: &str| {
+        assert!(matches!(result, Err(Refusal::Denied(_))), "{what}");
+    };
+    denied(
+        bench.authority.get_rights(&itself, MARIO).map(drop),
+        "another's entry",
+    );
+    denied(
+        bench.authority.explain_right(&itself, MARIO, AP).map(drop),
+        "another's explanation",
+    );
+    denied(
+        bench
+            .authority
+            .list_rights(&itself, None, None, None)
+            .map(drop),
+        "the table",
+    );
+    denied(
+        bench.authority.export_rights(&itself).map(drop),
+        "the export",
+    );
+    denied(
+        bench.authority.list_roles(&itself, None, None).map(drop),
+        "the roles",
+    );
+    denied(
+        bench.authority.get_role(&itself, "evaluator").map(drop),
+        "a role",
+    );
+    denied(
+        bench
+            .authority
+            .list_tokens(&itself, None, None, None, None)
+            .map(drop),
+        "the tokens",
+    );
+    denied(
+        bench
+            .authority
+            .list_authorities(&itself, None, None, None)
+            .map(drop),
+        "the authorities",
+    );
+    denied(
+        bench
+            .authority
+            .list_revocations(&itself, None, None)
+            .map(drop),
+        "the revocations",
+    );
+    denied(
+        bench
+            .authority
+            .set_grant(
+                &itself,
+                set(LUCIA, AP, &["authority-admin@plane/authority"]),
+            )
+            .map(drop),
+        "a change of its own entry",
+    );
+    denied(
+        bench
+            .authority
+            .revoke_token(
+                &itself,
+                "0198f2aa-0000-7000-8000-000000000001",
+                crate::authority::RevokeToken {
+                    idempotency: Idempotency::none(),
+                },
+            )
+            .map(drop),
+        "its own token: it reaches no route but its entry",
+    );
+}

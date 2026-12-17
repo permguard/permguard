@@ -383,12 +383,17 @@ fn invalid(message: impl Into<String>) -> Refusal {
     )
 }
 
-/// The bearer's principal, when `jti` names the very token it presents.
+/// The bearer's principal, when `jti` names the very token it presents; never for a token that
+/// reads only its bearer's own entry, which reaches no other route (Rights, Its own entry).
 fn own_token(actor: &Actor, jti: &str) -> Option<String> {
     let Actor::Authenticated(context) = actor else {
         return None;
     };
-    let presented = tokens::parse_id(&context.token()?.jti)?;
+    let token = context.token()?;
+    if permguard_core::authz::reads_only_its_own_entry(&token.details) {
+        return None;
+    }
+    let presented = tokens::parse_id(&token.jti)?;
     (tokens::parse_id(jti)? == presented).then(|| context.authorization_principal().to_string())
 }
 

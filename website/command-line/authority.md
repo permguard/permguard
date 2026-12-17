@@ -193,6 +193,8 @@ permguard authority attestations apply [OPTIONS] --file <FILE>
 
 The file `set` reads names `id`, `format` and `prefixes`; an `x509` authority adds `anchor: { file }` and an optional `crl`, a `spiffe` one `trust_domain`, a `bundle` or a fixed root as `anchor`, and its `map`.
 The CLI reads the anchor file and sends its content, so the Authority Plane keeps the certificates, never a path.
+An anchor whose name constraints name a URI subtree is refused, `invalid_argument`: TLS clients that verify with rustls-webpki, the CLI among them, would refuse every listener serving an attestation under it.
+Limit the CA to the organisation's domain with a DNS subtree, `nameConstraints=critical,permitted;DNS:acme.com`, and the identifiers it attests with its prefixes.
 
 ```yaml
 id: acme-ca
@@ -288,6 +290,7 @@ permguard authority tokens list --tenant application --account billing
 ```
 
 `whoami` needs no right of its own: it reads the caller's own entry.
+A person, a service account or an application whose entry gives it nothing toward the Authority Plane gets there a token of one element, `authority.whoami`, which reads that entry and reaches no other route; an identifier with no entry gets `invalid_target`.
 It prints the subject, `sub`, the tenant with its type, the authority and method that attested the caller, the destination, the scopes of the caller's entry and the operations the token carries; `-o json` adds the elements of `authorization_details`, the entry, the token's `jti`, issuer and times, and where it is kept.
 The development administrator, toward the Authority Plane:
 

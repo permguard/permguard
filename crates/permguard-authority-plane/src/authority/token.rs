@@ -8,7 +8,7 @@
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
 //! | 1-4  | the credential, proved by the one verifier that reads it (`super::credentials`, Community's, and any Enterprise composes beside them), in the token's transaction: an access key and its secret; a certificate chaining to the one `active` authority whose prefix is the longest for its URI SAN, which equals `client_id` and becomes `sub`; an X.509-SVID mapped to its identifier |
-//! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector |
+//! | 5-6  | `resource`, the Authority Plane when left out, is a destination of the longest entry, the longest destination applying alone; the roles resolved, one element per selector; toward the Authority Plane, when the entry gives nothing there and the request asks nothing, the one element that reads the caller's own entry ([`AuthorizationDetail::own_entry`]); no entry, `invalid_target` |
 //! | 7    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
 //! | 8    | the tenant held by the directory, every element admitted by the role policy and inside the tenant |
 //!
@@ -475,32 +475,60 @@ impl Authority {
                 entry.identifier
             )));
         }
-        let grant = entry.destination(resource).ok_or_else(|| {
-            TokenRefusal::InvalidTarget(format!("not a destination of {identifier}"))
-        })?;
-        // In `production` no access key holds a privileged operation, through any role, `admin`
-        // included (Configure): its token carries what is left.
-        let keyless = proved.access_key.is_some()
-            && self
-                .profile
-                .at_least(permguard_core::assurance::AssuranceProfile::Production);
-        let granted = rights::effective(&grant.scopes, resource.kind(), |_, operation| {
-            !(keyless && rights::check::privileged(operation))
-        });
-        let details = asked(
-            granted,
-            request.scope.as_deref(),
-            request.authorization_details.as_deref(),
-        )?;
-        if details.is_empty() {
+        // Toward the Authority Plane, a request that asks nothing gets a token that reads the
+        // caller's own entry when the entry gives nothing there (Rights, Its own entry): a
+        // person's, a service account's or an application's, never a Host's or a Plane's, whose
+        // credential reaches nothing outside its memberships.
+        let reads_itself = identifier.kind() == Kind::Application
+            || (identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
+        let own_entry_only = reads_itself
+            && *resource == self.own
+            && request
+                .scope
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+            && request
+                .authorization_details
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty());
+        let details = match entry.destination(resource) {
+            Some(grant) => {
+                // In `production` no access key holds a privileged operation, through any role,
+                // `admin` included (Configure): its token carries what is left.
+                let keyless = proved.access_key.is_some()
+                    && self
+                        .profile
+                        .at_least(permguard_core::assurance::AssuranceProfile::Production);
+                let granted = rights::effective(&grant.scopes, resource.kind(), |_, operation| {
+                    !(keyless && rights::check::privileged(operation))
+                });
+                asked(
+                    granted,
+                    request.scope.as_deref(),
+                    request.authorization_details.as_deref(),
+                )?
+            }
+            None if own_entry_only => Vec::new(),
+            None => {
+                return Err(TokenRefusal::InvalidTarget(format!(
+                    "not a destination of {identifier}"
+                )));
+            }
+        };
+        let details = if !details.is_empty() {
+            if let Some(claim) = tenant {
+                self.within_tenant(claim, &details)?;
+            }
+            details
+        } else if own_entry_only {
+            // No right of the entry: the one element no route asks, inside the caller's tenant.
+            vec![AuthorizationDetail::own_entry(tenant.map(|claim| claim.id))]
+        } else {
             return Err(TokenRefusal::InvalidScope(
                 "the rights give nothing toward this destination: a token would allow nothing"
                     .to_owned(),
             ));
-        }
-        if let Some(claim) = tenant {
-            self.within_tenant(claim, &details)?;
-        }
+        };
         // Toward the partition's Audit or Inventory Plane, only the one its state holds active,
         // past the cutover barrier for a write, or one before it for reads (Changing the Audit
         // Plane, step 4), read in this transaction.

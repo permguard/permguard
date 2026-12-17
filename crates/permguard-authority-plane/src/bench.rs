@@ -848,12 +848,21 @@ fn a_service_account_gets_a_token_of_its_identifier_for_one_destination() {
         bench.authority.issue_token(&asked, "192.0.2.1"),
         Err(TokenRefusal::InvalidTarget(_))
     ));
-    // The Authority Plane itself, when no resource is named: not among its destinations.
+    // The Authority Plane itself, when no resource is named: not among its destinations, so the
+    // token reads only the account's own entry (Rights, Its own entry).
     asked.resource = None;
-    assert!(matches!(
-        bench.authority.issue_token(&asked, "192.0.2.1"),
-        Err(TokenRefusal::InvalidTarget(_))
-    ));
+    let own = bench
+        .authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("the token that reads its own entry");
+    assert_eq!(
+        claims(&own.answer.access_token)["authorization_details"],
+        serde_json::json!([{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "selector": "plane/authority/tenant/application",
+            "actions": [permguard_core::authz::WHOAMI],
+        }])
+    );
 }
 
 /// The built-in `admin`: `platform-admin` toward the Authority Plane when it names none, no zone

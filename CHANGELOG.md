@@ -57,6 +57,15 @@ Every form below is refused, with the form that replaces it in the message; none
 
 ### Changed
 
+- **`authority whoami` reads the caller's own entry whatever its destinations.**
+  A person, a service account or an application whose entry gives it nothing toward the Authority Plane gets there, asking nothing, a token of one element, `authority.whoami` on `plane/authority` (`plane/authority/tenant/<tenant>` for a tenant's), which no role or right gives and no route asks: it reads that entry, `whoami`, and is refused on every other route, its own revocation included.
+  A Host or a Plane gets none, and an identifier with no entry still gets `invalid_target`.
+  `GET /authority/v1/rights/explain` and `ExplainRight` answer an entry none of whose destinations covers the resource with an empty `destination` and nothing a token would carry, in place of `not_found`.
+
+- **A CA that constrains URI names is refused where it is configured.**
+  `authority attestations set` and `apply` (`invalid_argument`), `platform.anchor`, `auth.client.platform_anchor`, a SPIFFE bundle's root and `--tls-ca-file` refuse a CA whose name constraints name a URI subtree, naming the DNS form to use: TLS clients that verify with rustls-webpki, the CLI among them, refuse every certificate with a URI SAN under one (`NameConstraintViolation`), so no listener serving an attestation could be reached.
+  Limit the domain's CA with `nameConstraints=critical,permitted;DNS:<domain>`; its authority's prefixes limit the identifiers it attests.
+
 - **The membership commands ask their operation on the membership's selector, with a token for the space.**
   `host members list`, `get`, `sessions` and `verify` ask `membership.read`, `approve` and `reject` `members.approve`, `suspend`, `resume`, `fence` and `revoke plan|run` `members.revoke`, and `record` and `sync` `membership.admin`, each on the selector of a membership the space coordinates.
   `membership.admin` on the Host alone no longer reaches a coordinated membership; a membership the Host follows as a member stays the Host's own.

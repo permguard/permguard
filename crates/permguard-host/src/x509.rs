@@ -18,8 +18,14 @@
 //! | the CRL                   | signed by the anchor, its `nextUpdate` not passed, the serial not in it |
 //! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its authority's mapping turns into the identifier |
 //!
-//! The verifier is Permguard's own, not `webpki`'s: `webpki` refuses every chain under a URI name
-//! constraint, which is how the domain's CA states the trust domain it attests for.
+//! The verifier is Permguard's own, not `webpki`'s: it reads the chain a client presents at `/token`
+//! and the attestation a server shows, and names the identifier it proves. A CA configured as an
+//! anchor states no URI subtree ([`check_anchor`]): `rustls-webpki`, which every TLS client built on
+//! rustls verifies a server with, implements none and refuses every certificate with a URI SAN
+//! under one, so a listener serving an attestation under such a CA could be reached by no such
+//! client (`req1-iam-community.md` Attestation, 1. Create the CA). The domain's CA is limited to
+//! the organisation's domain by a DNS subtree, and the identifiers it attests by its authority's
+//! prefixes.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -133,7 +139,8 @@ pub fn pem_crl(pem: &str) -> Result<Vec<u8>, String> {
     Ok(block.contents)
 }
 
-/// Checks that `der` is a CA certificate an authority may hold as its anchor.
+/// Checks that `der` is a CA certificate an authority may hold as its anchor: a CA, constraining
+/// no URI names ([`check_no_uri_subtree`]).
 pub fn check_anchor(der: &[u8]) -> Result<(), String> {
     let (_, certificate) = X509Certificate::from_der(der)
         .map_err(|error| format!("an anchor does not read: {error}"))?;
@@ -141,6 +148,43 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
         return Err(format!(
             "`{}` is not a CA certificate: an anchor is the certificate of the authority that \
              signs the attestations",
+            certificate.subject()
+        ));
+    }
+    check_no_uri_subtree(der)
+}
+
+/// Checks that the certificate `der` states no URI subtree in its name constraints, permitted or
+/// excluded (`req1-iam-community.md` Attestation, 1. Create the CA): every TLS client that verifies
+/// a server with `rustls-webpki`, the CLI among them, refuses each certificate with a URI SAN under
+/// one (`NameConstraintViolation`), so no listener serving an attestation under that CA could be
+/// reached. Refused where a CA is configured, naming the DNS form to use; never stripped.
+pub fn check_no_uri_subtree(der: &[u8]) -> Result<(), String> {
+    let (_, certificate) = X509Certificate::from_der(der)
+        .map_err(|error| format!("a certificate does not read: {error}"))?;
+    let constraints = certificate.name_constraints().map_err(|error| {
+        format!(
+            "`{}`: its name constraints do not read: {error}",
+            certificate.subject()
+        )
+    })?;
+    let names_a_uri = constraints.is_some_and(|constraints| {
+        constraints
+            .value
+            .permitted_subtrees
+            .iter()
+            .chain(&constraints.value.excluded_subtrees)
+            .flatten()
+            .any(|subtree| matches!(subtree.base, GeneralName::URI(_)))
+    });
+    if names_a_uri {
+        return Err(format!(
+            "`{}` constrains URI names: TLS clients that verify with rustls-webpki, the CLI \
+             among them, refuse every certificate with a URI SAN under it \
+             (NameConstraintViolation), so no listener serving an attestation could be reached; \
+             limit the CA to the organisation's domain with a DNS subtree, \
+             `nameConstraints=critical,permitted;DNS:<domain>`, and the identifiers it attests \
+             with its authority's prefixes",
             certificate.subject()
         ));
     }
@@ -694,8 +738,40 @@ pub mod testing {
     }
 
     impl Ca {
-        /// A CA named `name`, constrained to `permitted` URI hosts when given.
+        /// A CA named `name`, constrained to the DNS subtree `permitted` when given: the domain's
+        /// CA of `req1-iam-community.md` Attestation, 1. Create the CA.
         pub fn new(name: &str, permitted: Option<&str>) -> Self {
+            let mut params = Self::params(name);
+            if let Some(host) = permitted {
+                params.name_constraints = Some(rcgen::NameConstraints {
+                    permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName(host.to_owned())],
+                    excluded_subtrees: Vec::new(),
+                });
+            }
+            Self::signed(params)
+        }
+
+        /// A CA named `name`, constrained to the URI subtree `host`, critical, as
+        /// `nameConstraints=critical,permitted;URI:<host>` writes it: what rcgen cannot state, so
+        /// the extension is written whole.
+        pub fn uri_constrained(name: &str, host: &str) -> Self {
+            // DER, every length below 128: NameConstraints { permittedSubtrees [0] {
+            // GeneralSubtree { uniformResourceIdentifier [6] host } } }.
+            let tlv = |tag: u8, content: &[u8]| -> Vec<u8> {
+                let length = u8::try_from(content.len()).expect("a short value");
+                assert!(length < 0x80, "a short value");
+                [&[tag, length][..], content].concat()
+            };
+            let constraints = tlv(0x30, &tlv(0xa0, &tlv(0x30, &tlv(0x86, host.as_bytes()))));
+            let mut extension =
+                rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 30], constraints);
+            extension.set_criticality(true);
+            let mut params = Self::params(name);
+            params.custom_extensions.push(extension);
+            Self::signed(params)
+        }
+
+        fn params(name: &str) -> rcgen::CertificateParams {
             let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
             params
                 .distinguished_name
@@ -705,12 +781,10 @@ pub mod testing {
                 rcgen::KeyUsagePurpose::KeyCertSign,
                 rcgen::KeyUsagePurpose::CrlSign,
             ];
-            if let Some(host) = permitted {
-                params.name_constraints = Some(rcgen::NameConstraints {
-                    permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName(host.to_owned())],
-                    excluded_subtrees: Vec::new(),
-                });
-            }
+            params
+        }
+
+        fn signed(params: rcgen::CertificateParams) -> Self {
             let key = rcgen::KeyPair::generate().expect("a key");
             let certificate = params.self_signed(&key).expect("a CA");
             Self {
@@ -902,6 +976,46 @@ mod tests {
         assert!(host_within("a.acme.com", ".acme.com", true));
         assert!(host_within("a.acme.com", "acme.com", false));
         assert_eq!(uri_host(DP).expect("a host"), "acme.com");
+    }
+
+    /// Permguard's own verifier honours a URI subtree as RFC 5280 reads it, the host of each URI
+    /// SAN inside it, whatever anchor it is handed: what `/token` and a Host's peer check keep.
+    #[test]
+    fn a_uri_name_constraint_holds_for_the_uri_san_host_in_permguard_s_verifier() {
+        let ca = Ca::uri_constrained("acme CA", "acme.com");
+        let (inside, _) = ca.attest(DP);
+        let proved = verify(&[inside], &[ca.der()], None, now()).expect("inside the subtree");
+        assert_eq!(proved.identifier.to_string(), DP);
+        let (outside, _) = ca.attest("permguard://pluto.com/global/eu-west-1/data-plane/dp-01");
+        assert_eq!(
+            verify(&[outside], &[ca.der()], None, now()),
+            Err(Refused(
+                "a name is outside the permitted subtrees".to_owned()
+            ))
+        );
+    }
+
+    /// An anchor that constrains URI names is refused where it is configured, naming why and the
+    /// DNS form to use; a CA limited to its domain by a DNS subtree is an anchor.
+    #[test]
+    fn an_anchor_that_constrains_uri_names_is_refused_naming_the_dns_form() {
+        let refused = check_anchor(&Ca::uri_constrained("acme CA", "acme.com").der())
+            .expect_err("a URI subtree");
+        assert!(refused.contains("constrains URI names"), "{refused}");
+        assert!(refused.contains("NameConstraintViolation"), "{refused}");
+        assert!(
+            refused.contains("nameConstraints=critical,permitted;DNS:<domain>"),
+            "{refused}"
+        );
+        check_anchor(&Ca::new("acme CA", Some("acme.com")).der()).expect("a DNS subtree");
+        check_anchor(&Ca::new("acme CA", None).der()).expect("no constraint");
+        assert!(
+            crate::authz::server::PlatformAnchor::from_pem(
+                &Ca::uri_constrained("acme CA", "acme.com").pem()
+            )
+            .is_err_and(|why| why.contains("constrains URI names")),
+            "platform.anchor is refused the same"
+        );
     }
 
     #[test]

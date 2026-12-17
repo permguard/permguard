@@ -3597,7 +3597,7 @@ pub enum AuthorityAction {
     },
     /// Who the token toward a destination names, and the roles of the caller's own entry behind it.
     #[command(
-        after_help = "Examples:\n  permguard authority whoami\n  permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+        after_help = "Needs no right of its own: every principal with an entry reads it, even one whose entry gives it nothing toward the Authority Plane, whose token there reads only that entry.\n\nExamples:\n  permguard authority whoami\n  permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
     )]
     Whoami {
         /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.

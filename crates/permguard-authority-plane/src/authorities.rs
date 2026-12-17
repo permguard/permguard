@@ -663,6 +663,27 @@ mod tests {
         ));
     }
 
+    /// `req1-iam-community.md` Attestation, 1. Create the CA: an anchor that constrains URI names
+    /// is refused `invalid_argument`, naming why and the DNS form to use, never trusted with the
+    /// constraint stripped; the domain's CA limited by a DNS subtree is trusted.
+    #[test]
+    fn an_anchor_that_constrains_uri_names_is_refused_naming_the_dns_form() {
+        let prefixes = ["permguard://acme.com/global/eu-west-1/"];
+        let mut constrained = authority("platform", "acme-ca", &prefixes);
+        constrained.anchors = vec![Ca::uri_constrained("acme CA", "acme.com").pem()];
+        let Err(Invalid::Argument(why)) = check(&constrained, &own()) else {
+            panic!("a URI subtree is refused as an argument");
+        };
+        assert!(why.contains("constrains URI names"), "{why}");
+        assert!(
+            why.contains("nameConstraints=critical,permitted;DNS:<domain>"),
+            "{why}"
+        );
+        let mut domain = authority("platform", "acme-ca", &prefixes);
+        domain.anchors = vec![Ca::new("acme CA", Some("acme.com")).pem()];
+        check(&domain, &own()).expect("a DNS subtree");
+    }
+
     #[test]
     fn the_longest_prefix_answers_whatever_its_state() {
         let mut spire = authority(

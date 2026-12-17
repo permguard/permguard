@@ -1289,6 +1289,37 @@ impl AuthorizationDetail {
     pub fn covers(&self, operation: &str, resource: &Resource) -> bool {
         self.actions.contains(operation) && self.selector.contains(resource)
     }
+
+    /// The one element of the token `/token` gives a person, a service account or an
+    /// application whose entry gives it nothing toward the Authority Plane (`req1-iam-community.md`
+    /// Rights, Its own entry): [`WHOAMI`] on `plane/authority`, on
+    /// `plane/authority/tenant/<tenant>` for a tenant's principal or application.
+    pub fn own_entry(tenant: Option<Tenant>) -> Self {
+        let plane = "authority";
+        let resource = match tenant {
+            Some(tenant) => Resource::plane_tenant(plane, tenant),
+            None => Resource::plane(plane),
+        };
+        Self {
+            selector: Selector::exactly(resource),
+            actions: BTreeSet::from([WHOAMI.to_owned()]),
+        }
+    }
+}
+
+/// What the token of a caller whose entry gives it nothing toward the Authority Plane holds
+/// (`req1-iam-community.md` Rights, Its own entry; Roles, Who reads the role). No operation of the
+/// registry, under the Authority Plane's reserved name: no role or right gives it, no route asks
+/// it, so it allows nothing; the Authority Plane serves such a token the caller's own entry
+/// (`whoami`), which any principal reads without `rights.read`, and nothing else.
+pub const WHOAMI: &str = "authority.whoami";
+
+/// Whether `details` hold [`WHOAMI`] alone: a token that reads only its bearer's own entry.
+pub fn reads_only_its_own_entry(details: &[AuthorizationDetail]) -> bool {
+    !details.is_empty()
+        && details
+            .iter()
+            .all(|detail| detail.actions.iter().all(|action| action == WHOAMI))
 }
 
 /// The element on the wire: exactly `type`, `selector` and `actions`.
@@ -2160,6 +2191,31 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// `req1-iam-community.md` Rights, Its own entry: what reads its own entry is no operation of
+    /// the registry, no Plane's own, given by no role or right and fitting no resource, so it
+    /// allows nothing on any route; its element lies inside a tenant's principal's tenant.
+    #[test]
+    fn whoami_is_no_operation_and_allows_nothing() {
+        assert!(!operations::is_registered(WHOAMI));
+        assert_eq!(operations::plane_of(WHOAMI), None, "the Authority's name");
+        assert!(Grantable::find(WHOAMI).is_none(), "no right gives it");
+        let tenant = Tenant::parse("application").expect("a tenant");
+        let element = AuthorizationDetail::own_entry(Some(tenant));
+        assert_eq!(
+            element.selector.to_string(),
+            "plane/authority/tenant/application"
+        );
+        assert!(contained(tenant, &element.selector));
+        assert!(!operation_fits(WHOAMI, &element.selector));
+        let workload = AuthorizationDetail::own_entry(None);
+        assert_eq!(workload.selector.to_string(), "plane/authority");
+        assert!(reads_only_its_own_entry(std::slice::from_ref(&workload)));
+        let mut more = workload;
+        more.actions.insert(operations::RIGHTS_READ.to_owned());
+        assert!(!reads_only_its_own_entry(&[more]));
+        assert!(!reads_only_its_own_entry(&[]));
+    }
 
     /// Where the Authority Plane's keys and lists are fetched (owner decision of 2026-11-15): over
     /// TLS on either transport, in the clear on either under `development` alone, and never a URL

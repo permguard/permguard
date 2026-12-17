@@ -204,7 +204,8 @@ pub struct OperationRoles {
 pub struct Explained {
     /// The key of the entry that applies: the longest match.
     pub entry: String,
-    /// Its destination that covers the resource: the longest destination.
+    /// Its destination that covers the resource: the longest destination; empty when none does,
+    /// with no scope and nothing a token would carry.
     pub destination: String,
     pub scopes: Vec<String>,
     /// What a token for the resource would carry, one element per selector.
@@ -565,8 +566,9 @@ impl Authority {
     }
 
     /// `GET /authority/v1/rights/explain?identifier=…&resource=…`: which entry and destination
-    /// apply, and what a token would carry; changes nothing. A principal explains itself without
-    /// `rights.read`, as `whoami` does.
+    /// apply, and what a token would carry; changes nothing. An entry that covers the identifier
+    /// but none of whose destinations covers the resource is answered with no destination. A
+    /// principal explains itself without `rights.read`, as `whoami` does.
     pub fn explain_right(
         &self,
         actor: &Actor,
@@ -590,12 +592,18 @@ impl Authority {
             .applying(&asked)
             .map_err(unavailable)?
             .ok_or_else(|| not_found(format!("no entry of the rights table covers {asked}")))?;
-        let grant = entry.destination(&toward).ok_or_else(|| {
-            not_found(format!(
-                "{toward} is not a destination of {}",
-                entry.identifier
-            ))
-        })?;
+        // An entry none of whose destinations covers the resource still applies: it gives
+        // nothing there, and `/token` answers `invalid_target`, or toward the Authority Plane the
+        // token that reads only this entry (Rights, Its own entry).
+        let Some(grant) = entry.destination(&toward) else {
+            return Ok(Explained {
+                entry: entry.identifier.to_string(),
+                destination: String::new(),
+                scopes: Vec::new(),
+                authorization_details: Vec::new(),
+                alternatives: Vec::new(),
+            });
+        };
         let alternatives = grant
             .scopes
             .iter()

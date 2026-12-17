@@ -285,12 +285,21 @@ impl TlsOptions {
         Ok(Some(format!("Bearer {text}")))
     }
 
-    /// The trust anchors an endpoint's certificate is checked against.
+    /// The trust anchors an endpoint's certificate is checked against. An authority that
+    /// constrains URI names is refused, naming the DNS form to use: the verifier refuses every
+    /// certificate with a URI SAN under it, so no Plane serving its attestation could be reached
+    /// (`req1-iam-community.md` Attestation, 1. Create the CA).
     fn roots(&self) -> Result<RootCertStore, Error> {
         let mut roots = RootCertStore::empty();
 
         if let Some(path) = self.ca_file.as_deref() {
             for certificate in load_certificates(path)? {
+                permguard_host::x509::check_no_uri_subtree(certificate.as_ref()).map_err(
+                    |detail| Error::Material {
+                        path: path.to_path_buf(),
+                        detail,
+                    },
+                )?;
                 roots.add(certificate).map_err(|error| Error::Material {
                     path: path.to_path_buf(),
                     detail: error.to_string(),
@@ -730,5 +739,177 @@ mod tests {
         assert!(server_name("control.example.com").is_ok());
         assert!(server_name("127.0.0.1").is_ok());
         assert!(server_name("").is_err());
+    }
+
+    /// The lab's Control Plane: its attestation names its identifier as its one URI SAN beside
+    /// the DNS name its listener answers to (`req1-iam-community.md` Who the server is).
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+
+    /// A listener serving `ca`'s attestation for `uri` and `dns`, and its key.
+    fn served(
+        ca: &permguard_host::x509::testing::Ca,
+        uri: &str,
+        dns: &str,
+    ) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+        let (der, key) = ca.attest_server(uri, &[dns]);
+        (
+            vec![CertificateDer::from(der)],
+            PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+    }
+
+    /// One TLS handshake, in memory, between `client` asking for `name` and a server showing
+    /// `chain`: what the client's verification answers.
+    fn handshake(
+        client: Arc<ClientConfig>,
+        name: &str,
+        (chain, key): (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>),
+    ) -> Result<(), rustls::Error> {
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)?;
+        let mut server = rustls::ServerConnection::new(Arc::new(server))?;
+        let mut client =
+            rustls::ClientConnection::new(client, server_name(name).expect("a server name"))?;
+        let mut wire = Vec::new();
+        for _ in 0..8 {
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return Ok(());
+            }
+            wire.clear();
+            client.write_tls(&mut wire).expect("written");
+            server.read_tls(&mut wire.as_slice()).expect("read");
+            server.process_new_packets()?;
+            wire.clear();
+            server.write_tls(&mut wire).expect("written");
+            client.read_tls(&mut wire.as_slice()).expect("read");
+            client.process_new_packets()?;
+        }
+        panic!("the handshake never ended");
+    }
+
+    /// The fact behind `req1-iam-community.md` Attestation, 1. Create the CA: the verifier every
+    /// rustls client checks a server with (`rustls-webpki` 0.103, the workspace's) implements no
+    /// URI subtree and refuses each certificate with a URI SAN under one, even a URI inside it;
+    /// under a DNS subtree a certificate with a DNS SAN inside it and a URI SAN passes, and one
+    /// with a DNS SAN outside it is refused.
+    #[test]
+    fn webpki_refuses_any_uri_subtree_and_holds_a_dns_one() {
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verify = |ca: &permguard_host::x509::testing::Ca, dns: &str| {
+            let mut roots = RootCertStore::empty();
+            roots.add(CertificateDer::from(ca.der())).expect("a root");
+            let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&provider),
+            )
+            .build()
+            .expect("a verifier");
+            let (chain, _) = served(ca, CONTROL_PLANE, dns);
+            verifier
+                .verify_server_cert(
+                    &chain[0],
+                    &[],
+                    &server_name(dns).expect("a name"),
+                    &[],
+                    UnixTime::now(),
+                )
+                .map(drop)
+        };
+        let refused = verify(
+            &permguard_host::x509::testing::Ca::uri_constrained("acme CA", "acme.com"),
+            "cp.billing.acme.com",
+        )
+        .expect_err("a URI subtree refuses the URI SAN inside it");
+        assert!(
+            refused.to_string().contains("NameConstraintViolation"),
+            "{refused}"
+        );
+        let domain = permguard_host::x509::testing::Ca::new("acme CA", Some("acme.com"));
+        verify(&domain, "cp.billing.acme.com").expect("a DNS subtree leaves the URI SAN alone");
+        let outside = verify(&domain, "cp.billing.pluto.com").expect_err("a DNS name outside");
+        assert!(
+            outside.to_string().contains("NameConstraintViolation"),
+            "{outside}"
+        );
+    }
+
+    /// The lab-shaped chain through the CLI's own TLS configuration: a Plane named by identifier,
+    /// its listener serving an attestation (URI SAN and DNS name) of the domain's CA limited by a
+    /// DNS subtree, checked against that CA by `--tls-ca-file`, is proved; a DNS name outside the
+    /// subtree and another identifier are refused in the handshake.
+    #[test]
+    fn a_plane_attested_under_a_dns_constrained_ca_is_proved_through_the_cli_s_tls() {
+        let dir = scratch();
+        let ca = permguard_host::x509::testing::Ca::new("acme CA", Some("acme.com"));
+        let ca_file = dir.join("acme-ca.pem");
+        std::fs::write(&ca_file, ca.pem()).expect("written");
+        let client = |expected: &str| {
+            TlsOptions {
+                ca_file: Some(ca_file.clone()),
+                expect_identifier: Some(expected.to_owned()),
+                ..TlsOptions::default()
+            }
+            .client_config()
+            .expect("a configuration")
+        };
+        handshake(
+            client(CONTROL_PLANE),
+            "cp.billing.acme.com",
+            served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
+        )
+        .expect("the Control Plane is proved");
+        let outside = handshake(
+            client(CONTROL_PLANE),
+            "cp.billing.pluto.com",
+            served(&ca, CONTROL_PLANE, "cp.billing.pluto.com"),
+        )
+        .expect_err("a DNS name outside the CA's domain");
+        assert!(
+            outside.to_string().contains("NameConstraintViolation"),
+            "{outside}"
+        );
+        let other = handshake(
+            client("permguard://acme.com/global/eu-west-1/control-plane/payments"),
+            "cp.billing.acme.com",
+            served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
+        )
+        .expect_err("another identifier");
+        assert!(
+            not_expected(&other).is_some_and(|why| why.contains("control-plane/payments")),
+            "{other}"
+        );
+    }
+
+    /// `--tls-ca-file` naming a CA that constrains URI names is refused before any connection,
+    /// with the file, why, and the DNS form to use: never trusted with the constraint stripped.
+    #[test]
+    fn a_ca_file_that_constrains_uri_names_is_refused_naming_the_dns_form() {
+        let dir = scratch();
+        let ca_file = dir.join("acme-ca.pem");
+        std::fs::write(
+            &ca_file,
+            permguard_host::x509::testing::Ca::uri_constrained("acme CA", "acme.com").pem(),
+        )
+        .expect("written");
+        let refused = TlsOptions {
+            ca_file: Some(ca_file.clone()),
+            ..TlsOptions::default()
+        }
+        .client_config()
+        .expect_err("refused");
+        let Error::Material { path, detail } = &refused else {
+            panic!("a refusal of the material: {refused:?}");
+        };
+        assert_eq!(path, &ca_file);
+        assert!(detail.contains("constrains URI names"), "{detail}");
+        assert!(
+            detail.contains("nameConstraints=critical,permitted;DNS:<domain>"),
+            "{detail}"
+        );
     }
 }

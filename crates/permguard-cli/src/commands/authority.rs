@@ -272,7 +272,14 @@ impl crate::output::Report for WhoamiReport {
         };
         writeln!(out, "attested:   {attested}")?;
         writeln!(out, "resource:   {}", text(&self.resource))?;
-        writeln!(out, "scopes:     {}", self.scopes.join(", "))?;
+        // An entry that gives nothing toward the destination: toward the Authority Plane its
+        // token reads only this entry (Rights, Its own entry).
+        let scopes = if self.scopes.is_empty() {
+            format!("none: {} gives nothing here", self.entry)
+        } else {
+            self.scopes.join(", ")
+        };
+        writeln!(out, "scopes:     {scopes}")?;
         writeln!(out, "operations: {}", self.operations.join(", "))
     }
 }

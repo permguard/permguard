@@ -36,7 +36,7 @@
       "post": {
         "operationId": "issueAccessToken",
         "summary": "Issue an access token",
-        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): an access key and its secret key prove a service account, or a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; a token has one confirmation: with a DPoP proof in the `DPoP` header (RFC 9449), signed by the certificate's key when a certificate is the credential, it is bound to the proof's key (`cnf.jkt`, `token_type` `DPoP`), for TLS listeners; a certificate's token without one is bound to the certificate (`cnf.x5t#S256`, `Bearer`), for mTLS listeners; an access key's without one is a bearer. A token obtained with a certificate lives at most ten minutes, never past the certificate. A Host revoked, and a key denied, get none, whatever certificate or proof carries them. Signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
+        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): an access key and its secret key prove a service account, or a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; toward the Authority Plane, when the identifier's entry gives nothing there and nothing is asked, one element, `authority.whoami` on `plane/authority` (`plane/authority/tenant/<tenant>` for a tenant's principal), which no route asks: the token reads only the caller's own entry (`whoami`); with no entry, `invalid_target`. A token has one confirmation: with a DPoP proof in the `DPoP` header (RFC 9449), signed by the certificate's key when a certificate is the credential, it is bound to the proof's key (`cnf.jkt`, `token_type` `DPoP`), for TLS listeners; a certificate's token without one is bound to the certificate (`cnf.x5t#S256`, `Bearer`), for mTLS listeners; an access key's without one is a bearer. A token obtained with a certificate lives at most ten minutes, never past the certificate. A Host revoked, and a key denied, get none, whatever certificate or proof carries them. Signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
         "requestBody": {
           "required": true,
           "description": "`grant_type=client_credentials`, the client's proof and, optionally, the destination, what is asked and the lifetime. The proof is `Authorization: Basic` (`client_secret_basic`), `client_id` and `client_secret` in the form (`client_secret_post`), never both, or the certificate the connection presented with its identifier as `client_id` (`tls_client_auth`).",
@@ -3416,7 +3416,7 @@
       "get": {
         "operationId": "explainRight",
         "summary": "Which entry and destination apply",
-        "description": "Under `rights.read`, or for the caller's own identifier with no operation, as `whoami` reads it: the entry that applies to `identifier`, its destination that covers `resource`, the scopes and what a token would carry; changes nothing.",
+        "description": "Under `rights.read`, or for the caller's own identifier with no operation, as `whoami` reads it: the entry that applies to `identifier`, its destination that covers `resource`, the scopes and what a token would carry; an entry none of whose destinations covers `resource` is answered with an empty `destination` and nothing a token would carry. Changes nothing.",
         "parameters": [
           {
             "name": "identifier",
@@ -3488,7 +3488,7 @@
             }
           },
           "404": {
-            "description": "No entry covers the identifier, or none of its destinations the resource (`not_found`).",
+            "description": "No entry covers the identifier (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5932,7 +5932,7 @@
           },
           "destination": {
             "type": "string",
-            "description": "Its destination that covers the resource: the longest destination.",
+            "description": "Its destination that covers the resource: the longest destination; empty when none does, with no scope and nothing a token would carry.",
             "x-grpc-field": "destination"
           },
           "scopes": {

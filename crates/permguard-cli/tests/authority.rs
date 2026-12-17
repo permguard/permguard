@@ -2805,3 +2805,215 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `req1-iam-community.md` Roles (Who reads the role: `whoami` reads the caller's own entry, which
+/// any principal reads for itself without `rights.read`) and Rights (Its own entry, No entry no
+/// grant): a service account whose only destination is every Data Plane runs `authority whoami`
+/// and reads its own entry, toward the Authority Plane and toward a Data Plane. The token it holds
+/// toward the Authority Plane reads that entry over REST and over gRPC and is refused on every
+/// other route, its own revocation included; an account with no entry still gets `invalid_target`.
+#[test]
+fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_its_own_entry() {
+    use permguard_client::authority::TokenAsk;
+    use permguard_client::narrate::Silent;
+    use permguard_client::tls::{Credential, TlsOptions};
+
+    let dir = scratch("whoami-own-entry");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, false);
+    let (admin_access_key, admin_key) = admin_of(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let endpoint = format!("https://localhost:{}", address.port());
+    let run = |access_key: &str, secret: &Path, args: &[&str]| {
+        let mut full = vec![
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &endpoint,
+            "--tls-ca-file",
+            &ca,
+            "--access-key",
+            access_key,
+            "--secret-key-file",
+            secret.to_str().expect("a UTF-8 path"),
+        ];
+        full.extend_from_slice(args);
+        let output = cli(&dir, &full);
+        assert!(!printed_a_secret(&output), "{output:?}");
+        output
+    };
+    let answer = |output: Output| {
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
+    };
+    let as_admin = |args: &[&str]| answer(run(&admin_access_key, &admin_key, args));
+    // An account of the tenant `application` with an access key.
+    let account = |name: &str| {
+        as_admin(&[
+            "authority",
+            "service-accounts",
+            "create",
+            name,
+            "--tenant",
+            "application",
+        ]);
+        let secret = dir.join(format!("{name}.key"));
+        let created = as_admin(&[
+            "authority",
+            "keys",
+            "create",
+            name,
+            "--tenant",
+            "application",
+            "--secret-out",
+            secret.to_str().expect("a UTF-8 path"),
+        ]);
+        let access_key = created["key"]["access_key"]
+            .as_str()
+            .expect("the new access key")
+            .to_owned();
+        (
+            format!("{AUTHORITY_PLANE}/tenants/application/service-account/{name}"),
+            access_key,
+            secret,
+        )
+    };
+    let (reader, reader_key, reader_secret) = account("reader");
+    let scope = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
+    as_admin(&[
+        "authority",
+        "rights",
+        "set",
+        &reader,
+        "--resource",
+        &dataplanes,
+        "--scope",
+        scope,
+    ]);
+
+    // `whoami`, toward the Authority Plane its entry names nothing at, and toward a Data Plane.
+    let itself = answer(run(&reader_key, &reader_secret, &["authority", "whoami"]));
+    assert_eq!(itself["subject"], reader.as_str(), "{itself}");
+    assert_eq!(itself["resource"], AUTHORITY_PLANE, "{itself}");
+    assert_eq!(itself["entry"], reader.as_str(), "{itself}");
+    assert_eq!(itself["scopes"], serde_json::json!([]), "{itself}");
+    assert_eq!(
+        itself["operations"],
+        serde_json::json!([permguard_core::authz::WHOAMI]),
+        "{itself}"
+    );
+    let toward = answer(run(
+        &reader_key,
+        &reader_secret,
+        &["authority", "whoami", "--resource", DATA_PLANE],
+    ));
+    assert_eq!(toward["resource"], DATA_PLANE, "{toward}");
+    assert_eq!(toward["entry"], reader.as_str(), "{toward}");
+    assert_eq!(toward["scopes"], serde_json::json!([scope]), "{toward}");
+    assert_eq!(
+        toward["operations"],
+        serde_json::json!(["decision.evaluate"]),
+        "{toward}"
+    );
+
+    // The token itself: one element, inside the account's tenant, no right of its entry.
+    let reader_secret_key = std::fs::read_to_string(&reader_secret)
+        .expect("the account's key")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("secret_key:")
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .expect("its secret");
+    let issued = permguard_client::authority::client(
+        &endpoint,
+        &TlsOptions {
+            ca_file: Some(PathBuf::from(&ca)),
+            ..TlsOptions::default()
+        },
+        Box::new(Silent),
+    )
+    .expect("the Authority Plane's client")
+    .issue_token(&TokenAsk {
+        client_id: reader_key.clone(),
+        secret_key: zeroize::Zeroizing::new(reader_secret_key),
+        ..TokenAsk::default()
+    })
+    .unwrap_or_else(|failure| panic!("the account's token: {}", failure.detail));
+    assert_eq!(issued.scope, permguard_core::authz::WHOAMI);
+    assert_eq!(issued.authorization_details.len(), 1);
+    assert_eq!(
+        issued.authorization_details[0].selector,
+        "plane/authority/tenant/application"
+    );
+    let token = issued.access_token;
+    let jti = jti_of(&token);
+    let admin = format!("{AUTHORITY_PLANE}/tenants/administration/service-account/admin");
+    for url in [
+        endpoint.clone(),
+        format!("grpcs://localhost:{}", address.port()),
+    ] {
+        let authority = permguard_client::authority::client(
+            &url,
+            &TlsOptions {
+                ca_file: Some(PathBuf::from(&ca)),
+                token: Some(Credential::new(token.clone().into_bytes())),
+                ..TlsOptions::default()
+            },
+            Box::new(Silent),
+        )
+        .expect("the Authority Plane's client");
+        let own = authority
+            .explain_right(&reader, AUTHORITY_PLANE)
+            .unwrap_or_else(|failure| panic!("{url}: its own entry: {failure:?}"));
+        assert_eq!(own.entry, reader, "{url}");
+        assert!(own.destination.is_empty() && own.scopes.is_empty(), "{url}");
+        let there = authority
+            .explain_right(&reader, DATA_PLANE)
+            .unwrap_or_else(|failure| panic!("{url}: its own entry: {failure:?}"));
+        assert_eq!(there.destination, dataplanes, "{url}");
+        assert_eq!(there.scopes, vec![scope.to_owned()], "{url}");
+        authority
+            .rights_entry(&reader)
+            .unwrap_or_else(|failure| panic!("{url}: its own entry by key: {failure:?}"));
+        let refusals = [
+            ("another's entry", authority.rights_entry(&admin).map(drop)),
+            (
+                "another's explanation",
+                authority.explain_right(&admin, AUTHORITY_PLANE).map(drop),
+            ),
+            ("the table", authority.rights(None, None).map(drop)),
+            ("the export", authority.export_rights().map(drop)),
+            ("the roles", authority.roles(None).map(drop)),
+            ("a role", authority.role("evaluator").map(drop)),
+            (
+                "the accounts",
+                authority.service_accounts(None, None).map(drop),
+            ),
+            ("the tokens", authority.tokens(None, None, None).map(drop)),
+            (
+                "the authorities",
+                authority.authorities(None, None).map(drop),
+            ),
+            (
+                "its own token's revocation",
+                authority.revoke_token("own-entry-1", &jti).map(drop),
+            ),
+        ];
+        for (what, refused) in refusals {
+            let failure = refused.expect_err(what);
+            assert_eq!(failure.reason, "forbidden", "{url}: {what}: {failure:?}");
+        }
+    }
+
+    // No entry, no token: `invalid_target` stays.
+    let (_, stranger_key, stranger_secret) = account("stranger");
+    let refused = run(&stranger_key, &stranger_secret, &["authority", "whoami"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("invalid_target"),
+        "{refused:?}"
+    );
+}
