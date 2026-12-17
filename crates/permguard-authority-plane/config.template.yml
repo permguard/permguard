@@ -125,7 +125,6 @@ operations:
   secrets:
     provider: directory
   audit:
-    sink: file
     retention: 90d
     pseudonym:
       enabled: true

@@ -2327,7 +2327,6 @@ impl Composition {
         }
         let also = match config.audit_destination() {
             permguard_core::AuditDestination::Tracing => Some(destination),
-            permguard_core::AuditDestination::File => None,
         };
         // The security-mutation journal (WP-3.6), its records written as every other record is:
         // the audit engine under the privacy policy, and the destination too. Its open intents
@@ -3015,16 +3014,7 @@ impl Composition {
         let keys: Option<Arc<dyn KeyManager>> = keys.map(|ring| ring as Arc<dyn KeyManager>);
         let operations_ring = keys.clone();
 
-        // Every issuer this deployment hosts, each with its own keys and trail, built once here. A
-        // plain single-issuer server has none and this is the empty registry.
         record_build(&self.identity, config, self.server.name());
-        if let Some(deprecated) = crate::checkpoints::destination_deprecation(config) {
-            tracing::warn!(
-                event.name = "audit.destination_deprecated",
-                component = "host",
-                "{deprecated}"
-            );
-        }
 
         // Registered for exactly as long as the server runs. An app may serve more than once in a
         // process — a test certainly does — and a handler left behind by the previous run would be

@@ -247,7 +247,6 @@ controlPlane:
   # Lifecycle (publish_ahead, rotate_every, retain) follows operations.keys.
   # keys:
   #   enabled: "true"          # absent: follows operations.keys.enabled
-  #   directory: keys/control  # on the volume, unless said otherwise
   public:
     http:
       enabled: true
@@ -418,10 +417,6 @@ operations:
                                # below (audit-pseudonym, decision-commitment, …) must exist
                                # there before a production plane will start.
   audit:
-    sink: file               # the trails under <volume>/host/audit/trails and each space's
-                             # <volume>/spaces/<plane_id>/audit/trails are always written;
-                             # "tracing" also emits every record into the log stream, "file"
-                             # does not.
     retention: 90d           # access and operations days older than this are dropped; security
                              # days are kept until checkpoints exist.
     # ship:

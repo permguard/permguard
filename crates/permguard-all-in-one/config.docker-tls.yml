@@ -348,7 +348,6 @@ operations:
   secrets:
     provider: directory
   audit:
-    sink: file
     retention: 7d
     pseudonym:
       enabled: true

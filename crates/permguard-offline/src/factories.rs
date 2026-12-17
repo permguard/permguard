@@ -41,7 +41,7 @@ pub fn audit_sink_for(
     // adds nothing. Trails the JSON sink wrote stay readable by `audit verify`.
     let _ = binary_name;
     match config.audit_destination() {
-        AuditDestination::Tracing | AuditDestination::File => Ok(None),
+        AuditDestination::Tracing => Ok(None),
     }
 }
 

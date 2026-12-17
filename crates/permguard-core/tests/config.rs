@@ -2660,3 +2660,47 @@ fn the_quarantine_bounds_are_configured_within_their_limits() {
         assert!(refused.is_err(), "{key}={value}");
     }
 }
+
+/// D-1109: the `file` audit sink, and `directory`, its alias, are refused at start as removed,
+/// naming what replaces them, from the file and from the environment; `tracing` is read.
+#[test]
+fn test_the_file_audit_sink_is_refused_naming_what_replaces_it() {
+    let built = |file: &[(&str, &str)], env: &[(&str, &str)]| {
+        Config::from_layers(
+            build_settings(),
+            Vec::<String>::new(),
+            Layers::new()
+                .with_file(pairs(file))
+                .with_environment(pairs(env)),
+        )
+    };
+    for removed in ["file", "directory"] {
+        for error in [
+            built(&[(SETTING_AUDIT_SINK, removed)], &[]),
+            built(&[], &[(SETTING_AUDIT_SINK, removed)]),
+        ]
+        .map(|built| format!("{:#}", built.expect_err("a removed sink is refused")))
+        {
+            assert!(
+                error.contains("is removed") && error.contains("operations.audit.sink"),
+                "{removed}: {error}"
+            );
+        }
+    }
+    // A configuration file naming it reaches the same setting.
+    let file = permguard_core::ConfigFile::parse("operations:\n  audit:\n    sink: file\n")
+        .expect("parses");
+    let named: Vec<(String, String)> = file.settings();
+    assert!(named.contains(&(SETTING_AUDIT_SINK.to_owned(), "file".to_owned())));
+    let pairs_of: Vec<(&str, &str)> = named
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert!(built(&pairs_of, &[]).is_err(), "the file's sink is refused");
+    assert_eq!(
+        built(&[(SETTING_AUDIT_SINK, "tracing")], &[])
+            .expect("read")
+            .audit_destination(),
+        permguard_core::AuditDestination::Tracing
+    );
+}

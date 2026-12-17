@@ -33,8 +33,6 @@ pub enum AuditDestination {
     /// be altered after the fact.
     #[default]
     Tracing,
-    /// Into a file the process appends to, chained so that a later edit is detectable.
-    File,
 }
 
 impl AuditDestination {
@@ -42,12 +40,11 @@ impl AuditDestination {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Tracing => "tracing",
-            Self::File => "file",
         }
     }
 
     /// Every destination a configuration may name.
-    pub const ALL: [Self; 2] = [Self::Tracing, Self::File];
+    pub const ALL: [Self; 1] = [Self::Tracing];
 }
 
 impl FromStr for AuditDestination {
@@ -56,7 +53,12 @@ impl FromStr for AuditDestination {
     fn from_str(value: &str) -> anyhow::Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "tracing" | "log" | "" => Ok(Self::Tracing),
-            "file" | "directory" => Ok(Self::File),
+            // D-1109: the JSON-lines file sink is gone, and no alias of it stays.
+            removed @ ("file" | "directory") => anyhow::bail!(
+                "the audit sink `{removed}` is removed: the Host's trails on the volume hold every \
+                 record whatever the sink is; leave `operations.audit.sink` out, or name `tracing`, \
+                 which also writes each record to the log stream"
+            ),
             other => anyhow::bail!(
                 "`{other}` is not an audit destination: expected one of {}",
                 Self::ALL.map(|destination| destination.as_str()).join(", ")

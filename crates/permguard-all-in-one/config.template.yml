@@ -437,7 +437,6 @@ controlPlane:
   # Lifecycle (publish_ahead, rotate_every, retain) follows operations.keys.
   # keys:
   #   enabled: "true"          # absent: follows operations.keys.enabled
-  #   directory: keys/control  # on the volume, unless said otherwise
   public:
     http:
       enabled: true
@@ -522,7 +521,6 @@ dataPlane:
   # /.well-known/server-configuration. Lifecycle follows operations.keys.
   # keys:
   #   enabled: "true"          # absent: follows operations.keys.enabled
-  #   directory: keys/data     # on the volume, unless said otherwise
   public:
     http:
       enabled: true
@@ -824,7 +822,6 @@ operations:
                                # below (audit-pseudonym, decision-commitment, …) must exist
                                # there before a production plane will start.
   audit:
-    sink: file
     retention: 90d
     # ship:
     #   max_lag: 2h          # from `production`, the Host is `degraded: audit_shipping` while its

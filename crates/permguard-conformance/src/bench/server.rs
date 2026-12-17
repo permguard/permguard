@@ -195,7 +195,6 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
             "  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n",
             "  secrets: {{ provider: directory }}\n",
             "  audit:\n",
-            "    sink: file\n",
             "    retention: 7d\n",
             "    pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }}\n",
         ),

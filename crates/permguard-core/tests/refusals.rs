@@ -495,7 +495,7 @@ fn test_the_volume_is_where_everything_the_configuration_names_resolves() {
     let deployed = serving(&[
         (SETTING_WORKING_DIR, "/var/lib/permguard"),
         (SETTING_KEYS_ENABLED, "true"),
-        (SETTING_AUDIT_SINK, "file"),
+        (SETTING_AUDIT_SINK, "tracing"),
         (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
         (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
     ]);

@@ -68,5 +68,4 @@ operations:
     rotate_every: 1h
     retain: 1d
   audit:
-    sink: file
     retention: 7d

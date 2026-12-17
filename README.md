@@ -982,10 +982,10 @@ A restored Authority or Control Plane serves only once `restore reconcile` has r
 <details>
 <summary><b>Compose lab</b></summary>
 
-The lab runs a partition as Compose profiles, on Linux and macOS, each checked by its own gate.
+The lab runs a partition as Compose profiles, on Linux and macOS, each checked by its own gate: `lab/README.md` says what each step does.
 Its own script makes a local CA and a certificate for every Host and every Plane, the Plane's identifier as its URI SAN.
-The Platform Plane starts first, then the Authority, Audit and Inventory Planes it names, then the Hosts: each enrolls, its spaces register their keys, and the Control and Data Planes serve, every Data Plane joining its Control Plane at start inside a grant.
-One profile proves the SPIFFE path, its workloads presenting X.509-SVIDs instead of certificate files.
+The Platform Plane starts first, then the Authority Plane, its first administrator bootstrapped offline, then the Audit and Inventory Planes, then the Control and Data Planes' Hosts: each enrolls, its spaces register their keys, and every Data Plane joins its Control Plane at start inside a grant.
+`SPIFFE=1` runs the split-plane profile on the SPIFFE path, the Data Plane's Host and its Data Plane presenting X.509-SVIDs from a SPIRE agent instead of certificate files.
 
 ```sh
 task lab:up                       # or: make lab-up; PROFILE=<profile> picks one
@@ -993,8 +993,8 @@ task lab:where                    # where each service listens, and the lab's CA
 task lab:test                     # the gate: every profile on fresh volumes, or PROFILE=<profile>
 ```
 
-Every Host is reached by its service name inside the lab's network, and the ports published on the host's loopback are ephemeral: `task lab:where` prints them.
-A client on the host names the lab's Platform Plane and its CA as `auth.client.platform` and `auth.client.platform_anchor`, and acts with a certificate the lab's CA issued.
+Every Plane is reached by its service name inside the lab's network, and the Platform Plane's document names them so: a client on the host cannot follow it.
+Act as the lab's administrator from the `lab` service, `docker compose -f docker-compose.lab.yml run --rm lab pg <command>`, for example `… pg authority whoami`; `task lab:where` prints the ports published on the host's loopback for Grafana and the metrics.
 
 Add Prometheus, Grafana and Loki beside a profile, or alone for planes running on the host:
 

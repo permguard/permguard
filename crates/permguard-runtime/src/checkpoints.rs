@@ -84,37 +84,3 @@ pub fn verify(
         anyhow::bail!("{}", report.render())
     }
 }
-
-/// The warning a configuration naming the retired `file` destination gets at start (WP-3.8, owner
-/// decision of 2026-10-11): still accepted, it writes nothing besides the Host trails.
-pub fn destination_deprecation(config: &permguard_core::Config) -> Option<&'static str> {
-    (config.audit_destination() == permguard_core::AuditDestination::File).then_some(
-        "`audit.destination: file` is deprecated: the Host trails on the volume hold every record, \
-         and the JSON-lines file sink is gone",
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use super::*;
-
-    #[test]
-    fn the_file_destination_is_accepted_and_warned_deprecated() {
-        let config = |destination: &str| {
-            permguard_core::Config::from_layers(
-                permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
-                Vec::<String>::new(),
-                permguard_core::config::Layers::new().with_file(vec![(
-                    permguard_core::config::SETTING_AUDIT_SINK.to_owned(),
-                    destination.to_owned(),
-                )]),
-            )
-            .expect("the configuration reads")
-        };
-        let warned = destination_deprecation(&config("file")).expect("deprecated");
-        assert!(warned.contains("deprecated"), "{warned}");
-        assert_eq!(destination_deprecation(&config("tracing")), None);
-    }
-}

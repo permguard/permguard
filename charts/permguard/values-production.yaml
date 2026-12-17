@@ -55,12 +55,11 @@ controlPlane:
     controlPlane:
       # The signing ring. Without it a control plane serves no NOTP and no decision routes at all
       # — fail-closed, by design — so a "production" install that leaves it out is three healthy
-      # pods that no data plane can pull from and no producer can ship to. The directory is on the
-      # volume below; the material itself is what a cluster's secret manager should place there,
-      # and `autogenerate` stays off for exactly that reason.
+      # pods that no data plane can pull from and no producer can ship to. Its key sets are kept
+      # in the Control Plane's space on the volume below, `spaces/<plane_id>/keys/<set>`, which no
+      # setting moves.
       keys:
         enabled: "true"
-        directory: "operations/keys"
       # The data plane groups below record every decision (`evidence.mode: required`, the
       # `production` floor) on their Host's stream and ship it to this Host over their
       # membership's `decisions.ship` task: nothing here names their keys. Their own material —
