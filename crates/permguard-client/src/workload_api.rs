@@ -150,8 +150,23 @@ impl WorkloadApi {
         }
     }
 
-    /// Every SVID the socket gives now: the first message of `FetchX509SVID`.
+    /// Every SVID the socket gives now: the first message of `FetchX509SVID`. Asked on a thread of
+    /// its own, with a runtime of its own, so a caller that runs on an asynchronous runtime, as a
+    /// Host's registration pass does, blocks only its own task's thread and never nests one
+    /// runtime in another.
     fn ask(&self) -> Result<Vec<X509Svid>, String> {
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.ask_here()).join().unwrap_or_else(|_| {
+                Err(format!(
+                    "the Workload API at {}: its reader stopped",
+                    self.socket
+                ))
+            })
+        })
+    }
+
+    /// [`Self::ask`] on the calling thread, which runs no asynchronous runtime.
+    fn ask_here(&self) -> Result<Vec<X509Svid>, String> {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             format!("the Workload API at {}: {what}: {error}", self.socket)
         };

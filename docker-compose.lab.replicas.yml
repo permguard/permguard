@@ -24,11 +24,12 @@ services:
   control-plane-2:
     <<: *lab
     profiles: [split-plane]
-    command: ["serve", "permguard-all-in-one", "/opt/permguard/lab/control-plane.yml"]
+    command: ["serve", "permguard-control-plane", "/opt/permguard/lab/control-plane.yml"]
     networks:
       default: { aliases: [control-plane] }
     environment:
-      # The first instance's name, its certificate and the address its clients use.
+      # The first instance's name, the Host it serves and the address its clients use; its keys and
+      # its certificates its own, under the same identifiers.
       LAB_HOST: control-plane
       PERMGUARD_STORAGE_BACKEND: postgresql-s3
       PERMGUARD_STORAGE_POSTGRESQL_HOST: lab-postgres
@@ -45,14 +46,16 @@ services:
       PERMGUARD_STORAGE_S3_ENCRYPTION: none
       PERMGUARD_KEYS_CUSTODY: file
       PERMGUARD_KEYS_KEK_REF: kek
-    volumes: ["lab:/lab:ro", "./lab/compose:/opt/permguard/lab:ro", "control-plane-2-state:/var/lib/permguard"]
+    volumes: ["lab:/lab:ro", "lab-requests:/lab-requests", "./lab/compose:/opt/permguard/lab:ro", "control-plane-2-state:/var/lib/permguard"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:5443/.well-known/server-configuration"]
       interval: 2s
       timeout: 2s
       retries: 90
     depends_on:
-      lab-pki: { condition: service_completed_successfully }
+      lab-ca: { condition: service_healthy }
+      audit-plane: { condition: service_healthy }
+      inventory-plane: { condition: service_healthy }
       lab-postgres: { condition: service_healthy }
       lab-s3: { condition: service_started }
 
@@ -60,17 +63,12 @@ services:
   # sessions open on `control-plane-2` while it serves, and on the next when it stops.
   data-plane:
     environment:
-      LAB_COORDINATOR_ENDPOINTS: "https://control-plane-2:5444 https://control-plane:5444"
+      LAB_COORDINATOR_ENDPOINTS: "https://control-plane-2:5445 https://control-plane:5445"
 
-  # The catalog is written once both serve; whichever instance made `admin` wrote its key.
+  # The catalog is written once both serve.
   lab-catalog:
-    volumes: ["control-plane-2-state:/coordinators/control-plane-2:ro"]
     depends_on:
       control-plane-2: { condition: service_healthy }
-  lab-enroll:
-    volumes: ["control-plane-2-state:/coordinators/control-plane-2:ro"]
-  lab:
-    volumes: ["control-plane-2-state:/coordinators/control-plane-2:ro"]
 
 volumes:
   control-plane-2-state:

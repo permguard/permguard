@@ -390,7 +390,8 @@ fn sec_016_no_access_key_holds_a_privileged_operation_in_production() {
     assert!(held.contains("zones.write"), "what is not privileged stays");
     assert!(!held.contains("members.grant") && !held.contains("tenants.fence"));
 
-    // The drain controller: membership.read and members.revoke on the groups it drains.
+    // An automated operator whose command revokes: membership.read and members.revoke on the
+    // memberships it manages (the chart's drain controller holds no members.revoke, D-1067).
     let (ops_key, ops_secret) = account_with_key(&bench, Tenant::Administration, "ops", now());
     let ops = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/ops";
     let groups = "plane/control/tenant/application/profile/native/*";

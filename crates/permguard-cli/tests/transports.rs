@@ -2739,6 +2739,54 @@ fn a_ledger_its_rehome_did_not_fill_is_marked_on_both_transports() {
 /// transport, a certificate refused at the handshake or a scheme that does not match the
 /// listener, exits `64` with the code that names it, over REST and gRPC alike and from every
 /// command; a listener that does not answer still exits `69`.
+/// `inspect` shows the configured attestation on the handshake, as every command does: a listener
+/// that asks a client certificate (`client_auth: attestation`) answers its probe, which fails the
+/// handshake without one (`req1-iam-community.md` CL CLI: `inspect` probes each configured Plane).
+#[test]
+fn inspect_shows_the_configured_attestation_to_a_listener_that_asks_one() {
+    let dir = scratch("inspect-mutual");
+    let pki = pki(&dir);
+    let key = dir.join("client.key");
+    std::fs::write(&key, &pki.client_key_pem).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mutual = serve_with(
+        rest().merge(grpc()),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
+        Seen::default(),
+        Arc::new(Bearers),
+    );
+    let endpoint = format!("https://localhost:{}", mutual.port());
+    let probe = |credential: &[&str]| -> Value {
+        let mut args = vec![
+            "-o",
+            "json",
+            "--tls-ca-file",
+            pki.authority.to_str().unwrap(),
+        ];
+        args.extend_from_slice(credential);
+        args.extend_from_slice(&["inspect", "--control-endpoint", &endpoint]);
+        let output = cli(&dir, &args);
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
+    };
+    let without = probe(&[]);
+    assert_eq!(
+        without["planes"][0]["reason"], "tls_client_certificate_required",
+        "{without}"
+    );
+    let with = probe(&[
+        "--tls-cert-file",
+        pki.client_certificate.to_str().unwrap(),
+        "--tls-key-file",
+        key.to_str().unwrap(),
+    ]);
+    assert_eq!(with["planes"][0]["plane"], "control", "{with}");
+    assert_eq!(with["planes"][0]["status"], "ready", "{with}");
+}
+
 #[test]
 fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_transport() {
     let dir = scratch("handshake");

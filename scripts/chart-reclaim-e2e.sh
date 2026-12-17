@@ -155,8 +155,13 @@ dataPlane:
 EOF
 
 step "a control plane and a group of two replicas that keep evidence"
-helm install "${release}" charts/permguard --namespace "${namespace}" --values "${values}" --wait --timeout 6m
-k rollout status "statefulset/${workload}" --timeout 300s
+# The replicas keep evidence and this run gives them no membership, so they never record a decision
+# and hold their readiness, as they must (fail closed): the run waits for the Planes it acts through
+# to be ready, and for the replicas to run.
+helm install "${release}" charts/permguard --namespace "${namespace}" --values "${values}" --timeout 6m
+k rollout status "deployment/${release}-permguard-platform-plane" --timeout 300s
+k rollout status "deployment/${release}-permguard-control-plane" --timeout 300s
+k wait --for=jsonpath='{.status.phase}'=Running "pod/${workload}-0" "pod/${workload}-1" --timeout 300s >/dev/null
 
 step "admin's key read out of the control plane's volume, as the chart's notes say"
 pod="$(k get pod -l "app.kubernetes.io/instance=${release},app.kubernetes.io/component=control-plane" -o jsonpath='{.items[0].metadata.name}')"
@@ -197,12 +202,12 @@ k cp "${pki}/reclaim-ca.yml" operator:/tmp/reclaim-ca.yml >/dev/null
 as_admin attestations set --file /tmp/reclaim-ca.yml >/dev/null
 # The row the chart's `<release>-member-rights` states for it, toward the group's Control Plane.
 as_admin rights set "${reclaim}" --resource "${partition}/control-plane/local" \
-    --scope "membership.read,members.revoke@plane/control/*" \
-    --scope "membership.read,members.revoke,streams.read@plane/data/*"
+    --scope "membership.read@plane/control/*" \
+    --scope "membership.read,streams.read@plane/data/*"
 pki_issue "${pki}" reclaim "URI:${reclaim}" clientAuth
 pki_secret "${namespace}" reclaim-key "${pki}" reclaim
 helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${values}" \
-    --set dataPlane.drainController.enabled=true --wait --timeout 6m
+    --set dataPlane.drainController.enabled=true --timeout 6m
 k get cronjob "${workload}-reclaim" >/dev/null || fail "no drain controller after the upgrade"
 echo "the drain controller acts as reclaim"
 

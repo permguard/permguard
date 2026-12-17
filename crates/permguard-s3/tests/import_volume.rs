@@ -22,6 +22,9 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::catalog::{Catalog as _, Selector as Named};
 use permguard_host::audit::record::{AuditRecord, genesis};
+use permguard_host::audit::ship::{
+    Acked, Shipped, ShippedState, ShippedStore as _, Shipper, VolumeShipped,
+};
 use permguard_host::audit::store::{FileTrails, Trails as _};
 use permguard_host::audit::{Class, HOST, trail};
 use permguard_host::identity::files::FileIdentity;
@@ -32,6 +35,13 @@ use permguard_host::keys::ring::store::RingStore as _;
 use permguard_host::keys::slots::files::FileSlots;
 use permguard_host::keys::slots::{Kind, SlotStore};
 use permguard_host::membership::files::FileMembers;
+use permguard_host::membership::registration::host::{
+    AtCoordinator, Registered, RegisteredStore as _,
+};
+use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
+use permguard_host::membership::registration::store::{
+    SharedRegistrations, VolumeRegistered, VolumeRegistrations,
+};
 use permguard_host::membership::store::MemberStore as _;
 use permguard_host::storage::Dir;
 use permguard_host::storage::volume::Volume;
@@ -298,6 +308,41 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     drop(held);
     let mut kept_runs = export(&runs).expect("exported");
 
+    // The registrations, on both sides: the Control Plane's space coordinates Hosts, the Host
+    // registered with a coordinator, and the Audit Plane acknowledged a trail.
+    let registry = Registry {
+        revision: 3,
+        ..Registry::default()
+    };
+    VolumeRegistrations::new(&root, billing)
+        .store(0, &registry)
+        .expect("kept");
+    let registered = Registered {
+        coordinators: std::iter::once((
+            "permguard://acme.com/global/eu-west-1/platform-plane".to_owned(),
+            AtCoordinator {
+                enrolled_epoch: Some(1),
+                ..AtCoordinator::default()
+            },
+        ))
+        .collect(),
+    };
+    VolumeRegistered::new(&root)
+        .store(&registered)
+        .expect("kept");
+    let shipped = Shipped(
+        std::iter::once((
+            (Shipper::Host, "security/host".to_owned()),
+            Acked {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                through: Some(2),
+                seal: None,
+            },
+        ))
+        .collect(),
+    );
+    VolumeShipped::new(&root).store(&shipped).expect("kept");
+
     let cases = Cases::new(server);
     let connected = Connected {
         database: cases.next(),
@@ -334,6 +379,9 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         ("cursor roots", 1),
         ("tokens", 1),
         ("stream consumers", 1),
+        ("registries", 1),
+        ("host registrations", 1),
+        ("audit acknowledgements", 1),
     ] {
         assert_eq!(carried.get(store), Some(&records), "{store}");
     }
@@ -368,6 +416,28 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         members.entries().expect("read")
     );
     assert_eq!(shared.clock_mark.read().expect("read"), Some(mark));
+    // A coordinator served from the backend holds the registrations it held on the volume, and the
+    // Host what it registered and what the Audit Plane acknowledged.
+    let registrations = shared
+        .handle::<SharedRegistrations>()
+        .expect("the registrations");
+    assert_eq!(
+        (registrations.space)(billing)
+            .expect("its registry")
+            .load()
+            .expect("read"),
+        registry
+    );
+    assert_eq!(registrations.host.load().expect("read"), registered);
+    assert_eq!(
+        shared
+            .handle::<ShippedState>()
+            .expect("the acknowledgements")
+            .0
+            .load()
+            .expect("read"),
+        shipped
+    );
     let trail = shared
         .trails
         .view(Class::Security, HOST)

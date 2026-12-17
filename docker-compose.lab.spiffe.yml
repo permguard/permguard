@@ -1,0 +1,108 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The SPIFFE path of the Compose lab (`req1-iam-community.md` Authority Plane and SPIFFE): the
+# split-plane profile whose Data Plane's Host is proved by X.509-SVIDs, read from the SPIRE agent's
+# Workload API over `unix://`, its own space as its Data Plane's, one SVID per space. The SPIRE server
+# signs under a fixed root of the lab's authority; the lab's administrator registers it at the
+# Authority Plane as the `spiffe` authority `lab-spire`, whose mapping turns each SPIFFE ID into the
+# space's identifier. Added by `SPIFFE=1 scripts/compose-lab.sh split-plane`, never on its own.
+
+x-lab: &lab
+  image: ${PERMGUARD_LAB_IMAGE:-permguard/lab:local}
+  entrypoint: ["bash", "/opt/permguard/lab/permguard-lab.sh"]
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  spire-server:
+    image: ghcr.io/spiffe/spire-server:${SPIRE_VERSION:-1.16.0}
+    profiles: [split-plane]
+    command: ["-config", "/etc/spire/server/server.conf"]
+    # The lab's group reads the upstream root's key, which the lab's authority made.
+    group_add: ["65532"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./lab/spire/server.conf:/etc/spire/server/server.conf:ro
+      - lab:/lab:ro
+      # The admin API's socket, shared with `lab-spire` alone.
+      - spire-server-socket:/tmp/spire-server/private
+    healthcheck:
+      test: ["CMD", "/opt/spire/bin/spire-server", "healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      lab-ca: { condition: service_healthy }
+
+  # The agent's join token and the server's bundle, before the agent starts.
+  lab-spire-token:
+    <<: *lab
+    profiles: [split-plane]
+    command: ["spire", "token"]
+    # The SPIRE server's admin socket is its user's and its group's: the lab's tool joins the group.
+    group_add: ["1000"]
+    volumes: ["lab:/lab", "lab-requests:/lab-requests", "./lab/compose:/opt/permguard/lab:ro",
+              "spire-server-socket:/tmp/spire-server/private"]
+    depends_on:
+      spire-server: { condition: service_healthy }
+
+  # The SPIFFE Host's two entries, once its identity is made.
+  lab-spire:
+    <<: *lab
+    profiles: [split-plane]
+    command: ["spire", "entries"]
+    # The SPIRE server's admin socket is its user's and its group's: the lab's tool joins the group.
+    group_add: ["1000"]
+    volumes: ["lab:/lab", "lab-requests:/lab-requests", "./lab/compose:/opt/permguard/lab:ro",
+              "spire-server-socket:/tmp/spire-server/private"]
+    depends_on:
+      spire-server: { condition: service_healthy }
+
+  spire-agent:
+    image: ghcr.io/spiffe/spire-agent:${SPIRE_VERSION:-1.16.0}
+    profiles: [split-plane]
+    command: ["-config", "/etc/spire/agent/agent.conf"]
+    # The lab's group reads the join token.
+    group_add: ["65532"]
+    # A join token attests once: a restart after its first attestation keeps the agent's own SVID.
+    restart: on-failure
+    volumes:
+      - ./lab/spire/agent.conf:/etc/spire/agent/agent.conf:ro
+      - lab:/lab:ro
+      - spire-sockets:/run/spire/sockets
+    healthcheck:
+      test: ["CMD", "/opt/spire/bin/spire-agent", "healthcheck", "-socketPath", "/run/spire/sockets/agent.sock"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+    depends_on:
+      lab-spire-token: { condition: service_completed_successfully }
+
+  # The Data Plane's Host, its spaces attested by SVIDs. The agent reads its Unix user from the
+  # process table it shares; it starts once its SVIDs are registered and mapped, not after the
+  # catalog, which maps them.
+  data-plane:
+    command: ["serve", "permguard-data-plane", "/opt/permguard/lab/data-plane-spiffe.yml"]
+    environment: { LAB_HOST: data-plane, LAB_SPIFFE: "1" }
+    pid: "service:spire-agent"
+    # The agent serves an SVID a moment after its entry is registered: a start before it stops,
+    # and the next one reads it.
+    restart: on-failure
+    volumes: ["spire-sockets:/run/spire/sockets:ro"]
+    depends_on: !override
+      lab-ca: { condition: service_healthy }
+      control-plane: { condition: service_healthy }
+      spire-agent: { condition: service_healthy }
+
+  # The administrator registers `lab-spire` once the SPIFFE Host's entries are registered.
+  lab-catalog:
+    environment: { LAB_SPIFFE: "1" }
+  lab:
+    environment: { LAB_SPIFFE: "1" }
+
+volumes:
+  spire-server-socket:
+  spire-sockets:

@@ -49,7 +49,7 @@ Plane streams whose frontier it reads.
 {{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
 {{- if and $g.persistence.enabled $g.control.identifier }}
 {{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
-{{- $rows = append $rows (list $reclaim $g.control.identifier (list (printf "membership.read,members.revoke@%s" $memberships.control.selector) (printf "membership.read,members.revoke,streams.read@%s" $g.selector))) }}
+{{- $rows = append $rows (list $reclaim $g.control.identifier (list (printf "membership.read@%s" $memberships.control.selector) (printf "membership.read,streams.read@%s" $g.selector))) }}
 {{- end }}
 {{- end }}
 {{- end }}

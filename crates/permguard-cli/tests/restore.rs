@@ -1517,7 +1517,8 @@ fn a_restore_of_a_backend_with_no_volume_goes_to_its_database() {
 /// BUG-0347: with the configuration of a server that keeps its state in its database and its
 /// bucket, no offline command acts on the volume it is also given. The holds, an identity reset
 /// and a migration's status are refused `storage_backend_unsupported`; a provisioning and a
-/// bootstrap go to the database, which does not answer here. The volume is as it was.
+/// bootstrap go to the database, which does not answer here; the import, whose work is to move a
+/// volume into that backend, is not refused for it. The volume is as it was.
 #[test]
 fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
     let snapshot = Snapshot::new("no-volume-host", "");
@@ -1575,6 +1576,12 @@ fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
             stderr(&refused)
         );
     }
+    let import = snapshot.run(&["migrate", "import"]);
+    assert!(
+        !stderr(&import).contains(permguard_core::codes::storage::BACKEND_UNSUPPORTED),
+        "the import is refused for the backend it imports into: {}",
+        stderr(&import)
+    );
     assert!(!plan.exists());
     assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
 }

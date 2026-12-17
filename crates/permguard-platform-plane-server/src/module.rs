@@ -103,6 +103,30 @@ impl PlatformPlaneModule {
     }
 }
 
+/// The record this Plane publishes, handed to the Host it runs in when that Host follows this very
+/// Platform Plane: its readiness waits for a record, and the address `platform.url` names may
+/// answer only once the Host is ready, a Service that routes to ready pods alone, so reading its
+/// own document through it would never end (D-WP35-18). The Host keeps reading the document at
+/// `platform.url` as every Host does; a record it reads there follows this one or is refused.
+fn hand_to_own_host(context: &PlaneContext<'_>, platform: &Platform) {
+    let Some(held) = context.extension::<permguard_host::platform::HeldPlatform>() else {
+        return;
+    };
+    if held.platform() != platform.record().platform() {
+        return;
+    }
+    if let permguard_host::platform::Offered::Refused(reason) =
+        held.offer(platform.record().clone())
+    {
+        tracing::warn!(
+            event.name = "platform.own_record_refused",
+            component = COMPONENT,
+            reason = %reason,
+            "the Host this Plane runs in keeps the record it holds"
+        );
+    }
+}
+
 /// The document, the same at both paths.
 async fn document(State(served): State<Arc<Served>>) -> Response {
     (
@@ -208,6 +232,7 @@ impl PlaneModule for PlatformPlaneModule {
         let Some(served) = self.served(context) else {
             return Router::new();
         };
+        hand_to_own_host(context, &served.platform);
         Router::new()
             .route(WELL_KNOWN_PATH, get(document))
             .route(API_PATH, get(document))

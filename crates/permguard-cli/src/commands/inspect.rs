@@ -68,6 +68,18 @@ pub fn inspect_command(
     // before; a credential that asks its own tokens asks none here, one token never serving two
     // Planes (`req1-iam-community.md` After the token, One audience a Plane).
     let mut tls = crate::target::base_tls(globals, &store, trace)?;
+    // The configured attestation is shown on the handshake, as every command shows it, so a
+    // listener that asks a client certificate (`client_auth: attestation`) answers the probe; it
+    // asks no token.
+    if let Some((certificate, key)) = crate::target::attestation_files(globals, &store, trace)? {
+        tls.cert_file = Some(certificate);
+        match key {
+            crate::client_token::KeyOf::File(key) => tls.key_file = Some(key),
+            crate::client_token::KeyOf::Pem(pem) => {
+                tls.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
+            }
+        }
+    }
     if let Some(crate::client_token::Configured::TokenFile(path)) =
         crate::client_token::configured(globals, &store, trace)?
     {

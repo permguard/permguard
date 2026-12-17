@@ -1,12 +1,17 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's Control Plane Host (TD-3): the coordinator every data plane of a profile enrolls
-# with, and the Host of the partition's Platform, Authority, Audit and Inventory Planes. One static file; what varies per container comes from the environment `permguard-lab serve`
-# sets — the listeners' certificates, issued by the lab's own authority to the service's DNS name.
+# The Compose lab's Control Plane Host (TD-3): `…/control-plane/main`, the Control Plane every Data
+# Plane of a profile follows, started once the partition's Platform, Authority, Audit and Inventory
+# Planes serve. Its Host enrolls at each of them with `hosts.enroll`, and its space registers its
+# keys under `members.join`; the Data Planes join it at its Peer API, inside the grants the lab's
+# administrator makes there.
 #
-# A lab, on its own network: the development profile, material the Host generates for itself, and
-# a test authority the bootstrap trusts. Never a template for a deployment.
+# Every attestation is made on this Host's own volume and signed by the lab's authority: the Host's,
+# `…/host/<host_id>`, and the Control Plane's, which its public listener and its Peer API serve.
+#
+# A lab, on its own network: the development profile and a test authority. Never a template for a
+# deployment.
 
 working_dir: /var/lib/permguard/volume
 development_mode: true
@@ -17,84 +22,48 @@ log: { level: info, format: json }
 # The `temporal-replicas` profile's ledger is Dogwood, whose temporal interface is `v1alpha1`.
 experimental: { dogwood: { enabled: "true" } }
 
-# The coordinator's Planes: the Platform Plane first, then those it names, then the Control Plane.
-runtime: { planes: [platform, authority, audit, control, inventory] }
+runtime: { planes: [control] }
 
 # The Server Host: discovery, health and metrics, in the clear, for the lab's health checks.
 host: { addr: 0.0.0.0:5443 }
+# The Operations API, mutual TLS: memberships, grants, keys and streams, under a server certificate of the lab's
+# authority, its DNS name the service's.
+admin:
+  addr: 0.0.0.0:5444
+  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+# The Peer API: where the Data Planes join, register their keys and run their tasks.
+peer: { addr: 0.0.0.0:5445, public_url: "https://control-plane:5445" }
 
-# The Host listener: membership, keys and streams, mutual TLS under the lab's authority.
-admin: { addr: 0.0.0.0:5444 }
-
-# The Peer API: the Audit and Inventory Planes of this coordinator take the Hosts' registrations
-# here.
-peer: { addr: 0.0.0.0:5445 }
-
-# The partition's Platform Plane, which this coordinator runs: every Host of the lab reads from it
-# which Authority, Audit and Inventory Plane the partition uses, proving its attestation under the
-# lab's authority (`PERMGUARD_PLATFORM_ANCHOR`, which `permguard-lab serve` sets).
 platform:
-  url: "https://control-plane:11443"
-  identifier: "permguard://localhost/global/local/platform-plane"
-platformPlane:
-  public:
-    http: { addr: 0.0.0.0:11443, public_url: "https://control-plane:11443" }
-  # Its attestation, issued by the lab's authority to `…/platform-plane`, which every Host proves.
-  attestation: { cert: /lab/pki/platform-plane.crt, key: /lab/pki/platform-plane.key }
-  authority:
-    identifier: "permguard://localhost/global/local/authority-plane"
-    url: "https://control-plane:8443"
-  audit:
-    identifier: "permguard://localhost/global/local/audit-plane"
-    peer: "https://control-plane:5445"
-    url: "https://control-plane:9443"
-    history: []
-  inventory:
-    identifier: "permguard://localhost/global/local/inventory-plane"
-    peer: "https://control-plane:5445"
-    url: "https://control-plane:10443"
-    history: []
+  url: "https://platform-plane:11443"
+  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  anchor: /lab/pki/ca.crt
+attestation:
+  cert: /var/lib/permguard/attestation/host.crt
+  key: /var/lib/permguard/attestation/host.key
+  chain: /lab/pki/ca.crt
 
-# The Authority Plane, on the coordinator: the lab's service accounts and the tokens every Plane
-# verifies. Its first start makes `admin`, whose key the lab's operator acts with, and, in
-# development, the member rows of the Rights table, which the lab grants again
-# (`permguard-lab grant`).
-authorityPlane:
-  public:
-    http: { addr: 0.0.0.0:8443 }
-    grpc: { addr: 0.0.0.0:8443 }
-
-# The Audit and Inventory Planes the Platform Plane names, on the coordinator: where every Host of
-# the lab ships its trails and reports what it runs.
-auditPlane:
+controlPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/control-plane.crt
+    key: /var/lib/permguard/attestation/control-plane.key
+    chain: /lab/pki/ca.crt
+  # The catalog and the ledgers, mutual TLS: every caller proves its attestation's key, the
+  # operator by the administrator's certificate.
   public:
     http:
-      addr: 0.0.0.0:9443
-      public_url: "https://control-plane:9443"
-      tls: { cert: /lab/pki/audit-plane.crt, key: /lab/pki/audit-plane.key }
+      addr: 0.0.0.0:6443
+      public_url: "https://control-plane:6443"
+      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
     grpc:
-      addr: 0.0.0.0:9443
-      tls: { cert: /lab/pki/audit-plane.crt, key: /lab/pki/audit-plane.key }
-inventoryPlane:
-  public:
-    http:
-      addr: 0.0.0.0:10443
-      public_url: "https://control-plane:10443"
-      tls: { cert: /lab/pki/inventory-plane.crt, key: /lab/pki/inventory-plane.key }
-    grpc:
-      addr: 0.0.0.0:10443
-      tls: { cert: /lab/pki/inventory-plane.crt, key: /lab/pki/inventory-plane.key }
+      addr: 0.0.0.0:6443
+      public_url: "https://control-plane:6443"
+      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
+  # The decisions its Data Planes ship over `decisions.ship`, read from the runs this Host received,
+  # each verified under the keys the member's space registered here: no store, no producer key.
+  decisions: { enabled: "true" }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
   secrets: { provider: directory }
   audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
-
-controlPlane:
-  # The catalog and the ledgers, mutual TLS: the operator pushes here.
-  public:
-    http: { addr: 0.0.0.0:6443 }
-    grpc: { addr: 0.0.0.0:6443 }
-  # What the members ship arrives on this Host's consumer streams over their `decisions.ship` and
-  # `events.ship` tasks, verified under each member's pinned ring: no store of its own, and no
-  # producer key file to copy here.

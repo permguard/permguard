@@ -521,6 +521,20 @@ struct Kept {
     resource: Option<String>,
 }
 
+impl Kept {
+    /// The profile of `listener` for this client's token. The Authority Plane's own listener asks
+    /// for a client certificate without requiring one (`req1-iam-community.md` Who can use mTLS):
+    /// an access key comes without one, its handshake completes, and its token is a bearer there,
+    /// as on any TLS listener; any other listener that asks for a certificate is mTLS.
+    fn profile_of(&self, listener: Listener) -> Listener {
+        if self.resource.is_none() && self.client.source.access_key().is_some() {
+            Listener::Tls
+        } else {
+            listener
+        }
+    }
+}
+
 impl Authorizer for Kept {
     fn attested(&self) -> Result<Option<Arc<Attested>>, ClientFailure> {
         self.toward.attested()
@@ -532,7 +546,11 @@ impl Authorizer for Kept {
         attested: Option<&Arc<Attested>>,
     ) -> Result<(), ClientFailure> {
         self.client
-            .ensure(self.resource.as_deref(), listener, attested)
+            .ensure(
+                self.resource.as_deref(),
+                self.profile_of(listener),
+                attested,
+            )
             .map(drop)
     }
 
@@ -544,6 +562,7 @@ impl Authorizer for Kept {
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(&'static str, String)>, ClientFailure> {
+        let listener = self.profile_of(listener);
         self.client
             .ensure(self.resource.as_deref(), listener, attested)?;
         self.toward.headers(listener, attested, method, url, nonce)

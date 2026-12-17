@@ -618,6 +618,41 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `req1-iam-community.md` Who can use mTLS: the Authority Plane's own listener asks for a client
+/// certificate without requiring one, so an access key reaches its API with no certificate, its
+/// token a bearer, as a service account of the CLI does.
+#[test]
+fn an_access_key_reaches_the_authority_plane_whose_listener_asks_a_certificate() {
+    let dir = scratch("asking-key");
+    let (ca, certificate, key) = pki(&dir);
+    let (address, _) = serve(&dir, &certificate, &key, true);
+    let (_, admin_key) = admin_of(&dir);
+    let output = cli(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--platform-endpoint",
+            &format!("https://localhost:{}", address.port()),
+            "--tls-ca-file",
+            ca.to_str().expect("a UTF-8 path"),
+            "--secret-key-file",
+            admin_key.to_str().expect("a UTF-8 path"),
+            "authority",
+            "whoami",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let answer: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert!(
+        answer["subject"]
+            .as_str()
+            .is_some_and(|subject| subject.ends_with("/service-account/admin")),
+        "{answer}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// BUG-0494: an Authority Plane reached under a name its certificate does not carry is checked
 /// against `--authority-tls-server-name`, its own, over both transports, for the token and the
 /// `authority` commands alike; the planes' `--tls-server-name` is never applied to it.
@@ -1662,7 +1697,23 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
         let options = volume.journal_options(permguard_host::storage::journal::Options::default());
         (volume, plane, options)
     };
-    drop(open_state());
+    // The Host the Authority Plane runs on, whose records the bootstrap writes.
+    let (host_id, volume_id) = {
+        let (volume, _, _) = open_state();
+        let identity = permguard_host::identity::Identity::provision(
+            &volume,
+            Arc::new(permguard_host::keys::FileKeyProvider::new(
+                permguard_host::identity::directories(&volume)
+                    .expect("the identity directory")
+                    .1,
+            )),
+            permguard_host::identity::Suite::Ed25519Sha256V1,
+            permguard_core::time::unix_now(),
+            permguard_core::time::unix_now() * 1000,
+        )
+        .expect("provisioned");
+        (identity.host_id(), volume.id())
+    };
     // The attestation provisioning left on the volume names the Authority Plane.
     let (attested, _) = attestation(&dir);
     let development = root.join(permguard_host::attestation::AUTHORITY_PLANE.development.0);
@@ -1719,6 +1770,36 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
         "{given}"
     );
     assert_eq!(given["authority"], "platform/localhost-ca", "{given}");
+    // Its security records are the Host's, stamped with its `host_id`, so the Audit Plane takes
+    // them in the trails the Host ships, never the volume's id in its place.
+    let mut trails = Vec::new();
+    let mut walk = vec![root.join("spaces")];
+    while let Some(at) = walk.pop() {
+        for entry in std::fs::read_dir(&at).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "cborseq")
+                && path.to_string_lossy().contains("/audit/trails/")
+            {
+                trails.push(std::fs::read(&path).expect("a trail's day"));
+            }
+        }
+    }
+    let holds = |bytes: &[u8], id: &[u8; 16]| bytes.windows(id.len()).any(|window| window == id);
+    assert!(!trails.is_empty(), "the bootstrap wrote no security record");
+    for day in &trails {
+        assert!(
+            holds(day, &host_id),
+            "a record names no host_id {host_id:02x?}"
+        );
+        assert!(
+            !holds(day, &volume_id),
+            "a record names the volume {volume_id:02x?}"
+        );
+    }
 
     // What it wrote is the Authority Plane's state; a retired authority is never set again.
     let (volume, plane, options) = open_state();
@@ -1816,9 +1897,8 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     let (acme, mario, mario_key, mario_der) = acme_ca(&dir);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
 
-    // Once, as the administrator: the Authority Plane trusts acme-ca for its operators. The
-    // listener asks for a certificate, which the CLI does not send an access key to (Example 4):
-    // the administrator's token is asked and sent by the client library, as a Host's would be.
+    // Once, as the administrator: the Authority Plane trusts acme-ca for its operators, the
+    // administrator's token asked and sent by the client library, as a Host's would be.
     {
         use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
         use permguard_client::narrate::Silent;

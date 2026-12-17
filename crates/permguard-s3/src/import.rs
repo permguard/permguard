@@ -92,8 +92,10 @@ pub fn volume(
 }
 
 /// The Host's state a volume keeps under `host/`: the space registry, each space's last
-/// `security_seq` and the platform record, into the Host's shared state.
+/// `security_seq`, the platform record and what the Audit Plane acknowledged, into the Host's
+/// shared state, then the registrations on both sides.
 fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported) -> Result<()> {
+    use permguard_host::audit::ship::ShippedStore as _;
     use permguard_host::platform::PlatformStore as _;
     use permguard_host::spaces::SpaceStore as _;
 
@@ -121,12 +123,78 @@ fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported)
         })
         .collect();
     drop(engine);
-    pg::host_state::import(database, &spaces, platform.as_ref(), &counters)
+    let shipped = permguard_host::audit::ship::VolumeShipped::new(volume.root())
+        .load()
         .map_err(anyhow::Error::msg)
-        .context("importing the Host's shared state")?;
+        .context("reading what the Audit Plane acknowledged")?;
+    let shipped = (!shipped.0.is_empty()).then_some(shipped);
+    pg::host_state::import(
+        database,
+        &spaces,
+        platform.as_ref(),
+        &counters,
+        shipped.as_ref(),
+    )
+    .map_err(anyhow::Error::msg)
+    .context("importing the Host's shared state")?;
     imported.carried("spaces", spaces.iter().count());
     imported.carried("security_seq", counters.len());
     imported.carried("platform", usize::from(platform.is_some()));
+    imported.carried(
+        "audit acknowledgements",
+        shipped.as_ref().map_or(0, |shipped| shipped.0.len()),
+    );
+    registrations(volume, &spaces, database, imported)
+}
+
+/// The registrations a volume keeps, on both sides: each coordinating space's registry, below
+/// `spaces/<plane_id>/members/registrations`, and the Host's own enrollments and registrations,
+/// `host/registered`. Without them a coordinator served from the backend holds no registration of
+/// the Hosts that registered with it on the volume, and refuses their sessions.
+fn registrations(
+    volume: &Volume,
+    spaces: &permguard_host::spaces::Spaces,
+    database: &pg::Database,
+    imported: &mut Imported,
+) -> Result<()> {
+    use permguard_host::membership::registration::host::RegisteredStore as _;
+    use permguard_host::membership::registration::registrar::RegistrationStore as _;
+    use permguard_host::membership::registration::store::{
+        MEMBERS, REGISTRY, VolumeRegistered, VolumeRegistrations,
+    };
+
+    let mut registries = Vec::new();
+    for space in spaces.iter() {
+        let kept = volume
+            .root()
+            .join(permguard_host::spaces::DIRECTORY)
+            .join(space.plane_id().to_string())
+            .join(MEMBERS)
+            .join(REGISTRY);
+        if !kept.is_file() {
+            continue;
+        }
+        let registry = VolumeRegistrations::new(volume.root(), space.plane_id())
+            .load()
+            .map_err(anyhow::Error::msg)
+            .with_context(|| {
+                format!(
+                    "reading the registrations of the space {}",
+                    space.plane_id()
+                )
+            })?;
+        registries.push((space.plane_id(), registry));
+    }
+    let registered = VolumeRegistered::new(volume.root())
+        .load()
+        .map_err(anyhow::Error::msg)
+        .context("reading the Host's registrations")?;
+    let registered = (!registered.coordinators.is_empty()).then_some(registered);
+    pg::registrations::import(database, &registries, registered.as_ref())
+        .map_err(anyhow::Error::msg)
+        .context("importing the registrations")?;
+    imported.carried("registries", registries.len());
+    imported.carried("host registrations", usize::from(registered.is_some()));
     Ok(())
 }
 

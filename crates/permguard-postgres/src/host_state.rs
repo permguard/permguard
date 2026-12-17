@@ -590,17 +590,22 @@ fn delete_keyed(
 }
 
 /// Writes what a volume's Host keeps under `host/` into the shared state of `database`, which
-/// holds none: the space registry `spaces`, the platform record when the Host held one, and the
-/// last `security_seq` each space took. What the import of a volume does, offline, with no
-/// instance running and so under no lease.
+/// holds none: the space registry `spaces`, the platform record when the Host held one, the
+/// last `security_seq` each space took, and what the Audit Plane acknowledged of its trails when
+/// it acknowledged anything. What the import of a volume does, offline, with no instance running
+/// and so under no lease.
 pub fn import(
     database: &Database,
     spaces: &Spaces,
     platform: Option<&PlatformRecord>,
     counters: &[(PlaneId, permguard_core::security::SecuritySeq)],
+    shipped: Option<&permguard_host::audit::ship::Shipped>,
 ) -> Result<(), String> {
     let document = platform
         .map(permguard_host::platform::document::encode)
+        .transpose()?;
+    let shipped = shipped
+        .map(|shipped| shipped.encode().map_err(|error| error.to_string()))
         .transpose()?;
     database
         .write(|unit| {
@@ -629,6 +634,12 @@ pub fn import(
                     "INSERT INTO permguard_security_seq (plane_id, epoch, number)
                      VALUES ($1, $2, $3)",
                     &[&space.as_bytes().as_slice(), &epoch, &number],
+                )?;
+            }
+            if let Some(shipped) = &shipped {
+                unit.execute(
+                    "INSERT INTO permguard_shipped (shipped) VALUES ($1)",
+                    &[shipped],
                 )?;
             }
             Ok(())

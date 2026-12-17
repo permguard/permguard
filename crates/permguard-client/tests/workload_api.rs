@@ -149,6 +149,27 @@ fn the_svid_named_is_the_attestation() {
     );
 }
 
+/// A caller on an asynchronous runtime, as a Host's registration pass is, reads its SVID: the
+/// Workload API is asked on a thread of its own, never by nesting a runtime in the caller's.
+#[test]
+fn the_svid_is_read_from_a_task_of_an_asynchronous_runtime() {
+    let ca = Ca::new("acme", None);
+    let (socket, _) = serve(vec![svid(&ca, CHECKOUT)]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let identifier = runtime.block_on(async {
+        AttestationFiles::svid(&socket, Some(CHECKOUT))
+            .expect("a Workload API")
+            .current()
+            .expect("the SVID, read inside the runtime")
+            .identifier
+            .clone()
+    });
+    assert_eq!(identifier, CHECKOUT);
+}
+
 /// Without an id the only SVID is taken; when the socket gives several, the id is required, and
 /// an id the socket does not give is refused.
 #[test]

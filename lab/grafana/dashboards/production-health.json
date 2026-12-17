@@ -243,7 +243,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_dropped_total[1h])) + sum(increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h])) + sum(increase(permguard_decisions_streams_closed_total[1h]))",
+          "expr": "sum(increase(permguard_decisions_dropped_total[1h])) + sum(increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h])) + sum(increase(permguard_stream_ship_dropped_total[1h]))",
           "refId": "A"
         }
       ],
@@ -465,8 +465,8 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "increase(permguard_decisions_streams_closed_total[1h])",
-          "legendFormat": "closed",
+          "expr": "increase(permguard_stream_ship_dropped_total[1h])",
+          "legendFormat": "dropped (ledger_not_held)",
           "refId": "C"
         }
       ],

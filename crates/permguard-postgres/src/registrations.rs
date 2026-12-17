@@ -154,3 +154,50 @@ impl RegisteredStore for SharedRegistered {
         })
     }
 }
+
+/// Imports what a volume kept of registrations into `database`, which holds none: each
+/// coordinating space's registry under its plane id, at the revision the volume reached, and the
+/// Host's own state when it keeps one. Answers how many it carried. An import is the one writer of
+/// a database that holds nothing, so it takes no lease; a row already there refuses it.
+pub fn import(
+    database: &Database,
+    registries: &[(PlaneId, Registry)],
+    registered: Option<&Registered>,
+) -> Result<usize, String> {
+    let mut rows = Vec::with_capacity(registries.len());
+    for (plane_id, registry) in registries {
+        let revision = i64::try_from(registry.revision)
+            .map_err(|_| "the registrations' revision is past what the store keeps".to_owned())?;
+        rows.push((
+            plane_id.as_bytes().to_vec(),
+            revision,
+            bounded(serde_json::to_string(registry), "the registrations")?,
+        ));
+    }
+    let registered = registered
+        .map(|registered| {
+            bounded(
+                serde_json::to_string(registered),
+                "the Host's registrations",
+            )
+        })
+        .transpose()?;
+    database
+        .transaction(|unit| -> Result<usize, Failure<String>> {
+            for (plane, revision, body) in &rows {
+                unit.execute(
+                    "INSERT INTO permguard_registrations (plane_id, revision, registry)
+                     VALUES ($1, $2, $3)",
+                    &[&plane.as_slice(), revision, body],
+                )?;
+            }
+            if let Some(body) = &registered {
+                unit.execute(
+                    "INSERT INTO permguard_registered (registered) VALUES ($1)",
+                    &[body],
+                )?;
+            }
+            Ok(rows.len() + usize::from(registered.is_some()))
+        })
+        .map_err(said)?
+}

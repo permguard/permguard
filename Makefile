@@ -128,14 +128,14 @@ run-as-mtls-data: ## Run the data plane locally, with mutual TLS on its shared H
 run-as-mtls-all: ## Run all-in-one locally, with mutual TLS on each shared HTTP+gRPC plane listener.
 	$(MAKE) run-all CONFIG=config.local-mtls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-lab-up: ## Start one Compose lab profile, enrolled by the lab's authority. PROFILE: all-in-one, split-plane (default), multi-data-plane, multi-group, temporal-replicas.
+lab-up: ## Start one Compose lab profile, attested by the lab's authority, the Platform Plane first, its Data Planes granted and joined. PROFILE: all-in-one, split-plane (default), multi-data-plane, multi-group, temporal-replicas.
 	COMPOSE_PROFILES=$(if $(PROFILE),$(PROFILE),split-plane) docker compose -f docker-compose.lab.yml up --build $(if $(ARGS),$(ARGS),-d)
 	$(MAKE) lab-where
 
 lab-all: ## Start the Compose lab's all-in-one profile.
 	$(MAKE) lab-up PROFILE=all-in-one ARGS="$(ARGS)"
 
-lab-test: ## Run the Compose lab's gate: every profile, or PROFILE, on fresh volumes, then tear it down (TD-3).
+lab-test: ## Run the Compose lab's gate: every profile, or PROFILE, on fresh volumes, its end to end and its checks, then tear it down (TD-3).
 	scripts/compose-lab.sh $(PROFILE)
 
 lab-observability: ## Start only Prometheus, Grafana and Loki, to watch planes running on the host.
@@ -166,14 +166,10 @@ lab-where: ## Print where the lab is listening. Its ports are ephemeral, on the 
 	if printf '%s\n' "$$running" | grep -qx prometheus; then printf 'Prometheus  http://127.0.0.1:%s\n' "$${PERMGUARD_PROMETHEUS_PORT:-7591}"; fi; \
 	if printf '%s\n' "$$running" | grep -qx loki; then printf 'Loki        http://127.0.0.1:%s\n' "$${PERMGUARD_LOKI_PORT:-7592}"; fi
 	@docker compose -f docker-compose.lab.yml --profile '*' ps
-	@printf '\nThe certificates name the service: pass --tls-server-name <service> with the lab authority,\n'
-	@printf 'docker compose -f docker-compose.lab.yml cp lab-pki:/lab/pki/ca.crt .\n'
-	@for coordinator in all-in-one control-plane; do \
-		if authority="$$(docker compose -f docker-compose.lab.yml port "$$coordinator" 8443 2>/dev/null)" && [ -n "$$authority" ]; then \
-			printf '\nThe Authority Plane  https://%s  (service %s): tokens for a client on the host, with\n' "$$authority" "$$coordinator"; \
-			printf "%s %s and admin's key: docker compose -f docker-compose.lab.yml cp %s:/var/lib/permguard/volume/planes/authority/admin.key .\n" --authority-tls-server-name "$$coordinator" "$$coordinator"; \
-		fi; \
-	done
+	@printf '\nEvery Plane is proved by its identifier under the lab authority, whose certificate is\n'
+	@printf 'docker compose -f docker-compose.lab.yml cp lab-ca:/lab/pki/ca.crt .\n'
+	@printf 'The Platform Plane publishes the addresses of the lab network: act as its administrator from it,\n'
+	@printf 'docker compose -f docker-compose.lab.yml run --rm lab pg authority whoami\n'
 
 bench-release: ## The release benchmark on this machine: every interface and evidence mode, report in permguard-benchmark.json (STORAGE names the storage class).
 	cargo build --release --locked -p permguard-all-in-one -p permguard-cli -p permguard-conformance --bins

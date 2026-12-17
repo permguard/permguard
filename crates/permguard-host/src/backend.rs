@@ -186,9 +186,16 @@ impl Shared {
         stamp: crate::audit::Stamp,
         time: Arc<crate::time::TimeGuard>,
     ) -> Result<Arc<crate::audit::Engine>, String> {
-        crate::audit::Engine::over(Arc::clone(&self.trails), Vec::new(), stamp, time, None)
-            .map(Arc::new)
-            .map_err(|error| error.to_string())
+        let engine =
+            crate::audit::Engine::over(Arc::clone(&self.trails), Vec::new(), stamp, time, None)
+                .map_err(|error| error.to_string())?;
+        // Every record names the Audit Plane of the platform record the Host holds, an offline
+        // command's too, as on a volume (`req1-iam-community.md` Audit Plane, Bound): a trail that
+        // named one never names none. None is named while the Host holds no record.
+        if let Ok(Some(record)) = self.platform.load() {
+            engine.name_audit_plane(record.audit().identifier.to_string());
+        }
+        Ok(Arc::new(engine))
     }
 
     /// The handle of type `T`, when the backend made one.

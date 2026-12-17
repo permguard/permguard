@@ -1,0 +1,75 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Compose lab's SPIFFE Data Plane Host (`req1-iam-community.md` Authority Plane and SPIFFE;
+# `docker-compose.lab.spiffe.yml`): `data-plane.yml`, its workloads proved by X.509-SVIDs the SPIRE
+# agent gives over the Workload API, `unix://`, instead of certificate files. The Host's own space
+# takes `spiffe://permguard.lab/local/host/<host_id>`, which `permguard-lab serve` names once the
+# Host's identity is made (`PERMGUARD_ATTESTATION_SPIFFE_ID`), and the Data Plane's space
+# `spiffe://permguard.lab/local/data-plane/data-plane`: one SVID per space. The Authority Plane maps
+# each to its `permguard://` identifier by the lab's `spiffe` authority (`lab-spire`).
+#
+# The listeners keep a server certificate of the lab's authority: the Operations API's names the
+# service, the decision interface's also the Data Plane's identifier, which the CLI proves.
+# A lab, on its own network: the development profile and a test authority. Never a template for a
+# deployment.
+
+working_dir: /var/lib/permguard/volume
+development_mode: true
+autogenerate: true
+assurance: { profile: development }
+log: { level: info, format: json }
+
+# The Server Host: discovery, health and metrics, in the clear, for the lab's health checks.
+host: { addr: 0.0.0.0:5443 }
+# The Operations API, mutual TLS: memberships, keys and streams, under a server certificate of the
+# lab's authority, its DNS name the service's.
+admin:
+  addr: 0.0.0.0:5444
+  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+
+# The partition's Platform Plane: where this Host reads which Authority, Audit and Inventory Plane
+# the partition uses, proving its attestation under the lab's authority.
+platform:
+  url: "https://platform-plane:11443"
+  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  anchor: /lab/pki/ca.crt
+attestation:
+  spiffe: { socket: "unix:///run/spire/sockets/agent.sock" }
+
+operations:
+  keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
+  secrets: { provider: directory }
+  audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
+  # The backups' recovery key (TS-5): generated here, as every lab secret is, and kept on the
+  # volume beside what it protects — a lab's concession; a deployment keeps it apart. Every snapshot
+  # manifest binds its fingerprint, and the restore drill restores only under it.
+  backup: { recovery_key: backup-recovery, encryption_profile: lab-volume-copy, retention: 30d, destruction: LAB-DESTROY }
+
+dataPlane:
+  # The Data Plane's attestation: the SVID of `spiffe://permguard.lab/local/data-plane/data-plane`,
+  # which the published mapping turns into `…/data-plane/data-plane`.
+  attestation:
+    spiffe:
+      socket: "unix:///run/spire/sockets/agent.sock"
+      id: "spiffe://permguard.lab/local/data-plane/data-plane"
+  # The Control Plane it follows, named twice: where to connect, and who must answer there. Its
+  # Host joins it at start, inside the grants the lab's administrator made there.
+  control:
+    url: "https://control-plane:5445"
+    identifier: "permguard://permguard.lab/global/local/control-plane/main"
+  # The decision interface, TLS, under a server certificate of the lab's authority that names the
+  # service and the Data Plane's identifier: an application's access-key token as a bearer, or a
+  # certificate's token with a DPoP proof. Its public URL is the service's name.
+  public:
+    http:
+      addr: 0.0.0.0:7443
+      tls: { cert: /var/lib/permguard/attestation/public.crt, key: /var/lib/permguard/attestation/public.key }
+    grpc:
+      addr: 0.0.0.0:7443
+      tls: { cert: /var/lib/permguard/attestation/public.crt, key: /var/lib/permguard/attestation/public.key }
+  # The ledgers the membership's `policy.mirror` task names, and nothing else.
+  mirrors: { enabled: "true", interval: 5s }
+  # Every answered decision has a durable record, shipped over the `decisions.ship` task.
+  decisions:
+    log: { enabled: "true", mode: required }

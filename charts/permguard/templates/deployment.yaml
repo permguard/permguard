@@ -37,6 +37,12 @@ spec:
   updateStrategy:
     type: RollingUpdate
   podManagementPolicy: Parallel
+  {{- else if include "permguard.persists" (dict "root" $ "plane" $plane) }}
+  # One claim and one writer of it, held by the volume's LOCK: a replacement starts once the pod it
+  # replaces has stopped. A surge pod would wait on the LOCK unready while the old one waits on it to
+  # be ready, and the rollout would never end.
+  strategy:
+    type: Recreate
   {{- else }}
   strategy:
     type: RollingUpdate

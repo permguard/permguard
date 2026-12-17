@@ -1369,10 +1369,14 @@ fn bootstrap(
         )
         .map_err(|error| opened("revocations", &error))?
         .0;
+        // The records it writes are the Host's, stamped with its `host_id`, so the Audit Plane
+        // takes them in the trails the Host ships.
+        let host = super::host::open_identity(&held, server_config)?;
         let engine = std::sync::Arc::new(
-            permguard_host::operations::mutation::Mutations::open_offline(
+            permguard_host::operations::mutation::Mutations::open_offline_as(
                 &held,
                 permguard_core::build::VERSION,
+                Some(&host),
             )
             .map_err(Failure::unavailable)?,
         );

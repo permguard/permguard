@@ -475,10 +475,11 @@ dataPlane:
   #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
   #     certificate of an automated operator, a service account
   #     (`…/authority-plane/tenants/administration/service-account/<name>`) attested by an authority
-  #     the Authority Plane trusts, never an access key (D-962); its own rights entry names
-  #     `membership.read` and `members.revoke` on the groups it drains, and `streams.read` on their
-  #     Data Plane selector, whose frontier it reads, which it holds from `production` on by its
-  #     certificate alone; mounted read-only, root's and readable by the pod's group alone. Its
+  #     the Authority Plane trusts, never an access key (D-962); its own rights entry names what
+  #     `permguard reclaim` asks and nothing more (D-1067): `membership.read` on the groups it
+  #     drains, and `streams.read` on their Data Plane selector, whose frontier it reads; no
+  #     `members.revoke`, since revoking stays an operator's act; mounted read-only, root's and
+  #     readable by the pod's group alone. Its
   #     tokens, bound to that certificate and asked for the Control Plane each group follows, are
   #     obtained at the Authority Plane the Platform Plane names (`platform`).
   #   identifier: that service account's identifier, the one URI SAN of its certificate; empty,

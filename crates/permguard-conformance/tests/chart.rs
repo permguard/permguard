@@ -703,6 +703,24 @@ dataPlane:
     );
 }
 
+/// A plane's Deployment over one claim is replaced, never surged: the volume's LOCK admits one
+/// writer, so a surge pod would wait on it, never ready, while the old pod waits on the surge to be
+/// ready, and the rollout would never end (found by `scripts/chart-cluster-e2e.sh`). Without a
+/// claim the Deployment surges as before.
+#[test]
+fn a_deployment_over_one_claim_is_recreated_and_one_without_rolls() {
+    let persisted = render("persistence: { enabled: true }\n");
+    let strategy = &persisted.get("Deployment", "permguard-control-plane")["spec"]["strategy"];
+    assert_eq!(strategy, &json!({ "type": "Recreate" }));
+    let stateless = render(
+        "persistence: { enabled: false }\ncontrolPlane: { assurance: { profile: development } }\n",
+    );
+    let strategy = &stateless.get("Deployment", "permguard-control-plane")["spec"]["strategy"];
+    assert_eq!(strategy["type"], "RollingUpdate");
+    assert_eq!(strategy["rollingUpdate"]["maxSurge"], 1);
+    assert_eq!(strategy["rollingUpdate"]["maxUnavailable"], 0);
+}
+
 #[test]
 fn a_stateless_group_is_a_deployment_only_without_evidence_or_history() {
     let rendered = render(
@@ -2442,10 +2460,11 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
     assert!(rendered.all("ClusterRole").is_empty());
 }
 
-/// D-962, D-WP79-5: the drain controller, an automated operator of `administration` proved by its
-/// certificate, gets its rights row stated toward the Control Plane each group that keeps a volume
-/// follows: the memberships it reads and revokes, and the Data Plane streams whose frontier it reads;
-/// it is named by its service account's identifier, `reclaim` unless stated.
+/// D-962, D-WP79-5, D-1067: the drain controller, an automated operator of `administration` proved
+/// by its certificate, gets its rights row stated toward the Control Plane each group that keeps a
+/// volume follows, exactly what `permguard reclaim` asks: the memberships it reads, and the Data
+/// Plane streams whose frontier it reads, and no `members.revoke`, since no step of it revokes; it is
+/// named by its service account's identifier, `reclaim` unless stated.
 #[test]
 fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
     let groups = "  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n";
@@ -2458,7 +2477,7 @@ fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
     let base = "permguard://acme.com/global/eu-west-1";
     let row = |reclaim: &str| {
         format!(
-            "permguard \"$@\" authority rights set {reclaim} --resource {base}/control-plane/main --scope 'membership.read,members.revoke@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'membership.read,members.revoke,streams.read@plane/data/tenant/application/profile/native/zone/z1/*'"
+            "permguard \"$@\" authority rights set {reclaim} --resource {base}/control-plane/main --scope 'membership.read@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'membership.read,streams.read@plane/data/tenant/application/profile/native/zone/z1/*'"
         )
     };
     let stated = script(&with_controller(groups));
