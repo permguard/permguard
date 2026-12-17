@@ -101,7 +101,7 @@ platform:
 platformPlane:
   public:
     http:
-      addr: 127.0.0.1:11443
+      addr: 0.0.0.0:11443
       public_url: "https://localhost:11443"
   authority:
     identifier: "permguard://localhost/global/local/authority-plane"

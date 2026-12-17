@@ -64,13 +64,67 @@ The client library your PEP calls, for Go, Java, .NET, Node.js, Python and Rust.
 
 ### Server and Host {#host}
 
-A Permguard Server is one process with one Host and the planes you deploy.
-The Host owns identity, keys, audit, membership and streams for every plane.
+A Permguard Server is one process: one Host and the Planes you deploy.
+The Host gives every Plane the same base functions, identity, keys, signing, audit, streams and storage, and keeps them apart for each Plane in a space of its own.
 See [Server, Host & Planes](./architecture).
+
+### Space {#space}
+
+A Plane's own room on its Host: its keys, its audit trail and its streams, named by a plane id.
+Two Planes on one Host never share a key or a trail; the space `host` is the Host's own.
+See [Server, Host & Planes](./architecture#spaces).
+
+### Identifier {#identifier}
+
+The name every Permguard workload and principal proves, as `permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01`: organization, partition, region, kind and name.
+It is the URI in its certificate, and it never changes.
+
+### Partition {#partition}
+
+Who owns the infrastructure, the second part of every identifier.
+Community runs one, `global`, whatever the regions.
+
+### Cluster {#cluster}
+
+A Control Plane and the Data Planes that follow it.
+A Data Plane follows one Control Plane, named in its configuration.
+
+### Platform Plane {#platform-plane}
+
+Where every Host and every client starts: it names the partition's Authority, Audit and Inventory Plane, and publishes that read-only, without a token.
+It is never asked during a decision.
+Port `11443`.
+See [Platform Plane](../platform-plane).
+
+### Platform record {#platform-record}
+
+The Platform Plane's document as a Host last read it, kept in the Host's own state.
+With it, a Host keeps working while the Platform Plane is unreachable.
+
+### Authority Plane {#authority-plane}
+
+Turns a credential, a certificate, an SVID or an access key, into a short token for one Plane, signed with its own keys.
+It keeps the rights and the trusted authorities.
+Port `8443`.
+See [Authority Plane](../authority-plane).
+
+### Audit Plane {#audit-plane}
+
+Where every Host ships the sealed audit trails of its spaces and its own, one per partition.
+Readers read a tenant's trails there, whole, so they verify.
+Port `9443`.
+See [Audit Plane](../audit-plane).
+
+### Inventory Plane {#inventory-plane}
+
+Where every Host reports what it runs: the partition by region, cluster, Host and space, read by administrators.
+It is advisory: nothing reads it to decide who may do what.
+Port `10443`.
+See [Inventory Plane](../inventory-plane).
 
 ### Control Plane {#control-plane}
 
-The center of Permguard: policies, versioned and signed in ledgers, and the decision logs and events every Data Plane sends back.
+The center of Permguard: policies, versioned and signed in ledgers, the memberships of its Data Planes, and the decision logs and events they send back.
 Port `6443`.
 See [Control Plane](../control-plane).
 
@@ -81,11 +135,101 @@ It mirrors and verifies the signed policy before any request, then decides local
 Port `7443`.
 See [Data Plane](../data-plane).
 
-### Authority Plane {#authority-plane}
+### Operations API {#operations-api}
 
-Issues the access tokens with which callers of Permguard itself prove who they are: identities, their scopes and access keys.
-Port `8443`.
+The Host's API for operators, on a private network: configuration, keys, memberships, backups.
+The listener `admin`, port `5444`.
+
+### Peer API {#peer-api}
+
+The Host's API for other Hosts: joins, key registrations, task sessions, audit shipping and inventory reports.
+The listener `peer`, port `5445`.
+
+## Who calls Permguard
+
+### Attestation {#attestation}
+
+What proves who a workload or a person is: a certificate whose URI is its identifier, or a SPIFFE SVID, signed by an authority the Authority Plane trusts.
+It says who, never what it may do.
+
+### Authority {#authority}
+
+A certificate authority or a SPIFFE trust domain the Authority Plane trusts, each for a prefix of identifiers.
+Authorities change at runtime, with `permguard authority attestations`.
+
+### Service account {#service-account}
+
+A client of one tenant that signs in with an access key: the CLI, an SDK or Permguard Admin when it holds no certificate.
+
+### Rights {#rights}
+
+The Authority Plane's table of what each identifier may do, and toward which Planes: roles on selectors.
+It changes at runtime, with `permguard authority rights`, never in a file.
+
+### Role {#role}
+
+A named set of operations, as `ledger-pusher`: `catalog.read` and `policy.push`.
+Roles stay at the Authority Plane: a token carries the operations, never a role.
 See [Authority Plane](../authority-plane).
+
+### Selector {#selector}
+
+What a right reaches: a Plane, a tenant, the resource profile, then a zone, as `plane/control/tenant/application/profile/native/zone/<zone id>/*`.
+
+### Destination {#destination}
+
+The one Plane or Host a token is asked for, its `resource`.
+The token names it in `aud`, and every other Plane refuses that token.
+
+### Access token {#access-token}
+
+A short-lived token the Authority Plane signs: who the caller is, its tenant, and what it may do, for one destination.
+A workload's token is bound to its key, so a stolen token is useless on its own.
+
+### DPoP {#dpop}
+
+Demonstrating Proof of Possession (RFC 9449): with each call over TLS, the caller signs a proof with its key, and the token names that key.
+Over mutual TLS the certificate proves the key instead.
+
+## Tenants
+
+### Tenant {#tenant}
+
+Who uses the infrastructure.
+Community has two: `administration`, whoever runs the platform, and `application`, the tenant whose zones hold the policies.
+See [Zones & Ledgers](./zones-and-ledgers#tenants).
+
+### Resource profile {#resource-profile}
+
+How a Control or Data Plane resource is addressed, between the tenant and the zone.
+Community has one, `native`, written in every selector and reference: `plane/data/tenant/application/profile/native/zone/<zone id>/*`.
+See [Zones & Ledgers](./zones-and-ledgers#tenants).
+
+### Fence {#fence}
+
+The state of a tenant on a Control Plane and its Data Planes: `open`, `suspended` or `deleting`.
+Set with `permguard tenants fence`.
+See [Zones & Ledgers](./zones-and-ledgers#fences).
+
+## Memberships
+
+### Enrollment {#enrollment}
+
+A Host's first step at a Control, Audit or Inventory Plane: with its own token, it registers its identity key there.
+
+### Key registration {#key-registration}
+
+A space registering its keys at a Control or Audit Plane, with its own token and signed by its Host's enrolled identity key, so that whatever it signs can be checked.
+
+### Grant {#grant}
+
+Leave given on a Control Plane's space to the Planes under an identifier prefix to join it, inside a selector and for named tasks, approved automatically or by hand.
+
+### Membership {#membership}
+
+The link between a Data Plane and its Control Plane, made under a grant when the Data Plane joins at start with its token.
+Its tasks pull the policies and ship the decision logs back.
+See [Server, Host & Planes](./architecture#how-a-host-takes-part).
 
 ## Policies
 
@@ -103,7 +247,7 @@ See [Policy as Code](./policy-languages).
 ### Zone {#zone}
 
 The security boundary: everything inside a zone is governed together, and nothing crosses it unless it is allowed to.
-A zone holds one or more ledgers.
+A zone belongs to one tenant, and holds one or more ledgers.
 See [Zones & Ledgers](./zones-and-ledgers).
 
 ### Ledger {#ledger}

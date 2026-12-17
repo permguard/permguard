@@ -93,7 +93,7 @@ async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Respo
 
 `ActorOf` is the caller the surface authenticated, and the Plane's registration hands the `Authorization`.
 The operation applies under `plane/fixture` alone, never on the Host or another Plane.
-A caller is let in by a token whose scope names it, or by a public grant of this Host:
+A caller is let in by a token one of whose `authorization_details` holds the operation on a selector that covers `plane/fixture`, or by a public grant of this Host:
 
 ```yaml
 host:
@@ -106,27 +106,27 @@ host:
 The class decides what a public grant may name, as it does for Permguard's own operations: an `Administrative` operation never, a `Write` one under the `development` profile only, nothing under `regulated`.
 A public grant of an operation no Plane of this binary declares stops the start.
 
-The Authority Plane in the same binary lets an account's scopes name the operations its Planes declare.
-An Authority Plane in another process learns them from its configuration:
+An Authority Plane in the same binary lets a rights entry's scopes name the operations its Planes declare.
+An Authority Plane in another process learns them from its own configuration:
 
 ```yaml
-authority:
+authorityPlane:
   operations: [fixture.receipt.issue]
 ```
 
-## Trusting an Authority Plane elsewhere
+## Trusting the partition's Authority Plane
 
-A host that runs no Authority Plane of its own verifies tokens against the issuer `authority.url` names:
+A host names no Authority Plane of its own: it names the partition's Platform Plane, which names the Authority Plane, and verifies tokens against that one alone.
 
 ```yaml
-authority:
-  url: https://sts.example
-  external: true
+platform:
+  url: https://platform.example.com:11443
+  identifier: permguard://example.com/global/eu-west-1/platform-plane
+  anchor: certs/anchor.pem
 ```
 
-With `external: true` the Authority Plane of this binary stays dormant whatever its listeners say, and keys and status lists are fetched from the issuer.
-The start refuses `external` without `url`, and `external` beside `authority` selected in `runtime.planes`: one issuer is trusted.
-Leave `external` out and the binary runs its own.
+`with_authority_client()` reads the Platform Plane's document into the Host's platform record, then fetches the key sets and status lists of the Authority Plane it names, each server proved under `anchor`.
+`authority` in a host's configuration is refused at start, naming `platform`.
 
 ## Running the check
 

@@ -79,11 +79,16 @@ task run:experimental
 
 This starts one all-in-one process with:
 
-| Surface | Address | Purpose |
-| --- | --- | --- |
-| Control plane | `http://127.0.0.1:6443` | policies and replicated event evidence |
-| Data plane | `http://127.0.0.1:7443` | event ingestion and temporal decisions |
-| Server Host / operations | `http://127.0.0.1:5443` | process discovery, health, readiness, version, and metrics |
+| Surface                  | Address                   | Purpose                                                                       |
+| ------------------------ | ------------------------- | ----------------------------------------------------------------------------- |
+| Platform Plane           | `https://localhost:11443` | which Authority, Audit and Inventory Plane the partition uses, started first  |
+| Authority Plane          | `https://localhost:8443`  | tokens, rights and the authorities that attest the development people         |
+| Control plane            | `http://127.0.0.1:6443`   | policies and replicated event evidence                                        |
+| Data plane               | `http://127.0.0.1:7443`   | event ingestion and temporal decisions                                        |
+| Server Host / operations | `http://127.0.0.1:5443`   | process discovery, health, readiness, version, and metrics                    |
+
+The Audit and Inventory Planes run in the same process, where the Platform Plane names them.
+The Control and Data Planes are served in the clear here, so the CLI sends them no credential: what this development configuration grants a caller without one is `catalog.read`, `catalog.write`, `policy.push` and `evidence.read` on the Control Plane, and `decision.evaluate` and `event.submit` on the Data Plane (`host.authz.public`).
 
 Dogwood is deliberately disabled by the ordinary `task run:all`; the temporal
 contract is still `v1alpha1` and must be enabled explicitly.
@@ -94,22 +99,32 @@ The data plane records every event on the Host's stream engine, named by the
 Host's `host_id` and the run of its stream, and decides against it locally: the
 temporal decisions in steps 6 to 9 need nothing else.
 
-The control plane's event and decision reads (steps 10 and 11) read what the
-Host's consumer holds, and records reach it only when a Host ships them over the
-membership tasks `events.ship` and `decisions.ship` to its coordinator. A single
-all-in-one process with no membership keeps them on its own stream, so those
-reads answer nothing until the Host is a member of a coordinator. There is no
-producer key file to publish: the batches are sealed under the Host's
-`data.attest` ring.
+The control plane's event and decision reads (steps 10 and 11) read what the Control Plane received: the Host's stream ships the Data Plane's batches to it, `events.ship` and `decisions.ship`, and in this all-in-one the Control Plane runs in the same process, so they arrive within seconds.
+There is no producer key file to publish: the batches are sealed under the Host's `data.attest` ring.
 
 ## Step 3 — Create and publish the ledger
+
+Tell the CLI, once, which Control and Data Plane it talks to and where, and what attests the Platform Plane.
+A workspace remote is proved even in the clear: the Control Plane signs a challenge with its attestation, which the CLI checks under the anchor, the local authority the Host wrote on its volume at its first start.
+
+```bash
+task cli -- config set control-plane.identifier permguard://localhost/global/local/control-plane/local
+task cli -- config set control-plane.endpoint http://127.0.0.1:6443
+task cli -- config set data-plane.identifier permguard://localhost/global/local/data-plane/local
+task cli -- config set data-plane.endpoint http://127.0.0.1:7443
+task cli -- config set auth.client.platform permguard://localhost/global/local/platform-plane
+task cli -- config set auth.client.platform_endpoint https://localhost:11443
+task cli -- config set auth.client.platform_anchor $PWD/.volume/all-in-one/tls/ca.pem
+```
+
+The zone is the tenant `application`'s, since no `--tenant` names another.
+`init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
 
 ```bash
 task cli -- zones create acme
 task cli -- ledgers create --zone acme agent-governance
 
-task cli -- -w examples/dogwood-session-access \
-  init agent-governance --language dogwood
+task cli -- -w examples/dogwood-session-access init
 task cli -- -w examples/dogwood-session-access \
   remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
 task cli -- -w examples/dogwood-session-access validate
@@ -120,12 +135,17 @@ task cli -- -w examples/dogwood-session-access \
   apply -m "Dogwood session access policy"
 ```
 
-`plan` should contain one policy:
+`checkout` is the first contact with the Control Plane: it shows the fingerprint of its Host identity and asks to pin it.
+
+`plan` should contain one policy, beside the manifest and the two schemas:
 
 ```text
-+ governance/read_after_login.dw
+  + governance/read_after_login.dw  7e9be319-739a-8a7f-952a-e9f6c4c2d0ad
+  ~ manifest/manifest
+  ~ governance/events.dwschema
+  ~ governance/schema.cedarschema
 
-Plan: 1 to create, 0 to update, 0 to delete (0 unchanged).
+Plan: 1 to create, 3 to update, 0 to delete (0 unchanged).
 ```
 
 Give the mirror one local synchronization round:
@@ -223,7 +243,7 @@ history-only and returns `"outcome": "accepted"` without inventing a decision:
 {
   "outcome": "decided",
   "decision": true,
-  "policies": ["6079fd0b-0405-849a-a5a2-626c007b399b"],
+  "policies": ["7e9be319-739a-8a7f-952a-e9f6c4c2d0ad"],
   "reason": {
     "code": "permitted",
     "message": "a policy permitted it against this partition's history"
@@ -295,14 +315,16 @@ sleep 6
 > An empty answer here means "no records under that scope", never "this ledger is
 > empty". `decisions` in step 11 is scoped the other way, by name.
 
-The six seconds allow the Host to ship one round to its coordinator; without a
-membership these reads answer nothing (step 2). Now read from the control plane:
+The six seconds allow the Host to ship one round to the Control Plane (step 2).
+Now read from the control plane:
 
 ```bash
 task cli -- events list --zone "$ZONE_ID" --ledger "$LEDGER_ID"
 ```
 
 ```text
+  scope    application/<zone id>/<ledger id>
+
   ~      1  2026-08-29T20:01:39Z  demo-1788033699-read-before-login request
          at commit d7b1467305b7 profile temporal
          history   callerPrincipal
@@ -335,15 +357,13 @@ third terminal while you submit:
 task cli -- events tail --zone "$ZONE_ID" --ledger "$LEDGER_ID" --follow
 ```
 
-Then verify the Merkle inclusion paths and the sealed batches against the
-Host's `data.attest` public keys, exported from the volume with the server's
-`keys export --directory .volume/all-in-one/host/keys/data.attest` and saved
-apart:
+Then verify the Merkle inclusion paths and the sealed batches against the Data Plane's `data.attest` public keys, fetched from it and saved apart:
 
 ```bash
+curl -s http://127.0.0.1:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 task cli -- events verify \
   --zone "$ZONE_ID" --ledger "$LEDGER_ID" \
-  --keys .volume/all-in-one/trust/data-attest.jwks
+  --keys /tmp/pdp-keys.json
 ```
 
 ```text
@@ -367,14 +387,16 @@ task cli -- decisions list --zone acme --ledger agent-governance
 ```
 
 ```text
-  ~      1  marker  sampling permits=1.0, build 0.1.0
+  scope    application/acme/agent-governance
+
+  ~      1  marker  sampling permits=1.0, build 0.1.0, commitment key v1 b4e3…, pseudonym key v1 6c20…
   -      2  2026-08-29T20:01:39Z  Drupe::OAuthUser:v1:6cd37c23… Drupe::Action::Read  Drupe::Gateway:gw1
   -      3  2026-08-29T20:01:48Z  Drupe::OAuthUser:v1:6cd37c23… Drupe::Action::Login Drupe::Gateway:gw1
   +      4  2026-08-29T20:01:48Z  Drupe::OAuthUser:v1:6cd37c23… Drupe::Action::Read  Drupe::Gateway:gw1
-         policy 6079fd0b-0405-849a-a5a2-626c007b399b
+         policy 7e9be319-739a-8a7f-952a-e9f6c4c2d0ad
   -      5  2026-08-29T20:01:58Z  Drupe::OAuthUser:v1:87b67b89… Drupe::Action::Read  Drupe::Gateway:gw1
 
-4 decision(s), 1 permitted, 3 denied.
+4 decision(s), 1 permitted, 3 denied, 0 indeterminate.
 ```
 
 Three things are worth reading twice.

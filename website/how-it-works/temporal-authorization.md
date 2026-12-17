@@ -59,7 +59,7 @@ Its tests run offline: a read inside the window is permitted, and a read with no
 
 ```sh
 docker run -d --name permguard \
-  -p 5443:5443 -p 6443:6443 -p 7443:7443 -p 8443:8443 \
+  -p 5443:5443 -p 6443:6443 -p 7443:7443 -p 8443:8443 -p 11443:11443 \
   -e PERMGUARD_EXPERIMENTAL_DOGWOOD_ENABLED=true \
   -e PERMGUARD_EVENTS_ENABLED=true \
   -v "$PWD/permguard.yml:/etc/permguard/config.yml:ro" \

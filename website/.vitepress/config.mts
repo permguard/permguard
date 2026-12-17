@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { defineConfig } from 'vitepress'
-import cedarGrammar from './languages/cedar.tmLanguage.json'
-import regoGrammar from './languages/rego.tmLanguage.json'
-import dogwoodGrammar from './languages/dogwood.tmLanguage.json'
+import cedarGrammar from './languages/cedar.tmLanguage.json' with { type: 'json' }
+import regoGrammar from './languages/rego.tmLanguage.json' with { type: 'json' }
+import dogwoodGrammar from './languages/dogwood.tmLanguage.json' with { type: 'json' }
 
 // Versioned documentation. `scripts/build-versions.sh` builds every version on every deploy and
 // passes these in; a plain `npm run docs:dev` or `docs:build` is the `latest` site on its own.
@@ -22,8 +22,9 @@ const base = `/${(process.env.VITEPRESS_BASE ?? '').replace(/^\/+|\/+$/g, '')}/`
 
 // Other versions are other sites under the same root, so they are linked by absolute URL. Without
 // a root URL (a local build) only this site exists, and `latest` is its own home page.
-// Every plane, the domain first: what is published, what decides, what continues authority; then
-// who may call Permguard itself. The menu lists them in this order.
+// Every plane, in the order a Host meets them: the Platform Plane first, where every Host and client
+// starts, then the three it names for the partition, then a cluster's Control and Data Planes. The
+// menu lists them in this order.
 const planeItem = (name: string, link: string, line: string) => ({
   text: `${name}<small class="pg-menu-line">${line}</small>`,
   link
@@ -39,13 +40,19 @@ const section = (title: string, base: string, pages: [string, string][]) => [
   }
 ]
 
-// For now each plane is its overview alone, explained as How it works explains Permguard; the
-// detail pages return one by one, each added to its plane's list here.
+// Each plane is its overview, explained as How it works explains Permguard, and the detail pages
+// listed here.
+const platformSidebar = section('Platform Plane', '/platform-plane', [])
+
 const authoritySidebar = section('Authority Plane', '/authority-plane', [['Refusals & SIEM', 'refusals']])
+
+const auditSidebar = section('Audit Plane', '/audit-plane', [])
+
+const inventorySidebar = section('Inventory Plane', '/inventory-plane', [])
 
 const controlSidebar = section('Control Plane', '/control-plane', [])
 
-const dataSidebar = section('Data Plane', '/data-plane', [])
+const dataSidebar = section('Data Plane', '/data-plane', [['SDKs', 'sdks']])
 
 const commandLineSidebar = section('Command Line', '/command-line', [
   ['Configuration', 'configuration'],
@@ -114,11 +121,14 @@ export default defineConfig({
       { text: 'Command Line', link: '/command-line', activeMatch: '^/command-line' },
       {
         text: 'Planes',
-        activeMatch: '^/(authority|control|data)-plane',
+        activeMatch: '^/(platform|authority|audit|inventory|control|data)-plane',
         items: [
+          planeItem('Platform Plane', '/platform-plane', 'Where every Host and client starts'),
+          planeItem('Authority Plane', '/authority-plane', 'Credentials, rights, tokens'),
+          planeItem('Audit Plane', '/audit-plane', 'Audit trails of every Host'),
+          planeItem('Inventory Plane', '/inventory-plane', 'What every Host runs'),
           planeItem('Control Plane', '/control-plane', 'Policies, decision logs, events'),
-          planeItem('Data Plane', '/data-plane', 'Decisions beside the workload'),
-          planeItem('Authority Plane', '/authority-plane', 'Identities, access keys, tokens')
+          planeItem('Data Plane', '/data-plane', 'Decisions beside the workload')
         ]
       },
       // Inside a plane, the bar names it after the menu; elsewhere this renders nothing.
@@ -127,7 +137,7 @@ export default defineConfig({
         text: version,
         items: [
           { items: ['latest', ...versions].map(versionLink) },
-          { items: [{ text: 'Changelog', link: 'https://github.com/permguard/permguard/blob/main/CHANGELOG.md' }] }
+          { items: [{ text: 'Release notes', link: '/release-notes' }, { text: 'Changelog', link: 'https://github.com/permguard/permguard/blob/main/CHANGELOG.md' }] }
         ]
       }
     ],
@@ -135,7 +145,10 @@ export default defineConfig({
     // section's own page, `how-it-works.md` or `authority-plane.md`, as well as every page under it:
     // the overview is a `layout: page`, which VitePress still gives a sidebar.
     sidebar: {
+      '/platform-plane': platformSidebar,
       '/authority-plane': authoritySidebar,
+      '/audit-plane': auditSidebar,
+      '/inventory-plane': inventorySidebar,
       '/control-plane': controlSidebar,
       '/data-plane': dataSidebar,
       '/command-line': commandLineSidebar,

@@ -66,6 +66,8 @@ permguard test --remote               # the same cases, on the Data Plane
 
 `permguard test` runs the same engine as the Data Plane: same version, same engine build, same answer.
 Each Data Plane picks up the new version on its own schedule, every 30 seconds by default.
+A Data Plane on another Host copies it through its [membership](./glossary#membership) with its Control Plane, which it joins at start, inside a [grant](./glossary#grant), with a token for that Control Plane.
+`permguard test --remote` asks the Data Plane `data-plane.identifier` names, and takes `--tenant` beside `--zone`.
 
 ## Why it matters
 

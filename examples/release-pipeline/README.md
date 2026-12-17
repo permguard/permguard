@@ -7,7 +7,7 @@ Authorization for a software delivery platform: **who may cut a release, who may
 approve it, and what may deploy it.** One ledger, two languages, twenty-three requests.
 
 Why these controls, in plain terms:
-**[docs/use-cases/release-pipeline.md](../../docs/use-cases/release-pipeline.md)**.
+**[release-pipeline.md](release-pipeline.md)**.
 
 ## What is in here
 
@@ -54,11 +54,13 @@ Two consequences worth knowing before the demo:
 ## Step 1 — Start the planes
 
 ```bash
-task run:all
+task run-as-tls:all
 ```
 
-Control plane on `:6443`, data plane on `:7443`, mirroring and decision shipping
-already wired.
+Every Plane of a development partition in one process, over TLS: the Platform Plane on `:11443`, the Authority Plane on `:8443`, the Control Plane on `:6443`, the Data Plane on `:7443`, mirroring and decision shipping already wired.
+
+Connect the CLI once, as [step A1 of the basics lab](../basics/README.md#a1-start-connect-the-cli-and-create-the-ledger) does: the Platform Plane and its anchor, the development administrator's certificate, `control-plane.identifier` and `data-plane.identifier`, and the administrator's rights toward the Control Plane and the Data Plane.
+A CLI already connected for the basics lab needs nothing more.
 
 ## Step 2 — Create the zone and the ledger
 
@@ -81,7 +83,7 @@ task cli -- ledgers create --zone delivery release-pipeline
 
 ```bash
 permguard -w examples/release-pipeline init release-pipeline --language cedar,rego
-permguard -w examples/release-pipeline remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+permguard -w examples/release-pipeline remote add origin permguard://localhost/global/local/control-plane/local
 permguard -w examples/release-pipeline validate
 permguard -w examples/release-pipeline checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
 permguard -w examples/release-pipeline plan
@@ -93,7 +95,7 @@ permguard -w examples/release-pipeline apply -m "release pipeline policies"
 
 ```bash
 task cli -- -w examples/release-pipeline init release-pipeline --language cedar,rego
-task cli -- -w examples/release-pipeline remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+task cli -- -w examples/release-pipeline remote add origin permguard://localhost/global/local/control-plane/local
 task cli -- -w examples/release-pipeline validate
 task cli -- -w examples/release-pipeline checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
 task cli -- -w examples/release-pipeline plan
@@ -102,17 +104,22 @@ task cli -- -w examples/release-pipeline apply -m "release pipeline policies"
 
 </details>
 
+`checkout` pins the Control Plane's Host identity at first contact, as in the basics lab.
+
 `plan` names policies, not files — the identity comes from the `@alias` and
 survives a rename:
 
 ```text
-  + admin-cedar/release-approvers.cedar     86c0b18f-…
+  + admin-cedar/release-approvers.cedar     7fc39acf-…
   + admin-cedar/release-authors.cedar       d25aa345-…
   + admin-cedar/rollback-responders.cedar   cf3d2c64-…
-  + admin-rego/delivery-guardrails.rego     e51bf02e-…
+  + admin-rego/delivery-guardrails.rego     b327afc6-…
   + pipeline-rego/pipeline-workloads.rego   49a568a0-…
+  ~ manifest/manifest
+  ~ admin-cedar/model.cedarschema
+  ~ admin-rego/guardrails.regoschema
 
-Plan: 5 to create, 0 to update, 0 to delete (0 unchanged).
+Plan: 5 to create, 3 to update, 0 to delete (0 unchanged).
 ```
 
 Give the data plane one mirror round:
@@ -161,7 +168,7 @@ pg/signoff-permit.json
 ```text
   decision PERMIT
   request  User:bob release:signoff Release:v2.4.0
-  + permitted by 86c0b18f-…                     ← release-approvers
+  + permitted by 7fc39acf-…                     ← release-approvers
 ```
 
 Now he approves `v2.5.0`, which **he** created:
@@ -173,7 +180,7 @@ pg/signoff-separation-of-duties-deny.json
 ```text
   decision DENY
   request  User:bob release:signoff Release:v2.5.0
-  - denied by e51bf02e-…                        ← delivery-guardrails
+  - denied by b327afc6-…                        ← delivery-guardrails
 ```
 
 Same person, same action, same entitlement. Cedar still permits; the deny from the
@@ -366,10 +373,10 @@ task cli -- decisions list --zone delivery --ledger release-pipeline
 ```text
   +     51  2026-08-27T09:19:49Z  User:v1:788cb7ea… release:signoff Release:v2.4.0
          at commit sha256:1a2412cf4706
-         policy 86c0b18f-25d6-8ed0-96e4-267164de5b67
+         policy 7fc39acf-6c54-8fcf-bfb7-22b9468f04f1
   -     52  2026-08-27T09:19:49Z  User:v1:788cb7ea… release:signoff Release:v2.5.0
          at commit sha256:1a2412cf4706
-         policy e51bf02e-1fad-89a8-9a14-9114cacaca38
+         policy b327afc6-8553-8451-befd-e46b685e6b0a
 ```
 
 - `at commit` — the exact policy state that decided, content-addressed.
@@ -380,7 +387,7 @@ task cli -- decisions list --zone delivery --ledger release-pipeline
 Verify it without trusting the server that served it:
 
 ```bash
-curl -s http://127.0.0.1:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 permguard decisions list --zone delivery --ledger release-pipeline \
   --verify --keys /tmp/pdp-keys.json
 ```
@@ -389,7 +396,7 @@ permguard decisions list --zone delivery --ledger release-pipeline \
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-curl -s http://127.0.0.1:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 task cli -- decisions list --zone delivery --ledger release-pipeline \
   --verify --keys /tmp/pdp-keys.json
 ```
@@ -522,7 +529,7 @@ permguard -w examples/release-pipeline test --remote
 ```text
   ok    nobody approves the release they created themselves        [admin] deny by delivery-guardrails
   …
-  asked http://127.0.0.1:7443 about delivery/release-pipeline [workspace]
+  asked https://localhost:7443 about application/delivery/release-pipeline [workspace]
 
 23 case(s), 23 passed, 0 failed.
 ```

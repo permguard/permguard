@@ -3,22 +3,22 @@
 
 # Golden vectors
 
-`evidence.json` freezes today's evidence, stream and statement formats: the bytes a deployed Permguard writes and reads.
+`evidence.json` freezes the evidence, stream and statement formats: the bytes a deployed Permguard writes and reads.
 
 | Section                        | Artifact                                                           | Reproduced by                    |
 | ------------------------------ | ------------------------------------------------------------------ | -------------------------------- |
 | `decision_record`              | decision record digest under `permguard.decision.v1\n`             | `permguard-decisions`            |
-| `decision_batch`               | today's decision batch: flattened JWS, protected `{alg, kid}`      | `permguard-decisions`            |
+| `decision_batch`               | the decision batch: flattened JWS, protected `{alg, kid}`          | `permguard-decisions`            |
 | `input_tag`                    | keyed input tag under `permguard.input.v1\n`                       | `permguard-decisions`            |
 | `key_fingerprint`              | a key's fingerprint under `permguard.key-fingerprint.v1\n`         | `permguard-decisions`            |
 | `event_digests`                | event record, occurrence and history digests                       | `permguard-events`               |
-| `event_batch`                  | today's event batch: compact JWS, protected `{alg, typ, kid}`      | `permguard-events`               |
+| `event_batch`                  | the event batch: compact JWS, protected `{alg, typ, kid}`          | `permguard-events`               |
 | `decision_record_token_status` | a decision record naming its token's status list version (WP-12.5) | `permguard-decisions`            |
 | `event_record_token_status`    | an event record naming its token's status list version (WP-12.5)   | `permguard-events`               |
 | `merkle`                       | RFC 6962 batch roots                                               | `permguard-decisions`, `-stream` |
-| `cursor_v1`                    | today's cursor and its filter digest                               | `permguard-stream`               |
+| `cursor_v1`                    | the version 1 cursor and its filter digest                         | `permguard-stream`               |
 | `cursor_v2`                    | the version 2 cursor: prefix, payload, MAC, key id and expiry      | `permguard-stream`               |
-| `pseudonym`                    | today's audit pseudonym                                            | `permguard-std`                  |
+| `pseudonym`                    | the audit pseudonym                                                | `permguard-std`                  |
 | `key_set_digest`               | a pointer to the WP-0.4 vectors in `permguard-objects`             | `permguard-objects`              |
 
 `identity.json` freezes the Host identity's records (WP-2.2): the identity document at epochs 1 and 2, the succession between them, `INIT`, its external witness and `BOOT`.
@@ -37,7 +37,7 @@ Since WP-4.7 it also freezes a `zone.secrets` confirmation: the `zone-confirm` k
 `keys.json` freezes a key ring's records (WP-3.1): a ring key's RFC 7638 thumbprint, its `<ring>:<thumbprint>` kid and published JWK, the key-set statement and digest, the `prepublished` and `activated` journal entries, `ring.cbor`, and the identity-signed ring binding.
 `keys.py` computes them under the owner decisions of 2026-10-08, the identity signing with the RFC 8032 section 7.1 test 1 key at epoch 1 and the ring holding the test 2 key; `crates/permguard-host/tests/keys_vectors.rs` reproduces them and verifies the binding.
 
-`membership.json` freezes the membership records (WP-4.1): a grant, a ring statement, the join request and the coordinator's answer, the pending membership made under the grant, the genesis manifest and its successor under the coordinator's `host.operations` key, and three chained journal entries.
+`membership.json` freezes the membership records (WP-4.1): a grant on the prefix `permguard://acme.com/global/eu-west-1/data-plane/`, a ring statement, a joining space's request and the coordinator's answer, the pending membership made under the grant, the genesis manifest and its successor under the coordinator's `host.operations` key, and three chained journal entries.
 `membership.py` computes them under the owner decisions of 2026-10-09, the coordinator's identity and operations keys the RFC 8032 section 7.1 test 1 and test 2 keys, the member's identity the test 3 key and its ring the test 1024 key; `crates/permguard-host/tests/membership_vectors.rs` reproduces them.
 Since WP-4.4 it also freezes the task router's records: a task's contract version, the member's declared capabilities, a progress report with its message, answer and kept form, the last session, a watch's request, event and heartbeat, and a replay entry, all reproduced by `the_task_router_records_are_the_bytes_the_independent_generator_computed`.
 Since WP-4.7 it also freezes the `zone.secrets` records, a request and its task message, a delivery, a confirmation and a receipt, reproduced by `the_zone_secrets_records_are_the_bytes_the_independent_generator_computed`.
@@ -45,10 +45,10 @@ Since WP-4.7 it also freezes the `zone.secrets` records, a request and its task 
 `audit.json` freezes the audit's checkpoint records (WP-3.7): an audit record and its digest, the checkpoint sealing its day and an on-demand checkpoint of the next day chained to it, both COSE_Sign1 `permguard.audit.checkpoint.v1` under a `host.operations` key with their envelope digests, and the anchor naming the first.
 `audit.py` computes them under the owner decisions of 2026-10-07 and 2026-10-11, the `host.operations` key the RFC 8032 section 7.1 test 2 key; `crates/permguard-host/tests/audit_vectors.rs` reproduces them and verifies both envelopes with the published key.
 
-`notp.json` freezes the NOTP target records (WP-7.1): two ref states and their `ref_digest`, the head statement binding the authority, the ref digest and the ring's epoch and key set, its COSE_Sign1, the messages carrying them, and a manifest whose partition promises its interfaces.
-Beside them: the manifests a reader refuses, unsorted, duplicated, empty, not promising a profile's interface or carrying an unknown key, and today's `expected_old`, which the target reader refuses.
+`notp.json` freezes the NOTP records (WP-7.1): two ref states and their `ref_digest`, the head statement binding the authority, the ref digest and the ring's epoch and key set, its COSE_Sign1, the messages carrying them, and a manifest whose partition promises its interfaces.
+Beside them: the manifests a reader refuses, unsorted, duplicated, empty, not promising a profile's interface or carrying an unknown key, and `expected_old`, the retired label 3, which the reader refuses.
 `notp.py` computes them under the owner decisions of 2026-10-14, the signing key the RFC 8032 section 7.1 test 1 key; `crates/permguard-notp/tests/notp_vectors.rs` reproduces them, verifies the statement and checks the freshness verdicts over the ref digest.
-The head statement moved here from `evidence.json`: its target form replaces today's.
+The head statement is frozen here, not in `evidence.json`.
 
 `ring-statement.json` freezes what NOTP's `GetRingStatement` answers (iteration 06, D9): the Host's presentation, the statement of its `control.attest` ring, the REST document carrying both base64url, and the gRPC response's protobuf bytes.
 `ring_statement.py` computes them with the identity of `identity.py` rotated once, the RFC 8032 section 7.1 test 1 key at epoch 1 and the test 2 key at epoch 2, which binds a ring holding the test 3 key.
@@ -59,7 +59,11 @@ The head statement moved here from `evidence.json`: its target form replaces tod
 
 `signed-response.json` freezes signed native decision responses (WP-6.6): a single answer and a batch, each with the request sent, the response received with its `attestation`, and the payload the attestation decodes to, under a `data.attest` key, the RFC 8032 section 7.1 test 1 key.
 Beside them: the audience, the clock, the advertised validity and skew, and the exact policy state a PEP expects.
-`signed_response.py` computes them under the decisions of 2026-10-22 recorded in `status.md`; `crates/permguard-client/src/attestation/tests.rs` reproduces each payload and signature and verifies both responses with the verifier a PEP uses.
+`signed_response.py` computes them under the decisions of 2026-10-22; `crates/permguard-client/src/attestation/tests.rs` reproduces each payload and signature and verifies both responses with the verifier a PEP uses.
+
+`host-cli.json` freezes the private JSON shapes the `host` commands read (WP-4.8): the coordinator's addresses, a membership's task file, a narrowing of its selector and tasks, an assurance result, and the unknown nested fields each of them refuses.
+`host_cli.py` prints it with the standard library alone; `host-cli-tasks.json`, `host-cli-narrow.json` and `host-cli-assurance-result.json` are the same shapes as the files a command reads.
+`crates/permguard-cli/src/commands/host.rs` checks them against the closed shapes, and `crates/permguard-cli/tests/host_membership_lifecycle.rs` hands the three files to the commands.
 
 `status-list.json` holds the four test vectors of `draft-ietf-oauth-status-list-21` appendix C, 1, 2, 4 and 8 bits over `2^20` entries, as the draft prints them (iteration 02, WP-11.5).
 `status_list.py` checks each with the standard library: its `lst` decodes to exactly the statuses listed, every other entry 0, and ZLIB at level 9 encodes those bytes back to the same `lst`.
@@ -75,7 +79,7 @@ It also checks that a text accepted as one form is refused as the other two.
 
 `selectors.json` freezes the resources and selectors of the Planes in the native form (iteration 1, SEC-048): every row of the selector table of Partitions and tenants, and every rule of Resource profile.
 Each accepted resource carries its type and parts, and each accepted selector its form, `exactly`, `under`, `native` or `every_tenant`, its parts, and the resources it covers and does not cover, compared segment by segment, so `…/zone/app/*` never covers `…/zone/application2`.
-Each refused text carries its code, `invalid_argument` for a resource and `invalid_selector` for a selector, and the reason in prose: another profile, none where a zone follows, `profile/*`, a profile or a zone below the Authority, Audit or Inventory Plane, `plane/authority/tenant/<tenant>/*`, a wildcard before the end, and today's `plane/<plane>/zone/…`.
+Each refused text carries its code, `invalid_argument` for a resource and `invalid_selector` for a selector, and the reason in prose: another profile, none where a zone follows, `profile/*`, a profile or a zone below the Authority, Audit or Inventory Plane, `plane/authority/tenant/<tenant>/*`, a wildcard before the end, and a zone without the tenant and the profile, `plane/<plane>/zone/…`.
 A selector of every tenant, `plane/<plane>/tenant/*`, reads here; which rights entry may hold one is the Authority Plane's check, not the grammar's.
 `selectors.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input.
 `crates/permguard-conformance/tests/selector_vectors.rs` reads them with `permguard_core::authz::Resource` and `Selector` and writes every accepted text back unchanged; the SDKs read the same file.
@@ -89,9 +93,9 @@ Signatures use the RFC 8032 section 7.1 test 1 key, so they are deterministic, a
 ## Rules
 
 A vector changes only with a protocol version: a codec that stops reproducing one is a codec that changed a format.
-Running `generate.py`, `identity.py`, `session.py` and `secrets.py` again must print `evidence.json`, `identity.json`, `session.json` and `secrets.json` unchanged, and neither file is ever edited to make a test pass: `task check:vectors` (or `make check-vectors`) compares each with its generator.
+Running a generator again must print its file unchanged, and no file is ever edited to make a test pass: `task check:vectors` (or `make check-vectors`) compares each file with its generator, from `generate.py` and `evidence.json` to `selectors.py` and `selectors.json`.
 The generator needs Python 3 and the `cryptography` package (`pip install cryptography`; the vectors were computed with version 50).
-Target formats are not here: each is frozen by the package that designs it, as `status.md` lists under "Deferred format freezes".
+A format joins this directory with the package that designs it, in the same change, never before.
 
 `stream.json` freezes the Host stream engine's records (WP-5.1).
 They are a genesis run statement carrying a fence and a successor after a fork naming its predecessor and the approved plan, both COSE_Sign1 `permguard.stream.run.v1` under a `host.operations` key.

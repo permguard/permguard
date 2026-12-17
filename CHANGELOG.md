@@ -17,6 +17,35 @@ is cut.
 
 ## [Unreleased]
 
+**A first setup.**
+This release changes who a caller is, how it proves it, what a Plane trusts, how Hosts work together and where their files are, so it is one breaking release.
+Nothing of an earlier installation is read, converted or kept as a fallback: install it on empty volumes and an empty database, and its first start is its first setup.
+The Platform Plane names the partition's Authority, Audit and Inventory Plane; every caller has an identifier, proved by a certificate or a SPIFFE SVID, or an access key for a service account; rights are a table by identifier and destination, changed at runtime; every token is for one Plane and bound to its caller's key; Hosts enroll, their spaces register their keys, Data Planes join at start inside a grant, and every Host ships its trails to the Audit Plane and reports to the Inventory Plane.
+The documentation's [release notes](https://docs.permguard.com/release-notes) say what to prepare before installing it.
+
+### Removed
+
+Every form below is refused, with the form that replaces it in the message; none stays as an alias.
+
+- `permguard authority scopes get` and `set`: `authority rights get` and `set`.
+- `permguard authority service-accounts create --scope`: `create --tenant`, then `authority rights set`.
+- `--authority-endpoint` and `auth.client.authority_endpoint`: `--platform-endpoint`, `auth.client.platform_endpoint` and `auth.client.platform_anchor`; the Platform Plane names the Authority Plane.
+- `--endpoint`, the alias of `--control-endpoint`.
+- `remote add <name> <url>` and `<remote>/<zone>/<ledger>`: `remote add <name> <identifier> [--url <url>]` and references with the tenant and `profile/native`.
+- `host identity pin add`, `list` and `remove`, and `--pin-fingerprint`: Hosts call each other with tokens and prove themselves by their attestations.
+- `host members invite create`, `list` and `revoke`, and `host members join`: `host members grants`, and a Data Plane's join at start.
+- `host audit checkpoints --membership`, and the membership task `audit.checkpoints`: `audit.ship`, the Host's job toward the Audit Plane, and the `permguard audit` reads.
+- `authority`, `audit` and `inventory` in a Host's configuration: `platform` (`url`, `identifier`, `anchor`).
+- `rights` and `attestation` under `authorityPlane`: `permguard authority rights` and `permguard authority attestations`, at runtime.
+- A listener's `client_ca`, `allow` and `crl`, `admin.allow`, and `client_auth: required` or `optional`: `client_auth: none` or `attestation`.
+- The chart's `dataPlane.groups[].join` and its invitation Secret: grants at the Control Plane.
+- `operations.audit.checkpoints.max_lag` (`PERMGUARD_AUDIT_CHECKPOINTS_MAX_LAG`): `operations.audit.ship.max_lag`.
+- `objectives.checkpoint_export_lag`: `objectives.audit_ingestion_lag`, `objectives.audit_acknowledgement_lag` and `objectives.audit_silence`.
+- The development client certificate `tls/client.pem`: the development identities `administrator` and `developer`, attested by the local authority.
+- Selectors `plane/<plane>/zone/…`: `plane/<plane>/tenant/<tenant>/profile/native/zone/…`.
+- Tokens with `sub` `sa:<name>`, `aud` `permguard` and `permguard_scopes`: `sub` an identifier, `aud` one Plane, `authorization_details`.
+- A volume laid out by Plane kind, `data/` and `planes/`: a volume by space, `spaces/<plane_id>/`, started empty.
+
 ### Changed
 
 - **The membership commands ask their operation on the membership's selector, with a token for the space.**

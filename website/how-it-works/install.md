@@ -224,7 +224,25 @@ Each release carries `checksums.txt`, to check that the file you downloaded is t
 shasum -a 256 -c checksums.txt --ignore-missing
 ```
 
-<div class="pgx-note"><strong>Neither tool is the server.</strong><span>The CLI and Permguard Admin author and move policy, query decisions and inspect deployments. The next page shows the server images.</span></div>
+## Server binaries
+
+Every release also carries the server, as one archive per runtime, beside the CLI on [GitHub Releases](https://github.com/permguard/permguard/releases).
+Each holds one binary that takes its configuration file as its argument, the same file the [container images](./container-images) read.
+
+| Archive                                 | Binary                      | Runs                                             |
+| --------------------------------------- | --------------------------- | ------------------------------------------------ |
+| `permguard_all_in_one_<OS>_<arch>`      | `permguard-all-in-one`      | every Plane, in one process                      |
+| `permguard_platform_plane_<OS>_<arch>`  | `permguard-platform-plane`  | the Platform Plane, where every Host starts      |
+| `permguard_authority_plane_<OS>_<arch>` | `permguard-authority-plane` | the Authority Plane: rights and tokens           |
+| `permguard_audit_plane_<OS>_<arch>`     | `permguard-audit-plane`     | the Audit Plane: every Host's audit trails       |
+| `permguard_inventory_plane_<OS>_<arch>` | `permguard-inventory-plane` | the Inventory Plane: what every Host runs        |
+| `permguard_control_plane_<OS>_<arch>`   | `permguard-control-plane`   | a Control Plane: policies, decision logs, events |
+| `permguard_data_plane_<OS>_<arch>`      | `permguard-data-plane`      | a Data Plane: decisions, beside the workload     |
+
+`<OS>` is `Linux`, `Darwin` or `Windows`, `<arch>` is `x86_64` or `arm64`; the archives are `.tar.gz`, and `.zip` on Windows.
+They are listed in the same `checksums.txt`, verified as [above](#verify-a-manual-download).
+
+<div class="pgx-note"><strong>Neither tool is the server.</strong><span>The CLI and Permguard Admin author and move policy, query decisions and inspect deployments. The server runs from the archives above or from the images on the next page.</span></div>
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="../how-it-works"><span>Previous</span><strong><b aria-hidden="true">←</b> How Permguard Works</strong></a>
