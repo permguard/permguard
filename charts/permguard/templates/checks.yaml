@@ -758,6 +758,15 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- if and $dc.coordinator (not (hasPrefix "https://" $dc.coordinator)) }}
 {{- fail (printf "dataPlane.drainController.coordinator is %q: the coordinator's Host listener is reached over https only." $dc.coordinator) }}
 {{- end }}
+{{- $reclaim := include "permguard.drainControllerIdentifier" . }}
+{{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/authority-plane/tenants/administration/service-account/[^/]+$" $reclaim) }}
+{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a service account of administration, permguard://<org>/<partition>/<region>/authority-plane/tenants/administration/service-account/<name>, the one URI SAN of its certificate." $reclaim) }}
+{{- end }}
+{{- range $g := (include "permguard.dataPlaneGroups" $ | fromJson).groups }}
+{{- if and $g.persistence.enabled (not $g.control.identifier) }}
+{{- fail (printf "dataPlane.groups[%s] follows no Control Plane, and the drain controller acts on its memberships there: name it (dataPlane.groups[%s].control.identifier), or run this release's control plane." $g.name $g.name) }}
+{{- end }}
+{{- end }}
 {{- if or (lt (int $dc.jobDeadlineSeconds) 30) (not $dc.schedule) }}
 {{- fail "dataPlane.drainController needs a schedule and a jobDeadlineSeconds of at least 30: the drain Job's deadline is what a forced timeout is." }}
 {{- end }}

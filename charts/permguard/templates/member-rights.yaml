@@ -10,8 +10,11 @@ administrator runs at the Authority Plane: each Host toward the Audit and Invent
 this release's Control Plane to enroll; each Control Plane, Data Plane, the Authority and the
 Inventory Plane toward the Audit Plane, where its space registers its keys and ships its trail; each
 coordinator that reads the revocations, every Control Plane, the Audit and the Inventory Plane,
-toward the Authority Plane; and each data plane group's own exact entry toward the one Control Plane
-it follows, its Audit Plane's destination beside it, since the longest match applies alone.
+toward the Authority Plane; each data plane group's own exact entry toward the one Control Plane
+it follows, its Audit Plane's destination beside it, since the longest match applies alone; and the
+drain controller's, an automated operator proved by its certificate (D-962), toward the Control
+Plane each group that keeps a volume follows: the memberships it reads and revokes, and the Data
+Plane streams whose frontier it reads.
 */ -}}
 {{- $base := include "permguard.partitionBase" . }}
 {{- $names := include "permguard.platformNames" . | fromJson }}
@@ -39,6 +42,15 @@ it follows, its Audit Plane's destination beside it, since the longest match app
 {{- with $memberships.data }}{{ $scopes = append $scopes (printf "data-plane-member@%s" .selector) }}{{ end }}
 {{- $rows = append $rows (list $g.identifier $g.control.identifier $scopes) }}
 {{- $rows = append $rows (list $g.identifier $audit (list "audit-member@plane/audit/*")) }}
+{{- end }}
+{{- end }}
+{{- if .Values.dataPlane.drainController.enabled }}
+{{- $reclaim := include "permguard.drainControllerIdentifier" . }}
+{{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
+{{- if and $g.persistence.enabled $g.control.identifier }}
+{{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
+{{- $rows = append $rows (list $reclaim $g.control.identifier (list (printf "membership.read,members.revoke@%s" $memberships.control.selector) (printf "membership.read,members.revoke,streams.read@%s" $g.selector))) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

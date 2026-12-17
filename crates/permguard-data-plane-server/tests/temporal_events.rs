@@ -846,6 +846,7 @@ async fn an_event_id_conflict_is_409_over_http_and_aborted_over_grpc() {
     let body = occurrence("s3");
     let proto = permguard_data_plane_server::v1::SubmitEventRequest {
         store: Some(permguard_data_plane_server::v1::EventStore {
+            tenant: String::new(),
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             profile: PROFILE.to_owned(),
@@ -1375,6 +1376,7 @@ async fn grpc_and_http_answer_the_same_submission_identically() {
 
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -1464,6 +1466,7 @@ async fn a_number_at_the_edge_of_the_domain_meets_the_same_outcome_over_both_tra
         };
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -3140,6 +3143,7 @@ when { Boom::Fail(context.input.document).ok == true };
         let body = read(200);
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -3245,6 +3249,7 @@ when { Boom::Fail(context.input.document).ok == true };
         let body = read(200);
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -3344,6 +3349,7 @@ async fn a_submission_without_event_submit_is_refused_before_anything_is_recorde
     };
     let proto = permguard_data_plane_server::v1::SubmitEventRequest {
         store: Some(permguard_data_plane_server::v1::EventStore {
+            tenant: String::new(),
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             profile: PROFILE.to_owned(),

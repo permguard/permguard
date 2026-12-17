@@ -476,10 +476,14 @@ dataPlane:
   #     certificate of an automated operator, a service account
   #     (`…/authority-plane/tenants/administration/service-account/<name>`) attested by an authority
   #     the Authority Plane trusts, never an access key (D-962); its own rights entry names
-  #     `membership.read` and `members.revoke` on the groups it drains, which it holds from
-  #     `production` on by its certificate alone; mounted read-only, root's and readable by the
-  #     pod's group alone. Its tokens, bound to that certificate, are obtained at the Authority
-  #     Plane the Platform Plane names (`platform`).
+  #     `membership.read` and `members.revoke` on the groups it drains, and `streams.read` on their
+  #     Data Plane selector, whose frontier it reads, which it holds from `production` on by its
+  #     certificate alone; mounted read-only, root's and readable by the pod's group alone. Its
+  #     tokens, bound to that certificate and asked for the Control Plane each group follows, are
+  #     obtained at the Authority Plane the Platform Plane names (`platform`).
+  #   identifier: that service account's identifier, the one URI SAN of its certificate; empty,
+  #     `…/authority-plane/tenants/administration/service-account/reclaim` of the partition.
+  #     `<release>-member-rights` states its rights entry toward each group's Control Plane.
   #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
   #     Platform and Authority Planes are proved under `platform.anchor`.
   # A record no required subscription acknowledges keeps the claim: decisions recorded before the
@@ -495,6 +499,7 @@ dataPlane:
     # The CLI image's digest, under `imageVerification`.
     digest: ""
     coordinator: ""
+    identifier: ""
     credential:
       secretName: ""
     tls:

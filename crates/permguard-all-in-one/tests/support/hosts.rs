@@ -264,7 +264,7 @@ pub fn control_plane(stem: &str, port: u16) -> String {
     format!(
         "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
          \x20   public:\n      {}\n",
-        public(port, "server", "attestation", "      "),
+        public(port, stem, "attestation", "      "),
     )
 }
 
@@ -277,7 +277,7 @@ pub fn data_plane(stem: &str, port: u16, peer: u16, control: &str) -> String {
          \x20   control: {{ url: \"https://localhost:{peer}\", identifier: \"{control}\" }}\n\
          \x20   mirrors: {{ enabled: \"true\", interval: 1s }}\n\
          \x20   decisions: {{ log: {{ enabled: \"true\" }} }}\n",
-        public(port, "server", "attestation", "      "),
+        public(port, stem, "attestation", "      "),
     )
 }
 

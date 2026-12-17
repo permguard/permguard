@@ -17,8 +17,9 @@
 # group scales `2 → 1`, and each step is named as it runs:
 #
 #   admin's key read out of the control plane's volume, as the chart's notes say
-#   the service account `reclaim` of `administration`, given the reads of the memberships and the
-#   streams toward every Host, its key a Secret
+#   the service account `reclaim` of `administration`, an automated operator proved by its
+#   certificate (D-962), attested by the run's authority, given the reads of the memberships and the
+#   streams toward the Control Plane the group follows, its certificate a Secret
 #   the controller creates a fenced drain Job for the retained claim
 #   the drain Job claims a new generation, recovers and prints a signed drain receipt
 #   a receipt the coordinator cannot vouch for keeps the claim (it holds no membership of the replica)
@@ -166,7 +167,7 @@ k exec "${pod}" -c admin-key -- sh -c 'rm /v/volume/spaces/*/data/admin.key'
 grep -q '^access_key: pgak_' "${pki}/admin.key" || fail "the volume held no key for admin"
 echo "admin's key read and removed from the volume"
 
-step "the service account reclaim of administration, given the reads it needs, its key a Secret"
+step "the service account reclaim of administration, proved by its certificate, given the reads it needs"
 # The operator works from a pod of the cluster, where the address the Platform Plane publishes for
 # the Authority Plane, the control plane's Service, answers.
 k run operator --image "${operator_image}" --image-pull-policy IfNotPresent --restart Never \
@@ -181,12 +182,25 @@ as_admin() {
         --secret-key-file /tmp/admin.key authority "$@"
 }
 for _ in $(seq 30); do as_admin whoami >/dev/null 2>&1 && break; sleep 2; done
+reclaim="${partition}/authority-plane/tenants/administration/service-account/reclaim"
 as_admin service-accounts create reclaim --tenant administration --description "the drain controller"
-as_admin rights set "${partition}/authority-plane/tenants/administration/service-account/reclaim" \
-    --resource "${partition}/host/" --scope "membership.read,streams.read@host"
-as_admin keys create reclaim --tenant administration --secret-out /tmp/reclaim.key
-k cp operator:/tmp/reclaim.key "${pki}/reclaim.key" >/dev/null
-k create secret generic reclaim-key --from-file=secret.key="${pki}/reclaim.key" >/dev/null
+# The run's authority attests the controller's certificate, never an access key (D-962).
+cat >"${pki}/reclaim-ca.yml" <<EOF
+id: e2e-operators
+format: x509
+anchor: { file: ./ca.crt }
+prefixes:
+  - ${reclaim}
+EOF
+k cp "${pki}/ca.crt" operator:/tmp/ca.crt >/dev/null
+k cp "${pki}/reclaim-ca.yml" operator:/tmp/reclaim-ca.yml >/dev/null
+as_admin attestations set --file /tmp/reclaim-ca.yml >/dev/null
+# The row the chart's `<release>-member-rights` states for it, toward the group's Control Plane.
+as_admin rights set "${reclaim}" --resource "${partition}/control-plane/local" \
+    --scope "membership.read,members.revoke@plane/control/*" \
+    --scope "membership.read,members.revoke,streams.read@plane/data/*"
+pki_issue "${pki}" reclaim "URI:${reclaim}" clientAuth
+pki_secret "${namespace}" reclaim-key "${pki}" reclaim
 helm upgrade "${release}" charts/permguard --namespace "${namespace}" --values "${values}" \
     --set dataPlane.drainController.enabled=true --wait --timeout 6m
 k get cronjob "${workload}-reclaim" >/dev/null || fail "no drain controller after the upgrade"

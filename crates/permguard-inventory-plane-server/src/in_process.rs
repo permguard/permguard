@@ -47,22 +47,24 @@ impl Coordinator for Coordinating {
 
     fn challenge(&self, registrant: Registrant) -> BoxFuture<'_, Result<String, Refusal>> {
         Box::pin(async move {
-            let called = self.registrants.call(registrant, self.inventory.own())?;
-            self.inventory
-                .challenge(&called.actor)
-                .map_err(|refusal| refusal.to_registration())
+            self.registrants
+                .acting(registrant, self.inventory.own(), |called| {
+                    self.inventory
+                        .challenge(&called.actor)
+                        .map_err(|refusal| refusal.to_registration())
+                })
         })
     }
 
     fn enroll<'a>(&'a self, enrollment: &'a [u8]) -> BoxFuture<'a, Result<(), Refusal>> {
         Box::pin(async move {
-            let called = self
-                .registrants
-                .call(Registrant::Host, self.inventory.own())?;
-            self.inventory
-                .enroll(&called.actor, enrollment)
-                .map(|_| ())
-                .map_err(|refusal| refusal.to_registration())
+            self.registrants
+                .acting(Registrant::Host, self.inventory.own(), |called| {
+                    self.inventory
+                        .enroll(&called.actor, enrollment)
+                        .map(|_| ())
+                        .map_err(|refusal| refusal.to_registration())
+                })
         })
     }
 
@@ -87,12 +89,12 @@ impl InventoryPlane for Coordinating {
         report: &'a [u8],
     ) -> BoxFuture<'a, Result<Ack, Refusal>> {
         Box::pin(async move {
-            let called = self
-                .registrants
-                .call(Registrant::Host, self.inventory.own())?;
-            self.inventory
-                .report(&called.actor, report)
-                .map_err(|refusal| refusal.to_registration())
+            self.registrants
+                .acting(Registrant::Host, self.inventory.own(), |called| {
+                    self.inventory
+                        .report(&called.actor, report)
+                        .map_err(|refusal| refusal.to_registration())
+                })
         })
     }
 
@@ -102,16 +104,16 @@ impl InventoryPlane for Coordinating {
         heartbeat: &'a Heartbeat,
     ) -> BoxFuture<'a, Result<Ack, Refusal>> {
         Box::pin(async move {
-            let called = self
-                .registrants
-                .call(Registrant::Host, self.inventory.own())?;
             let bytes = heartbeat.encode().map_err(|error| Refusal {
                 code: codes::common::INVALID_ARGUMENT,
                 reason: error.0,
             })?;
-            self.inventory
-                .heartbeat(&called.actor, &bytes)
-                .map_err(|refusal| refusal.to_registration())
+            self.registrants
+                .acting(Registrant::Host, self.inventory.own(), |called| {
+                    self.inventory
+                        .heartbeat(&called.actor, &bytes)
+                        .map_err(|refusal| refusal.to_registration())
+                })
         })
     }
 }

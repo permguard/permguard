@@ -49,6 +49,8 @@ const PREFIX: &str = "permguard://localhost/global/local";
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
 const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+/// The sequence of the test's report: past any the Host's own reporting reaches in a run.
+const SEQUENCE: u64 = 1_000_000;
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -465,12 +467,22 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
         stopping: false,
     };
     let audit = Rest::new(&dir, ports, &tokens, AUDIT_PLANE, "audit-plane.localhost");
-    let (status, answer) = audit.post(
-        "/host/v1/audit-ship/heartbeat",
-        "heartbeat",
-        &heartbeat(boot).encode().expect("encodes"),
+    // The registrar holds a registration before the Audit Plane keeps it beside its keys, which is
+    // what a heartbeat is checked against: heard once both hold it, within the wait.
+    let mut answer = serde_json::Value::Null;
+    wait_until(
+        &dir,
+        "the Host's heartbeat heard under its registration",
+        || {
+            let (status, heard) = audit.post(
+                "/host/v1/audit-ship/heartbeat",
+                "heartbeat",
+                &heartbeat(boot).encode().expect("encodes"),
+            );
+            answer = heard;
+            status == 200
+        },
     );
-    assert_eq!(status, 200, "{answer}\n{}", logged(&dir));
     let heard = HeartbeatAck::decode(&ack(&answer)).expect("an acknowledgement");
     assert_eq!(
         (heard.audit_plane.as_str(), heard.host_id),
@@ -513,7 +525,8 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     assert_eq!(code_of(&refused), "registration_stale");
 
     // 2. A report, whole, then a heartbeat standing for it; a heartbeat for no report held is
-    // refused, so the Host sends its report whole.
+    // refused, so the Host sends its report whole. At a sequence the Host's own reports, which run
+    // beside the test, never reach: theirs are older, and never answer for the test's.
     let inventory = Rest::new(
         &dir,
         ports,
@@ -526,7 +539,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
         host_id: host_bytes,
         boot_id: boot,
         generation: inventory::Generation::Claim(held.generation),
-        sequence: 1,
+        sequence: SEQUENCE,
         issued_at: 1_800_000_000,
         peer: Some(peer(ports, "localhost", "https")),
         spaces: Vec::new(),
@@ -547,7 +560,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let (status, answer) = inventory.post(
         "/host/v1/inventory-report/heartbeat",
         "heartbeat",
-        &report_heartbeat(1, inventory::digest(&bytes))
+        &report_heartbeat(SEQUENCE, inventory::digest(&bytes))
             .encode()
             .expect("encodes"),
     );
@@ -561,7 +574,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let taken = inventory::Ack::decode(&ack(&answer)).expect("an acknowledgement");
     assert_eq!(
         (taken.inventory_plane.as_str(), taken.sequence, taken.digest),
-        (INVENTORY_PLANE, 1, inventory::digest(&bytes))
+        (INVENTORY_PLANE, SEQUENCE, inventory::digest(&bytes))
     );
     let channel = grpc(
         &dir,
@@ -576,7 +589,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
         .run(
             "SharedPlaneService/ReportHeartbeat",
             client.report_heartbeat(proto::HeartbeatRequest {
-                heartbeat: report_heartbeat(2, inventory::digest(&bytes))
+                heartbeat: report_heartbeat(SEQUENCE + 1, inventory::digest(&bytes))
                     .encode()
                     .expect("encodes"),
             }),
@@ -585,7 +598,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let taken = inventory::Ack::decode(&over_grpc.ack).expect("an acknowledgement");
     assert_eq!(
         (taken.sequence, taken.digest),
-        (2, inventory::digest(&bytes))
+        (SEQUENCE + 1, inventory::digest(&bytes))
     );
 
     // 3. The Inventory Plane's token on the Audit Plane's route: no Audit Plane of this Host is

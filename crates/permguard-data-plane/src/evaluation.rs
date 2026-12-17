@@ -206,8 +206,8 @@ pub async fn evaluate(
             }
             // The tenant the request names, `application` when it names none: read, not looked
             // up, so a malformed one is the caller's to fix before anything is authorized.
-            let tenant =
-                crate::authz::gate::tenant_of(wire.tenant.as_deref()).map_err(Refused::Failed)?;
+            let tenant = permguard_core::identifier::Tenant::named(wire.tenant.as_deref())
+                .map_err(Refused::Failed)?;
             // Authorization before evaluation, and before the mirror is looked up (WP-2.4, P8).
             let authorized = crate::authz::gate::evaluation(
                 services.authorization,
@@ -241,12 +241,21 @@ pub async fn evaluate(
             }
             #[cfg(feature = "event-evidence")]
             {
+                // The tenant the submission names beside its zone, `application` when it names
+                // none, read before anything is authorized, as a decision request's is.
+                let tenant = permguard_core::identifier::Tenant::named(
+                    wire.store
+                        .as_ref()
+                        .and_then(|store| store.tenant.as_deref()),
+                )
+                .map_err(Refused::Failed)?;
                 // Authorization before anything is read or written, and the source the occurrence
                 // is recorded under: the principal the gate authorized (WP-6.2a).
                 let (source, authorized) = crate::temporal::gate(
                     services.authorization,
                     actor,
                     submitter.decider(),
+                    tenant,
                     &wire,
                 )
                 .map_err(Refused::Denied)?;
@@ -255,7 +264,7 @@ pub async fn evaluate(
                 if let Some(ids) = &authorized {
                     crate::authz::gate::unexpired(
                         submitter.root(),
-                        None,
+                        tenant,
                         ids,
                         submitter.decider().expire_after(),
                     )

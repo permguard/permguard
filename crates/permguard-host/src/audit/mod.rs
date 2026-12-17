@@ -758,12 +758,13 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("host.membership.verified", HOST),
     mutation("host.membership.orphaned", HOST),
     // Every operation of a coordinating side, its journal entries whole, with the space's
-    // `security_seq`, so `restore reconcile` replays it (`req1-iam-community.md` Restore and
-    // clone).
+    // `security_seq`, in that space's own trail, never the Host's, so `restore reconcile` replays
+    // it with the space's other records (`req1-iam-community.md` Restore and clone; Audit Plane,
+    // "kept apart from each space's trail").
     ActionSchema {
         action: crate::membership::security::AUDIT_RECORDED,
         class: Class::Security,
-        root: HOST,
+        root: SPACE,
         facts: &[
             ("change", FactType::Text(16)),
             ("after", FactType::Text(48 * 1024)),

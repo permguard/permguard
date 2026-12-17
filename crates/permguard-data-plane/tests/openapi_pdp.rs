@@ -306,6 +306,7 @@ fn test_pdp_temporal_v1alpha1_document_describes_what_the_wire_types_serialise()
 
     let request = SubmitRequest {
         store: Some(StoreBody {
+            tenant: Some("application".to_owned()),
             zone: Some("zone".to_owned()),
             ledger: Some("ledger".to_owned()),
             profile: Some("sessions".to_owned()),

@@ -52,22 +52,24 @@ impl Coordinator for Coordinating {
 
     fn challenge(&self, registrant: Registrant) -> BoxFuture<'_, Result<String, Refusal>> {
         Box::pin(async move {
-            let called = self.registrants.call(registrant, self.plane.identifier())?;
-            self.plane
-                .challenge(&called.actor)
-                .map_err(|refusal| refused(&refusal))
+            self.registrants
+                .acting(registrant, self.plane.identifier(), |called| {
+                    self.plane
+                        .challenge(&called.actor)
+                        .map_err(|refusal| refused(&refusal))
+                })
         })
     }
 
     fn enroll<'a>(&'a self, enrollment: &'a [u8]) -> BoxFuture<'a, Result<(), Refusal>> {
         Box::pin(async move {
-            let called = self
-                .registrants
-                .call(Registrant::Host, self.plane.identifier())?;
-            self.plane
-                .enroll(&called.actor, enrollment)
-                .map(|_| ())
-                .map_err(|refusal| refused(&refusal))
+            self.registrants
+                .acting(Registrant::Host, self.plane.identifier(), |called| {
+                    self.plane
+                        .enroll(&called.actor, enrollment)
+                        .map(|_| ())
+                        .map_err(|refusal| refused(&refusal))
+                })
         })
     }
 
@@ -77,11 +79,13 @@ impl Coordinator for Coordinating {
         registration: &'a [u8],
     ) -> BoxFuture<'a, Result<String, Refusal>> {
         Box::pin(async move {
-            let called = self.registrants.call(registrant, self.plane.identifier())?;
-            self.plane
-                .register_keys(&called.actor, &called.attestation, registration)
-                .map(|registered| registered.digest)
-                .map_err(|refusal| refused(&refusal))
+            self.registrants
+                .acting(registrant, self.plane.identifier(), |called| {
+                    self.plane
+                        .register_keys(&called.actor, &called.attestation, registration)
+                        .map(|registered| registered.digest)
+                        .map_err(|refusal| refused(&refusal))
+                })
         })
     }
 }
@@ -100,9 +104,11 @@ impl Link for Coordinating {
                     Registrant::Space(permguard_host::spaces::PlaneId::from_bytes(plane_id))
                 }
             };
-            let called = self.registrants.call(registrant, self.plane.identifier())?;
-            accept(&self.plane, &called.actor, &called.attestation, batch)
-                .map_err(|refusal| refused(&refusal))
+            self.registrants
+                .acting(registrant, self.plane.identifier(), |called| {
+                    accept(&self.plane, &called.actor, &called.attestation, batch)
+                        .map_err(|refusal| refused(&refusal))
+                })
         })
     }
 
@@ -112,12 +118,12 @@ impl Link for Coordinating {
         heartbeat: &'a Heartbeat,
     ) -> BoxFuture<'a, Result<HeartbeatAck, Refusal>> {
         Box::pin(async move {
-            let called = self
-                .registrants
-                .call(Registrant::Host, self.plane.identifier())?;
-            self.plane
-                .heartbeat(&called.actor, &called.attestation, heartbeat)
-                .map_err(|refusal| refused(&refusal))
+            self.registrants
+                .acting(Registrant::Host, self.plane.identifier(), |called| {
+                    self.plane
+                        .heartbeat(&called.actor, &called.attestation, heartbeat)
+                        .map_err(|refusal| refused(&refusal))
+                })
         })
     }
 }

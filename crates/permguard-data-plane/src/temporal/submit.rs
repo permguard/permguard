@@ -13,6 +13,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use permguard_core::identifier::Tenant;
 use permguard_core::{ApiError, ErrorClass};
 use permguard_events::index::JournalError;
 use permguard_events::record::{RECORD_TYPE, Record, occurrence_digest_of};
@@ -473,6 +474,7 @@ impl Submitter {
         // this plane took, separate from how long the transport took.
         let started_at = Instant::now();
         let Read {
+            tenant,
             zone,
             ledger,
             profile,
@@ -494,7 +496,7 @@ impl Submitter {
         //
         // Resolved from the mirror's identity file rather than by loading the profile, because a
         // settled retry has to be answerable when the profile it was decided under is gone.
-        let mirror = permguard_data_plane_mirror_of(self.decider.root(), &zone, &ledger)?;
+        let mirror = permguard_data_plane_mirror_of(self.decider.root(), tenant, &zone, &ledger)?;
         let zone = mirror.identity.zone_id.clone();
         let ledger = mirror.identity.ledger_id.clone();
         // A mirror replaced between the gate and here never widens the grant (WP-6.2a, as the
@@ -541,7 +543,10 @@ impl Submitter {
             return Ok(settled);
         }
 
-        let loaded = self.decider.loaded(None, &zone, &ledger, &profile).await?;
+        let loaded = self
+            .decider
+            .loaded(Some(tenant), &zone, &ledger, &profile)
+            .await?;
         // Everything synchronous the submission does — validating the occurrence against every
         // addressed partition, appending it, taking its turn, rebuilding the history and evaluating
         // it — runs here, on the shared blocking pool, as one unit.
@@ -2830,6 +2835,16 @@ impl Submitter {
                     )
                 })
         };
+        let tenant = permguard_core::identifier::Tenant::named(store.tenant.as_deref())
+            .inspect_err(|_| {
+                self.metrics.count(
+                    &measure::REFUSALS,
+                    &[(
+                        permguard_core::metrics::labels::REASON,
+                        permguard_core::codes::common::INVALID_ARGUMENT,
+                    )],
+                );
+            })?;
         let zone = named(&store.zone, "zone")?;
         let ledger = named(&store.ledger, "ledger")?;
         let profile = store
@@ -2886,6 +2901,7 @@ impl Submitter {
         .map_err(|why| malformed(why.code, why.message))?;
 
         Ok(Read {
+            tenant,
             zone,
             ledger,
             profile,
@@ -3146,6 +3162,8 @@ fn window_of(checks: &[Verified<'_>], occurrence: &Occurrence) -> Option<(i64, i
 
 /// A submission, read.
 struct Read {
+    /// The tenant the store is named in, `application` when the request names none.
+    tenant: Tenant,
     zone: String,
     ledger: String,
     profile: String,
@@ -3333,15 +3351,16 @@ fn reason_of(outcome: &permguard_languages::evaluate::Outcome) -> temporal::Reas
 /// have been updated or removed since.
 fn permguard_data_plane_mirror_of(
     root: Option<&std::path::Path>,
+    tenant: Tenant,
     zone: &str,
     ledger: &str,
 ) -> Result<crate::authz::store::Mirror, ApiError> {
     if let Some(root) = root
-        && !crate::authz::store::contested(root, zone, ledger).is_empty()
+        && !crate::authz::store::contested_in(root, Some(tenant), zone, ledger).is_empty()
     {
         return Err(crate::authz::decide::contested_ledger(root, zone, ledger));
     }
-    root.and_then(|root| crate::authz::store::find(root, zone, ledger))
+    root.and_then(|root| crate::authz::store::find_in(root, Some(tenant), zone, ledger))
         .ok_or_else(|| {
             ApiError::new(
                 ErrorClass::NotFound,

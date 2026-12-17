@@ -560,14 +560,7 @@ fn invalid(message: impl Into<String>) -> Refusal {
 
 /// A tenant as a call names it: its canonical form, `application` when it names none.
 pub fn tenant_of(named: Option<&str>) -> Result<Tenant, Refusal> {
-    match named.filter(|named| !named.is_empty()) {
-        None => Ok(Tenant::Application),
-        Some(named) => Tenant::parse(named).ok_or_else(|| {
-            invalid(format!(
-                "`{named}` is not a tenant: `administration`, `application` or a UUID in lower case"
-            ))
-        }),
-    }
+    Tenant::named(named).map_err(Refusal::from)
 }
 
 impl Fences {

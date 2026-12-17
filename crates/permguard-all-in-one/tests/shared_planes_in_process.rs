@@ -750,6 +750,25 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     });
     let before = registry(&dir, Kind::AuditPlane).spaces;
 
+    // A change of the Hosts' rights revokes every token of theirs (Revocation): once the Audit
+    // Plane holds the revocation, past `revocation.refresh`, the Host's last word at the stop is
+    // refused with the token it holds, and asks a new one.
+    cli(
+        &dir,
+        ports,
+        &[
+            "authority",
+            "rights",
+            "set",
+            &format!("{PREFIX}/host/"),
+            "--resource",
+            &format!("{PREFIX}/control-plane/local"),
+            "--scope",
+            "hosts.enroll@plane/control/*",
+        ],
+    );
+    std::thread::sleep(Duration::from_secs(6));
+
     // A graceful stop: the process is asked to stop, and does.
     let stopped = std::process::Command::new("kill")
         .args(["-TERM", &running.0.id().to_string()])

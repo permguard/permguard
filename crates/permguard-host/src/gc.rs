@@ -103,6 +103,39 @@ impl std::fmt::Display for GcError {
     }
 }
 
+/// The tenant a `tenant` job's `scope` names on the Plane `plane`, `plane/<plane>/tenant/<tenant>`,
+/// never a fixed one: `administration` and `application` are never deleted (Tenants on the
+/// volume). `what` names the Plane in the refusal.
+pub fn deleted_tenant(
+    scope: &Resource,
+    plane: &str,
+    what: &str,
+) -> Result<permguard_core::identifier::Tenant, GcError> {
+    use permguard_core::identifier::Tenant;
+    let tenant = match scope {
+        Resource::Tenant {
+            plane: named,
+            tenant,
+        } if named == plane => *tenant,
+        other => {
+            return Err(GcError::Refused {
+                code: permguard_core::codes::common::INVALID_ARGUMENT,
+                why: format!(
+                    "the job deletes a tenant of {what}, `plane/{plane}/tenant/<tenant>`, not \
+                     `{other}`"
+                ),
+            });
+        }
+    };
+    if matches!(tenant, Tenant::Administration | Tenant::Application) {
+        return Err(GcError::Refused {
+            code: permguard_core::codes::common::INVALID_ARGUMENT,
+            why: format!("`{tenant}` is a fixed tenant: it is never deleted"),
+        });
+    }
+    Ok(tenant)
+}
+
 /// A job a Plane provides. `scope` is the Plane, or a zone or ledger of it, as the plan named it.
 pub trait GcJob: Send + Sync {
     /// What a run would remove now, and what it would keep and why. Changes nothing.

@@ -563,8 +563,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
             commands::host_ops::gc_command(&globals, space.as_deref(), action, &trace)
         }
         Command::Reclaim {
+            space,
             action: crate::args::ReclaimAction::Run(args),
-        } => commands::reclaim::run(&globals, &trace, args),
+        } => commands::reclaim::run(&globals, space.as_deref(), &trace, args),
         Command::Evidence {
             action: crate::args::EvidenceAction::RotateCursorRoot { store },
             server_config,

@@ -155,6 +155,7 @@ pub fn from_proto(
 
     Ok(SubmitRequest {
         store: request.store.map(|store| StoreBody {
+            tenant: some(store.tenant),
             zone: some(store.zone),
             ledger: some(store.ledger),
             profile: some(store.profile),

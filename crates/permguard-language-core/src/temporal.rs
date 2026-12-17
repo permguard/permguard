@@ -66,6 +66,10 @@ pub struct SubmitRequest {
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreBody {
+    /// The tenant the zone belongs to, `application` when absent: the zone and the ledger are
+    /// looked for among that tenant's alone.
+    #[serde(default)]
+    pub tenant: Option<String>,
     #[serde(default)]
     pub zone: Option<String>,
     #[serde(default)]

@@ -63,28 +63,9 @@ fn incomplete(why: impl Into<String>) -> GcError {
     }
 }
 
-/// The tenant `scope` names on this Plane: `plane/control/tenant/<tenant>`, never a fixed one.
+/// The tenant `scope` names on this Plane, never a fixed one.
 fn tenant_of(scope: &Resource) -> Result<Tenant, GcError> {
-    let tenant = match scope {
-        Resource::Tenant { plane, tenant } if plane == crate::PLANE => *tenant,
-        other => {
-            return Err(GcError::Refused {
-                code: codes::common::INVALID_ARGUMENT,
-                why: format!(
-                    "the job deletes a tenant of this Control Plane, `plane/{}/tenant/<tenant>`, \
-                     not `{other}`",
-                    crate::PLANE
-                ),
-            });
-        }
-    };
-    if matches!(tenant, Tenant::Administration | Tenant::Application) {
-        return Err(GcError::Refused {
-            code: codes::common::INVALID_ARGUMENT,
-            why: format!("`{tenant}` is a fixed tenant: it is never deleted"),
-        });
-    }
-    Ok(tenant)
+    permguard_host::gc::deleted_tenant(scope, crate::PLANE, "this Control Plane")
 }
 
 impl TenantJob {

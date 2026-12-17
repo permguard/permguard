@@ -411,7 +411,7 @@ impl HostApi {
         id: &[u8; 16],
         reason: &str,
     ) -> Result<ControlEnded, Refusal> {
-        let memberships = self.holding(id).ok_or_else(|| {
+        let memberships = self.holding_as_member(id).ok_or_else(|| {
             refusal_of(crate::membership::MembershipError::Unknown(format!(
                 "no membership `{}`",
                 uuid_text(id)

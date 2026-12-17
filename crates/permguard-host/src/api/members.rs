@@ -1459,6 +1459,17 @@ impl HostApi {
             .find(|side| side.store.membership(id).is_some())
     }
 
+    /// The side that follows the membership `id` as its member: on a Host that runs both sides of
+    /// a membership, a Control Plane and the Data Plane that follows it, the coordinator's side
+    /// holds the same membership and never acts as its member.
+    pub(super) fn holding_as_member(&self, id: &[u8; 16]) -> Option<&MembershipService> {
+        self.sides().find(|side| {
+            side.store
+                .membership(id)
+                .is_some_and(|held| held.role == Role::Member)
+        })
+    }
+
     /// The side a call naming the membership `id` is about: the space its token is for, else the
     /// side that holds it, so a Host token names one membership on a Host of several sides.
     fn side_of_member(&self, actor: &Actor, id: &[u8; 16]) -> Result<&MembershipService, Refusal> {
@@ -2747,9 +2758,9 @@ impl HostApi {
         principal: &permguard_core::authz::Principal,
         id: &[u8; 16],
     ) -> Result<crate::membership::Held, String> {
-        let memberships = self.holding(id).ok_or_else(|| {
+        let memberships = self.holding_as_member(id).ok_or_else(|| {
             format!(
-                "no side of this Host holds the membership {}",
+                "no side of this Host follows the membership {}",
                 uuid_text(id)
             )
         })?;
@@ -3395,13 +3406,13 @@ impl HostApi {
                 reason: denial.message().to_owned(),
             },
         };
-        // The side that holds the task's membership: the space whose mirrors it feeds.
-        let memberships =
-            self.holding(&task.membership_id)
-                .ok_or_else(|| crate::composition::MirrorRefusal {
-                    code: codes::host::MEMBERSHIP_UNKNOWN.to_owned(),
-                    reason: "no side of this Host holds the task's membership".to_owned(),
-                })?;
+        // The side that follows the task's membership: the space whose mirrors it feeds.
+        let memberships = self.holding_as_member(&task.membership_id).ok_or_else(|| {
+            crate::composition::MirrorRefusal {
+                code: codes::host::MEMBERSHIP_UNKNOWN.to_owned(),
+                reason: "no side of this Host holds the task's membership".to_owned(),
+            }
+        })?;
         let connector = Self::connector_of(memberships).map_err(refused)?;
         let member = self
             .acting_member(memberships, connector)
@@ -3693,7 +3704,7 @@ impl HostApi {
     /// its approval or its rejection, read by this Host without an operator.
     pub async fn sync_joined(&self, id: &str) -> Result<MemberView, Refusal> {
         let id = id_of(id)?;
-        let memberships = self.holding(&id).ok_or_else(|| {
+        let memberships = self.holding_as_member(&id).ok_or_else(|| {
             refusal_of(MembershipError::Unknown(format!(
                 "no membership `{}`",
                 uuid_text(&id)

@@ -2362,7 +2362,15 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
         after("--selector"),
         "app.kubernetes.io/instance=permguard,app.kubernetes.io/component=data-plane,permguard.com/group=billing"
     );
-    assert!(args.windows(2).any(|pair| pair == ["reclaim", "run"]));
+    // Its tokens asked for the Control Plane the group follows, whose side coordinates the
+    // memberships it reads (D-WP79-5, D-WP41-5).
+    assert!(args.windows(4).any(|four| four
+        == [
+            "reclaim",
+            "--space",
+            "permguard://acme.com/global/eu-west-1/control-plane/main",
+            "run"
+        ]));
     // An automated operator on the coordinator (D-962): a service account proved by its
     // certificate, never an access key, its tokens from the Authority Plane the Platform Plane
     // names, proved under the platform's anchor.
@@ -2432,6 +2440,77 @@ fn the_drain_controller_renders_a_fenced_recovery_job_and_least_privilege() {
         ])
     );
     assert!(rendered.all("ClusterRole").is_empty());
+}
+
+/// D-962, D-WP79-5: the drain controller, an automated operator of `administration` proved by its
+/// certificate, gets its rights row stated toward the Control Plane each group that keeps a volume
+/// follows: the memberships it reads and revokes, and the Data Plane streams whose frontier it reads;
+/// it is named by its service account's identifier, `reclaim` unless stated.
+#[test]
+fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
+    let groups = "  groups:\n    - name: billing\n      selector: plane/data/tenant/application/profile/native/zone/z1/*\n";
+    let script = |values: &str| {
+        render(values).get("ConfigMap", "permguard-member-rights")["data"]["rights.sh"]
+            .as_str()
+            .expect("the script")
+            .to_owned()
+    };
+    let base = "permguard://acme.com/global/eu-west-1";
+    let row = |reclaim: &str| {
+        format!(
+            "permguard \"$@\" authority rights set {reclaim} --resource {base}/control-plane/main --scope 'membership.read,members.revoke@plane/control/tenant/application/profile/native/zone/z1/*' --scope 'membership.read,members.revoke,streams.read@plane/data/tenant/application/profile/native/zone/z1/*'"
+        )
+    };
+    let stated = script(&with_controller(groups));
+    let default = format!("{base}/authority-plane/tenants/administration/service-account/reclaim");
+    assert!(
+        stated.lines().any(|line| line.trim() == row(&default)),
+        "{stated}"
+    );
+    let named = format!("{base}/authority-plane/tenants/administration/service-account/drain");
+    let stated = script(&with_controller(groups).replace(
+        "drainController: { enabled: true,",
+        &format!("drainController: {{ enabled: true, identifier: {named},"),
+    ));
+    assert!(
+        stated.lines().any(|line| line.trim() == row(&named)),
+        "{stated}"
+    );
+    // Without the controller, no such row.
+    assert!(!script(&format!("dataPlane:\n{groups}")).contains("service-account/reclaim"));
+    // A person, or a service account of a tenant, is no automated operator of the platform.
+    refused(
+        &with_controller(groups).replace(
+            "drainController: { enabled: true,",
+            &format!(
+                "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/service-account/drain,"
+            ),
+        ),
+        "a service account of administration",
+    );
+}
+
+/// D-961: the Platform Plane's listener signs with a key the Host's custody holds, so the chart runs
+/// it from `production` with its attestation's key in custody, and keeps refusing a key from its
+/// Secret there.
+#[test]
+fn d_961_a_platform_plane_runs_from_production_with_its_key_in_custody() {
+    let values = "platform: { url: \"\" }\nplatformPlane:\n  enabled: true\n  attestations: { host: { secretName: pp-host, key: \"pkcs11:pp-host\" }, platform: { secretName: pp, key: \"kms:pp\" } }\n  audit: { peer: \"https://a:5445\", url: \"https://a:9443\" }\n  inventory: { peer: \"https://i:5445\", url: \"https://i:10443\" }\n";
+    let rendered = render(values);
+    let config = rendered.config("permguard-platform-plane");
+    assert_eq!(config["assurance"]["profile"], "production");
+    assert_eq!(
+        config["platformPlane"]["attestation"],
+        json!({
+            "cert": "/etc/permguard-attestation/platform/tls.crt",
+            "key": "kms:pp",
+            "chain": "/etc/permguard-attestation/platform/ca.crt"
+        })
+    );
+    refused(
+        &values.replace("key: \"kms:pp\"", "key: \"\""),
+        "platformPlane.attestations.platform takes its key from its Secret",
+    );
 }
 
 #[test]

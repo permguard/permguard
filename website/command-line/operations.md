@@ -754,23 +754,29 @@ permguard gc tenant run --space permguard://acme.com/global/eu-west-1/authority-
 Reclaims the storage of Data Plane replicas removed from a group, once each is drained: one pass, on Kubernetes.
 
 ```sh
-permguard reclaim run [OPTIONS] --selector <SELECTOR> --job-template <FILE>
+permguard reclaim [--space <IDENTIFIER>] run [OPTIONS] --selector <SELECTOR> --job-template <FILE>
 ```
 
-| Flag                       | Meaning                                                                                |
-| -------------------------- | -------------------------------------------------------------------------------------- |
-| `--selector <SELECTOR>`    | the label selector of the group's workloads and their claims                           |
-| `--job-template <FILE>`    | the drain Job manifest, JSON, with `__CLAIM__`, `__JOB__` and `__ORDINAL__` to fill in |
-| `--namespace <NAMESPACE>`  | the namespace; the ServiceAccount's own when absent                                    |
-| `--kube-api <URL>`         | the Kubernetes API, when not the cluster this runs in                                  |
-| `--kube-token-file <FILE>` | the bearer token for `--kube-api`                                                      |
-| `--kube-ca <FILE>`         | the CA `--kube-api` is verified against                                                |
+| Flag                       | Meaning                                                                                 |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>`     | the coordinator's space, the Control Plane the group follows: the token is asked for it |
+| `--selector <SELECTOR>`    | the label selector of the group's workloads and their claims                            |
+| `--job-template <FILE>`    | the drain Job manifest, JSON, with `__CLAIM__`, `__JOB__` and `__ORDINAL__` to fill in  |
+| `--namespace <NAMESPACE>`  | the namespace; the ServiceAccount's own when absent                                     |
+| `--kube-api <URL>`         | the Kubernetes API, when not the cluster this runs in                                   |
+| `--kube-token-file <FILE>` | the bearer token for `--kube-api`                                                       |
+| `--kube-ca <FILE>`         | the CA `--kube-api` is verified against                                                 |
 
 ```sh
-permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run \
+permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
+  --tls-cert-file reclaim.crt --tls-key-file reclaim.key \
+  reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run \
   --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing \
   --job-template /etc/permguard-reclaim/job.json
 ```
+
+The controller is an automated operator: a service account of `administration` proved by its certificate, never an access key.
+Its rights entry names `membership.read` and `members.revoke` on the groups it drains, and `streams.read` on their Data Plane selector, toward the Control Plane they follow.
 
 Each removed replica's storage is drained first, and deleted only on proof.
 

@@ -194,7 +194,7 @@ fn configure_control(dir: &Path, ports: Ports) {
              runtime:\n  planes: [control]\n\
              controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }} }}\n",
+             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: attestation }} }}\n",
             common = common(ports),
             host = free_port(),
             admin = ports.control_admin,

@@ -200,6 +200,34 @@ impl Registrants {
         })
     }
 
+    /// What `act` answers for `registrant`'s call toward `coordinator`, made once more with a new
+    /// token when the token is refused (`unauthenticated`), by this process's authenticator or by
+    /// the coordinator: a change of the rights revokes the tokens of every identifier whose rights
+    /// it changes, and a call refused at authentication applied nothing
+    /// (`req1-iam-community.md` Revocation; D-WP41-3).
+    pub fn acting<T>(
+        &self,
+        registrant: Registrant,
+        coordinator: &Identifier,
+        act: impl Fn(&Called) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let attempt = || {
+            self.call(registrant, coordinator)
+                .and_then(|called| act(&called))
+        };
+        match attempt() {
+            Err(refusal) if refusal.code == codes::common::UNAUTHENTICATED => {
+                if let Some(attestation) = self.attestation(registrant)
+                    && let Ok(source) = self.source(attestation.space)
+                {
+                    source.forget();
+                }
+                attempt()
+            }
+            answered => answered,
+        }
+    }
+
     /// `registrant`'s call toward `coordinator`: a token the Authority Plane issued it toward the
     /// coordinator, bound to its certificate, verified by the process's authenticator with that
     /// certificate on the attestation profile, as an `attestation` listener verifies it.

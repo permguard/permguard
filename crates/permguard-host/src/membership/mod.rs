@@ -1409,7 +1409,9 @@ impl Store {
                     .in_operation(applying.operation_id().as_bytes(), AuditPhase::Intent)
                     .with_outcome(AuditOutcome::Ok)
                     .on(&target)
+                    // A coordinating side is a Control Plane's: its space's trail, under its root.
                     .in_space(*numbering.space.as_bytes())
+                    .in_resource(crate::audit::CONTROL)
                     .with_facts(&facts),
             )
             .map_err(|error| {

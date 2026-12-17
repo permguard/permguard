@@ -3329,3 +3329,93 @@ async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_befor
     );
     drop(volume);
 }
+
+/// Memberships, Membership sides: on a Host that runs both sides of one membership, a Control
+/// Plane and the Data Plane that follows it, the coordinator's side holds the same membership and
+/// never acts as its member: the member's task sessions, its sync and its own revocation are the
+/// member side's, whatever order the sides are composed in.
+#[tokio::test]
+async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side() {
+    let root = scratch("members-both-sides");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    use crate::membership::tests::{enrolling, maker, new_grant, request};
+    let (coordinator, member) = (Host::new("both-sides-c"), Host::new("both-sides-m"));
+    member.store.join_as_before_the_rule();
+    let now = permguard_core::time::unix_now();
+    let grant = coordinator
+        .store
+        .check_grant(
+            &coordinator.control_space(),
+            new_grant(vec![decisions("plane/data/*")]),
+            &maker(),
+            now,
+        )
+        .expect("the grant checks");
+    coordinator
+        .store
+        .record_grant(&Applying::for_tests(0x50), &grant, now)
+        .expect("granted");
+    let (verified, registered, space, presentation) = (
+        member.verified(),
+        member.member(),
+        coordinator.control_space(),
+        member.presentation(),
+    );
+    let (pending, _) = coordinator
+        .store
+        .check_join(
+            &coordinator.coordinator(),
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&member),
+            now,
+        )
+        .expect("the join checks")
+        .new
+        .remove(0);
+    coordinator
+        .store
+        .enroll(
+            &Applying::for_tests(0x52),
+            std::slice::from_ref(&pending),
+            now,
+        )
+        .expect("enrolled as its coordinator");
+    member
+        .store
+        .join(&Applying::for_tests(0x51), &pending, now)
+        .expect("joined as its member");
+    let id = pending.membership_id;
+    let data = Arc::clone(&api.memberships[0]);
+    let side = |store: &Arc<crate::membership::Store>, plane: u8| {
+        Arc::new(MembershipService {
+            space: crate::spaces::Space::new(
+                crate::spaces::PlaneId::from_bytes([plane; 16]),
+                data.space.identifier().clone(),
+            )
+            .expect("a space"),
+            store: Arc::clone(store),
+            capabilities: data.capabilities.clone(),
+            connector: None,
+            control: None,
+            appraisal: crate::membership::appraisal::tests::appraisal(),
+            live: Arc::default(),
+            shipping: None,
+            importing: None,
+        })
+    };
+    // The coordinator's side first: what holds the membership of any role finds it.
+    api.memberships = vec![side(&coordinator.store, 0x61), side(&member.store, 0x62)];
+    assert_eq!(
+        api.holding(&id).expect("held").space.plane_id(),
+        crate::spaces::PlaneId::from_bytes([0x61; 16])
+    );
+    assert_eq!(
+        api.holding_as_member(&id)
+            .expect("followed")
+            .space
+            .plane_id(),
+        crate::spaces::PlaneId::from_bytes([0x62; 16]),
+        "the member's side, never the coordinator's"
+    );
+    drop(volume);
+}

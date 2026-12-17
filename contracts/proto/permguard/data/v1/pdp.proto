@@ -303,6 +303,11 @@ message EventStore {
   // Which of the ledger's profiles. `default` when empty, and it must be a
   // profile of this interface's type.
   string profile = 3;
+  // The tenant the zone belongs to: `administration`, `application` or a UUID
+  // in lower case; `application` when empty. The zone and the ledger are
+  // looked for among that tenant's alone: one of another tenant is, to this
+  // submission, one the plane does not serve.
+  string tenant = 4;
 }
 
 // The typed occurrence: which registered contract it is, and its payload.

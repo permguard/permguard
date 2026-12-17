@@ -431,14 +431,15 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Authorizes `event.submit` on the store `request` names, before anything is read or written,
-/// and answers the source the occurrence is recorded under with the ids authorized (WP-6.2a,
+/// Authorizes `event.submit` on the store `request` names in `tenant`, the one it names beside its
+/// zone, before anything is read or written, and answers the source the occurrence is recorded under with the ids authorized (WP-6.2a,
 /// owner decision of 2026-10-18): the principal the gate authorized, never a value the caller
 /// writes.
 pub(crate) fn gate(
     authorization: &permguard_host::composition::Authorization,
     actor: &permguard_core::authz::Actor,
     decider: &crate::authz::decide::Decider,
+    tenant: permguard_core::identifier::Tenant,
     request: &permguard_languages::temporal::SubmitRequest,
 ) -> Result<(String, Option<(String, String)>), permguard_core::AccessDenial> {
     let store = request.store.as_ref();
@@ -447,6 +448,7 @@ pub(crate) fn gate(
         actor,
         decider.root(),
         decider.fence_timeout(),
+        tenant,
         store.and_then(|store| store.zone.as_deref()),
         store.and_then(|store| store.ledger.as_deref()),
     )?;

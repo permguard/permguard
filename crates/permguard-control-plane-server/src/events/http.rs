@@ -253,7 +253,7 @@ fn asked_of(query: Option<&str>, names: &[&str]) -> Result<Asked, ApiError> {
         limit_bytes: None,
         proof: false,
         filters: Filters::default(),
-        tenant: crate::query::tenant_of(query.value("tenant").as_deref())?,
+        tenant: permguard_core::identifier::Tenant::named(query.value("tenant").as_deref())?,
         query: crate::query::Query::default(),
     };
     if names.contains(&"from") {

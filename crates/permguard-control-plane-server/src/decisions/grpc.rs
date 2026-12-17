@@ -76,7 +76,7 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
             ));
         }
 
-        let tenant = crate::query::tenant_of(Some(&asked.tenant))
+        let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))
             .map_err(|error| api_status(&error, self.0.disclosure))?;
         let (facade, disclosure) = (self.0.clone(), self.0.disclosure);
         let view = tokio::task::spawn_blocking(move || {
@@ -131,7 +131,7 @@ impl DecisionLog for crate::served::Served<DecisionFacade> {
     async fn read(&self, request: Request<ReadRequest>) -> Result<Response<ReadResponse>, Status> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let tenant = crate::query::tenant_of(Some(&asked.tenant))
+        let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))
             .map_err(|error| api_status(&error, self.0.disclosure))?;
         let scope = if !asked.pdp.is_empty() && !asked.instance.is_empty() {
             Scope::Stream {

@@ -165,6 +165,26 @@ impl Tenant {
             _ => Uuid::parse(text).map(Self::Id),
         }
     }
+
+    /// The tenant a call names beside its zone: its canonical form, `application` when it names
+    /// none or an empty one (`req1-iam-community.md` Tenants; CL CLI, "`--tenant` … is
+    /// `application` when left out"). Anything else than `administration`, `application` or a
+    /// UUID in lower case is refused `invalid_argument`, before anything is authorized.
+    pub fn named(named: Option<&str>) -> Result<Self, crate::ApiError> {
+        match named.filter(|named| !named.is_empty()) {
+            None => Ok(Self::Application),
+            Some(named) => Self::parse(named).ok_or_else(|| {
+                crate::ApiError::new(
+                    crate::ErrorClass::Validation,
+                    crate::codes::common::INVALID_ARGUMENT,
+                    format!(
+                        "`{named}` is not a tenant: `administration`, `application` or a UUID in \
+                         lower case"
+                    ),
+                )
+            }),
+        }
+    }
 }
 
 impl fmt::Display for Tenant {

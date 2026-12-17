@@ -534,6 +534,11 @@ pub enum Command {
     /// the coordinator. The controller runs on Kubernetes: the retained volume claims above the
     /// replica count, each drained by a Job made from a template.
     Reclaim {
+        /// The coordinator's space, the Control Plane the group follows, by its identifier: the
+        /// token's resource at the Host's Operations API, whose side holds the memberships and
+        /// the frontier read.
+        #[arg(long, global = true, value_name = "IDENTIFIER")]
+        space: Option<String>,
         #[command(subcommand)]
         action: ReclaimAction,
     },
@@ -3414,9 +3419,10 @@ pub enum ReclaimAction {
     /// Creates the drain Job of each retained claim above the replicas, and deletes a claim only
     /// when its Job printed a drain receipt that verifies under the member's pin the coordinator
     /// holds and the coordinator's frontier acknowledges every stream it names. Prints one JSON
-    /// line per claim; `--host-endpoint` names the coordinator's Host listener.
+    /// line per claim; `--host-endpoint` names the coordinator's Host listener, `--space` the
+    /// Control Plane whose side coordinates the group.
     #[command(
-        after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --tls-cert-file operator.crt --tls-key-file operator.key reclaim run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
+        after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --tls-cert-file operator.crt --tls-key-file operator.key reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
     )]
     Run(ReclaimRun),
 }

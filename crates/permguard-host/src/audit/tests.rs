@@ -2347,6 +2347,62 @@ fn sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Audit Plane ("The Host's trail: kept apart from each space's trail"); Restore and clone: a
+/// coordinating side's membership change, which names the Control Plane's space, is kept in that
+/// space's own trail, never the Host's, whose batch would carry a record of another space.
+#[test]
+fn a_coordinating_sides_membership_change_is_recorded_in_its_spaces_trail_never_the_hosts() {
+    let root = scratch("membership-space-root");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/billing",
+    )
+    .expect("an identifier");
+    let opened = crate::spaces::open(
+        &crate::spaces::VolumeSpaces::new(&volume),
+        std::slice::from_ref(&control),
+        1_800_000_000_000,
+    )
+    .expect("the registry");
+    let control = *opened
+        .spaces
+        .of(&control)
+        .expect("its space")
+        .plane_id()
+        .as_bytes();
+    let (_, time) = guard();
+    let engine = open_engine(&volume, time);
+    let facts = [
+        ("change", Fact::Text("granted")),
+        ("after", Fact::Text("{}")),
+        ("security_epoch", Fact::Uint(0)),
+        ("security_number", Fact::Uint(4)),
+    ];
+    let kept = engine
+        .record(
+            &AuditEvent::new(
+                crate::membership::security::AUDIT_RECORDED,
+                Subject::System("host"),
+            )
+            .in_operation(&[7; 16], AuditPhase::Intent)
+            .on("01a2830b-5a28-7ef4-8a60-fc0a75f7b881")
+            .in_space(control)
+            .with_facts(&facts),
+            None,
+        )
+        .expect("kept")
+        .expect("a security record");
+    assert_eq!(kept.trail, format!("security:{CONTROL}"));
+    let host = engine
+        .read(Class::Security, HOST, &query::Query::default())
+        .expect("read");
+    assert!(
+        host.records.iter().all(|record| record.plane_id.is_none()),
+        "the Host's trail holds no space's record"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Audit Plane ("The Host's trail: kept apart from each space's trail"; "One per Host": "but not
 /// the Audit Plane's own space"): a coordinating space's registration record, an action the Host
 /// records for whichever space does it, is kept in that space's own trail under its Plane's root,
