@@ -916,6 +916,7 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
 ## migrate
 
 Migrates a stopped server's volume to the current layout, offline, one subsystem at a time.
+This release is a first setup: it reads nothing of before, so `plan` refuses every subsystem, saying it has nothing to migrate, and `status` shows the layouts the server declared.
 
 ```sh
 permguard migrate plan [OPTIONS] --subsystem <SUBSYSTEM> --backup <BACKUP> --out <FILE>
@@ -933,16 +934,13 @@ permguard migrate import [OPTIONS]
 | `rollback` | returns a committed migration to its old generation, when the new one is as the commit left it |
 | `import`   | moves a stopped server's volume into the PostgreSQL and S3 backend its `--server-config` names |
 
-| Flag                      | Meaning                                                                                                                          |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `--subsystem <SUBSYSTEM>` | `plan`: `keys` or `audit`; `decisions` and `events` are refused, their stores are gone; `rollback`: as `migrate status` names it |
-| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                                         |
-| `--legacy <LOCATION>`     | where legacy data moved: `<ring>=<directory>` for `keys`, repeated; a directory for `audit`                                      |
+| Flag                      | Meaning                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--subsystem <SUBSYSTEM>` | `plan`: `keys`, `audit`, `decisions` or `events`, each refused, their stores of before not read; `rollback`: as `status` names |
+| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                                       |
 
 ```sh
 permguard migrate status --volume /var/lib/permguard
-permguard migrate plan --volume /var/lib/permguard --subsystem audit --backup snap-2026-10-25 --out migrate.plan
-permguard migrate run --volume /var/lib/permguard --confirm-file migrate.plan
 permguard migrate import --volume /var/lib/permguard --server-config /etc/permguard/server.yaml
 ```
 

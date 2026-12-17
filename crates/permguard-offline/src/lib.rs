@@ -24,4 +24,4 @@ pub mod volume;
 
 pub use factories::build_settings;
 pub use keys::custodian_for;
-pub use migrate::{MigrateCommand, migrate, migrate_audit_on, migrate_keys_on, migrate_on};
+pub use migrate::{MigrateCommand, migrate, migrate_on};

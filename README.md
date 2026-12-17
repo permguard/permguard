@@ -193,7 +193,7 @@ dataPlane:
 Setting one and not the other refuses to start, by name.
 `v1alpha1` is honest: the wire and replication shapes may still change, and the switch is what makes accepting that a decision rather than a default that moved.
 
-Working configurations ship as `config.local-experimental.yml` beside the all-in-one, Control Plane and Data Plane crates.
+Working configurations ship as `config.local-experimental-tls.yml` beside the all-in-one, every Plane over TLS with its attestation, and as `config.local-experimental.yml` beside the Control Plane and Data Plane crates.
 [`examples/dogwood-session-access`](examples/dogwood-session-access) is a whole ledger: schemas, policies, and a test that asserts the verdicts its README claims.
 The contract is documented under [Temporal Authorization](https://docs.permguard.com/how-it-works/temporal-authorization).
 
@@ -716,7 +716,7 @@ task cp:basics          # or: task cp:rspipe, task cp:dogwood
 The Dogwood one needs a plane with the temporal interface on:
 
 ```sh
-task run:experimental        # every Plane in one process, the temporal interface on
+task run:experimental        # every Plane in one process over TLS, the temporal interface on
 ```
 
 <details>
@@ -754,7 +754,7 @@ task build                         # build the workspace
 task run:all                       # every Plane in one process; the Control and Data Planes in the clear
 task run-as-tls:all                # every Plane in one process, each over TLS with its attestation
 task run-as-mtls:all               # the same, the Control and Data Planes under mutual TLS
-task run:experimental              # every Plane in one process, the temporal interface on
+task run:experimental              # every Plane in one process over TLS, the temporal interface on
 task run:platform                  # one Plane alone; also run:authority, run:audit, run:control, run:data, run:inventory
 ```
 
@@ -806,15 +806,16 @@ The variables Permguard's own clients read, the CLI's, the SDKs' and the bench's
 
 Each server crate ships `config.local.yml` and `config.template.yml`, every setting documented, beside its `Cargo.toml`; `permguard-all-in-one`, `permguard-control-plane` and `permguard-data-plane` ship the whole set, and `permguard-authority-plane` adds `config.local-tls.yml` and `config.docker-tls.yml`.
 
-| Configuration                   | For                                                    |
-| ------------------------------- | ------------------------------------------------------ |
-| `config.local.yml`              | a laptop, the Control and Data Planes in the clear     |
-| `config.local-tls.yml`          | a laptop, with TLS                                     |
-| `config.local-mtls.yml`         | a laptop, the Control and Data Planes under mutual TLS |
-| `config.local-experimental.yml` | a laptop, with the temporal interface on               |
-| `config.lab.yml`                | the observability lab                                  |
-| `config.docker*.yml`            | the container images, plain, TLS and mutual TLS        |
-| `config.template.yml`           | every setting, documented                              |
+| Configuration                       | For                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `config.local.yml`                  | a laptop, the Control and Data Planes in the clear                        |
+| `config.local-tls.yml`              | a laptop, with TLS                                                        |
+| `config.local-mtls.yml`             | a laptop, the Control and Data Planes under mutual TLS                    |
+| `config.local-experimental-tls.yml` | a laptop, the all-in-one over TLS with the temporal interface on          |
+| `config.local-experimental.yml`     | a laptop, a Control or Data Plane alone with the temporal interface on    |
+| `config.lab.yml`                    | the observability lab                                                     |
+| `config.docker*.yml`                | the container images, plain, TLS and mutual TLS                           |
+| `config.template.yml`               | every setting, documented                                                 |
 
 The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.
 One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's attestations are Secrets, or SVIDs from the SPIFFE Workload API.
@@ -1036,7 +1037,7 @@ Two measure the product:
 
 ```sh
 task bench:decide      # a stateless decision; needs a Data Plane mirroring a ledger
-task bench:temporal    # an occurrence: recorded, decided, and under overlap; needs task run:experimental
+task bench:temporal    # an occurrence: recorded, decided, and under overlap; needs task run:experimental (TLS)
 ```
 
 Send k6 metrics to the observability lab:

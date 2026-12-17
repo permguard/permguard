@@ -513,15 +513,7 @@ mod tests {
                 Some("a volume verification"),
             ),
             (
-                &[
-                    "permguard",
-                    "migrate",
-                    "audit",
-                    "--volume",
-                    "v",
-                    "--backup",
-                    "b",
-                ][..],
+                &["permguard", "migrate", "status", "--volume", "v"][..],
                 Some("a migration"),
             ),
             (&["permguard", "version"][..], None),

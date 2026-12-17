@@ -14,9 +14,10 @@
 //! | `migrate import`   | the volume into the `postgresql-s3` backend, store by store              |
 //!
 //! The migrations are the server binary's own (`permguard_offline::migrate`): one implementation,
-//! reached from both. `decisions` and `events` are refused at plan and at run: the stores they
-//! archived, the Data Plane's version 1 decision spool and legacy event journals, are gone, and a
-//! volume starts empty (`req1-iam-community.md` A structural change, S-001).
+//! reached from both. Every subsystem is refused at plan and at run, saying why: this release is a
+//! first setup, it reads nothing of before, the key rings and the audit chain of before, the Data
+//! Plane's version 1 decision spool and its legacy event journals, and a volume starts empty
+//! (`req1-iam-community.md` A structural change, S-001).
 
 use permguard_core::encoding::hex;
 use std::path::Path;
@@ -242,16 +243,10 @@ impl Report for MigratePlan {
     }
 }
 
-/// What a migration plan stores for its run: the subsystem, the volume, the backup, and the
-/// legacy locations, one per line. None of them may hold a line break.
-fn stored_target(subsystem: &str, volume_id: &str, backup: &str, legacy: &[String]) -> String {
-    let mut lines = vec![
-        subsystem.to_owned(),
-        volume_id.to_owned(),
-        backup.to_owned(),
-    ];
-    lines.extend(legacy.iter().cloned());
-    lines.join("\n")
+/// What a migration plan stores for its run: the subsystem, the volume and the backup, one per
+/// line. None of them may hold a line break.
+fn stored_target(subsystem: &str, volume_id: &str, backup: &str) -> String {
+    [subsystem, volume_id, backup].join("\n")
 }
 
 /// A printable value of 1 to 256 bytes, kept in a plan.
@@ -314,7 +309,6 @@ pub fn migrate_command(
         MigrateAction::Plan {
             subsystem,
             backup,
-            legacy,
             out,
         } => plan(
             globals,
@@ -322,7 +316,6 @@ pub fn migrate_command(
             &volume,
             &subsystem,
             &backup,
-            &legacy,
             &rooted_file(globals, &out),
             trace,
         )?,
@@ -360,87 +353,26 @@ fn lines_of(out: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The rings whose legacy directory `--legacy <ring>=<directory>` may move: the Host's own, since
-/// a Plane's space is new in this release and its sets have no legacy directory.
-const LEGACY_RINGS: [&str; 1] = [permguard_host::keys::ring::HOST_OPERATIONS];
-
-/// Refuses `--legacy` values the subsystem's migration would refuse, before a plan is signed or
-/// spent (after the TC-3 review), and a location that is not a directory: named, the legacy data
-/// is there, and a mistyped one would run as "nothing to migrate" and spend the plan (BUG-0189).
-///
-/// A location is checked where the migration reads it: a ring's directory relative to where this
-/// runs, the audit chain's relative to the volume, as `audit.directory` is.
-///
-/// `decisions` and `events` are refused here, at plan and at run alike: they archived the Data
-/// Plane's version 1 decision spool and its legacy event journals, which no build keeps or reads
-/// any more (S-001), so they have nothing to migrate.
-fn checked_legacy(subsystem: &str, volume: &Path, legacy: &[String]) -> Result<(), Failure> {
-    if let Some(gone) = retired_subsystem(subsystem) {
-        return Err(Failure::usage(gone));
-    }
-    for location in legacy {
-        printable(location, "--legacy")?;
-    }
-    let existing = |location: &str, named: &Path, relative_to: &str| -> Result<(), Failure> {
-        if named.is_dir() {
-            return Ok(());
-        }
-        Err(Failure::usage(format!(
-            "`--legacy {location}`: `{}` is not a directory; name where the legacy data moved, \
-             relative to {relative_to}, or leave --legacy out for the default location",
-            named.display()
-        )))
-    };
-    match subsystem {
-        "keys" => {
-            let mut seen = Vec::new();
-            for location in legacy {
-                let (ring, directory) = location.split_once('=').ok_or_else(|| {
-                    Failure::usage(format!("`--legacy {location}` is not `<ring>=<directory>`"))
-                })?;
-                if !LEGACY_RINGS.contains(&ring) || directory.is_empty() {
-                    return Err(Failure::usage(format!(
-                        "`--legacy {location}`: the rings with a legacy directory are {}",
-                        LEGACY_RINGS.join(", ")
-                    )));
-                }
-                if seen.contains(&ring) {
-                    return Err(Failure::usage(format!(
-                        "`{ring}` is named twice by --legacy"
-                    )));
-                }
-                seen.push(ring);
-                existing(location, Path::new(directory), "where this runs")?;
-            }
-            Ok(())
-        }
-        "audit" if legacy.len() > 1 => Err(Failure::usage(format!(
-            "`{subsystem}` takes one --legacy directory"
-        ))),
-        "audit" => legacy.iter().try_for_each(|location| {
-            let given = Path::new(location);
-            let read = if given.is_relative() {
-                volume.join(given)
-            } else {
-                given.to_path_buf()
-            };
-            existing(location, &read, "the volume")
-        }),
-        _ => Ok(()),
-    }
-}
-
-/// Why `subsystem` has nothing to migrate, when its store is gone (S-001).
+/// Why `subsystem` has nothing to migrate: each one held a store of before, which this release, a
+/// first setup, does not read (`req1-iam-community.md` A structural change, S-001). Refused at plan
+/// and at run alike, before a plan is signed or spent.
 fn retired_subsystem(subsystem: &str) -> Option<String> {
     let store = match subsystem {
+        "keys" => "the key ring of before, `ring.json` below `operations/keys`,",
+        "audit" => "the JSON-lines audit chain of before, below `operations/audit`,",
         "decisions" => "the Data Plane's version 1 decision spool (`data/decisions/spool`)",
         "events" => "the Data Plane's legacy event journals (`data/events`)",
         _ => return None,
     };
     Some(format!(
-        "`{subsystem}` has nothing to migrate: {store} is gone, with its archive; the Data Plane \
-         records every decision and event on its Host's stream, and a volume starts empty"
+        "`{subsystem}` has nothing to migrate: {store} is gone, with its migration; this release \
+         is a first setup, it reads nothing of before, and a volume starts empty"
     ))
+}
+
+/// Refuses a subsystem with no migration, before a plan is signed or spent.
+fn checked(subsystem: &str) -> Result<(), Failure> {
+    retired_subsystem(subsystem).map_or(Ok(()), |gone| Err(Failure::usage(gone)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -450,7 +382,6 @@ fn plan(
     volume: &Path,
     subsystem: &str,
     backup: &str,
-    legacy: &[String],
     out: &Path,
     trace: &Trace,
 ) -> Result<(), Failure> {
@@ -459,13 +390,9 @@ fn plan(
     use permguard_host::operations::plan::{MIGRATE, PlanSigner};
 
     printable(backup, "--backup")?;
-    checked_legacy(subsystem, volume, legacy)?;
+    checked(subsystem)?;
     let now = permguard_core::time::unix_now();
     let config = config_of(server_config)?;
-    let bound = legacy.to_vec();
-    for value in &bound {
-        printable(value, "a bound location")?;
-    }
     // Claimed before anything is signed: an `--out` already there plans nothing.
     let reserved = Reserved::claim(out)?;
     let held = claim(volume, trace)?;
@@ -488,14 +415,13 @@ fn plan(
         .iter()
         .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
     let planner = planner();
-    let mut parameters: Vec<(&str, &str)> = vec![("subsystem", subsystem), ("backup", backup)];
-    parameters.extend(bound.iter().map(|location| ("legacy", location.as_str())));
+    let parameters: Vec<(&str, &str)> = vec![("subsystem", subsystem), ("backup", backup)];
     let issued = sign_plan(
         signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
         Issue {
             kind: MIGRATE,
             internal: MIGRATE,
-            stored_target: stored_target(subsystem, &held.id_hex(), backup, &bound),
+            stored_target: stored_target(subsystem, &held.id_hex(), backup),
             target: held.id_hex(),
             revision: held.generation(),
             parameters: &parameters,
@@ -601,12 +527,11 @@ fn run(
             return Err(not_a_receipt());
         }
         let mut lines = plan.target.split('\n');
-        let (Some(subsystem), Some(volume_id), Some(backup)) =
-            (lines.next(), lines.next(), lines.next())
+        let (Some(subsystem), Some(volume_id), Some(_backup), None) =
+            (lines.next(), lines.next(), lines.next(), lines.next())
         else {
             return Err(not_a_receipt());
         };
-        let bound: Vec<String> = lines.map(str::to_owned).collect();
         if volume_id != held.id_hex() {
             return Err(Failure::usage("the plan migrates another volume"));
         }
@@ -618,7 +543,7 @@ fn run(
                 held.generation()
             )));
         }
-        let migration = migration_of(volume, subsystem, backup, &bound)?;
+        let migration = migration_of(subsystem)?;
         // Spent before the migration: whatever happens to it, the receipt runs once.
         permguard_host::api::plans::consume_plan(&mutations, &replay, &planner, &plan)
             .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
@@ -648,38 +573,14 @@ fn run(
 /// The migration a plan names: its subsystem, and the server binary's command.
 type Migration = (String, MigrateCommand);
 
-/// The migration a plan's stored values name, refused before the plan is spent when its values
-/// are not that migration's.
-fn migration_of(
-    volume: &Path,
-    subsystem: &str,
-    backup: &str,
-    bound: &[String],
-) -> Result<Migration, Failure> {
-    let refused =
-        |error: Failure| Failure::usage(format!("the plan cannot run: {}", error.message));
-    checked_legacy(subsystem, volume, bound).map_err(refused)?;
-    let volume = volume.to_path_buf();
-    let backup = backup.to_owned();
-    let one = || bound.first().map(std::path::PathBuf::from);
-    let what = match subsystem {
-        "keys" => MigrateCommand::Keys {
-            volume,
-            backup,
-            legacy: bound.to_vec(),
-        },
-        "audit" => MigrateCommand::Audit {
-            volume,
-            backup,
-            legacy: one(),
-        },
-        other => {
-            return Err(Failure::usage(format!(
-                "the plan names `{other}`, which is not a migration"
-            )));
-        }
-    };
-    Ok((subsystem.to_owned(), what))
+/// The migration a plan names, refused before the plan is spent: no subsystem has one in a first
+/// setup.
+fn migration_of(subsystem: &str) -> Result<Migration, Failure> {
+    checked(subsystem)
+        .map_err(|error| Failure::usage(format!("the plan cannot run: {}", error.message)))?;
+    Err(Failure::usage(format!(
+        "the plan names `{subsystem}`, which is not a migration"
+    )))
 }
 
 /// The server's configuration as an offline command reads it: `--server-config` and the
@@ -755,39 +656,27 @@ mod tests {
         assert_eq!(manifest_bytes(text), raw);
     }
 
-    /// TC-3, after the review: a plan's legacy values are checked again before it is spent, and a
-    /// subsystem whose store is gone (S-001) never runs.
+    /// `req1-iam-community.md` A structural change (S-001): every subsystem held a store of before,
+    /// the key rings, the audit chain, the Data Plane's decision spool and event journals, which
+    /// this release does not read; each is refused at plan and at run, saying why, and never
+    /// reaches the server binary's migration.
     #[test]
-    fn a_plan_runs_only_what_it_bound() {
-        let volume = Path::new("/volume");
-        assert!(migration_of(volume, "keys", "snap", &["nothing=/d".to_owned()]).is_err());
-        assert!(
-            migration_of(volume, "audit", "snap", &[])
-                .is_ok_and(|(subsystem, what)| subsystem == "audit"
-                    && matches!(what, MigrateCommand::Audit { .. }))
-        );
-        assert!(migration_of(volume, "other", "snap", &[]).is_err());
-    }
-
-    /// `req1-iam-community.md` A structural change (S-001): `decisions` and `events` archived the
-    /// Data Plane's legacy decision spool and event journals, which are gone; they are refused at
-    /// plan and at run, saying why, and never reach the server binary's migration.
-    #[test]
-    fn a_subsystem_whose_store_is_gone_is_refused_saying_why() {
-        let volume = Path::new("/volume");
+    fn s_001_a_subsystem_whose_store_is_gone_is_refused_saying_why() {
         for (subsystem, store) in [
+            ("keys", "key ring"),
+            ("audit", "audit chain"),
             ("decisions", "decision spool"),
             ("events", "event journals"),
         ] {
-            let refused = checked_legacy(subsystem, volume, &[]).expect_err(subsystem);
+            let refused = checked(subsystem).expect_err(subsystem);
             assert!(
                 refused.message.contains("nothing to migrate")
                     && refused.message.contains(store)
-                    && refused.message.contains("is gone"),
+                    && refused.message.contains("first setup"),
                 "{}",
                 refused.message
             );
-            let refused = migration_of(volume, subsystem, "snap", &[]).expect_err(subsystem);
+            let refused = migration_of(subsystem).expect_err(subsystem);
             assert!(
                 refused.message.contains("the plan cannot run")
                     && refused.message.contains("nothing to migrate"),
@@ -795,16 +684,16 @@ mod tests {
                 refused.message
             );
         }
+        assert!(
+            migration_of("other").is_err_and(|refused| refused.message.contains("not a migration"))
+        );
     }
 
-    /// TC-3: a plan keeps the subsystem, the volume, the backup and the legacy locations, and
-    /// refuses a value that would break its lines.
+    /// TC-3: a plan keeps the subsystem, the volume and the backup, and refuses a value that would
+    /// break its lines.
     #[test]
     fn a_plan_binds_its_values_one_per_line() {
-        assert_eq!(
-            stored_target("keys", "ab", "snap-1", &["control=dir".to_owned()]),
-            "keys\nab\nsnap-1\ncontrol=dir"
-        );
+        assert_eq!(stored_target("keys", "ab", "snap-1"), "keys\nab\nsnap-1");
         assert!(printable("snap\n2", "--backup").is_err());
         assert!(printable("", "--backup").is_err());
         assert!(printable("snap-2026-10-25", "--backup").is_ok());

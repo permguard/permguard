@@ -15,19 +15,32 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use tonic::service::RoutesBuilder;
 
-use permguard_audit_plane::{COMPONENT, Composition, PLANE, Upkeep};
-use permguard_core::planes::discovery::{PlaneId, plane_http_base};
+use permguard_audit_plane::{AuditPlane, COMPONENT, Composition, PLANE, Upkeep};
+use permguard_core::planes::discovery::{PlaneId, grpc_planes, plane_http_base};
 use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_core::{PlaneContext, PlaneTask};
 use permguard_server::PlaneModule;
 use permguard_server::plane::PlaneSection;
 
 /// What every answer about this Plane is built from.
-struct Info {
-    product: String,
-    version: String,
-    commit: String,
-    health: permguard_core::PlaneHealth,
+pub(crate) struct Info {
+    pub(crate) product: String,
+    pub(crate) version: String,
+    pub(crate) commit: String,
+    pub(crate) health: permguard_core::PlaneHealth,
+    /// The discovery document, without its first two members.
+    rest: String,
+}
+
+impl Info {
+    /// The discovery document: who the Plane is and its phase, then what it serves.
+    pub(crate) fn document(&self) -> String {
+        format!(
+            "{{\"plane\":\"{COMPONENT}\",\"state\":\"{}\",{}",
+            self.health.phase().as_str(),
+            self.rest
+        )
+    }
 }
 
 /// The Audit Plane module.
@@ -50,7 +63,33 @@ fn listening(config: &permguard_core::Config) -> bool {
             .is_some_and(|address| !address.trim().is_empty())
 }
 
-fn info(context: &PlaneContext<'_>) -> Arc<Info> {
+/// What the discovery document says after `plane` and `state`: the identifier the Plane's
+/// attestation proves, the transports it serves, and, with an HTTP listener, where its reads are.
+fn document_rest(config: &permguard_core::Config, plane: &AuditPlane) -> String {
+    let grpc = grpc_planes(config)
+        .iter()
+        .any(|(id, _)| *id == PlaneId::AUDIT.public_name());
+    let base = plane_http_base(config, PlaneId::AUDIT);
+    let mut document = serde_json::json!({
+        "identifier": plane.identifier().to_string(),
+        "transports": { "http": base.is_some(), "grpc": grpc },
+    });
+    if let (Some(base), Some(members)) = (base, document.as_object_mut()) {
+        let reads = format!("{base}/audit/v1");
+        members.insert(
+            "trails_endpoint".to_owned(),
+            format!("{reads}/tenants/{{tenant}}/trails").into(),
+        );
+        members.insert(
+            "records_endpoint".to_owned(),
+            format!("{reads}/tenants/{{tenant}}/records").into(),
+        );
+        members.insert("hosts_endpoint".to_owned(), format!("{reads}/hosts").into());
+    }
+    document.to_string().trim_start_matches('{').to_owned()
+}
+
+fn info(context: &PlaneContext<'_>, plane: &AuditPlane) -> Arc<Info> {
     let disclose = context.config().disclose_build();
     Arc::new(Info {
         product: context.identity().product_name().to_owned(),
@@ -65,6 +104,7 @@ fn info(context: &PlaneContext<'_>) -> Arc<Info> {
             String::new()
         },
         health: context.health(),
+        rest: document_rest(context.config(), plane),
     })
 }
 
@@ -85,6 +125,14 @@ async fn health(State(info): State<Arc<Info>>) -> Response {
         object.insert("ready".to_owned(), info.health.is_ready().into());
     }
     axum::Json(body).into_response()
+}
+
+async fn configuration(State(info): State<Arc<Info>>) -> Response {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        info.document(),
+    )
+        .into_response()
 }
 
 impl PlaneModule for AuditPlaneModule {
@@ -118,15 +166,20 @@ impl PlaneModule for AuditPlaneModule {
         !listening(config)
     }
 
-    /// Its documents and its gRPC health, which answer nobody in particular: the listener asks a
-    /// certificate without requiring one when it admits a recovery principal, and refuses a caller
-    /// with neither a certificate nor a token everywhere else.
+    /// Its documents, over both transports, and its gRPC health, which answer nobody in
+    /// particular: the listener asks a certificate without requiring one when it admits a recovery
+    /// principal, and refuses a caller with neither a certificate nor a token everywhere else.
     fn open_paths(&self) -> Vec<String> {
         vec![
             "/".to_owned(),
             "/version".to_owned(),
             "/health".to_owned(),
+            "/.well-known/server-configuration".to_owned(),
             "/grpc.health.v1.Health/".to_owned(),
+            format!(
+                "/{}/",
+                permguard_contracts::audit::v1::audit_plane_server::SERVICE_NAME
+            ),
         ]
     }
 
@@ -183,7 +236,8 @@ impl PlaneModule for AuditPlaneModule {
             .route("/", get(about))
             .route("/version", get(about))
             .route("/health", get(health))
-            .with_state(info(context))
+            .route("/.well-known/server-configuration", get(configuration))
+            .with_state(info(context, &plane))
             .merge(crate::http::routes(crate::http::Served {
                 plane,
                 disclosure: context.config().error_detail(),
@@ -196,6 +250,11 @@ impl PlaneModule for AuditPlaneModule {
         };
         let mut grpc = RoutesBuilder::default();
         grpc.add_service(permguard_server::plane::health::service(context));
+        grpc.add_service(
+            permguard_contracts::audit::v1::audit_plane_server::AuditPlaneServer::new(
+                crate::grpc::Documents(info(context, &plane)),
+            ),
+        );
         grpc.add_service(
             permguard_contracts::audit::v1::audit_service_server::AuditServiceServer::new(
                 crate::grpc::Served {

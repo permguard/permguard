@@ -73,7 +73,7 @@ tasks:
       - k6 run --tag testid=decide-$(date +%Y%m%d-%H%M%S) {{.K6_ARGS}} bench/decide.js
 
   bench:temporal:
-    desc: What an occurrence costs — recorded, decided, and under overlap. Needs `task run:experimental`.
+    desc: What an occurrence costs — recorded, decided, and under overlap. Needs `task run:experimental` and K6_ARGS="-e PERMGUARD_PDP_URL=https://localhost:7443", its CA trusted.
     cmds:
       - k6 run --tag testid=temporal-$(date +%Y%m%d-%H%M%S) {{.K6_ARGS}} bench/temporal.js
 
@@ -366,10 +366,10 @@ tasks:
         vars: { PLANE: data, CONFIG: config.local-experimental.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:experimental:
-    desc: Run both planes in one process with every experimental runtime this build carries turned on (today, Dogwood).
+    desc: Run every Plane in one process, each over TLS with its attestation, with every experimental runtime this build carries turned on (today, Dogwood).
     cmds:
       - task: run:all
-        vars: { CONFIG: config.local-experimental.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+        vars: { CONFIG: config.local-experimental-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:authority:
     desc: Run the authority plane locally, with TLS.

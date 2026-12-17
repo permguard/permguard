@@ -985,20 +985,8 @@ impl permguard_host::keys::registry::Home for PostgresRings {
     fn stores(
         &self,
         ring: &'static str,
-        legacy: Option<&std::path::Path>,
     ) -> Result<permguard_host::keys::registry::Stores, permguard_host::keys::registry::OpenError>
     {
-        // A ring written before the registry is a directory of a volume: it reaches this
-        // backend by the import of that volume, never by a start that would leave it behind.
-        if let Some(legacy) = legacy.filter(|legacy| legacy.exists()) {
-            return Err(permguard_host::keys::registry::OpenError::Migration(
-                format!(
-                    "`{ring}` is still at {} on files: import the volume before a start on this \
-                 backend",
-                    legacy.display()
-                ),
-            ));
-        }
         Ok(permguard_host::keys::registry::Stores {
             ring: Arc::new(permguard_postgres::ring::PostgresRing::new(
                 self.database.clone(),

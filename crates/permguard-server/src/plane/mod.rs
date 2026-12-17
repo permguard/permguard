@@ -1124,6 +1124,8 @@ fn always_open(path: &str, grpc: bool) -> bool {
         return service == services::CONTROL_PLANE
             || service == services::DATA_PLANE
             || service == services::AUTHORITY_PLANE
+            || service == services::AUDIT_PLANE
+            || service == services::INVENTORY_PLANE
             || service == services::HEALTH
             || matches!(
                 (service, method),
@@ -1374,6 +1376,12 @@ mod tests {
             "/permguard.control.v1.ControlPlane/GetServerConfiguration",
             true
         ));
+        for document in [
+            "/permguard.audit.v1.AuditPlane/GetServerConfiguration",
+            "/permguard.inventory.v1.InventoryPlane/GetServerConfiguration",
+        ] {
+            assert!(always_open(document, true), "{document}");
+        }
         for open in [
             "/permguard.control.v1.GitLikeStore/GetKeyRing",
             "/permguard.control.v1.GitLikeStore/GetRingStatement",

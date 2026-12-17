@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The gRPC binding of the Audit Plane's reads, `permguard.audit.v1.AuditService`: the same calls
-//! into the facade as REST, the same answers and refusals.
+//! into the facade as REST, the same answers and refusals; and of its own documents,
+//! `permguard.audit.v1.AuditPlane`, the answers of `/`, `/health` and
+//! `/.well-known/server-configuration`.
 
 use std::sync::Arc;
 
@@ -16,6 +18,68 @@ use permguard_contracts::audit::v1 as pb;
 use permguard_core::Disclosure;
 
 use crate::wire;
+
+/// The Plane's own documents, as REST answers them.
+pub(crate) struct Documents(pub(crate) Arc<crate::module::Info>);
+
+#[tonic::async_trait]
+impl pb::audit_plane_server::AuditPlane for Documents {
+    async fn get_info(
+        &self,
+        _request: Request<pb::GetInfoRequest>,
+    ) -> Result<Response<pb::GetInfoResponse>, Status> {
+        Ok(Response::new(pb::GetInfoResponse {
+            plane: permguard_audit_plane::COMPONENT.to_owned(),
+            product: self.0.product.clone(),
+            version: self.0.version.clone(),
+            commit: self.0.commit.clone(),
+        }))
+    }
+
+    async fn get_health(
+        &self,
+        _request: Request<pb::GetHealthRequest>,
+    ) -> Result<Response<pb::GetHealthResponse>, Status> {
+        let health = &self.0.health;
+        let report = health.report();
+        Ok(Response::new(pb::GetHealthResponse {
+            live: health.is_live(),
+            ready: health.is_ready(),
+            state: report.state.to_owned(),
+            degraded: report
+                .degraded
+                .into_iter()
+                .map(|item| pb::Degraded {
+                    capability: item.capability,
+                    reason: item.reason,
+                })
+                .collect(),
+            components: report
+                .components
+                .into_iter()
+                .map(|component| pb::Component {
+                    component: component.component,
+                    kind: component.kind.to_owned(),
+                    state: component.state.to_owned(),
+                    required: component.required,
+                    stalled_since: component.stalled_since,
+                    last_success: component.last_success,
+                    next_attempt: component.next_attempt,
+                    reason: component.reason,
+                })
+                .collect(),
+        }))
+    }
+
+    async fn get_server_configuration(
+        &self,
+        _request: Request<pb::GetServerConfigurationRequest>,
+    ) -> Result<Response<pb::GetServerConfigurationResponse>, Status> {
+        Ok(Response::new(pb::GetServerConfigurationResponse {
+            document_json: self.0.document(),
+        }))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Served {

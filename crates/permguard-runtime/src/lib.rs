@@ -14,7 +14,7 @@
 //! | [`banner`]      | the text a start announces the build with                                     |
 //! | [`time`]        | the clock's observer and its periodic pass, and the key rings' clock          |
 //! | [`attestation`] | the Host's and its spaces' attestations, warned of near their end, recorded   |
-//! | [`checkpoints`] | the audit trails' sealing sweep, and the legacy audit chain laid out at start |
+//! | [`checkpoints`] | the audit trails' sealing sweep                                               |
 //! | [`objectives`]  | readiness held while a measured lag or headroom is past its objective         |
 //! | [`stream_gc`]   | the streams' garbage collection                                               |
 //! | [`shipping`]    | the streams an incomplete drain left, and the local ship tasks                |

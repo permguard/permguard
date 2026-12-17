@@ -781,7 +781,7 @@ sections:
       - crates/permguard-host/src/keys/slots/suite.rs
       - crates/permguard-host/src/keys/custody.rs
       - crates/permguard-host/src/keys/registry.rs
-      - crates/permguard-host/src/keys/migration.rs
+      - crates/permguard-host/src/keys/home.rs
       - crates/permguard-offline/src/custody/pkcs11.rs
       - crates/permguard-offline/src/custody/transit.rs
     tests:
@@ -3612,7 +3612,7 @@ sections:
     tests:
       - crates/permguard-cli/src/confirm.rs::a_confirm_file_is_read_whole_within_its_bound
       - crates/permguard-cli/tests/restore.rs::under_dual_control_a_restore_is_refused
-      - crates/permguard-cli/tests/migrate.rs::a_planned_migration_runs_once_and_rolls_back
+      - crates/permguard-cli/tests/migrate.rs::s_001_every_subsystem_is_refused_at_plan
       - crates/permguard-cli/src/commands/host_ops.rs::an_id_is_a_catalog_uuid
       - crates/permguard-cli/tests/cli.rs::verify_asks_for_the_producers_keys_rather_than_pretending
       - crates/permguard-cli/tests/cli.rs::a_command_names_one_target_class_and_never_falls_back
@@ -3782,7 +3782,7 @@ sections:
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_backup_commands_drive_a_snapshot_over_both_transports
       - crates/permguard-cli/tests/restore.rs::a_clone_restore_is_a_new_host
       - crates/permguard-cli/tests/restore.rs::a_forensic_restore_is_never_served
-      - crates/permguard-cli/tests/migrate.rs::a_planned_migration_runs_once_and_rolls_back
+      - crates/permguard-cli/tests/migrate.rs::s_001_every_subsystem_is_refused_at_plan
       - crates/permguard-cli/tests/transports.rs::a_ledger_export_writes_the_archive_on_both_transports
       - crates/permguard-cli/tests/transports.rs::a_ledger_import_hands_the_archive_and_the_bundle_on_both_transports
   "6-command-line/2-command-line-commands.md#garbage-collection-and-pressure":
@@ -5591,12 +5591,11 @@ legacy:
       - crates/permguard-data-plane/tests/legacy_fixtures.rs::test_the_v1_mirror_fixture_is_read_by_the_current_code
   "daily-jsonl-audit-chain-and-seal":
     paths:
-      - crates/permguard-host/src/audit/jsonl.rs
+      - crates/permguard-host/src/audit/verify.rs
     tests:
-      - crates/permguard-server/tests/audit_verify.rs::the_legacy_fixture_verifies_with_its_keys
-      - crates/permguard-server/tests/audit_verify.rs::a_migrated_legacy_trail_and_the_host_trails_verify_together
-      - crates/permguard-std/tests/legacy_fixtures.rs::test_the_v1_audit_trail_fixture_is_verified_by_the_host_reader
-      - crates/permguard-all-in-one/tests/baseline_volume.rs::test_the_baseline_volume_recovers_through_every_migration
+      - crates/permguard-server/tests/audit_verify.rs::s_001_the_json_lines_chain_of_before_is_not_read
+      - crates/permguard-server/src/command.rs::the_legacy_archives_are_no_migrate_command
+      - crates/permguard-cli/tests/migrate.rs::s_001_every_subsystem_is_refused_at_plan
   "producer_id-producer-key-files-plane-owned-spool-and-shipper":
     paths:
       - crates/permguard-data-plane/src/plane.rs
@@ -5606,7 +5605,7 @@ legacy:
       - crates/permguard-conformance/tests/stream_engines.rs::no_plane_owns_a_stream_engine_beyond_the_named_index
       - crates/permguard-data-plane-server/tests/composition.rs::a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane
       - crates/permguard-core/src/planes/settings.rs::the_data_plane_legacy_store_settings_are_refused_by_name
-      - crates/permguard-cli/src/commands/offline_ops.rs::a_subsystem_whose_store_is_gone_is_refused_saying_why
+      - crates/permguard-cli/src/commands/offline_ops.rs::s_001_a_subsystem_whose_store_is_gone_is_refused_saying_why
       - crates/permguard-data-plane-server/tests/module.rs::a_decision_log_server_or_an_event_destination_is_refused_as_retired
       - crates/permguard-control-plane-server/tests/module.rs::the_decision_log_starts_with_no_producer_keys_and_refuses_retired_ones
   "configured-url-and-tls-trust-first-contact-rings-per-plane-key-endpoints-as-authority":
@@ -5618,7 +5617,6 @@ legacy:
       - crates/permguard-data-plane/tests/mirror_round.rs::a_mirror_of_a_configured_url_is_no_mirror_and_no_round_reads_it
       - crates/permguard-conformance/tests/legacy_trust.rs::no_plane_reaches_a_control_plane_over_a_url_to_mirror_it
       - crates/permguard-conformance/tests/legacy_trust.rs::the_configuration_carries_no_server_list
-      - crates/permguard-all-in-one/tests/baseline_volume.rs::test_the_baseline_volume_recovers_through_every_migration
   "legacy-manifest-inference-outside-development":
     paths:
       - crates/permguard-data-plane/src/authz/snapshot.rs

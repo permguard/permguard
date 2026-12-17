@@ -66,7 +66,7 @@ use anyhow::{Context, Result, bail};
 use ring::rand::{SecureRandom, SystemRandom};
 use tracing::{info, warn};
 
-use permguard_core::{AuditDestination, Config, SecretProvider};
+use permguard_core::{Config, SecretProvider};
 use permguard_host::attestation;
 
 /// The `component` every record of provisioning carries.
@@ -123,16 +123,6 @@ impl Volume {
     pub fn state(&self) -> PathBuf {
         self.operations().join("state")
     }
-
-    /// Returns where the audit trail is kept, which is wherever the configuration resolved it to.
-    pub fn audit(&self, config: &Config) -> PathBuf {
-        config.audit_directory()
-    }
-
-    /// Returns where the signing key ring lives, which is wherever the configuration resolved it to.
-    pub fn keys(&self, config: &Config) -> PathBuf {
-        config.keys_directory()
-    }
 }
 
 /// Creates whatever the configuration needs and does not have.
@@ -154,14 +144,6 @@ pub fn prepare(config: &Config) -> Result<()> {
     // `data/` (`req1-iam-community.md` Files on the volume).
     for directory in [volume.operations(), volume.state()] {
         create_directory(&directory)?;
-    }
-
-    if config.keys_enabled() {
-        create_directory(&volume.keys(config))?;
-    }
-
-    if config.audit_destination() == AuditDestination::File {
-        create_directory(&volume.audit(config))?;
     }
 
     if !config.autogenerate() {

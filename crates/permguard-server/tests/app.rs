@@ -261,11 +261,9 @@ async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_co
     let migrate = Cli::try_parse_from([
         "demo-x",
         "migrate",
-        "audit",
+        "status",
         "--volume",
         volume.to_str().expect("a UTF-8 path"),
-        "--backup",
-        "snapshot-1",
     ])
     .expect("the command parses")
     .action()

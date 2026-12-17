@@ -522,14 +522,18 @@ mod tests {
         }
     }
 
-    /// `req1-iam-community.md` A structural change (S-001): the Data Plane's legacy decision spool
-    /// and event journals are gone, and so are their archives: `migrate decisions` and `migrate
-    /// events` are refused as commands this build does not have, never run.
+    /// `req1-iam-community.md` A structural change (S-001): nothing of before is read or
+    /// converted. The Data Plane's legacy decision spool and event journals are gone with their
+    /// archives, and the key rings and the JSON-lines audit chain of before with their migrations:
+    /// `migrate decisions`, `migrate events`, `migrate keys` and `migrate audit` are refused as
+    /// commands this build does not have, never run.
     #[test]
     fn the_legacy_archives_are_no_migrate_command() {
         for (archive, flags) in [
             ("decisions", ["--legacy", "custom/spool"]),
             ("events", ["--config", "/etc/permguard/server.yml"]),
+            ("keys", ["--legacy", "host.operations=operations/keys"]),
+            ("audit", ["--legacy", "operations/audit"]),
         ] {
             let refused = Cli::try_parse_from(
                 ["permguard", "migrate", archive, "--volume", "/volume"]

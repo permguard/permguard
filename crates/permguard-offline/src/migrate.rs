@@ -58,158 +58,6 @@ pub enum MigrateCommand {
         #[cfg_attr(feature = "cli", arg(long, value_name = "NAME"))]
         subsystem: String,
     },
-    /// Migrate the legacy `ring.json` key rings into `host/keys/<ring>` with an external backup
-    /// declared (WP-3.1): what a server under the production profile asks for before it starts.
-    /// A ring whose legacy directory holds no `ring.json` is left for the server to lay out.
-    Keys {
-        /// The volume's root, the server's working directory.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
-        volume: PathBuf,
-
-        /// The external backup taken before the migration, as the operator names it.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "REFERENCE"))]
-        backup: String,
-
-        /// A ring kept outside its default legacy directory, as `<ring>=<directory>`;
-        /// `operations/keys/{operations,control,data}` below the volume otherwise.
-        #[cfg_attr(feature = "cli", arg(long = "legacy", value_name = "RING=DIRECTORY"))]
-        legacy: Vec<String>,
-    },
-    /// Carry the legacy JSON-lines audit chain into `host/audit/legacy`, byte for byte, with an
-    /// external backup declared (WP-3.8): what a server under the production profile asks for
-    /// before it starts.
-    Audit {
-        /// The volume's root, the server's working directory.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
-        volume: PathBuf,
-
-        /// The external backup taken before the migration, as the operator names it.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "REFERENCE"))]
-        backup: String,
-
-        /// The directory the chain is in, when `audit.directory` moved it; `operations/audit`
-        /// below the volume otherwise.
-        #[cfg_attr(feature = "cli", arg(long, value_name = "DIRECTORY"))]
-        legacy: Option<PathBuf>,
-    },
-}
-
-/// `migrate keys` (WP-3.1): the Host's legacy ring with a `ring.json` migrated into `host/keys/<set>`
-/// with the backup declared, offline, on `volume`, held by the caller.
-pub fn migrate_keys_on(
-    volume: &permguard_host::storage::volume::Volume,
-    backup: &str,
-    overrides: &[String],
-    out: &mut dyn Write,
-) -> Result<()> {
-    use permguard_host::keys::migration::{lay_out, needs_migration};
-    use permguard_host::keys::ring::HOST_OPERATIONS;
-
-    let volume_root = volume.root();
-    if backup.trim().is_empty() {
-        anyhow::bail!("`--backup` names the external backup taken before the migration");
-    }
-    // The Host's own ring alone: a Plane's space is new in this release, its sets laid out in it.
-    let mut directories = vec![(
-        HOST_OPERATIONS,
-        volume_root.join("operations/keys/operations"),
-    )];
-    for given in overrides {
-        let (ring, directory) = given
-            .split_once('=')
-            .with_context(|| format!("`--legacy {given}` is not `<ring>=<directory>`"))?;
-        let held = directories
-            .iter_mut()
-            .find(|(name, _)| *name == ring)
-            .with_context(|| format!("`{ring}` is not a ring with a legacy directory"))?;
-        held.1 = std::path::PathBuf::from(directory);
-    }
-    let now = permguard_core::time::unix_now();
-    for (ring, directory) in directories {
-        if !needs_migration(volume, ring, Some(&directory))
-            .with_context(|| format!("reading the layout of {ring}"))?
-        {
-            writeln!(out, "{ring}: nothing to migrate at {}", directory.display())
-                .context("writing the result")?;
-            continue;
-        }
-        lay_out(
-            volume,
-            ring,
-            Some(&directory),
-            permguard_core::assurance::AssuranceProfile::Production,
-            Some(backup.to_owned()),
-            now,
-        )
-        .with_context(|| format!("migrating the legacy ring of {ring}"))?;
-        writeln!(
-            out,
-            "{ring}: migrated from {} into {}; the private halves of its retired \
-             keys stay in the old directory until `migrate finalize --subsystem {}` removes it",
-            directory.display(),
-            permguard_host::keys::migration::target(ring),
-            permguard_host::keys::migration::subsystem(ring)
-        )
-        .context("writing the result")?;
-    }
-    Ok(())
-}
-
-/// `migrate audit`: carries the legacy JSON-lines audit chain into `host/audit/legacy` byte for
-/// byte, with an external backup declared (WP-3.8), on `volume`, held by the caller. A volume
-/// without one is declared at once.
-pub fn migrate_audit_on(
-    volume: &permguard_host::storage::volume::Volume,
-    backup: &str,
-    legacy: Option<&std::path::Path>,
-    out: &mut dyn Write,
-) -> Result<()> {
-    use permguard_host::audit::jsonl::{Laid, lay_out, needs_migration};
-
-    let volume_root = volume.root();
-    if backup.trim().is_empty() {
-        anyhow::bail!("`--backup` names the external backup taken before the migration");
-    }
-    // A relative `--legacy` names a directory of the volume, as `audit.directory` does.
-    let directory = match legacy {
-        Some(given) if given.is_relative() => volume_root.join(given),
-        Some(given) => given.to_path_buf(),
-        None => volume_root.join("operations/audit"),
-    };
-    if !needs_migration(volume, Some(&directory))
-        .with_context(|| format!("reading the legacy audit chain in {}", directory.display()))?
-    {
-        writeln!(
-            out,
-            "audit-legacy: nothing to migrate at {}",
-            directory.display()
-        )
-        .context("writing the result")?;
-        return Ok(());
-    }
-    let laid = lay_out(
-        volume,
-        Some(&directory),
-        permguard_core::assurance::AssuranceProfile::Production,
-        Some(backup.to_owned()),
-        permguard_core::time::unix_now(),
-    )
-    .with_context(|| {
-        format!(
-            "migrating the legacy audit chain in {}",
-            directory.display()
-        )
-    })?;
-    let said = match laid {
-        Laid::Migrated => format!(
-            "audit-legacy: carried from {} into host/audit/legacy; the old directory stays until \
-             `migrate finalize --subsystem audit-legacy` removes it",
-            directory.display()
-        ),
-        Laid::Fresh | Laid::Current => "audit-legacy: laid out already".to_owned(),
-    };
-    writeln!(out, "{said}").context("writing the result")?;
-    Ok(())
 }
 
 /// Runs one offline `migrate` command, holding the volume it names (WP-1.9).
@@ -220,9 +68,7 @@ pub fn migrate(what: &MigrateCommand, out: &mut dyn Write) -> Result<()> {
         MigrateCommand::Status { volume }
         | MigrateCommand::Recover { volume, .. }
         | MigrateCommand::Rollback { volume, .. }
-        | MigrateCommand::Finalize { volume, .. }
-        | MigrateCommand::Keys { volume, .. }
-        | MigrateCommand::Audit { volume, .. } => volume,
+        | MigrateCommand::Finalize { volume, .. } => volume,
     };
     let volume = hold(volume_root)
         .with_context(|| format!("holding the volume at {}", volume_root.display()))?;
@@ -246,12 +92,6 @@ pub fn migrate_on(
         MigrateCommand::Recover { subsystem, .. }
         | MigrateCommand::Rollback { subsystem, .. }
         | MigrateCommand::Finalize { subsystem, .. } => Some(subsystem.as_str()),
-        MigrateCommand::Keys { backup, legacy, .. } => {
-            return migrate_keys_on(volume, backup, legacy, out);
-        }
-        MigrateCommand::Audit { backup, legacy, .. } => {
-            return migrate_audit_on(volume, backup, legacy.as_deref(), out);
-        }
     };
     match (what, subsystem) {
         (MigrateCommand::Status { .. }, _) => {

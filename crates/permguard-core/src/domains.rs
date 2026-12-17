@@ -390,6 +390,9 @@ pub mod grpc {
     pub const AUTHORITY_TOKEN_SERVICE: &str = "permguard.authority.v1.TokenService";
     pub const AUTHORITY_SERVICE_ACCOUNT_SERVICE: &str =
         "permguard.authority.v1.ServiceAccountService";
+    /// The Audit and Inventory Planes' own services: their info, health and discovery document.
+    pub const AUDIT_PLANE: &str = "permguard.audit.v1.AuditPlane";
+    pub const INVENTORY_PLANE: &str = "permguard.inventory.v1.InventoryPlane";
     /// The gRPC Health Checking Protocol, on every Plane's gRPC surface.
     pub const HEALTH: &str = "grpc.health.v1.Health";
 }
@@ -777,6 +780,8 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             "grpc.AUTHORITY_SERVICE_ACCOUNT_SERVICE",
             grpc::AUTHORITY_SERVICE_ACCOUNT_SERVICE,
         ),
+        ("grpc.AUDIT_PLANE", grpc::AUDIT_PLANE),
+        ("grpc.INVENTORY_PLANE", grpc::INVENTORY_PLANE),
         ("grpc.HEALTH", grpc::HEALTH),
         ("grpc.GIT_LIKE_STORE", grpc::GIT_LIKE_STORE),
         ("grpc.EVENT_LOG", grpc::EVENT_LOG),

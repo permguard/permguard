@@ -82,10 +82,6 @@
       "reason": "the index of the trails a volume ever held: the audit engine's file backend, reached through `audit::Engine` alone"
     },
     {
-      "path": "crates/permguard-host/src/audit/jsonl.rs",
-      "reason": "the migration of the audit trail's JSON-lines layout on a volume: a command of the file backend"
-    },
-    {
       "path": "crates/permguard-host/src/audit/query.rs",
       "reason": "a page of a trail and its checkpoints read from the day files: the audit engine's file backend, reached through `audit::Engine` alone"
     },
@@ -158,8 +154,8 @@
       "reason": "the file implementation of `identity::witness::VersionWitnesses`"
     },
     {
-      "path": "crates/permguard-host/src/keys/migration.rs",
-      "reason": "the migration of a legacy ring directory into `host/keys/<set>` through the storage library's migration framework, and the home that hands a volume's rings to an opener: both exist on the file backend alone"
+      "path": "crates/permguard-host/src/keys/home.rs",
+      "reason": "the home that hands a volume's rings to an opener, declaring the operations ring's layout through the storage library's framework: the file backend alone"
     },
     {
       "path": "crates/permguard-host/src/keys/ring/files.rs",

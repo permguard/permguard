@@ -2514,6 +2514,7 @@ dependencies = [
  "permguard-authority-plane-server",
  "permguard-cli",
  "permguard-client",
+ "permguard-conformance",
  "permguard-contracts",
  "permguard-control-plane-server",
  "permguard-core",

@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Submit one fixture as a live occurrence. Fixtures keep fixed timestamps for reproducible offline
-# tests; this adapter gives the submitted copy a current timestamp and a run-scoped event id.
+# tests; this adapter gives the submitted copy a current timestamp and a run-scoped event id. The
+# data plane's certificate is checked under `PERMGUARD_TLS_CA_FILE`, the CA the CLI reads, when it
+# names one.
 
 set -euo pipefail
 
 example_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-endpoint="${PERMGUARD_DATA_PLANE_ENDPOINT:-http://127.0.0.1:7443}"
+endpoint="${PERMGUARD_DATA_PLANE_ENDPOINT:-https://localhost:7443}"
+ca_file="${PERMGUARD_TLS_CA_FILE:-}"
 session="${PERMGUARD_DEMO_ID:-}"
 input=""
 
@@ -99,11 +102,16 @@ event_id="${session}-${suffix}"
 response_file="$(mktemp "${TMPDIR:-/tmp}/permguard-dogwood-response.XXXXXX")"
 trap 'rm -f -- "${response_file}"' EXIT
 
+trust=()
+if [ -n "${ca_file}" ]; then
+    trust=(--cacert "${ca_file}")
+fi
+
 status="$({
     jq --arg event_id "${event_id}" \
         '.event.data.event_id = $event_id
          | .event.data.occurred_at = (now | todate)' "${document}"
-} | curl --silent --show-error \
+} | curl --silent --show-error ${trust[@]+"${trust[@]}"} \
     --output "${response_file}" \
     --write-out '%{http_code}' \
     --request POST "${endpoint%/}/temporal/v1alpha1/events" \

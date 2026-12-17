@@ -522,9 +522,8 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
         // The Planes' rings a server running all three laid out, which a configuration-less
         // reset retires as well (BUG-0360, BUG-0401).
         let opener = permguard_host::keys::registry::Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &held,
-                profile: permguard_core::assurance::AssuranceProfile::Development,
                 time: std::sync::Arc::clone(&time),
             }),
             host_id,
@@ -563,7 +562,6 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
                         rotate_every: config.keys_rotate_every(),
                         retain: config.keys_retain(),
                     },
-                    None,
                 )
                 .expect("laid out");
         }

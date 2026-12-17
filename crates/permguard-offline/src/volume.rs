@@ -204,9 +204,8 @@ pub fn rings(
     time: Arc<permguard_host::time::TimeGuard>,
 ) -> Result<Vec<Arc<permguard_host::keys::ring::Ring>>> {
     let opener = permguard_host::keys::registry::Opener {
-        home: Box::new(permguard_host::keys::migration::VolumeHome {
+        home: Box::new(permguard_host::keys::home::VolumeHome {
             volume,
-            profile: config.assurance().profile(),
             time: Arc::clone(&time),
         }),
         host_id,
@@ -432,9 +431,8 @@ mod tests {
                 .expect("the registry is written");
         }
         let opener = permguard_host::keys::registry::Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &volume,
-                profile: permguard_core::assurance::AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [7; 16],
@@ -454,7 +452,6 @@ mod tests {
                     ring,
                     permguard_host::identity::Suite::Ed25519Sha256V1,
                     crate::factories::ring_policy(&bare),
-                    None,
                 )
                 .expect("laid out");
         }

@@ -221,9 +221,8 @@ impl Snapshot {
             config.time_max_clock_skew(),
         ));
         let opener = permguard_host::keys::registry::Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &held,
-                profile: permguard_core::assurance::AssuranceProfile::Development,
                 time: std::sync::Arc::clone(&time),
             }),
             host_id: permguard_host::identity::host_id_of(&held)

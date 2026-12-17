@@ -44,7 +44,11 @@ host = ["permguard-contracts?/host-client"]
 authority = ["permguard-contracts?/authority-client"]
 # The Audit Plane's reads, over REST.
 audit = ["http"]
-documents = ["permguard-contracts?/authority-client"]
+documents = [
+    "permguard-contracts?/authority-client",
+    "permguard-contracts?/audit-client",
+    "permguard-contracts?/inventory-client",
+]
 # The Inventory Plane's reads, over REST.
 inventory = ["http"]
 # The Platform Plane's document, read into the platform record, and the Authority Plane's key set

@@ -104,8 +104,8 @@ run-experimental-control: ## Run the control plane with the event store on.
 run-experimental-data: ## Run the data plane with the temporal interface on.
 	$(MAKE) plane-run PLANE=data CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-run-experimental: ## Run both planes in one process with every experimental runtime turned on.
-	$(MAKE) run-all CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
+run-experimental: ## Run every Plane in one process over TLS, with every experimental runtime turned on.
+	$(MAKE) run-all CONFIG=config.local-experimental-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-as-tls-authority: ## Run the authority plane locally, with TLS.
 	$(MAKE) plane-run PLANE=authority CONFIG=config.local-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)

@@ -18,6 +18,15 @@ syntax = "proto3";
 
 package permguard.audit.v1;
 
+// The plane itself, as every Plane answers it: its info, its health and its discovery document,
+// with no token, as `/`, `/health` and `/.well-known/server-configuration` answer over REST.
+service AuditPlane {
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+  rpc GetHealth(GetHealthRequest) returns (GetHealthResponse);
+  // The plane's discovery document: the JSON `/.well-known/server-configuration` answers.
+  rpc GetServerConfiguration(GetServerConfigurationRequest) returns (GetServerConfigurationResponse);
+}
+
 service AuditService {
   // `GET /audit/v1/tenants/{tenant}/trails`: the tenant's trails.
   rpc ListTrails(ListTrailsRequest) returns (ListTrailsResponse);
@@ -261,4 +270,49 @@ message RecoveryExport {
   // The Authority Plane's identifier, as its registration at this Audit Plane names it.
   string identifier = 3;
   repeated TrailExport trails = 4;
+}
+
+message GetInfoRequest {}
+
+message GetInfoResponse {
+  string plane = 1;
+  string product = 2;
+  string version = 3;
+  string commit = 4;
+}
+
+message GetHealthRequest {}
+
+message GetHealthResponse {
+  bool live = 1;
+  bool ready = 2;
+  // The lifecycle (P2): this plane's phase, what it serves without, and every component.
+  string state = 3;
+  repeated Degraded degraded = 4;
+  repeated Component components = 5;
+}
+
+// One capability that is served and cannot currently do its work.
+message Degraded {
+  string capability = 1;
+  string reason = 2;
+}
+
+// One component of the process, as every Plane's health names it.
+message Component {
+  string component = 1;
+  string kind = 2;
+  string state = 3;
+  bool required = 4;
+  optional string stalled_since = 5;
+  optional string last_success = 6;
+  optional string next_attempt = 7;
+  optional string reason = 8;
+}
+
+message GetServerConfigurationRequest {}
+
+message GetServerConfigurationResponse {
+  // The discovery document, as JSON: byte-identical to the HTTP answer.
+  string document_json = 1;
 }

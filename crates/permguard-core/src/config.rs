@@ -411,9 +411,6 @@ pub const SETTING_AUDIT_PSEUDONYM_KEY_VERSION: &str = "PERMGUARD_AUDIT_PSEUDONYM
 /// Runtime setting key for where the audit trail is written.
 pub const SETTING_AUDIT_SINK: &str = "PERMGUARD_AUDIT_SINK";
 
-/// Runtime setting key for the directory the file sink writes to.
-pub const SETTING_AUDIT_DIRECTORY: &str = "PERMGUARD_AUDIT_DIRECTORY";
-
 /// Runtime setting key for how long a sealed day of `access` and `operations` audit records is
 /// kept (WP-3.5, WP-3.7).
 pub const SETTING_AUDIT_RETENTION: &str = "PERMGUARD_AUDIT_RETENTION";
@@ -980,9 +977,6 @@ pub const SETTING_DATA_GRPC_ADDR: &str = "PERMGUARD_DATA_GRPC_ADDR";
 /// Runtime setting key for whether this deployment publishes signing keys at all.
 pub const SETTING_KEYS_ENABLED: &str = "PERMGUARD_KEYS_ENABLED";
 
-/// Runtime setting key for the directory the key ring lives in.
-pub const SETTING_KEYS_DIRECTORY: &str = "PERMGUARD_KEYS_DIRECTORY";
-
 /// Runtime setting key for how long a new key is published before it starts signing.
 ///
 /// This is the one setting an operator gets wrong in the direction that causes an outage: it has to
@@ -1337,17 +1331,6 @@ const DEFAULT_NOTP_LEDGER_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
 const DEFAULT_NOTP_TRANSFER_TTL: Duration = Duration::from_secs(15 * 60);
 /// A session's expiry is bounded: one hour at most.
 const MAXIMUM_NOTP_TRANSFER_TTL: Duration = Duration::from_secs(60 * 60);
-
-/// Where the key ring lives inside the volume when nothing says otherwise.
-///
-/// Under `operations/`: this is the ring that signs the system trail's seals, an internal duty whose
-/// public keys are never served over HTTP. It sits beside the trail it protects and the secret that
-/// pseudonymises it, so the whole record-keeping subsystem backs up as one unit. A realm issuing
-/// tokens keeps those keys separately, at `realms/<name>/keys` — see [`Config::realm_token_keys_directory`].
-const DEFAULT_KEYS_SUBDIRECTORY: &str = "operations/keys";
-
-/// Where the audit trail is written inside the volume when nothing says otherwise.
-const DEFAULT_AUDIT_SUBDIRECTORY: &str = "operations/audit";
 
 /// How long shutdown gets before the process exits regardless.
 ///
@@ -1710,7 +1693,6 @@ pub struct Config {
     notp_max_push_bytes: u64,
     notp_ledger_quota_bytes: u64,
     notp_transfer_ttl: Duration,
-    audit_directory: Option<String>,
     audit_retention: Duration,
     audit_retention_security: Option<Duration>,
     audit_ship_max_lag: Duration,
@@ -1726,7 +1708,6 @@ pub struct Config {
     audit_pseudonym_key_ref: Option<SecretRef>,
     audit_pseudonym_key_version: String,
     keys_enabled: bool,
-    keys_directory: Option<String>,
     control_keys_enabled: Option<bool>,
     data_keys_enabled: Option<bool>,
     keys_publish_ahead: Duration,
@@ -1943,7 +1924,6 @@ impl Default for Config {
             notp_max_push_bytes: DEFAULT_NOTP_MAX_PUSH_BYTES,
             notp_ledger_quota_bytes: DEFAULT_NOTP_LEDGER_QUOTA_BYTES,
             notp_transfer_ttl: DEFAULT_NOTP_TRANSFER_TTL,
-            audit_directory: None,
             audit_retention: DEFAULT_AUDIT_RETENTION,
             audit_retention_security: None,
             audit_ship_max_lag: DEFAULT_AUDIT_SHIP_MAX_LAG,
@@ -1959,7 +1939,6 @@ impl Default for Config {
             audit_pseudonym_key_ref: None,
             audit_pseudonym_key_version: DEFAULT_KEY_VERSION.to_owned(),
             keys_enabled: false,
-            keys_directory: None,
             control_keys_enabled: None,
             data_keys_enabled: None,
             keys_publish_ahead: DEFAULT_KEYS_PUBLISH_AHEAD,
@@ -4090,15 +4069,6 @@ produce: use `EdDSA` or `ES256`"
         self.audit_destination
     }
 
-    /// Returns the directory the file sink writes to, resolved against the volume.
-    pub fn audit_directory(&self) -> PathBuf {
-        self.resolve(
-            self.audit_directory
-                .as_deref()
-                .unwrap_or(DEFAULT_AUDIT_SUBDIRECTORY),
-        )
-    }
-
     /// Returns how long a sealed day of `access` and `operations` audit records is kept.
     pub fn audit_retention(&self) -> Duration {
         self.audit_retention
@@ -4790,13 +4760,6 @@ produce: use `EdDSA` or `ES256`"
         self.working_dir().join("data")
     }
 
-    /// Returns where the **operations** ring lives — the ring that seals the audit trail:
-    /// `<keys>/operations`. Its own directory beside the plane rings, so the three rings this
-    /// server rotates are three sibling folders and nothing lives ambiguously at the root.
-    pub fn operations_keys_directory(&self) -> PathBuf {
-        self.keys_directory().join("operations")
-    }
-
     /// Reports whether the control plane composes its signing ring — the ring that signs what the
     /// control plane serves (git-like head statements today). Absent an explicit choice it follows
     /// `keys.enabled`, because a deployment that signs anything signs what it serves too.
@@ -4809,15 +4772,6 @@ produce: use `EdDSA` or `ES256`"
     /// the control plane's: the signing rings are part of the model on every plane.
     pub fn data_signing_keys_enabled(&self) -> bool {
         self.data_keys_enabled.unwrap_or(self.keys_enabled)
-    }
-
-    /// Returns the directory the key ring lives in, resolved against the volume.
-    pub fn keys_directory(&self) -> PathBuf {
-        self.resolve(
-            self.keys_directory
-                .as_deref()
-                .unwrap_or(DEFAULT_KEYS_SUBDIRECTORY),
-        )
     }
 
     /// Returns the realms this deployment hosts, in a stable order.
@@ -5224,7 +5178,6 @@ produce: use `EdDSA` or `ES256`"
                 .map(|r| r.name().to_owned()),
             SETTING_AUDIT_PSEUDONYM_KEY_VERSION => Some(self.audit_pseudonym_key_version.clone()),
             SETTING_AUDIT_SINK => Some(self.audit_destination.as_str().to_owned()),
-            SETTING_AUDIT_DIRECTORY => Some(self.audit_directory().display().to_string()),
             SETTING_AUDIT_RETENTION => d(self.audit_retention),
             SETTING_AUDIT_RETENTION_SECURITY => self.audit_retention_security.and_then(d),
             SETTING_AUDIT_SHIP_MAX_LAG => d(self.audit_ship_max_lag),
@@ -5347,7 +5300,6 @@ produce: use `EdDSA` or `ES256`"
             SETTING_DECISION_STORE_ENABLED => b(self.decision_store_enabled),
             SETTING_EVENT_STORE_ENABLED => b(self.event_store_enabled),
             SETTING_KEYS_ENABLED => b(self.keys_enabled),
-            SETTING_KEYS_DIRECTORY => Some(self.keys_directory().display().to_string()),
             SETTING_CONTROL_KEYS_ENABLED => b(self.control_signing_keys_enabled()),
             SETTING_DATA_KEYS_ENABLED => b(self.data_signing_keys_enabled()),
             SETTING_KEYS_PUBLISH_AHEAD => d(self.keys_publish_ahead),
@@ -6032,10 +5984,6 @@ produce: use `EdDSA` or `ES256`"
             self.audit_destination = value
                 .parse()
                 .with_context(|| format!("reading {SETTING_AUDIT_SINK}"))?;
-        }
-
-        if let Some(value) = settings.get(SETTING_AUDIT_DIRECTORY) {
-            self.audit_directory = Some(value.clone());
         }
 
         if let Some(value) = settings.get(SETTING_AUDIT_REFUSALS) {
@@ -6881,10 +6829,6 @@ produce: use `EdDSA` or `ES256`"
                 parse_bool(value).with_context(|| format!("reading {SETTING_KEYS_ENABLED}"))?;
         }
 
-        if let Some(value) = settings.get(SETTING_KEYS_DIRECTORY) {
-            self.keys_directory = Some(value.clone());
-        }
-
         if let Some(value) = settings.get(SETTING_KEYS_PUBLISH_AHEAD) {
             self.keys_publish_ahead = parse_duration(value)
                 .with_context(|| format!("reading {SETTING_KEYS_PUBLISH_AHEAD}"))?;
@@ -7294,7 +7238,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_ADMIN_TLS_MIN_VERSION,
     SETTING_ASSURANCE_ADDED_CONTROLS,
     SETTING_ASSURANCE_PROFILE,
-    SETTING_AUDIT_DIRECTORY,
     SETTING_AUDIT_PSEUDONYM_ENABLED,
     SETTING_AUDIT_PSEUDONYM_KEY_REF,
     SETTING_AUDIT_PSEUDONYM_KEY_VERSION,
@@ -7372,7 +7315,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_STORAGE_S3_ENCRYPTION,
     SETTING_ISSUER,
     SETTING_KEYS_CUSTODY,
-    SETTING_KEYS_DIRECTORY,
     SETTING_KEYS_ENABLED,
     SETTING_KEYS_IDENTITY_CUSTODY,
     SETTING_KEYS_TOKENS_CUSTODY,
@@ -7535,9 +7477,7 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_TELEMETRY_PUBLIC_URL,
     SETTING_ADMIN_ADDR,
     SETTING_ADMIN_PUBLIC_URL,
-    SETTING_AUDIT_DIRECTORY,
     SETTING_SECRETS_DIRECTORY,
-    SETTING_KEYS_DIRECTORY,
     SETTING_CONTROL_KEYS_DIRECTORY,
     SETTING_DATA_KEYS_DIRECTORY,
     SETTING_AUDIT_PSEUDONYM_KEY_REF,

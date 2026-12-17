@@ -77,18 +77,20 @@ In terminal 1:
 task run:experimental
 ```
 
-This starts one all-in-one process with:
+This starts one all-in-one process, `crates/permguard-all-in-one/config.local-experimental-tls.yml`, with:
 
-| Surface                  | Address                   | Purpose                                                                       |
-| ------------------------ | ------------------------- | ----------------------------------------------------------------------------- |
-| Platform Plane           | `https://localhost:11443` | which Authority, Audit and Inventory Plane the partition uses, started first  |
-| Authority Plane          | `https://localhost:8443`  | tokens, rights and the authorities that attest the development people         |
-| Control plane            | `http://127.0.0.1:6443`   | policies and replicated event evidence                                        |
-| Data plane               | `http://127.0.0.1:7443`   | event ingestion and temporal decisions                                        |
-| Server Host / operations | `http://127.0.0.1:5443`   | process discovery, health, readiness, version, and metrics                    |
+| Surface                  | Address                   | Purpose                                                                      |
+| ------------------------ | ------------------------- | ---------------------------------------------------------------------------- |
+| Platform Plane           | `https://localhost:11443` | which Authority, Audit and Inventory Plane the partition uses, started first |
+| Authority Plane          | `https://localhost:8443`  | tokens, rights and the authorities that attest the development people        |
+| Control plane            | `https://localhost:6443`  | policies and replicated event evidence                                       |
+| Data plane               | `https://localhost:7443`  | event ingestion and temporal decisions                                       |
+| Server Host / operations | `https://localhost:5443`  | process discovery, health, readiness, version, and metrics                   |
 
 The Audit and Inventory Planes run in the same process, where the Platform Plane names them.
-The Control and Data Planes are served in the clear here, so the CLI sends them no credential: what this development configuration grants a caller without one is `catalog.read`, `catalog.write`, `policy.push` and `evidence.read` on the Control Plane, and `decision.evaluate` and `event.submit` on the Data Plane (`host.authz.public`).
+Every Plane is served over TLS with the certificate whose URI SAN is its identifier, so the CLI proves each one before it sends anything and acts with a certificate.
+Its first start writes a development volume under `.volume/all-in-one-experimental-tls/`: a local CA, `tls/ca.pem`, which the Authority Plane registers as the authority `local`, and the certificates of the two people it attests, an administrator and a developer.
+A caller without a credential may only ask decisions and submit occurrences on the Data Plane, `decision.evaluate` and `event.submit`, and read the catalog, push and read the evidence on the Control Plane (`host.authz.public`): nothing creates a zone without a credential, in development either.
 
 Dogwood is deliberately disabled by the ordinary `task run:all`; the temporal
 contract is still `v1alpha1` and must be enabled explicitly.
@@ -104,29 +106,40 @@ There is no producer key file to publish: the batches are sealed under the Host'
 
 ## Step 3 — Create and publish the ledger
 
-Tell the CLI, once, which Control and Data Plane it talks to and where, and what attests the Platform Plane.
-A workspace remote is proved even in the clear: the Control Plane signs a challenge with its attestation, which the CLI checks under the anchor, the local authority the Host wrote on its volume at its first start.
+In terminal 2, from the repository root, tell the CLI once where the partition starts and which Planes it talks to.
+The volume's local authority attests every Plane, so it is both the Platform Plane's anchor and the authority the CLI checks every Plane's certificate under.
 
 ```bash
-task cli -- config set control-plane.identifier permguard://localhost/global/local/control-plane/local
-task cli -- config set control-plane.endpoint http://127.0.0.1:6443
-task cli -- config set data-plane.identifier permguard://localhost/global/local/data-plane/local
-task cli -- config set data-plane.endpoint http://127.0.0.1:7443
-task cli -- config set auth.client.platform permguard://localhost/global/local/platform-plane
-task cli -- config set auth.client.platform_endpoint https://localhost:11443
-task cli -- config set auth.client.platform_anchor $PWD/.volume/all-in-one/tls/ca.pem
+v=$PWD/.volume/all-in-one-experimental-tls
+id=permguard://localhost/global/local
+task cli -- config set auth.client.platform $id/platform-plane
+task cli -- config set auth.client.platform_anchor $v/tls/ca.pem
+task cli -- config set tls.ca_file $v/tls/ca.pem
+task cli -- config set control-plane.identifier $id/control-plane/local
+task cli -- config set data-plane.identifier $id/data-plane/local
 ```
 
+The administrator creates the zone, once it has given itself the right to.
 The zone is the tenant `application`'s, since no `--tenant` names another.
+
+```bash
+task cli -- config set tls.cert_file $v/tls/administrator.pem
+task cli -- config set tls.key_file $v/tls/administrator.key
+task cli -- authority rights set $id/authority-plane/tenants/administration/identity/administrator \
+  --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
+task cli -- zones create acme
+```
+
+The developer, whose rights already give every zone role of `application`, does the rest.
 `init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
 
 ```bash
-task cli -- zones create acme
+task cli -- config set tls.cert_file $v/tls/developer.pem
+task cli -- config set tls.key_file $v/tls/developer.key
 task cli -- ledgers create --zone acme agent-governance
 
 task cli -- -w examples/dogwood-session-access init
-task cli -- -w examples/dogwood-session-access \
-  remote add origin permguard://localhost/global/local/control-plane/local --url http://127.0.0.1:6443
+task cli -- -w examples/dogwood-session-access remote add origin $id/control-plane/local
 task cli -- -w examples/dogwood-session-access validate
 task cli -- -w examples/dogwood-session-access \
   checkout origin/tenants/application/profile/native/zones/acme/ledgers/agent-governance
@@ -182,7 +195,12 @@ export PERMGUARD_DEMO_ID="demo-$(date +%s)"
 
 The script accepts a path relative to either the current directory or the
 example itself. `--endpoint` can target another data plane; by default it uses
-`http://127.0.0.1:7443`.
+`https://localhost:7443`, whose certificate it checks under the CA the CLI reads,
+`PERMGUARD_TLS_CA_FILE`:
+
+```bash
+export PERMGUARD_TLS_CA_FILE=$v/tls/ca.pem
+```
 
 > **This walkthrough starts from an empty history.** The event schema pins
 > `callerPrincipal`, so alice's history belongs to alice and outlives the run —
@@ -360,7 +378,7 @@ task cli -- events tail --zone "$ZONE_ID" --ledger "$LEDGER_ID" --follow
 Then verify the Merkle inclusion paths and the sealed batches against the Data Plane's `data.attest` public keys, fetched from it and saved apart:
 
 ```bash
-curl -s http://127.0.0.1:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
+curl -s --cacert $v/tls/ca.pem https://localhost:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 task cli -- events verify \
   --zone "$ZONE_ID" --ledger "$LEDGER_ID" \
   --keys /tmp/pdp-keys.json
@@ -483,7 +501,7 @@ To discard every local all-in-one demo artifact — catalog, journals, audit log
 and generated development keys — remove its explicitly scoped volume:
 
 ```bash
-rm -rf .volume/all-in-one
+rm -rf .volume/all-in-one-experimental-tls
 rm -rf examples/dogwood-session-access/.permguard
 ```
 

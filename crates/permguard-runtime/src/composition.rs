@@ -161,9 +161,8 @@ struct HostAuthz {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
 }
 
-/// Builds one of the Host's rings (WP-3.1): laid out on the volume, a legacy ring migrated
-/// first, opened, bound by the identity and recorded by the audit; its rotation reads the Host's
-/// time guard (WP-2.12).
+/// Builds one of the Host's rings (WP-3.1): laid out on the volume, opened, bound by the identity
+/// and recorded by the audit; its rotation reads the Host's time guard (WP-2.12).
 type RingFactory = Box<
     dyn Fn(
             &Config,
@@ -573,7 +572,6 @@ impl Composition {
                             name,
                             permguard_host::identity::Suite::Ed25519Sha256V1,
                             permguard_offline::factories::ring_policy(config),
-                            None,
                         )
                         .with_context(|| format!("opening the {name} key ring"))?;
                     opened.push((plane_id, ring, ring_of_space));
@@ -1160,8 +1158,7 @@ impl Composition {
         // command, a downgrade is possible only where every active layout is understood.
         // The rings' own layouts are always read here: this build lays them out (WP-3.1).
         let mut layouts = self.layouts.clone();
-        layouts.extend(permguard_host::keys::migration::layouts());
-        layouts.extend(permguard_host::audit::jsonl::layouts());
+        layouts.extend(permguard_host::keys::home::layouts());
         permguard_host::storage::migrate::check_servable(volume, &layouts).with_context(|| {
             format!("checking the layouts on {}", config.working_dir().display())
         })?;
@@ -2303,18 +2300,6 @@ impl Composition {
         // spaces, whatever `audit.destination` says; the sink the destination chose sees every
         // record too, the log stream by default, nothing under `file` (owner decisions of
         // 2026-10-07).
-        // What releases before kept on the volume, taken over before anything opens it: on files
-        // alone, where it is.
-        if let Some(volume) = &volume {
-            // The legacy JSON-lines audit chain in `audit.directory` (WP-3.8).
-            crate::checkpoints::lay_out_legacy(
-                volume,
-                &config.audit_directory(),
-                config.assurance().profile(),
-                config.working_dir(),
-                time.now_secs(),
-            )?;
-        }
         let audit_engine = {
             use permguard_host::audit::{Engine, Stamp, config_revision};
 
@@ -2616,14 +2601,13 @@ impl Composition {
                 )
             })
             .collect::<std::collections::BTreeMap<_, _>>();
-        // The Host's rings (WP-3.1): its own under `host/keys`, a legacy `ring.json` directory
-        // migrated first, every set bound by the identity and every transition recorded by the
-        // audit engine; an operator's rotation or revocation a crash left open resolved now.
+        // The Host's rings (WP-3.1): its own under `host/keys`, every set bound by the identity and
+        // every transition recorded by the audit engine; an operator's rotation or revocation a
+        // crash left open resolved now.
         let opener = permguard_host::keys::registry::Opener {
             home: match (&volume, &shared) {
-                (Some(volume), _) => Box::new(permguard_host::keys::migration::VolumeHome {
+                (Some(volume), _) => Box::new(permguard_host::keys::home::VolumeHome {
                     volume,
-                    profile: config.assurance().profile(),
                     time: Arc::clone(&time),
                 }),
                 (None, Some(shared)) => Box::new(Arc::clone(&shared.rings)),

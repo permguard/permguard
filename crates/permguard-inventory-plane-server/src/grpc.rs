@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The gRPC binding of the Inventory Plane: `permguard.inventory.v1`, each rpc one call into the
-//! same facade the REST routes call, answering the same views.
+//! same facade the REST routes call, answering the same views; and its own documents,
+//! `permguard.inventory.v1.InventoryPlane`, the answers of `/`, `/health` and
+//! `/.well-known/server-configuration`.
 
 use std::sync::Arc;
 
@@ -16,6 +18,65 @@ use crate::v1;
 use crate::wire;
 
 type Answer<T> = Result<Response<T>, Status>;
+
+/// The Plane's own documents, as REST answers them.
+pub(crate) struct Documents(pub(crate) Arc<crate::module::PlaneInfo>);
+
+#[tonic::async_trait]
+impl v1::inventory_plane_server::InventoryPlane for Documents {
+    async fn get_info(&self, _request: Request<v1::GetInfoRequest>) -> Answer<v1::GetInfoResponse> {
+        Ok(Response::new(v1::GetInfoResponse {
+            plane: permguard_inventory_plane::PLANE.to_owned(),
+            product: self.0.product.clone(),
+            version: self.0.version.clone(),
+            commit: self.0.commit.clone(),
+        }))
+    }
+
+    async fn get_health(
+        &self,
+        _request: Request<v1::GetHealthRequest>,
+    ) -> Answer<v1::GetHealthResponse> {
+        let health = &self.0.health;
+        let report = health.report();
+        Ok(Response::new(v1::GetHealthResponse {
+            live: health.is_live(),
+            ready: health.is_ready(),
+            state: report.state.to_owned(),
+            degraded: report
+                .degraded
+                .into_iter()
+                .map(|item| v1::Degraded {
+                    capability: item.capability,
+                    reason: item.reason,
+                })
+                .collect(),
+            components: report
+                .components
+                .into_iter()
+                .map(|component| v1::Component {
+                    component: component.component,
+                    kind: component.kind.to_owned(),
+                    state: component.state.to_owned(),
+                    required: component.required,
+                    stalled_since: component.stalled_since,
+                    last_success: component.last_success,
+                    next_attempt: component.next_attempt,
+                    reason: component.reason,
+                })
+                .collect(),
+        }))
+    }
+
+    async fn get_server_configuration(
+        &self,
+        _request: Request<v1::GetServerConfigurationRequest>,
+    ) -> Answer<v1::GetServerConfigurationResponse> {
+        Ok(Response::new(v1::GetServerConfigurationResponse {
+            document_json: self.0.document(),
+        }))
+    }
+}
 
 /// What every rpc reaches.
 #[derive(Clone)]

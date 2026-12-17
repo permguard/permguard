@@ -350,7 +350,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         shared.identity_slots.read(Kind::Key, "1").expect("read"),
         Some(SEALED.to_vec())
     );
-    let stores = shared.rings.stores(HOST_OPERATIONS, None).expect("opens");
+    let stores = shared.rings.stores(HOST_OPERATIONS).expect("opens");
     assert_eq!(
         stores.ring.entries().expect("read"),
         ring.entries().expect("read")

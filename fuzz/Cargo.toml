@@ -154,13 +154,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "audit_legacy"
-path = "fuzz_targets/audit_legacy.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "operation_plan"
 path = "fuzz_targets/operation_plan.rs"
 test = false

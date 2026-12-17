@@ -10,8 +10,8 @@
 //!   else — a collector, a SIEM — is already responsible for keeping them.
 //! * [`RecordingAuditSink`] keeps them in memory, so a build can test what it records.
 //!
-//! The daily JSON-lines file sink is gone (WP-3.8): the chains it wrote are read, and migrated, by
-//! `permguard_host::audit::jsonl`.
+//! The daily JSON-lines file sink is gone (WP-3.8), and the chains it wrote are not read: a first
+//! setup keeps nothing of before (`req1-iam-community.md` A structural change).
 //!
 //! A build that has to ship records to a SIEM or a customer's own collector implements the contract
 //! and never touches any of these.

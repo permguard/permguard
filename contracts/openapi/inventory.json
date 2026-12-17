@@ -837,7 +837,154 @@
         "additionalProperties": false,
         "description": "One membership of a space, as its report states it.",
         "x-grpc-message": "permguard.inventory.v1.MembershipReport"
+      },
+      "InventoryPlaneConfiguration": {
+        "type": "object",
+        "properties": {
+          "plane": {
+            "type": "string",
+            "const": "inventory-plane"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "load",
+              "initialize",
+              "ready",
+              "serving",
+              "draining",
+              "stopped",
+              "failed"
+            ],
+            "description": "The lifecycle phase when the document was answered (WP-7.4a)."
+          },
+          "identifier": {
+            "type": "string",
+            "description": "The identifier its attestation proves, `…/inventory-plane`, the one the Platform Plane names."
+          },
+          "transports": {
+            "type": "object",
+            "properties": {
+              "http": {
+                "type": "boolean"
+              },
+              "grpc": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "http",
+              "grpc"
+            ],
+            "additionalProperties": false,
+            "description": "Which transports this plane serves."
+          },
+          "partition_endpoint": {
+            "type": "string",
+            "description": "The partition by region, cluster, Host and space."
+          },
+          "tenants_endpoint": {
+            "type": "string",
+            "description": "RFC 6570 template, `{tenant}`: one tenant's spaces."
+          },
+          "hosts_endpoint": {
+            "type": "string",
+            "description": "RFC 6570 template, `{host_id}`: one Host."
+          }
+        },
+        "required": [
+          "plane",
+          "state",
+          "identifier",
+          "transports"
+        ],
+        "additionalProperties": false,
+        "description": "The Inventory Plane's document (`document_rest`, permguard-inventory-plane-server module.rs). The read endpoints are present when it serves HTTP.",
+        "x-grpc-message": null,
+        "x-grpc-note": "Carried as JSON text in `permguard.inventory.v1.GetServerConfigurationResponse.document_json`, not as structured fields."
       }
     }
-  }
+  },
+  "x-grpc-unmapped": [
+    {
+      "message": "permguard.inventory.v1.GetInfoRequest",
+      "note": "an empty request",
+      "fields": []
+    },
+    {
+      "message": "permguard.inventory.v1.GetInfoResponse",
+      "note": "what `/` and `/version` of the Inventory Plane answer, described by health.json for every surface",
+      "fields": [
+        "plane",
+        "product",
+        "version",
+        "commit"
+      ]
+    },
+    {
+      "message": "permguard.inventory.v1.GetHealthRequest",
+      "note": "an empty request",
+      "fields": []
+    },
+    {
+      "message": "permguard.inventory.v1.GetHealthResponse",
+      "note": "what `/health` of the Inventory Plane answers, described by health.json for every surface",
+      "fields": [
+        "live",
+        "ready",
+        "state",
+        "degraded",
+        "components"
+      ]
+    },
+    {
+      "message": "permguard.inventory.v1.Degraded",
+      "note": "a member of `/health`, described by health.json",
+      "fields": [
+        "capability",
+        "reason"
+      ]
+    },
+    {
+      "message": "permguard.inventory.v1.Component",
+      "note": "a member of `/health`, described by health.json",
+      "fields": [
+        "component",
+        "kind",
+        "state",
+        "required",
+        "stalled_since",
+        "last_success",
+        "next_attempt",
+        "reason"
+      ]
+    },
+    {
+      "message": "permguard.inventory.v1.GetServerConfigurationRequest",
+      "note": "an empty request",
+      "fields": []
+    },
+    {
+      "message": "permguard.inventory.v1.GetServerConfigurationResponse",
+      "note": "`document_json` holds the JSON text of the document REST answers as the body of `/.well-known/server-configuration`, described by discovery.json",
+      "fields": [
+        "document_json"
+      ]
+    }
+  ],
+  "x-grpc-unmapped-rpcs": [
+    {
+      "rpc": "permguard.inventory.v1.InventoryPlane/GetInfo",
+      "note": "`/` and `/version` of the Inventory Plane, as every surface answers them (health.json)"
+    },
+    {
+      "rpc": "permguard.inventory.v1.InventoryPlane/GetHealth",
+      "note": "`/health` of the Inventory Plane, as every surface answers it (health.json)"
+    },
+    {
+      "rpc": "permguard.inventory.v1.InventoryPlane/GetServerConfiguration",
+      "note": "`/.well-known/server-configuration` of the Inventory Plane, as every surface answers it (discovery.json)"
+    }
+  ]
 }

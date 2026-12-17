@@ -501,14 +501,6 @@ fn test_the_volume_is_where_everything_the_configuration_names_resolves() {
     ]);
 
     assert_eq!(
-        deployed.keys_directory(),
-        std::path::Path::new("/var/lib/permguard/operations/keys")
-    );
-    assert_eq!(
-        deployed.audit_directory(),
-        std::path::Path::new("/var/lib/permguard/operations/audit")
-    );
-    assert_eq!(
         deployed.secrets_directory(),
         std::path::Path::new("/var/lib/permguard/operations/secrets")
     );

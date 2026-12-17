@@ -45,6 +45,9 @@ Every form below is refused, with the form that replaces it in the message; none
 - Selectors `plane/<plane>/zone/…`: `plane/<plane>/tenant/<tenant>/profile/native/zone/…`.
 - Tokens with `sub` `sa:<name>`, `aud` `permguard` and `permguard_scopes`: `sub` an identifier, `aud` one Plane, `authorization_details`.
 - A volume laid out by Plane kind, `data/` and `planes/`: a volume by space, `spaces/<plane_id>/`, started empty.
+- The migrations of the key rings and of the JSON-lines audit chain of before: the server binary's `migrate keys` and `migrate audit`, `--legacy` on `permguard migrate plan`, the `audit-legacy` layout and `audit verify` of a JSON-lines chain; nothing replaces them, since nothing of before is read, and `migrate plan` refuses every subsystem saying so.
+- `operations.audit.directory` (`PERMGUARD_AUDIT_DIRECTORY`) and `operations.keys.directory` (`PERMGUARD_KEYS_DIRECTORY`), which only located a chain or a ring of before: none, the Host's trails and rings are under `host/`.
+- `config.local-experimental.yml` of `permguard-all-in-one`, which served the Control and Data Planes in the clear: `config.local-experimental-tls.yml`, every Plane over TLS with its attestation, which `task run:experimental` starts.
 
 ### Changed
 
@@ -129,6 +132,16 @@ Every form below is refused, with the form that replaces it in the message; none
   Each principal, the token's (`iss`, `sub`), holds at most 256 open sessions on a Host, every principal together at most 4 096: past its share a session is refused `principal_bound_exceeded`, past the Host's capacity `unavailable`, recorded and counted, the second also in `permguard_host_peer_sessions_saturation_total`.
 
 ### Fixed
+
+- **The Audit and Inventory Planes serve their discovery documents.**
+  `GET /.well-known/server-configuration` on each, and `permguard.audit.v1.AuditPlane` and `permguard.inventory.v1.InventoryPlane` (`GetInfo`, `GetHealth`, `GetServerConfiguration`) over gRPC, answer the Plane, its phase, the identifier its attestation proves, its transports and where its reads are, so the Host's registry links to a document that answers and `permguard discover` reaches both Planes over either transport.
+  They were `404`, and `discover` reported both unreachable.
+
+- **The all-in-one image exposes every port it serves.**
+  `EXPOSE` names the Platform, Audit and Inventory Planes' `11443`, `9443` and `10443`, and the Operations and Peer APIs' `5444` and `5445`, beside `5443`, `6443`, `7443` and `8443`.
+
+- **The release benchmark runs on the target flow.**
+  `permguard-bench` starts every Plane, the Platform Plane first, gives the development administrator `zone-manager`, creates the zone, and applies the dataset as the developer through a remote named by the Control Plane's identifier, checked out in the native reference form.
 
 - **A Data Plane joins its Control Plane at start beside a Control Plane of its own Host, and its grants can be read.**
   A Data Plane of a `dataPlane` list never joined: the Control Plane each entry follows was read from the process's configuration, which names none; it is read from the entry's own, and the Host logs `host.join_state` when a space comes to hold a membership at the Control Plane it follows, or holds none any more.

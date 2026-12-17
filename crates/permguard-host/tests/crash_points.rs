@@ -1856,11 +1856,10 @@ mod ringing {
     use std::time::Duration;
 
     use permguard_core::KeyManager as _;
-    use permguard_core::assurance::AssuranceProfile;
     use permguard_core::config::KeyCustody;
     use permguard_core::keys::{PublicSet as _, Sign as _};
     use permguard_host::keys::custody::{Custodian, Keks, SecretKek, Wrap};
-    use permguard_host::keys::migration::VolumeHome;
+    use permguard_host::keys::home::VolumeHome;
     use permguard_host::keys::record::State;
     use permguard_host::keys::registry::Opener;
     use permguard_host::keys::ring::{Policy, Ring};
@@ -2123,7 +2122,6 @@ mod ringing {
         Opener {
             home: Box::new(VolumeHome {
                 volume,
-                profile: AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [4; 16],
@@ -2138,7 +2136,7 @@ mod ringing {
             binder: None,
             recorder: None,
         }
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("the ring opens through the file custody")
     }
 

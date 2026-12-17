@@ -436,7 +436,6 @@ pub fn rings(
             ring,
             permguard_host::identity::Suite::Ed25519Sha256V1,
             crate::factories::ring_policy(config),
-            None,
         )?))
     };
     let mut opened = vec![crate::factories::key_manager_for(config, rings)?];

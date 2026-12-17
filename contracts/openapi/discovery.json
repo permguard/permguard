@@ -11,7 +11,7 @@
       "get": {
         "operationId": "getServerConfiguration",
         "summary": "A plane's, or the process's, configuration document",
-        "description": "Served on the control plane, on the data plane and on the telemetry listener, each with its own schema: ControlPlaneConfiguration, DataPlaneConfiguration and ServerConfiguration.",
+        "description": "Served on each Plane's public listener and on the telemetry listener, each with its own schema: ControlPlaneConfiguration, DataPlaneConfiguration, AuditPlaneConfiguration, InventoryPlaneConfiguration and ServerConfiguration.",
         "responses": {
           "200": {
             "description": "The document of the listener asked.",
@@ -26,6 +26,12 @@
                       "$ref": "#/components/schemas/DataPlaneConfiguration"
                     },
                     {
+                      "$ref": "audit.json#/components/schemas/AuditPlaneConfiguration"
+                    },
+                    {
+                      "$ref": "inventory.json#/components/schemas/InventoryPlaneConfiguration"
+                    },
+                    {
                       "$ref": "#/components/schemas/ServerConfiguration"
                     }
                   ]
@@ -35,7 +41,7 @@
           }
         },
         "x-grpc-rpc": "permguard.control.v1.ControlPlane/GetServerConfiguration",
-        "x-grpc-note": "gRPC returns the document as a JSON string (`GetServerConfigurationResponse.document_json`) on every Plane: `ControlPlane`, `DataPlane` and `AuthorityPlane` each answer `GetServerConfiguration`; the telemetry listener has no gRPC counterpart.",
+        "x-grpc-note": "gRPC returns the document as a JSON string (`GetServerConfigurationResponse.document_json`) on every Plane: `ControlPlane`, `DataPlane`, `AuthorityPlane`, `AuditPlane` and `InventoryPlane` each answer `GetServerConfiguration`; the telemetry listener has no gRPC counterpart.",
         "x-permguard-endpoint": {
           "plane": "every surface",
           "category": "discovery",

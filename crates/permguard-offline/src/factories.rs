@@ -115,7 +115,6 @@ pub fn control_signing_keys_for(
         in_space(space, CONTROL_ATTEST),
         Suite::Ed25519Sha256V1,
         ring_policy(config),
-        None,
     )?))
 }
 
@@ -135,7 +134,6 @@ pub fn data_signing_keys_for(
         in_space(space, DATA_ATTEST),
         Suite::Ed25519Sha256V1,
         ring_policy(config),
-        None,
     )?))
 }
 
@@ -193,7 +191,7 @@ fn authority_keys_for(
             profile.as_str()
         );
     }
-    Ok(rings.open(ring, Suite::Ed25519Sha256V1, ring_policy(config), None)?)
+    Ok(rings.open(ring, Suite::Ed25519Sha256V1, ring_policy(config))?)
 }
 
 /// The capability a Host reports degraded while `authority.tokens` is kept in files on its volume.
@@ -225,7 +223,6 @@ pub fn key_manager_for(config: &Config, rings: &Opener<'_>) -> anyhow::Result<Op
         HOST_OPERATIONS,
         Suite::Ed25519Sha256V1,
         ring_policy(config),
-        Some(&config.operations_keys_directory()),
     )?))
 }
 
@@ -294,9 +291,8 @@ mod tests {
             std::time::Duration::from_secs(30),
         ));
         let opener = Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &volume,
-                profile: AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [7; 16],

@@ -1,11 +1,13 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# config.local.yml with both event interfaces actually on.
+# config.local-tls.yml with both event interfaces actually on: every Plane in one process, each
+# over TLS with its attestation, so the CLI proves each one and acts with the development
+# administrator's or developer's certificate (D-1076).
 #
-# One process, both planes, and the whole event path inside it: the data plane records occurrences
-# into its own journal, ships them to the control plane's store on the same loopback address, and
-# decides against the history it kept. The shortest way to see the temporal interface work.
+# The whole event path inside one process: the data plane records occurrences into its own journal,
+# ships them to the control plane's store, and decides against the history it kept. The shortest
+# way to see the temporal interface work, `examples/dogwood-session-access`.
 #
 # Everything here is a working value, not a placeholder. If it starts, both interfaces answer.
 
@@ -17,11 +19,16 @@ autogenerate: true
 assurance:
   profile: development
 
-working_dir: .volume/all-in-one
+working_dir: .volume/all-in-one-experimental-tls
 
 log:
   level: debug
   format: terminal
+
+public:
+  tls:
+    cert: tls/server.pem
+    key: tls/server.key
 
 # Contracts this build carries whose wire and replication shapes have not yet proven stable.
 # A block rather than scattered flags, so what is provisional is visible in one place.
@@ -51,6 +58,9 @@ host:
         selector: "plane/control/*"
       - operations: [decision.evaluate, event.submit]
         selector: "plane/data/*"
+  tls:
+    cert: tls/server.pem
+    key: tls/server.key
 
 # The Host's Operations API (WP-2.5): `/host/v1` and `permguard.host.v1` on one port, over TLS,
 # where operators administer the key rings, the memberships and the lifecycle. Every route decides
@@ -179,9 +189,17 @@ controlPlane:
     http:
       enabled: true
       addr: 127.0.0.1:6443
+      public_url: "https://localhost:6443"
+      tls:
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:6443
+      public_url: "https://localhost:6443"
+      tls:
+        cert: tls/control-plane.pem
+        key: tls/control-plane.key
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
   # the floor this server accepts — below it, a sweep could delete the uploads of a push in flight.
@@ -209,15 +227,23 @@ dataPlane:
     http:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "https://localhost:7443"
+      tls:
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
     grpc:
       enabled: true
       addr: 127.0.0.1:7443
+      public_url: "https://localhost:7443"
+      tls:
+        cert: tls/data-plane.pem
+        key: tls/data-plane.key
 
-  # Mirroring, in one process. The control plane in this very binary is where the ledgers are, and
-  # this data plane keeps its own verified copy of them on the same volume — over the loopback, the
-  # same NOTP transfer a remote plane uses. It is not a shortcut: it is what makes `permguard check`
-  # answer straight after `task run:all`, exercising the real path (mirror, load gate, compile) on a
-  # laptop. A deployment that feeds its plane another way turns this off.
+  # Mirroring, in one process and over TLS. The control plane in this very binary is where the
+  # ledgers are; this data plane keeps its own verified copy of them, reaching it the way any client
+  # would — through the certificate, checked against the authority in this same volume. That the two
+  # share a volume is what makes the trust material a relative path here and a mounted Secret in a
+  # cluster; nothing else about the exchange differs.
   mirrors:
     enabled: "true"
     interval: "15s"        # a cadence somebody watching a terminal can see; the default is 30s

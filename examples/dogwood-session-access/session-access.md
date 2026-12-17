@@ -155,7 +155,7 @@ deciding which of the two happened.
 
 ```sh
 task cp-dogwood       # copy the example into the current directory
-task run:experimental      # both planes in one process, with the event path on
+task run:experimental      # every Plane in one process over TLS, with the event path on
 ```
 
 Then follow **[examples/dogwood-session-access](../../examples/dogwood-session-access)**,

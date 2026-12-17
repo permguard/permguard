@@ -38,7 +38,6 @@
 
 pub mod checkpoint;
 pub mod index;
-pub mod jsonl;
 pub mod lag;
 pub mod order;
 pub mod pseudonym;
