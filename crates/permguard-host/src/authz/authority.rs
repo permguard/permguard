@@ -34,8 +34,6 @@ use super::published::{self, DocumentRefusal, KeySets, Order, PublishedDocument}
 use super::status_lists::{HeldLists, ListRefusal, PinnedKey, Standing, verify_list};
 
 pub use super::held::DIRECTORY;
-/// The audience every token names unless `authority.audience` says otherwise.
-pub const DEFAULT_AUDIENCE: &str = "permguard";
 /// `revocation.max_staleness` of a trust no configuration sets it for: its default, 5 minutes.
 pub const DEFAULT_MAX_STALENESS: u64 = 300;
 /// The most keys a held set takes: a rotation's current and retiring keys, with room to spare.
@@ -106,7 +104,6 @@ pub struct AuthorityTrust {
     identity: RwLock<Option<String>>,
     /// Where a first contact is recorded: none in a test that holds a trust alone.
     recorder: Option<Arc<dyn IdentityRecorder>>,
-    audience: String,
     /// The `regulated` profile: only tokens bound to a key are admitted (D17), and a list older
     /// than `max_staleness` refuses decisions too.
     regulated: bool,
@@ -134,7 +131,6 @@ impl std::fmt::Debug for AuthorityTrust {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthorityTrust")
             .field("issuer", &self.issuer())
-            .field("audience", &self.audience)
             .field("keys", &self.keys().len())
             .finish_non_exhaustive()
     }
@@ -172,13 +168,12 @@ impl AuthorityTrust {
     /// A trust held in memory only: a test, or a Host with no volume. `issuer` is the one a test
     /// names, none while the platform record or the Authority Plane in this process has not
     /// announced it.
-    pub fn in_memory(issuer: Option<&str>, audience: &str) -> Self {
+    pub fn in_memory(issuer: Option<&str>) -> Self {
         Self {
             issuer: RwLock::new(issuer.map(normalized)),
             authority: RwLock::default(),
             identity: RwLock::default(),
             recorder: None,
-            audience: audience.to_owned(),
             regulated: false,
             max_staleness: DEFAULT_MAX_STALENESS,
             sets: RwLock::default(),
@@ -243,18 +238,12 @@ impl AuthorityTrust {
     /// at `now`, the published authorities that verify under them, then every list that still
     /// verifies and has not expired. What the store cannot read is not held: it is fetched again,
     /// and until then no token verifies.
-    pub fn kept_in(
-        store: Arc<dyn HeldStore>,
-        issuer: Option<&str>,
-        audience: &str,
-        now: u64,
-    ) -> Self {
+    pub fn kept_in(store: Arc<dyn HeldStore>, issuer: Option<&str>, now: u64) -> Self {
         let trust = Self {
             issuer: RwLock::new(issuer.map(normalized)),
             authority: RwLock::default(),
             identity: RwLock::default(),
             recorder: None,
-            audience: audience.to_owned(),
             regulated: false,
             max_staleness: DEFAULT_MAX_STALENESS,
             sets: RwLock::default(),
@@ -378,12 +367,6 @@ impl AuthorityTrust {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    /// The cluster's audience, as a membership records the Authority Plane it trusts: no longer
-    /// what a token's `aud` names, which is its one destination.
-    pub fn audience(&self) -> &str {
-        &self.audience
     }
 
     /// The `tokens` key set held: what verifies a token and a list.
@@ -998,8 +981,7 @@ mod tests {
         .expect("claimed");
         let pair = pair();
         let store = store_of(&volume);
-        let trust =
-            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
+        let trust = AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), *NOW);
         trust
             .accept_keys(&jwks(&pair), *NOW, Contact::Attested)
             .expect("held");
@@ -1019,7 +1001,7 @@ mod tests {
             Err(ListRefusal::Rollback { .. })
         ));
         // A start holds the later one.
-        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, *NOW + 60);
+        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), *NOW + 60);
         assert_eq!(
             restarted.lists().list(ISSUER, URI).expect("restored").iat,
             *NOW + 50
@@ -1037,7 +1019,7 @@ mod tests {
     #[test]
     fn sec_008_a_plane_whose_list_is_past_max_staleness_runs_degraded() {
         let pair = pair();
-        let trust = AuthorityTrust::in_memory(Some(&format!("{ISSUER}/")), DEFAULT_AUDIENCE)
+        let trust = AuthorityTrust::in_memory(Some(&format!("{ISSUER}/")))
             .authority_plane(crate::authz::testing::authority_plane())
             .max_staleness(std::time::Duration::from_secs(300));
         assert!(!trust.stale(*NOW), "no list held, nothing stale");
@@ -1062,13 +1044,8 @@ mod tests {
         )
         .expect("claimed");
         let pair = pair();
-        let trust = AuthorityTrust::kept_in(
-            store_of(&volume),
-            Some(&format!("{ISSUER}/")),
-            DEFAULT_AUDIENCE,
-            *NOW,
-        )
-        .authority_plane(crate::authz::testing::authority_plane());
+        let trust = AuthorityTrust::kept_in(store_of(&volume), Some(&format!("{ISSUER}/")), *NOW)
+            .authority_plane(crate::authz::testing::authority_plane());
         assert_eq!(trust.anchor(), None, "no key set yet");
         // A list before its key set does not verify.
         assert!(
@@ -1111,20 +1088,15 @@ mod tests {
             Err(ListRefusal::Signature(_))
         ));
         drop(trust);
-        let restored =
-            AuthorityTrust::kept_in(store_of(&volume), Some(ISSUER), DEFAULT_AUDIENCE, *NOW + 10);
+        let restored = AuthorityTrust::kept_in(store_of(&volume), Some(ISSUER), *NOW + 10);
         assert_eq!(restored.keys().len(), 1);
         let held = restored.lists().list(ISSUER, URI).expect("restored");
         assert_eq!(held.iat, *NOW + 5);
         assert_eq!(held.list.get(4).expect("in range"), 1);
         // Another issuer configured, a new URL: the Host identity and the key sets bound to it
         // are the installation's and stay; the lists, signed for the issuer before, do not.
-        let moved = AuthorityTrust::kept_in(
-            store_of(&volume),
-            Some("https://other.example"),
-            DEFAULT_AUDIENCE,
-            *NOW + 10,
-        );
+        let moved =
+            AuthorityTrust::kept_in(store_of(&volume), Some("https://other.example"), *NOW + 10);
         assert_eq!(moved.keys().len(), 1);
         assert_eq!(moved.identity(), restored.identity());
         assert!(moved.lists().list("https://other.example", URI).is_none());
@@ -1150,8 +1122,7 @@ mod tests {
             identity.key_sets((tokens.0, &[tokens.1]), (trust_epoch, &[&trust]))
         };
         let store = store_of(&volume);
-        let trust_held =
-            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
+        let trust_held = AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), *NOW);
         trust_held
             .accept_keys(&sets((2, &tokens_2), 1), *NOW, Contact::Attested)
             .expect("the first sets");
@@ -1228,7 +1199,7 @@ mod tests {
             .accept_keys(&sets((3, &tokens_3), 2), *NOW, Contact::Attested)
             .expect("the same again");
         drop(trust_held);
-        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), DEFAULT_AUDIENCE, *NOW);
+        let restarted = AuthorityTrust::kept_in(store, Some(ISSUER), *NOW);
         let held = restarted.key_sets().expect("restored");
         assert_eq!((held.tokens.epoch, held.trust.epoch), (3, 2));
         assert!(
@@ -1257,8 +1228,7 @@ mod tests {
         let publisher = TestAuthority::new();
         let issuer = crate::authz::testing::ISSUER;
         let store = store_of(&volume);
-        let trust =
-            AuthorityTrust::kept_in(Arc::clone(&store), Some(issuer), DEFAULT_AUDIENCE, *NOW);
+        let trust = AuthorityTrust::kept_in(Arc::clone(&store), Some(issuer), *NOW);
         assert_eq!(
             trust
                 .accept_authorities(&publisher.authorities(5, *NOW, vec![]), *NOW)
@@ -1385,7 +1355,7 @@ mod tests {
 
         // A restart holds the last one, and orders against it.
         drop(trust);
-        let restarted = AuthorityTrust::kept_in(store, Some(issuer), DEFAULT_AUDIENCE, *NOW);
+        let restarted = AuthorityTrust::kept_in(store, Some(issuer), *NOW);
         assert_eq!(
             restarted.authorities(*NOW).expect("restored").token,
             refreshed
@@ -1443,9 +1413,8 @@ mod tests {
         let rings = AuthorityRings::new(&root.join("authority-rings"));
         // After the rings bound their sets: their bindings are valid from now.
         let now = permguard_core::time::unix_now();
-        let trust =
-            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, now)
-                .recording(Arc::clone(&contacts) as Arc<dyn IdentityRecorder>);
+        let trust = AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), now)
+            .recording(Arc::clone(&contacts) as Arc<dyn IdentityRecorder>);
         let first = rings.key_sets();
         let installation = published::verify_key_sets(&first, now)
             .expect("verified")
@@ -1510,8 +1479,7 @@ mod tests {
 
         // A restart trusts what the operator confirmed.
         drop(trust);
-        let restarted =
-            AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), DEFAULT_AUDIENCE, now);
+        let restarted = AuthorityTrust::kept_in(Arc::clone(&store), Some(ISSUER), now);
         assert_eq!(restarted.identity().as_deref(), Some(fingerprint.as_str()));
         assert_eq!(
             restarted.key_sets().expect("restored").identity,
@@ -1519,7 +1487,7 @@ mod tests {
         );
 
         // Given before the first contact: the only one trusted, no other seen first.
-        let given = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+        let given = AuthorityTrust::in_memory(Some(ISSUER))
             .recording(Arc::clone(&contacts) as Arc<dyn IdentityRecorder>);
         given.trust_identity(&installation).expect("given");
         assert!(
@@ -1543,8 +1511,7 @@ mod tests {
         use crate::authz::testing::{AUTHORITY_PLANE, TestAuthority};
 
         let publisher = TestAuthority::new();
-        let fetched =
-            AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER), DEFAULT_AUDIENCE);
+        let fetched = AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER));
         fetched
             .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
@@ -1565,8 +1532,7 @@ mod tests {
         )
         .expect("an identifier");
         let elsewhere =
-            AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER), DEFAULT_AUDIENCE)
-                .authority_plane(other);
+            AuthorityTrust::in_memory(Some(crate::authz::testing::ISSUER)).authority_plane(other);
         elsewhere
             .accept_keys(&publisher.key_set(), *NOW, Contact::Attested)
             .expect("the key sets");
@@ -1583,7 +1549,7 @@ mod tests {
     fn an_unknown_list_asks_for_the_lists_once_per_uri() {
         use crate::authz::access_tokens::Trust as _;
 
-        let trust = AuthorityTrust::in_memory(Some("https://iam.example"), "permguard");
+        let trust = AuthorityTrust::in_memory(Some("https://iam.example"));
         assert!(!trust.take_lists_wanted());
         trust.unknown_list("https://iam.example/authority/v1/status-lists/a");
         assert!(trust.take_lists_wanted());
@@ -1598,7 +1564,7 @@ mod tests {
     /// its ask is accepted, and one unknown key asking does not hold back the ask of another.
     #[test]
     fn an_unknown_key_waits_for_the_fetch_it_asked_for() {
-        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE);
+        let trust = AuthorityTrust::in_memory(Some(ISSUER));
         trust
             .accept_keys(&jwks(&pair()), *NOW, Contact::Attested)
             .expect("held");
@@ -1643,7 +1609,7 @@ mod tests {
     #[test]
     fn an_announced_issuer_and_an_unknown_key_are_taken_in_turn() {
         let plane = crate::authz::testing::authority_plane();
-        let trust = AuthorityTrust::in_memory(None, DEFAULT_AUDIENCE);
+        let trust = AuthorityTrust::in_memory(None);
         assert!(
             trust
                 .accept_keys(&jwks(&pair()), *NOW, Contact::InProcess)

@@ -35,6 +35,16 @@ use crate::operations::mutation::Applied;
 const PAGE_DEFAULT: usize = 100;
 const PAGE_MAX: usize = 1_000;
 
+/// The size of a page `page_size` asks (Management APIs, List): 100 when absent or zero, refused
+/// above 1 000.
+pub(super) fn page_size(page_size: Option<usize>) -> Result<usize, Refusal> {
+    match page_size {
+        None | Some(0) => Ok(PAGE_DEFAULT),
+        Some(size) if size <= PAGE_MAX => Ok(size),
+        Some(_) => Err(invalid(format!("`page_size` is at most {PAGE_MAX}"))),
+    }
+}
+
 /// `POST /host/v1/members/grants`: `host members grants create`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,8 +141,9 @@ pub struct Grants {
     pub next_page_token: String,
 }
 
-/// What every change of a management API answers (Management APIs): how far it went. A grant
-/// takes effect where it is committed, so its propagation is `complete` at commit.
+/// What every change of a management API answers (Management APIs): how far it went. A grant and
+/// a membership take effect where they are committed, at their coordinator, so their propagation
+/// is `complete` at commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagementAnswer {
     pub operation_id: String,
@@ -146,7 +157,7 @@ pub struct ManagementAnswer {
 }
 
 impl ManagementAnswer {
-    fn committed(operation_id: String, revision: u64) -> Self {
+    pub(super) fn committed(operation_id: String, revision: u64) -> Self {
         Self {
             operation_id,
             state: "committed".to_owned(),
@@ -337,11 +348,7 @@ impl HostApi {
                 "`{status}` is not a grant status: `active`, `suspended`, `revoked` or `expired`"
             )));
         }
-        let size = match page_size {
-            None | Some(0) => PAGE_DEFAULT,
-            Some(size) if size <= PAGE_MAX => size,
-            Some(_) => return Err(invalid(format!("`page_size` is at most {PAGE_MAX}"))),
-        };
+        let size = self::page_size(page_size)?;
         let after = page_token
             .filter(|token| !token.is_empty())
             .map(id_of)

@@ -301,8 +301,8 @@ pub struct ServerConfiguration {
     /// relaxations[]}`. Discovery describes; it never grants authority, and the profile is enforced
     /// locally, never attested.
     pub assurance: permguard_core::assurance::AssuranceReport,
-    /// Whether the Host listener serves peer Host sessions, and why not (WP-2.3): a deployment
-    /// behind a TLS-terminating proxy states `admin.peer_sessions: disabled`, and this says so.
+    /// Whether the Peer API's own listener, `peer.addr`, serves peer Host sessions, and why not:
+    /// never decided by the Operations API's listener (`req1-iam-community.md` APIs).
     pub peer_sessions: permguard_core::PeerSessionsReport,
     /// Every listener of the process, sorted by name, and what it demands of its clients
     /// (WP-2.11): what no listener widens silently is said here.
@@ -720,63 +720,42 @@ mod document_tests {
     }
 
     #[test]
-    fn the_registry_says_whether_peer_sessions_are_served_and_why_not() {
-        // WP-2.3: without a Host listener none are; a deployment behind a TLS-terminating proxy
-        // says `disabled`; a listener that demands no certificate cannot; a TLS 1.2 floor is a
-        // limit.
+    fn the_registry_says_peer_sessions_are_the_peer_api_s_whatever_the_operations_api_is() {
+        // APIs: the Peer API has its own listener, `peer`, which serves the sessions; nothing of
+        // the Operations API, `admin`, decides them: none, plain TLS on a development loopback,
+        // or mutual TLS.
         let peer_sessions = |pairs: &[(&str, &str)]| {
             let document: serde_json::Value =
                 serde_json::from_str(&document_of(&config_with(pairs))).expect("JSON");
             document["peer_sessions"].clone()
         };
         use permguard_core::config::{
-            SETTING_ADMIN_ADDR, SETTING_ADMIN_PEER_SESSIONS, SETTING_ADMIN_TLS_CERT,
-            SETTING_ADMIN_TLS_CLIENT_AUTH, SETTING_ADMIN_TLS_KEY, SETTING_ADMIN_TLS_MIN_VERSION,
+            SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
+            SETTING_ADMIN_TLS_KEY, SETTING_PEER_ADDR,
         };
-        let listener = [
+        let plain = [
             (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
             (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
         ];
         let mutual = [
-            listener.as_slice(),
+            plain.as_slice(),
             &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation")],
         ]
         .concat();
-        assert_eq!(
-            peer_sessions(&[]),
-            serde_json::json!({"served": false, "reason": "no_listener"})
-        );
-        assert_eq!(
-            peer_sessions(&listener),
-            serde_json::json!({"served": false, "reason": "disabled"}),
-            "without `client_auth: attestation` the default is `disabled`"
-        );
-        assert_eq!(
-            peer_sessions(
-                &[
-                    listener.as_slice(),
-                    &[(SETTING_ADMIN_PEER_SESSIONS, "end_to_end")]
-                ]
-                .concat()
-            ),
-            serde_json::json!({"served": false, "reason": "no_client_certificate"})
-        );
-        assert_eq!(peer_sessions(&mutual), serde_json::json!({"served": true}));
-        assert_eq!(
-            peer_sessions(
-                &[
-                    mutual.as_slice(),
-                    &[(SETTING_ADMIN_PEER_SESSIONS, "disabled")]
-                ]
-                .concat()
-            ),
-            serde_json::json!({"served": false, "reason": "disabled"})
-        );
-        assert_eq!(
-            peer_sessions(&[mutual.as_slice(), &[(SETTING_ADMIN_TLS_MIN_VERSION, "1.2")]].concat()),
-            serde_json::json!({"served": true, "reason": "tls_1_2_refused"})
-        );
+        let peer = (SETTING_PEER_ADDR, "0.0.0.0:5445");
+        for admin in [&[][..], &plain[..], &mutual[..]] {
+            assert_eq!(
+                peer_sessions(admin),
+                serde_json::json!({"served": false, "reason": "no_listener"}),
+                "no Peer API, whatever `admin` is: {admin:?}"
+            );
+            assert_eq!(
+                peer_sessions(&[admin, &[peer]].concat()),
+                serde_json::json!({"served": true}),
+                "the Peer API serves them, whatever `admin` is: {admin:?}"
+            );
+        }
     }
 
     #[test]

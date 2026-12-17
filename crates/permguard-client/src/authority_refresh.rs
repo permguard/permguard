@@ -781,7 +781,6 @@ mod tests {
     use permguard_core::identifier::Identifier;
     use permguard_core::platform::{AuthorityPlane, PlatformRecord, SharedPlane};
     use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
-    use permguard_host::authz::authority::DEFAULT_AUDIENCE;
     use permguard_host::authz::testing::{
         AUTHORITY_PLANE, ISSUER, LIST_ID, TestAuthority, authority_plane,
     };
@@ -984,10 +983,8 @@ mod tests {
         let source = fixture.source(Duration::from_secs(30));
         let tls = Reach::of(&source).expect("the Authority Plane");
 
-        let trust = Arc::new(
-            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
-                .authority_plane(authority_plane()),
-        );
+        let trust =
+            Arc::new(AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane()));
         assert!(trust.anchor().is_none(), "nothing held before the fetch");
         fetch_keys(&trust, &tls, permguard_core::time::unix_now())
             .await
@@ -1044,10 +1041,8 @@ mod tests {
         let fixture = Fixture::seen(Arc::clone(&authority), Arc::clone(&seen)).await;
         let refresh = Duration::from_secs(1);
         let source = fixture.source(refresh);
-        let trust = Arc::new(
-            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
-                .authority_plane(authority_plane()),
-        );
+        let trust =
+            Arc::new(AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane()));
         let running = tokio::spawn(run(
             Arc::clone(&trust),
             source,
@@ -1109,8 +1104,7 @@ mod tests {
         let source = fixture.source(Duration::from_secs(30));
         let tls = Reach::of(&source).expect("the Authority Plane");
         let now = permguard_core::time::unix_now();
-        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
-            .authority_plane(authority_plane());
+        let trust = AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane());
         fetch_keys(&trust, &tls, now).await.expect("the key sets");
         let acme = vec![authority(
             "acme-ca",
@@ -1161,10 +1155,8 @@ mod tests {
         let authority = Arc::new(TestAuthority::new());
         let fixture = Fixture::serving(Arc::clone(&authority)).await;
         let source = fixture.source(Duration::from_secs(30));
-        let trust = Arc::new(
-            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
-                .authority_plane(authority_plane()),
-        );
+        let trust =
+            Arc::new(AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane()));
         let refreshing = tokio::spawn(run(
             Arc::clone(&trust),
             source,
@@ -1233,8 +1225,7 @@ mod tests {
     #[tokio::test]
     async fn a_fetch_the_transport_refuses_holds_nothing() {
         let fixture = Fixture::serving(Arc::new(TestAuthority::new())).await;
-        let trust = AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
-            .authority_plane(authority_plane());
+        let trust = AuthorityTrust::in_memory(Some(ISSUER)).authority_plane(authority_plane());
         let reach = Reach::of(&fixture.source(Duration::from_secs(30))).expect("reached");
 
         // A redirect is never followed.
@@ -1299,7 +1290,7 @@ mod tests {
         };
         let now = permguard_core::time::unix_now();
         let trust = |record: &PlatformRecord, contacts: &Arc<Contacts>| {
-            AuthorityTrust::in_memory(Some(&record.authority().issuer), DEFAULT_AUDIENCE)
+            AuthorityTrust::in_memory(Some(&record.authority().issuer))
                 .authority_plane(record.authority().identifier.clone())
                 .recording(Arc::clone(contacts)
                     as Arc<dyn permguard_host::authz::authority::IdentityRecorder>)

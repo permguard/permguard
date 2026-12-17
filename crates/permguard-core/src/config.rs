@@ -16,7 +16,7 @@ use crate::config_section::{AnyConfigSection, ConfigSection};
 use crate::keys::KEY_SET_MAX_AGE;
 use crate::limits::{Limits, PeerBlock};
 use crate::logging::{LogFormat, LogLevel};
-use crate::peer::{CoordinatorEndpoints, PeerSessions, PeerSessionsReport};
+use crate::peer::{CoordinatorEndpoints, PeerSessionsReport};
 use crate::realm::{RealmConfig, RealmInput, TrustedAttesterConfig};
 use crate::secrets::{SecretProvider, SecretRef};
 use crate::tls::TlsSettings;
@@ -190,9 +190,10 @@ pub const SETTING_ADMIN_TLS_CLIENT_AUTH: &str = "PERMGUARD_ADMIN_TLS_CLIENT_AUTH
 /// Lowest protocol version the administrative surface accepts.
 pub const SETTING_ADMIN_TLS_MIN_VERSION: &str = "PERMGUARD_ADMIN_TLS_MIN_VERSION";
 
-/// Runtime setting key for whether the Host listener serves peer Host sessions (WP-2.3):
-/// `end_to_end`, the default on a mutual-TLS listener, or `disabled`, the default otherwise and
-/// what a deployment behind a TLS-terminating proxy or sidecar states.
+/// Removed: whether the Operations API listener served peer sessions (WP-2.3), from when one Host
+/// listener served both APIs. Peer sessions are the Peer API's, on its own listener, `peer.addr`
+/// (`req1-iam-community.md` APIs); recognised only so a configuration that still names it is
+/// refused at start, naming what replaces it.
 pub const SETTING_ADMIN_PEER_SESSIONS: &str = "PERMGUARD_ADMIN_PEER_SESSIONS";
 
 /// Certificate chain the telemetry surface presents.
@@ -310,12 +311,15 @@ pub const HOST_ATTESTATION: crate::attestation::AttestationKeys =
     };
 
 /// Where the Host's Peer API binds (target): one listener for every space, other Hosts and their
-/// Planes its callers, possibly over the internet; `5445` by convention, beside the Operations
-/// API's `admin` on `5444`. No listener unless stated: a Host whose spaces open every connection
-/// themselves needs none.
+/// Planes its callers, possibly over the internet; on [`DEFAULT_PEER_PORT`] unless the address
+/// names another port, beside the Operations API's `admin` on `5444`. No listener unless stated: a
+/// Host whose spaces open every connection themselves needs none.
 pub const SETTING_PEER_ADDR: &str = "PERMGUARD_PEER_ADDR";
 /// Where the Peer API is reached from outside, when that is not where it binds: `https`.
 pub const SETTING_PEER_PUBLIC_URL: &str = "PERMGUARD_PEER_PUBLIC_URL";
+/// The Peer API's port when `peer.addr` names a host alone (`req1-iam-community.md` CL
+/// Configuration, defaults: the Peer API listener, `peer`, port `5445`).
+pub const DEFAULT_PEER_PORT: u16 = 5445;
 
 /// How often a Plane reads the Authority Plane's status lists and keys: 30 seconds unless stated
 /// (target).
@@ -1562,7 +1566,6 @@ pub struct Config {
     host_identity_witness: Option<String>,
     host_identity_witness_file: Option<PathBuf>,
     host_coordinator_endpoints: Vec<CoordinatorEndpoints>,
-    admin_peer_sessions: Option<PeerSessions>,
     /// Relaxations the Host's own state imposes, added at start (WP-2.2).
     host_relaxations: Vec<crate::assurance::Relaxation>,
     admin_addr: Option<String>,
@@ -1812,7 +1815,6 @@ impl Default for Config {
             host_identity_witness: None,
             host_identity_witness_file: None,
             host_coordinator_endpoints: Vec::new(),
-            admin_peer_sessions: None,
             host_relaxations: Vec::new(),
             admin_addr: None,
             disclose_build: true,
@@ -2890,14 +2892,6 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
         }
-        if self.admin_peer_sessions == Some(PeerSessions::EndToEnd)
-            && !self.admin_tls.as_ref().is_some_and(TlsSettings::is_mutual)
-        {
-            bail!(
-                "`admin.peer_sessions` is `end_to_end` and the Host listener demands no client \
-                 certificate: peer sessions need `admin.tls.client_auth: attestation`"
-            );
-        }
         Ok(())
     }
 
@@ -3622,38 +3616,21 @@ produce: use `EdDSA` or `ES256`"
         &self.host_coordinator_endpoints
     }
 
-    /// Whether the Host listener serves peer sessions, as stated or by default: `end_to_end` on
-    /// a mutual-TLS listener, `disabled` otherwise (WP-2.3).
-    pub fn admin_peer_sessions(&self) -> PeerSessions {
-        self.admin_peer_sessions.unwrap_or_else(|| {
-            if self.admin_tls.as_ref().is_some_and(TlsSettings::is_mutual) {
-                PeerSessions::EndToEnd
-            } else {
-                PeerSessions::Disabled
-            }
-        })
-    }
-
-    /// What discovery says about peer sessions: served only on a Host listener with mutual TLS
-    /// whose deployment states its connections end to end, and then on TLS 1.3 only (WP-2.3).
+    /// What discovery says about peer sessions: served by the Peer API's own listener, `peer.addr`,
+    /// whenever one is configured, whatever the Operations API is (`req1-iam-community.md` APIs).
+    /// That listener runs mutual TLS 1.3 with the caller's attestation by construction, and the
+    /// PeerChannel still requires a client certificate and a TLS 1.3 channel binding on each
+    /// connection.
     pub fn peer_sessions(&self) -> PeerSessionsReport {
-        let refused = |reason| PeerSessionsReport {
-            served: false,
-            reason: Some(reason),
-        };
-        let Some(tls) = self.admin_addr().and(self.admin_tls.as_ref()) else {
-            return refused(PeerSessionsReport::NO_LISTENER);
-        };
-        if self.admin_peer_sessions() == PeerSessions::Disabled {
-            return refused(PeerSessionsReport::DISABLED);
-        }
-        if !tls.is_mutual() {
-            return refused(PeerSessionsReport::NO_CLIENT_CERTIFICATE);
-        }
-        PeerSessionsReport {
-            served: true,
-            reason: (tls.min_version() < crate::tls::TlsVersion::V1_3)
-                .then_some(PeerSessionsReport::TLS_1_2_REFUSED),
+        match self.peer_addr() {
+            Some(_) => PeerSessionsReport {
+                served: true,
+                reason: None,
+            },
+            None => PeerSessionsReport {
+                served: false,
+                reason: Some(PeerSessionsReport::NO_LISTENER),
+            },
         }
     }
 
@@ -5119,7 +5096,6 @@ produce: use `EdDSA` or `ES256`"
                     .iter()
                     .map(ToString::to_string),
             ),
-            SETTING_ADMIN_PEER_SESSIONS => Some(self.admin_peer_sessions().as_str().to_owned()),
             SETTING_PUBLIC_DISCLOSE_BUILD => b(self.disclose_build),
             SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM => b(self.public_tls_terminated_upstream),
             SETTING_PUBLIC_TRUSTED_PROXIES => (!self.public_trusted_proxies.is_empty())
@@ -5631,11 +5607,15 @@ produce: use `EdDSA` or `ES256`"
                 .with_context(|| format!("reading {SETTING_HOST_COORDINATOR_ENDPOINTS}"))?;
         }
 
-        if let Some(value) = settings.get(SETTING_ADMIN_PEER_SESSIONS) {
-            self.admin_peer_sessions = Some(
-                value
-                    .parse()
-                    .with_context(|| format!("reading {SETTING_ADMIN_PEER_SESSIONS}"))?,
+        // Peer sessions are the Peer API's, served on its own listener (`req1-iam-community.md`
+        // APIs): nothing of the Operations API decides them, no alias (S-001).
+        if settings.contains_key(SETTING_ADMIN_PEER_SESSIONS) {
+            bail!(
+                "{SETTING_ADMIN_PEER_SESSIONS} (`admin.peer_sessions`) is removed: peer sessions \
+                 are served by the Peer API on its own listener, {SETTING_PEER_ADDR} \
+                 (`peer.addr`, port {DEFAULT_PEER_PORT}), under mutual TLS 1.3 with the caller's \
+                 attestation; the Operations API, `admin`, serves operators only; remove the \
+                 setting"
             );
         }
 
@@ -5932,8 +5912,9 @@ produce: use `EdDSA` or `ES256`"
         self.apply_platform(&settings)?;
 
         if let Some(value) = settings.get(SETTING_PEER_ADDR) {
-            check_listen_address(value).with_context(|| format!("reading {SETTING_PEER_ADDR}"))?;
-            self.peer_addr = Some(value.trim().to_owned());
+            let addr = with_default_port(value.trim(), DEFAULT_PEER_PORT);
+            check_listen_address(&addr).with_context(|| format!("reading {SETTING_PEER_ADDR}"))?;
+            self.peer_addr = Some(addr);
         }
         if let Some(value) = settings.get(SETTING_PEER_PUBLIC_URL) {
             crate::authz::check_service_url(value.trim(), false)
@@ -7144,6 +7125,21 @@ fn parse_duration_allow_zero(value: &str) -> Result<Duration> {
         return Ok(Duration::ZERO);
     }
     parse_duration(trimmed)
+}
+
+/// `addr` with `port` added when it names a host alone: `0.0.0.0`, `peer.acme.internal`, `[::]`.
+fn with_default_port(addr: &str, port: u16) -> String {
+    // A bare number is a port without a host, never a host: refused as it is.
+    let host_alone = if addr.starts_with('[') {
+        addr.ends_with(']')
+    } else {
+        !addr.contains(':') && !addr.chars().all(|c| c.is_ascii_digit())
+    };
+    if host_alone && !addr.is_empty() {
+        format!("{addr}:{port}")
+    } else {
+        addr.to_owned()
+    }
 }
 
 /// Refuses a listen address that is not a host and a port: the Peer API's and the Platform Plane's.

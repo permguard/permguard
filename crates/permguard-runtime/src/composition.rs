@@ -1633,11 +1633,8 @@ impl Composition {
         permguard_core::planes::settings::authority_operations(config)?;
         // The Authority Plane this Host verifies tokens for: the one the platform record names, or
         // the one in this process, which announces itself; until either, every token is refused.
-        // The audience a membership records is the cluster's until memberships are rebuilt on
-        // tokens (WP-24).
-        let audience = permguard_host::authz::authority::DEFAULT_AUDIENCE;
         let trust = Arc::new(
-            AuthorityTrust::kept_in(kept, None, audience, time.now_secs())
+            AuthorityTrust::kept_in(kept, None, time.now_secs())
                 // The Authority Plane's Host identity trusted at first contact, in the Host's
                 // trail before it is held (`req1-iam-community.md` Who the server is).
                 .recording(Arc::new(permguard_host::authz::authority::TrailRecorder(
@@ -1652,7 +1649,6 @@ impl Composition {
         tracing::info!(
             event.name = "authz.opened",
             component = "server",
-            audience,
             keys = trust.keys().len(),
             bootstrap = held.is_some(),
             "the Host verifies the Authority Plane's tokens"
@@ -4845,13 +4841,8 @@ impl SvidIdentities<'_> {
                 (None, Some(shared)) => Arc::clone(&shared.held),
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             };
-        let held = permguard_host::authz::AuthorityTrust::kept_in(
-            store,
-            None,
-            permguard_host::authz::authority::DEFAULT_AUDIENCE,
-            self.now,
-        )
-        .authorities(self.now);
+        let held = permguard_host::authz::AuthorityTrust::kept_in(store, None, self.now)
+            .authorities(self.now);
         if let Some(held) = held {
             return Ok(held);
         }

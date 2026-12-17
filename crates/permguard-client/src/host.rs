@@ -25,7 +25,7 @@ use permguard_host::api::identity::{
 };
 use permguard_host::api::members::{
     ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
-    CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer, MemberChanged, MemberSessions,
+    CreateGrant, GrantChanged, GrantView, Grants, MemberChanged, MemberSessions,
     MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl, ReplaceControl,
     RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
 };
@@ -134,8 +134,14 @@ pub trait Host: Operations {
         change: GrantChangeKind,
         request: &ChangeGrant,
     ) -> Result<GrantChanged, Failure>;
-    /// `GET /host/v1/members?status=`, `MembershipService.ListMembers`.
-    fn members(&self, status: Option<&str>) -> Result<Members, Failure>;
+    /// `GET /host/v1/members?status=&page_size=&page_token=`, `MembershipService.ListMembers`: one
+    /// page.
+    fn members(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Failure>;
     /// `GET /host/v1/members/{id}`, `MembershipService.GetMember`.
     fn member(&self, membership_id: &str) -> Result<MemberView, Failure>;
     /// `POST /host/v1/members/{id}/approve`, `MembershipService.ApproveMember`.
@@ -423,10 +429,26 @@ impl Host for RestHost {
         )
     }
 
-    fn members(&self, status: Option<&str>) -> Result<Members, Failure> {
-        match status {
-            Some(status) => self.get(&format!("/host/v1/members?status={}", query_value(status))),
-            None => self.get("/host/v1/members"),
+    fn members(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Failure> {
+        let mut query = Vec::new();
+        if let Some(status) = status {
+            query.push(format!("status={}", query_value(status)));
+        }
+        if let Some(size) = page_size {
+            query.push(format!("page_size={size}"));
+        }
+        if let Some(token) = page_token {
+            query.push(format!("page_token={}", query_value(token)));
+        }
+        if query.is_empty() {
+            self.get("/host/v1/members")
+        } else {
+            self.get(&format!("/host/v1/members?{}", query.join("&")))
         }
     }
 
@@ -1040,7 +1062,12 @@ impl Host for GrpcHost {
         Ok(grant_changed_in(answer))
     }
 
-    fn members(&self, status: Option<&str>) -> Result<Members, Failure> {
+    fn members(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Failure> {
         let answer = self
             .0
             .run(
@@ -1048,11 +1075,14 @@ impl Host for GrpcHost {
                 self.members_client()
                     .list_members(proto::ListMembersRequest {
                         status: status.unwrap_or_default().to_owned(),
+                        page_size: page_size.unwrap_or_default(),
+                        page_token: page_token.unwrap_or_default().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(Members {
             members: answer.members.into_iter().map(map::member_in).collect(),
+            next_page_token: answer.next_page_token,
         })
     }
 
@@ -1122,7 +1152,7 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(
-            answer.receipt,
+            answer.answer,
             answer.status,
             answer.epoch,
             &answer.manifest,
@@ -1154,7 +1184,7 @@ impl Host for GrpcHost {
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
             Change::Suspend => self
                 .0
                 .run(
@@ -1166,7 +1196,7 @@ impl Host for GrpcHost {
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
             Change::Resume => self
                 .0
                 .run(
@@ -1178,7 +1208,7 @@ impl Host for GrpcHost {
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
             Change::Fence => self
                 .0
                 .run(
@@ -1190,7 +1220,7 @@ impl Host for GrpcHost {
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
         }
         .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(answer.0, answer.1, answer.2, &answer.3))
@@ -1219,7 +1249,7 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(
-            answer.receipt,
+            answer.answer,
             answer.status,
             answer.epoch,
             &answer.manifest,
@@ -1297,7 +1327,7 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(
-            answer.receipt,
+            answer.answer,
             answer.status,
             answer.epoch,
             &answer.manifest,
@@ -1565,18 +1595,30 @@ fn grant_in(grant: proto::Grant) -> GrantView {
     }
 }
 
+/// Every membership of `status`, every page of `GET /host/v1/members` read in turn.
+pub fn every_member(host: &dyn Host, status: Option<&str>) -> Result<Members, Failure> {
+    let mut members = Vec::new();
+    let mut page_token = String::new();
+    loop {
+        let page = host.members(
+            status,
+            None,
+            (!page_token.is_empty()).then_some(page_token.as_str()),
+        )?;
+        members.extend(page.members);
+        if page.next_page_token.is_empty() {
+            return Ok(Members {
+                members,
+                next_page_token: String::new(),
+            });
+        }
+        page_token = page.next_page_token;
+    }
+}
+
 fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
-    let management = answer.answer.unwrap_or_default();
     GrantChanged {
-        answer: ManagementAnswer {
-            operation_id: management.operation_id,
-            state: management.state,
-            revision: management.revision,
-            tokens_revoked: management.tokens_revoked,
-            propagation: management.propagation,
-            bounded_at: management.bounded_at,
-            witnessed: management.witnessed,
-        },
+        answer: map::answer_in(answer.answer),
         grant: grant_in(answer.grant.unwrap_or_default()),
         grants_affected: answer.grants_affected,
         memberships_affected: answer.memberships_affected,

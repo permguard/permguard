@@ -22,7 +22,7 @@ use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, PeerSessionsRep
 use super::{HostApi, Refusal};
 use crate::membership::registration::control::ControlRegistrations;
 use crate::membership::registration::keys::AttestationKey;
-use crate::session::{Context, CoordinatingSpace, Known, Responder};
+use crate::session::{Context, CoordinatingSpace, Known, Responder, bounds};
 
 /// Whether the listener serves peer sessions, as `GET /host/v1/status` answers it: `reason` is
 /// always present, `null` when there is nothing to say.
@@ -142,7 +142,7 @@ impl HostApi {
         };
         if !sessions.report.served {
             return Err(refused(unserveable(format!(
-                "this listener serves no peer sessions: {}",
+                "this Host serves no peer sessions: {}",
                 sessions.report.reason.unwrap_or("not configured")
             ))));
         }
@@ -166,6 +166,37 @@ impl HostApi {
         };
         self.host_identity()?;
         let space = self.coordinating_space(actor).map_err(refused)?;
+        // Each principal holds at most its share of the open sessions, every principal together
+        // at most the Host's capacity: past the first `principal_bound_exceeded`, past the
+        // second `unavailable`, counted (SEC-009, SEC-014).
+        let principal = actor.principal().map_err(Refusal::from)?.to_string();
+        let admitted = self
+            .session_bounds
+            .admit(&principal)
+            .map_err(|why| match why {
+                bounds::Refused::Share => refused(Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::host::PRINCIPAL_BOUND_EXCEEDED,
+                    format!(
+                        "this principal already holds {} open peer sessions on this Host",
+                        bounds::PER_PRINCIPAL
+                    ),
+                )),
+                bounds::Refused::Saturated => {
+                    context.metrics.count(&bounds::SATURATION, &[]);
+                    tracing::warn!(
+                        event.name = "host.session_saturation",
+                        component = "host",
+                        "a peer session was refused: this Host holds its whole capacity of open \
+                         sessions"
+                    );
+                    refused(Refusal::new(
+                        ErrorClass::Unavailable,
+                        codes::common::UNAVAILABLE,
+                        "this Host holds its whole capacity of open peer sessions; retry later",
+                    ))
+                }
+            })?;
         let attestation = AttestationKey::of_certificate(certificate).map_err(|why| {
             refused(
                 AccessDenial::forbidden(format!(
@@ -188,7 +219,8 @@ impl HostApi {
             actor.clone(),
             attestation,
             *binding.exporter(),
-        ))
+        )
+        .holding(admitted))
     }
 
     /// `POST /host/v1/sessions/hello` and `…/sessions/prove` over REST: refused, whoever asks.

@@ -57,7 +57,9 @@ fn the_defaults_are_the_specifications() {
     assert_eq!(config.platform(), None, "no Platform Plane named");
     assert_eq!(config.platform_refresh(), 5 * MINUTE);
     assert_eq!(config.attestation(), None);
+    // No Peer API unless stated (a Data Plane's Host needs none); stated, port 5445 by default.
     assert_eq!((config.peer_addr(), config.peer_public_url()), (None, None));
+    assert_eq!(permguard_core::config::DEFAULT_PEER_PORT, 5445);
     assert_eq!(config.revocation_refresh(), Duration::from_secs(30));
     assert_eq!(config.revocation_max_staleness(), 5 * MINUTE);
     assert_eq!(config.dpop_nonce_lifetime(), 5 * MINUTE);

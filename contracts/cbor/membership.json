@@ -182,8 +182,7 @@
     "authority": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "issuer", "type": "text", "occurs": "optional", "note": "normalized without a trailing slash; absent when the Host trusts no Authority Plane" },
-        { "label": 2, "name": "audience", "type": "text", "occurs": "required" }
+        { "label": 1, "name": "issuer", "type": "text", "occurs": "optional", "note": "normalized without a trailing slash; absent when the Host trusts no Authority Plane" }
       ]
     },
     "endpoints": {

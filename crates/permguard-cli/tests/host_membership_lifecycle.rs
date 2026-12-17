@@ -613,9 +613,9 @@ fn words(items: &[&str]) -> Vec<String> {
 }
 
 fn revision(value: &Value) -> String {
-    value["receipt"]["revision"]
+    value["answer"]["revision"]
         .as_u64()
-        .expect("a receipt revision")
+        .expect("the revision the change answered")
         .to_string()
 }
 

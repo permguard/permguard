@@ -1697,7 +1697,27 @@ pub(crate) mod protocol {
                 service,
                 time,
                 handlers,
-                Duration::ZERO,
+                crate::membership::task::Tasks::default(),
+                Arc::new(crate::authz::Authorization::closed()),
+                UNREAD_FOR,
+            )
+        }
+
+        /// A coordinator whose open task sessions are kept in `sessions`, as every instance of a
+        /// shared Host keeps them in its backend's store (WP-28.4).
+        pub(crate) fn sessions_in(
+            host: Host,
+            sessions: Arc<dyn crate::membership::task::SessionStore>,
+        ) -> Self {
+            Self::built(
+                host,
+                true,
+                Arc::new(TimeGuard::system(Duration::from_secs(30))),
+                |_, _| crate::membership::task::TaskHandlers::default(),
+                crate::membership::task::Tasks {
+                    live: Arc::new(crate::membership::task::LiveSessions::shared(sessions)),
+                    ..crate::membership::task::Tasks::default()
+                },
                 Arc::new(crate::authz::Authorization::closed()),
                 UNREAD_FOR,
             )
@@ -1717,7 +1737,7 @@ pub(crate) mod protocol {
                 true,
                 time,
                 |_, _| crate::membership::task::TaskHandlers::default(),
-                Duration::ZERO,
+                crate::membership::task::Tasks::default(),
                 authorization,
                 max_staleness,
             )
@@ -1731,7 +1751,10 @@ pub(crate) mod protocol {
                 true,
                 time,
                 |_, _| crate::membership::task::TaskHandlers::default(),
-                clone_grace,
+                crate::membership::task::Tasks {
+                    clone_grace,
+                    ..crate::membership::task::Tasks::default()
+                },
                 Arc::new(crate::authz::Authorization::closed()),
                 UNREAD_FOR,
             )
@@ -1742,7 +1765,9 @@ pub(crate) mod protocol {
             service: bool,
             time: Arc<TimeGuard>,
             handlers: impl FnOnce(&Host, &Arc<TimeGuard>) -> crate::membership::task::TaskHandlers,
-            clone_grace: Duration,
+            // The sessions' store and the clone grace; the appraisal and the handlers are the
+            // harness's.
+            tasks: crate::membership::task::Tasks,
             authorization: Arc<crate::authz::Authorization>,
             max_staleness: Duration,
         ) -> Self {
@@ -1764,8 +1789,7 @@ pub(crate) mod protocol {
                 handlers: handlers(&host, &time)
                     .register(TaskType::DecisionsShip, 1, Arc::new(Echo))
                     .expect("one handler"),
-                clone_grace,
-                ..crate::membership::task::Tasks::default()
+                ..tasks
             });
             let coordinating = service.then(|| {
                 let service = Arc::new(Coordinating {
@@ -2340,13 +2364,11 @@ pub(crate) mod protocol {
             .membership_id
     }
 
-    /// Makes `side` trust the Authority Plane of `issuer` and `audience`, as its runtime holds it.
-    fn trusting(side: &Side, issuer: Option<&str>, audience: &str) {
+    /// Makes `side` trust the Authority Plane of `issuer`, as its runtime holds it.
+    fn trusting(side: &Side, issuer: Option<&str>) {
         side.host
             .store
-            .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
-                issuer, audience,
-            )));
+            .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(issuer)));
     }
 
     /// C7: the coordinator compares the pair the enrollment shows: a member trusting another
@@ -2357,8 +2379,8 @@ pub(crate) mod protocol {
             Side::new("pair-enroll-c", true),
             Side::new("pair-enroll-m", false),
         );
-        trusting(&c, Some("https://authority.other"), "permguard");
-        trusting(&m, Some("https://authority.acme"), "permguard");
+        trusting(&c, Some("https://authority.other"));
+        trusting(&m, Some("https://authority.acme"));
         grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
@@ -2394,8 +2416,8 @@ pub(crate) mod protocol {
             Side::new("pair-approve-c", true),
             Side::new("pair-approve-m", false),
         );
-        trusting(&c, Some("https://authority.acme"), "permguard");
-        trusting(&m, Some("https://authority.acme"), "permguard");
+        trusting(&c, Some("https://authority.acme"));
+        trusting(&m, Some("https://authority.acme"));
         let grant = grant_of(&c.host);
         let loopback = Loopback {
             member: &m,
@@ -2435,15 +2457,15 @@ pub(crate) mod protocol {
             )
         };
 
-        trusting(&c, None, "permguard");
+        trusting(&c, None);
         let refused = approvable(&c).expect_err("another Authority Plane");
         assert!(
             matches!(&refused, MembershipError::AuthorityMismatch(why)
-                if why.contains("no Authority Plane (audience permguard)")),
+                if why.contains("trusts no Authority Plane")),
             "{refused}"
         );
 
-        trusting(&c, Some("https://authority.acme"), "permguard");
+        trusting(&c, Some("https://authority.acme"));
         approvable(&c).expect("approvable once the two agree");
     }
 
@@ -2456,8 +2478,8 @@ pub(crate) mod protocol {
             Side::new("pair-drift-c", true),
             Side::new("pair-drift-m", false),
         );
-        trusting(&c, Some("https://authority.acme"), "permguard");
-        trusting(&m, Some("https://authority.acme"), "permguard");
+        trusting(&c, Some("https://authority.acme"));
+        trusting(&m, Some("https://authority.acme"));
         let id = active_with(&c, &m, decisions("plane/data/*"), &[], &[]).await;
         assert!(c.host.store.authority_drift().is_empty());
         assert!(m.host.store.authority_drift().is_empty());
@@ -2468,7 +2490,7 @@ pub(crate) mod protocol {
             tamper: false,
         };
         let who = || Who::named("spiffe://acme/operators/member".to_owned());
-        trusting(&m, Some("https://authority.other"), "permguard");
+        trusting(&m, Some("https://authority.other"));
         let held = member(&m, &loopback)
             .sync(who(), &id)
             .await
@@ -2483,7 +2505,7 @@ pub(crate) mod protocol {
             assert!(drift[&id].contains(theirs), "{}", drift[&id]);
         }
 
-        trusting(&m, Some("https://authority.acme"), "permguard");
+        trusting(&m, Some("https://authority.acme"));
         member(&m, &loopback)
             .sync(who(), &id)
             .await
@@ -2497,8 +2519,8 @@ pub(crate) mod protocol {
     #[tokio::test]
     async fn a_member_reports_where_it_is_reached_at_enrollment_and_every_fetch() {
         let (c, m) = (Side::new("reach-c", true), Side::new("reach-m", false));
-        trusting(&c, Some("https://authority.acme"), "permguard");
-        trusting(&m, Some("https://authority.acme"), "permguard");
+        trusting(&c, Some("https://authority.acme"));
+        trusting(&m, Some("https://authority.acme"));
         let first = record::Endpoints::dialable(
             Some("https://member.acme.example:5444".to_owned()),
             Some("http://member.acme.example:5443".to_owned()),
@@ -3177,11 +3199,11 @@ fn a_join_too_large_to_keep_is_refused_before_anything_is_written() {
     let (registered, space, presentation) = (m.member(), c.control_space(), m.presentation());
     let enrolling = enrolling(&registered, &space, &verified, &presentation);
     let mut request = request(&m);
-    // An Authority Plane's audience long enough to grow the pending record past what is kept.
-    request.authority = Some(record::Authority::new(
-        None,
-        &"a".repeat(record::MAX_RECORD_BYTES - 2048),
-    ));
+    // An Authority Plane's issuer long enough to grow the pending record past what is kept.
+    request.authority = Some(record::Authority::new(Some(&format!(
+        "https://{}",
+        "a".repeat(record::MAX_RECORD_BYTES - 2048)
+    ))));
     assert!(matches!(
         c.store.check_join(
             &c.coordinator(),

@@ -398,6 +398,100 @@ async fn a_grant_is_read_under_membership_read_on_its_selector() {
     assert_eq!(api.grant(&reader, &id).expect("read").grant_id, id);
 }
 
+/// ARCH-006 (Management APIs): the memberships keep the contract of every management API, as the
+/// grants do: the list is paginated by id, `page_size` 100 by default and at most 1 000, with
+/// `page_token`; every change answers how far it went, `committed` and `complete` at commit, its
+/// revision the membership's, and a retry with its key the same answer.
+#[tokio::test]
+async fn arch_006_the_memberships_keep_the_management_api_contract() {
+    let root = scratch("members-contract");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let member = Host::new(&format!("api-contract-member-{n}"));
+        ids.push(enrolled(&api, &member, &format!("contract-{n}")).await.0);
+    }
+    ids.sort();
+
+    let first = api.members(&admin(), None, Some(2), None).expect("a page");
+    let listed: Vec<&str> = first
+        .members
+        .iter()
+        .map(|view| view.membership_id.as_str())
+        .collect();
+    assert_eq!(listed, [ids[0].as_str(), ids[1].as_str()]);
+    assert_eq!(first.next_page_token, ids[1]);
+    let last = api
+        .members(&admin(), None, Some(2), Some(&first.next_page_token))
+        .expect("the next page");
+    assert_eq!(last.members.len(), 1);
+    assert_eq!(last.members[0].membership_id, ids[2]);
+    assert!(last.next_page_token.is_empty(), "the last page");
+    let whole = api
+        .members(&admin(), None, None, None)
+        .expect("a page of 100");
+    assert_eq!(whole.members.len(), 3);
+    assert!(whole.next_page_token.is_empty());
+    assert_eq!(
+        code(
+            &api.members(&admin(), None, Some(1_001), None)
+                .expect_err("past 1 000")
+        ),
+        codes::common::INVALID_ARGUMENT
+    );
+
+    let revision = api.member(&admin(), &ids[0]).expect("read").revision;
+    let approve = |key: &str| ApproveMember {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+        expected_revision: revision,
+        narrow: None,
+        lease_policy: None,
+        assurance: None,
+        groups: None,
+        name: None,
+    };
+    let approved = api
+        .approve_member(&admin(), &ids[0], approve("contract-approve"))
+        .await
+        .expect("approved");
+    let held = api.member(&admin(), &ids[0]).expect("read");
+    assert_eq!(
+        (
+            approved.answer.state.as_str(),
+            approved.answer.propagation.as_str(),
+            approved.answer.bounded_at.as_deref(),
+            approved.answer.revision,
+            approved.answer.tokens_revoked,
+            approved.answer.witnessed,
+        ),
+        ("committed", "complete", None, held.revision, 0, false)
+    );
+    assert!(!approved.answer.operation_id.is_empty());
+    let again = api
+        .approve_member(&admin(), &ids[0], approve("contract-approve"))
+        .await
+        .expect("answered from the replay window");
+    assert_eq!(again.answer, approved.answer);
+
+    let suspended = api
+        .suspend_member(&admin(), &ids[0], change("contract-suspend", held.revision))
+        .await
+        .expect("suspended");
+    assert_eq!(
+        (
+            suspended.answer.state.as_str(),
+            suspended.answer.propagation.as_str(),
+            suspended.answer.revision,
+        ),
+        (
+            "committed",
+            "complete",
+            api.member(&admin(), &ids[0]).expect("read").revision
+        )
+    );
+    assert_ne!(suspended.answer.operation_id, approved.answer.operation_id);
+}
+
 /// ARCH-006 (Management APIs): the grants keep the contract of every management API: a create
 /// answers `committed`, its propagation `complete` at commit, and a retry with its key the same
 /// answer; a list is paginated; a change names the revision it read and is refused another;
@@ -574,7 +668,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
     let member = Host::new("api-lifecycle-member");
     let (id, pending) = enrolled(&api, &member, "life-1").await;
 
-    let listed = api.members(&admin(), None).expect("listed");
+    let listed = api.members(&admin(), None, None, None).expect("listed");
     assert_eq!(listed.members.len(), 1);
     let view = &listed.members[0];
     assert_eq!(
@@ -690,22 +784,22 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
         ("suspended", 2)
     );
     let fenced = api
-        .fence_member(&admin(), &id, change("life-6", suspended.receipt.revision))
+        .fence_member(&admin(), &id, change("life-6", suspended.answer.revision))
         .await
         .expect_err("a suspended membership is not fenced");
     assert_eq!(code(&fenced), codes::host::MEMBERSHIP_TRANSITION_REFUSED);
     let resumed = api
-        .resume_member(&admin(), &id, change("life-7", suspended.receipt.revision))
+        .resume_member(&admin(), &id, change("life-7", suspended.answer.revision))
         .await
         .expect("resumed");
     assert_eq!((resumed.status.as_str(), resumed.epoch), ("active", 3));
     let fenced = api
-        .fence_member(&admin(), &id, change("life-8", resumed.receipt.revision))
+        .fence_member(&admin(), &id, change("life-8", resumed.answer.revision))
         .await
         .expect("fenced");
     assert_eq!((fenced.status.as_str(), fenced.epoch), ("active", 4));
     let again = api
-        .resume_member(&admin(), &id, change("life-9", fenced.receipt.revision))
+        .resume_member(&admin(), &id, change("life-9", fenced.answer.revision))
         .await
         .expect_err("an active membership is not resumed");
     assert_eq!(code(&again), codes::host::MEMBERSHIP_TRANSITION_REFUSED);
@@ -718,7 +812,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             PlanMemberRevoke {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("life-10".to_owned()),
                 reason: "decommissioned".to_owned(),
-                expected_revision: Some(fenced.receipt.revision),
+                expected_revision: Some(fenced.answer.revision),
             },
         )
         .await
@@ -780,20 +874,20 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
     assert_eq!(code(&twice), codes::host::PLAN_EXPIRED);
 
     assert_eq!(
-        api.members(&admin(), Some("revoked"))
+        api.members(&admin(), Some("revoked"), None, None)
             .expect("listed")
             .members
             .len(),
         1
     );
     assert!(
-        api.members(&admin(), Some("active"))
+        api.members(&admin(), Some("active"), None, None)
             .expect("listed")
             .members
             .is_empty()
     );
     let bogus = api
-        .members(&admin(), Some("gone"))
+        .members(&admin(), Some("gone"), None, None)
         .expect_err("not a status");
     assert_eq!(code(&bogus), codes::common::INVALID_ARGUMENT);
 
@@ -899,7 +993,7 @@ async fn a_pending_membership_is_rejected_by_a_genesis_and_is_never_resumed_into
             &id,
             ApproveMember {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("reject-6".to_owned()),
-                expected_revision: rejected.receipt.revision,
+                expected_revision: rejected.answer.revision,
                 narrow: None,
                 lease_policy: None,
                 assurance: None,
@@ -922,7 +1016,7 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
         Err(Refusal::Denied(_))
     ));
     assert!(matches!(
-        api.members(&stranger, None),
+        api.members(&stranger, None, None, None),
         Err(Refusal::Denied(_))
     ));
     assert!(matches!(
@@ -1225,7 +1319,13 @@ async fn every_admin_route_is_denied_without_its_right() {
     );
     let reader = actor(READER);
     // The reader reads.
-    assert_eq!(api.members(&reader, None).expect("listed").members.len(), 1);
+    assert_eq!(
+        api.members(&reader, None, None, None)
+            .expect("listed")
+            .members
+            .len(),
+        1
+    );
     api.member(&reader, &id).expect("read");
     api.grants(&reader, None, None, None).expect("listed");
     for who in [reader, actor("spiffe://acme/operators/stranger")] {
@@ -1339,7 +1439,7 @@ async fn a_coordinated_membership_is_managed_under_its_operation_on_its_selector
     );
     let operator = actor(OPERATOR);
     assert!(
-        api.members(&operator, None)
+        api.members(&operator, None, None, None)
             .expect("listed")
             .members
             .is_empty(),
@@ -1376,7 +1476,10 @@ async fn a_coordinated_membership_is_managed_under_its_operation_on_its_selector
     );
     let manager = actor(MANAGER);
     assert_eq!(
-        api.members(&manager, None).expect("listed").members.len(),
+        api.members(&manager, None, None, None)
+            .expect("listed")
+            .members
+            .len(),
         1
     );
     let approved = api
@@ -2587,10 +2690,9 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
     );
     member
         .store
-        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
-            Some("https://authority.acme"),
-            "permguard",
-        )));
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(Some(
+            "https://authority.acme",
+        ))));
     member
         .store
         .join(
@@ -2618,8 +2720,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
     assert!(api.check_authority().is_empty());
     assert!(degraded(&api).is_none());
 
-    let other =
-        crate::membership::record::Authority::new(Some("https://authority.other"), "permguard");
+    let other = crate::membership::record::Authority::new(Some("https://authority.other"));
     member.store.note_authority(&id, Some(&other));
     assert_eq!(api.check_authority().len(), 1);
     let named = degraded(&api).expect("the membership is named");
@@ -2631,8 +2732,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
         named.reason
     );
 
-    let same =
-        crate::membership::record::Authority::new(Some("https://authority.acme/"), "permguard");
+    let same = crate::membership::record::Authority::new(Some("https://authority.acme/"));
     member.store.note_authority(&id, Some(&same));
     assert!(api.check_authority().is_empty());
     assert!(degraded(&api).is_none(), "restored once the two agree");
@@ -2700,21 +2800,22 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
     }
     member
         .store
-        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
-            Some("https://authority.acme"),
-            "permguard",
-        )));
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(Some(
+            "https://authority.acme",
+        ))));
     member.store.note_authority(
         &[0x61; 16],
-        Some(&crate::membership::record::Authority::new(
-            Some("https://authority.other"),
-            "permguard",
-        )),
+        Some(&crate::membership::record::Authority::new(Some(
+            "https://authority.other",
+        ))),
     );
     Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
-    let views = api.members(&admin(), None).expect("listed").members;
+    let views = api
+        .members(&admin(), None, None, None)
+        .expect("listed")
+        .members;
     let of = |byte: u8| {
         views
             .iter()
@@ -2918,7 +3019,7 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
     let standing = |api: &HostApi| {
         let view = api.member(&admin(), &id).expect("the view");
         let listed = api
-            .members(&admin(), None)
+            .members(&admin(), None, None, None)
             .expect("listed")
             .members
             .into_iter()
@@ -3212,7 +3313,7 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
     assert_eq!(code(&elsewhere), codes::common::NOT_FOUND);
     assert_eq!(
         code(
-            &api.members(&admin_toward(ELSEWHERE), None)
+            &api.members(&admin_toward(ELSEWHERE), None, None, None)
                 .expect_err("no such space here")
         ),
         codes::common::NOT_FOUND

@@ -154,7 +154,7 @@ fn coordinator(status: &str) -> Router {
         "manifest": null,
         "updated_at": "2026-10-26T00:00:00Z",
         "last_session_at": null,
-    }] });
+    }], "next_page_token": "" });
     let frontier = json!({
         "resource": "plane/data/tenant/application/profile/native/zone/acme/ledger/main",
         "producer": [],

@@ -22,8 +22,7 @@ use permguard_core::authz::{Actor, Principal, operations};
 use permguard_core::{ErrorClass, codes};
 
 use super::{
-    DOMAIN, HostApi, MemberView, Mutation, REVOKE_RUN, Receipt, Refusal, failure, invalid,
-    refusal_of,
+    DOMAIN, HostApi, MemberView, Mutation, REVOKE_RUN, Refusal, failure, invalid, refusal_of,
 };
 use crate::identity::record::uuid_text;
 use crate::membership::AUDIT_REVOKED;
@@ -77,8 +76,8 @@ pub struct ControlEnded {
     pub coordinator: String,
     /// `revoked`, its coordinator acknowledging, or `orphaned`, ended here alone.
     pub status: String,
-    /// The receipt of its revocation.
-    pub receipt: Receipt,
+    /// How far its revocation went (Management APIs).
+    pub answer: super::ManagementAnswer,
 }
 
 /// A stream a replace left behind its subscriptions, `abandon_unshipped` asked.
@@ -473,7 +472,10 @@ impl HostApi {
                     revision: held.revision,
                     target: Some(text.clone()),
                     value: super::MemberChanged {
-                        receipt: self.receipt(applying.operation_id(), held.revision),
+                        answer: super::ManagementAnswer::committed(
+                            applying.operation_id().to_string(),
+                            held.revision,
+                        ),
                         status: held.status.as_str().to_owned(),
                         epoch: held.epoch(),
                         manifest: held
@@ -490,7 +492,7 @@ impl HostApi {
             membership_id: text,
             coordinator,
             status: changed.status,
-            receipt: changed.receipt,
+            answer: changed.answer,
         })
     }
 

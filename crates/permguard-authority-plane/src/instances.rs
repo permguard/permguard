@@ -389,7 +389,6 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     let issuer = "https://authority.example:8443";
     let trust = Arc::new(permguard_host::authz::authority::AuthorityTrust::in_memory(
         Some(issuer),
-        "permguard",
     ));
     let this = instance_feeding(&database, &rings, Some(Arc::clone(&trust)), None);
     this.feed_trust();
@@ -1065,4 +1064,162 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
         .expect("read again");
     assert_eq!(read(), expected);
     assert_eq!(table.revision().expect("read"), revision);
+}
+
+/// SEC-006 on `postgresql-s3` (`req1-iam-community.md` One identifier, one writer): a token whose
+/// record does not commit is never signed nor returned, and a status list states only what the
+/// store committed: a revocation that does not commit is in no list signed after it.
+#[test]
+fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_postgresql() {
+    use crate::authority::{CLIENT_CREDENTIALS, RevokeToken, TokenRefusal, TokenRequest};
+    use crate::state::Written;
+    use crate::tokens::uncommitted::Uncommitted;
+
+    let Some(server) = server(
+        "sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_postgresql",
+    ) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
+        "pg-authority-instances-committed-{}",
+        std::process::id()
+    )));
+    let space = crate::state::postgres::space(&database);
+    let store = Arc::new(PostgresTokens::new(database.clone(), space));
+    let commits = Arc::new(Uncommitted::new(Arc::clone(&store) as Arc<dyn TokenStore>));
+    // Its changes, the revocation among them, run in the database's mutation transaction.
+    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let mut built = parts(
+        &database,
+        &rings,
+        None,
+        Some(
+            permguard_host::composition::MutationHandle::over(engine, crate::accounts::DOMAIN)
+                .in_subsystem(PLANE),
+        ),
+    );
+    built.registry = Arc::clone(&commits) as Arc<dyn TokenStore>;
+    let authority = Authority::new(built).expect("the Authority is made");
+    let now = permguard_core::time::unix_now();
+    const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    const CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    authority
+        .authorities()
+        .change(
+            None,
+            vec![Written::put(crate::authorities::Trusted {
+                owner: "platform".to_owned(),
+                id: "acme-ca".to_owned(),
+                state: crate::authorities::State::Active,
+                format: crate::authorities::X509.to_owned(),
+                anchors: vec![ca.pem()],
+                crl: None,
+                prefixes: vec![
+                    crate::key::Key::parse("permguard://acme.com/global/eu-west-1/")
+                        .expect("a prefix"),
+                ],
+                spiffe: None,
+                fetched: None,
+            })],
+            "test",
+            now,
+        )
+        .expect("trusted");
+    authority
+        .rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse(
+                    "permguard://acme.com/global/eu-west-1/data-plane/",
+                )
+                .expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(CP).expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse("data-plane-member@plane/control/*")
+                            .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let (certificate, _) = ca.attest(DP);
+    let asked = TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: DP.to_owned(),
+        resource: Some(CP.to_owned()),
+        chain: vec![certificate],
+        ..TokenRequest::default()
+    };
+
+    // A token: no commit, no token.
+    commits.fail(true);
+    assert!(
+        matches!(
+            authority.issue_token(&asked, "192.0.2.1"),
+            Err(TokenRefusal::Unavailable(_))
+        ),
+        "no token leaves"
+    );
+    assert!(
+        store.live_tokens(now).expect("read").is_empty(),
+        "nothing recorded"
+    );
+    commits.fail(false);
+    let issued = authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued once its record commits");
+    let jti = crate::tokens::parse_id(&issued.jti).expect("a jti");
+    let held = store
+        .token(&jti)
+        .expect("read")
+        .expect("the token signed is committed");
+
+    // A list: the committed revocation is in the next list signed, one that does not commit in
+    // none.
+    let list = uuid_text(&held.list_id);
+    let second = (0..200)
+        .map(|_| authority.issue_token(&asked, "192.0.2.1").expect("issued"))
+        .find(|other| {
+            let id = crate::tokens::parse_id(&other.jti).expect("a jti");
+            store
+                .token(&id)
+                .expect("read")
+                .is_some_and(|token| token.list_id == held.list_id)
+        })
+        .expect("a second token in the first list");
+    let operator =
+        permguard_core::authz::Actor::Authenticated(permguard_core::authz::ActorContext::new(
+            permguard_core::authz::Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
+            permguard_core::authz::Credential::Certificate,
+            None,
+        ));
+    let revoke = |jti: &str| {
+        authority.revoke_token(
+            &operator,
+            jti,
+            RevokeToken {
+                idempotency: permguard_core::idempotency::Idempotency::none(),
+            },
+        )
+    };
+    let (_, before) = read(&authority.list_token(&list).expect("signed"));
+    revoke(&issued.jti).expect("revoked");
+    let (_, revoked) = read(&authority.list_token(&list).expect("signed"));
+    assert_ne!(
+        revoked, before,
+        "the committed revocation is in the next list"
+    );
+    commits.fail(true);
+    revoke(&second.jti).expect_err("the revocation does not commit");
+    assert_eq!(
+        read(&authority.list_token(&list).expect("signed")).1,
+        revoked,
+        "no list states a revocation the store did not commit"
+    );
 }

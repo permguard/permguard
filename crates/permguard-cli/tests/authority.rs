@@ -21,7 +21,7 @@ use permguard_core::authz::{Actor, Authenticator as _, ListenerProfile, Presente
 use permguard_core::config::SETTING_WORKING_DIR;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext, TlsSettings};
 use permguard_host::authz::access_tokens::{TokenAuthenticator, Trust};
-use permguard_host::authz::authority::{AuthorityTrust, DEFAULT_AUDIENCE};
+use permguard_host::authz::authority::AuthorityTrust;
 use permguard_host::authz::{Authorization, PrincipalMapper};
 use permguard_host::composition::Host;
 use permguard_host::storage::volume::Volume;
@@ -320,7 +320,7 @@ fn serve(
         permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
             .expect("the mutation journal opens"),
     );
-    let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+    let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER)));
     let config: &'static Config = Box::leak(Box::new(
         Config::from_layers(
             permguard_core::config::BuildSettings::new(
@@ -536,7 +536,7 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
         .build()
         .expect("a runtime");
     // A Host elsewhere, its platform record naming this Authority Plane, proved under the anchor.
-    let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+    let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER)));
     let platform = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
         permguard_core::identifier::Identifier::parse(&format!(
             "{AUTHORITY_PLANE_ROOT}/platform-plane"

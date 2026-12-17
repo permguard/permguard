@@ -95,7 +95,7 @@ pub use limits::{Limits, PeerBlock};
 pub use listener::{ListenerAuthentication, ListenerClass, ListenerReport};
 pub use logging::{LogFormat, LogLevel};
 pub use metrics::{Aggregate, Kind, Label, Metric, Metrics, Reading, Recorder, Sample};
-pub use peer::{ChannelBinding, PeerIdentity, PeerSessions, PeerSessionsReport};
+pub use peer::{ChannelBinding, PeerIdentity, PeerSessionsReport};
 pub use plane::{PlaneContext, PlaneHealth, PlaneTask};
 pub use pseudonym::Pseudonymizer;
 pub use realm::{PIC_PROFILE, Realm, RealmConfig, RealmInput, Realms, TrustedAttesterConfig};

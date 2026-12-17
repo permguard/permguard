@@ -17,7 +17,7 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::access_tokens::{TokenAuthenticator, Trust};
-use super::authority::{AuthorityTrust, DEFAULT_AUDIENCE};
+use super::authority::AuthorityTrust;
 use super::published::{self, Authorities, PublishedAuthority};
 use crate::keys::ring::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
 use permguard_objects::cose::Sign1;
@@ -387,7 +387,7 @@ impl TestAuthority {
     /// A fresh authority whose key set and empty list a trust already holds.
     pub fn new() -> Self {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("a key");
-        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE));
+        let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER)));
         let authority = Self {
             identity: TestIdentity::new(5),
             key: std::sync::Mutex::new((1, pair)),

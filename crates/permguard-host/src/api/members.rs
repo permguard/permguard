@@ -304,27 +304,25 @@ pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
 }
 
 /// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
-/// when it trusts none, and the audience.
+/// when it trusts none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
-    pub audience: String,
 }
 
 impl From<crate::membership::record::Authority> for AuthorityView {
     fn from(authority: crate::membership::record::Authority) -> Self {
         Self {
             issuer: authority.issuer,
-            audience: authority.audience,
         }
     }
 }
 
 impl From<&AuthorityView> for crate::membership::record::Authority {
     fn from(view: &AuthorityView) -> Self {
-        Self::new(view.issuer.as_deref(), &view.audience)
+        Self::new(view.issuer.as_deref())
     }
 }
 
@@ -964,10 +962,12 @@ impl TaskLeaseView {
     }
 }
 
-/// `GET /host/v1/members`.
+/// `GET /host/v1/members`: a page of the memberships, by id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Members {
     pub members: Vec<MemberView>,
+    /// Where the next page starts; empty on the last.
+    pub next_page_token: String,
 }
 
 /// `POST …/{id}/approve`.
@@ -1136,11 +1136,11 @@ pub struct ChangeMemberRecord {
     pub groups: Option<Vec<String>>,
 }
 
-/// What a transition answers.
+/// What a transition answers: how far it went, as every management change (Management APIs),
+/// its revision the membership's, and the manifest it issued.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberChanged {
-    /// The receipt; its revision is the membership's.
-    pub receipt: Receipt,
+    pub answer: ManagementAnswer,
     pub status: String,
     pub epoch: u64,
     /// The manifest issued, COSE_Sign1 base64url.
@@ -1692,8 +1692,15 @@ impl HostApi {
         })
     }
 
-    /// `GET /host/v1/members?status=`.
-    pub fn members(&self, actor: &Actor, status: Option<&str>) -> Result<Members, Refusal> {
+    /// `GET /host/v1/members?status=&page_size=&page_token=`: the memberships by id, a page at a
+    /// time (Management APIs, List).
+    pub fn members(
+        &self,
+        actor: &Actor,
+        status: Option<&str>,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Refusal> {
         // `membership.read` on the space's selector: each membership it coordinates listed only
         // where its reader reads its whole selector; those it follows as a member, the Host's own,
         // under `membership.read` on the Host.
@@ -1715,27 +1722,41 @@ impl HostApi {
                     .map_err(|_| invalid(format!("`{text}` is not a membership status")))
             })
             .transpose()?;
+        let size = grants::page_size(page_size)?;
+        let after = page_token
+            .filter(|token| !token.is_empty())
+            .map(id_of)
+            .transpose()?;
         let memberships = self.memberships_now_of(actor)?;
         let viewing = self.viewing(memberships);
+        let mut listed: Vec<MemberView> = memberships
+            .store
+            .memberships()
+            .iter()
+            .filter(|(id, _)| after.is_none_or(|after| *id > after))
+            .filter(|(_, held)| status.is_none_or(|status| held.status == status))
+            .filter(|(_, held)| match held.role {
+                Role::Coordinator => self
+                    .authorization
+                    .authorize_selector(actor, operations::MEMBERSHIP_READ, &held.request.selector)
+                    .is_ok(),
+                Role::Member => on_host,
+            })
+            .take(size + 1)
+            .map(|(_, held)| MemberView::of(held, &viewing))
+            .collect();
+        let next_page_token = if listed.len() > size {
+            listed.truncate(size);
+            listed
+                .last()
+                .map(|view| view.membership_id.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         Ok(Members {
-            members: memberships
-                .store
-                .memberships()
-                .iter()
-                .filter(|(_, held)| status.is_none_or(|status| held.status == status))
-                .filter(|(_, held)| match held.role {
-                    Role::Coordinator => self
-                        .authorization
-                        .authorize_selector(
-                            actor,
-                            operations::MEMBERSHIP_READ,
-                            &held.request.selector,
-                        )
-                        .is_ok(),
-                    Role::Member => on_host,
-                })
-                .map(|(_, held)| MemberView::of(held, &viewing))
-                .collect(),
+            members: listed,
+            next_page_token,
         })
     }
 
@@ -2081,7 +2102,7 @@ impl HostApi {
             revision,
             target: Some(uuid_text(id)),
             value: MemberChanged {
-                receipt: self.receipt(applying.operation_id(), revision),
+                answer: ManagementAnswer::committed(applying.operation_id().to_string(), revision),
                 status: manifest.status.as_str().to_owned(),
                 epoch: manifest.epoch,
                 manifest: URL_SAFE_NO_PAD.encode(envelope),
@@ -2113,7 +2134,7 @@ impl HostApi {
             .and_then(|sign1| Manifest::decode(sign1.payload_unverified()).ok())
             .ok_or_else(unreachable)?;
         Ok(MemberChanged {
-            receipt: self.receipt(operation_id, revision),
+            answer: ManagementAnswer::committed(operation_id.to_string(), revision),
             status: manifest.status.as_str().to_owned(),
             epoch: manifest.epoch,
             manifest: URL_SAFE_NO_PAD.encode(envelope),
@@ -2687,7 +2708,10 @@ impl HostApi {
                         revision: held.revision,
                         target: Some(id.to_owned()),
                         value: MemberChanged {
-                            receipt: self.receipt(applying.operation_id(), held.revision),
+                            answer: ManagementAnswer::committed(
+                                applying.operation_id().to_string(),
+                                held.revision,
+                            ),
                             status: held.status.as_str().to_owned(),
                             epoch: held.epoch(),
                             manifest: held

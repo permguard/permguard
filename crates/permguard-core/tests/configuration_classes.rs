@@ -87,6 +87,8 @@ fn every_core_setting_renders_under_the_defaults() {
         absent,
         vec![
             SETTING_ADMIN_ADDR,
+            // Removed: recognised only to be refused at start, naming `peer.addr`.
+            SETTING_ADMIN_PEER_SESSIONS,
             SETTING_ADMIN_PUBLIC_URL,
             SETTING_ADMIN_TLS_CERT,
             SETTING_ADMIN_TLS_CLIENT_AUTH,

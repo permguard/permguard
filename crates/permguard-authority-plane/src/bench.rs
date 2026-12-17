@@ -12,6 +12,8 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 #[cfg(test)]
+mod committed;
+#[cfg(test)]
 mod revocations;
 #[cfg(test)]
 mod rights_api;
@@ -35,6 +37,7 @@ use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::MutationHandle;
 use permguard_host::composition::{
     AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, Host, Presenter,
+    StatusListTokenV1,
 };
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Failure, Mutations};
@@ -285,6 +288,9 @@ pub(crate) struct Bench {
     authority: Authority,
     accounts: Arc<Pausing>,
     tokens: Arc<FileTokens>,
+    /// The token store the Authority Plane writes through: its changes fail to commit while told
+    /// so (SEC-006).
+    commits: Arc<crate::tokens::uncommitted::Uncommitted>,
     /// The Host's audit engine: the trails every record of the Authority Plane lands in.
     trail: Arc<permguard_host::audit::Engine>,
     /// The CA the platform's authority `acme-ca` holds.
@@ -466,6 +472,7 @@ fn open_bench(
         .register(
             Declaration::new(PLANE)
                 .signs::<AccessTokenV1>()
+                .signs::<StatusListTokenV1>()
                 .signs::<AuthoritiesV1>()
                 .presents_ring(AUTHORITY_TOKENS)
                 .presents_ring(AUTHORITY_TRUST)
@@ -476,6 +483,13 @@ fn open_bench(
         .signer::<AccessTokenV1>()
         .expect("a signer")
         .expect("the ring is composed");
+    let lists = registration
+        .signer::<StatusListTokenV1>()
+        .expect("a signer")
+        .expect("the ring is composed");
+    let commits = Arc::new(crate::tokens::uncommitted::Uncommitted::new(
+        Arc::clone(&tokens) as Arc<dyn TokenStore>,
+    ));
     let audit = registration
         .audit::<crate::authority::AuthorityAudit>()
         .expect("declared")
@@ -505,7 +519,7 @@ fn open_bench(
     let authority = Authority::new(Parts {
         own: identifier(AP),
         accounts: Arc::clone(&accounts) as Arc<dyn AccountStore>,
-        registry: Arc::clone(&tokens) as Arc<dyn TokenStore>,
+        registry: Arc::clone(&commits) as Arc<dyn TokenStore>,
         rights: rights_table,
         moves: moves_table,
         authorities: authorities_table,
@@ -519,7 +533,7 @@ fn open_bench(
         )),
         issuing: Issuing::volume(),
         tokens: Some(signer),
-        lists: None,
+        lists: Some(lists),
         publishing: Some(publishing),
         issuer: "https://authority.example:8443".to_owned(),
         profile,
@@ -547,6 +561,7 @@ fn open_bench(
         authority: authority.with_outage(outage.clone()),
         accounts,
         tokens,
+        commits,
         trail,
         ca,
         outage,

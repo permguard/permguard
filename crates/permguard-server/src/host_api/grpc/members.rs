@@ -12,8 +12,8 @@ use tonic::{Request, Response, Status};
 use permguard_host::api::members::{
     AppraiseMember, ApprovalView, ApproveMember, AssuranceOffer, AssuranceView, ChangeGrant,
     ChangeMember, ChangeMemberRecord, ControlEnded, CreateGrant, EvidenceView, GrantChanged,
-    GrantView, LeasePolicyView, LimitsView, MemberChanged, MemberView, NarrowView,
-    PlanMemberRevoke, ReleaseControl, ReplaceControl, RevokeBinding, RunMemberRevoke,
+    GrantView, LeasePolicyView, LimitsView, ManagementAnswer, MemberChanged, MemberView,
+    NarrowView, PlanMemberRevoke, ReleaseControl, ReplaceControl, RevokeBinding, RunMemberRevoke,
     SyncMembership, TaskView, VerifyMember,
 };
 use permguard_host::membership::grants::GrantChange;
@@ -175,7 +175,6 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
         coordinator_address: view.coordinator_address,
         authority: view.authority.map(|authority| v1::MembershipAuthority {
             issuer: authority.issuer,
-            audience: authority.audience,
         }),
         authority_mismatch: view.authority_mismatch,
         member_endpoints: view.member_endpoints.map(|endpoints| v1::MemberEndpoints {
@@ -279,9 +278,9 @@ fn change_in(
     )
 }
 
-/// The members every transition answers: receipt, status, epoch and the manifest's bytes.
+/// The members every transition answers: how far it went, status, epoch and the manifest's bytes.
 struct Changed {
-    receipt: Option<v1::Receipt>,
+    answer: Option<v1::ManagementAnswer>,
     status: String,
     epoch: u64,
     manifest: Vec<u8>,
@@ -292,13 +291,13 @@ fn ended_out(ended: ControlEnded) -> v1::ControlEnded {
         membership_id: ended.membership_id,
         coordinator: ended.coordinator,
         status: ended.status,
-        receipt: Some(receipt(ended.receipt)),
+        answer: Some(management_answer(ended.answer)),
     }
 }
 
 fn changed(changed: MemberChanged) -> Result<Changed, Status> {
     Ok(Changed {
-        receipt: Some(receipt(changed.receipt)),
+        answer: Some(management_answer(changed.answer)),
         status: changed.status,
         epoch: changed.epoch,
         manifest: raw(&changed.manifest)?,
@@ -315,7 +314,12 @@ impl MembershipService for Served {
         let asked = request.into_inner();
         let listed = self
             .api
-            .members(&actor, blank(asked.status).as_deref())
+            .members(
+                &actor,
+                blank(asked.status).as_deref(),
+                (asked.page_size != 0).then_some(asked.page_size as usize),
+                blank(asked.page_token).as_deref(),
+            )
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::ListMembersResponse {
             members: listed
@@ -323,6 +327,7 @@ impl MembershipService for Served {
                 .into_iter()
                 .map(member_out)
                 .collect::<Result<_, _>>()?,
+            next_page_token: listed.next_page_token,
         }))
     }
 
@@ -372,13 +377,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::ApproveMemberResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -407,13 +412,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::RejectMemberResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -442,13 +447,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::SuspendMemberResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -477,13 +482,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::ResumeMemberResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -512,13 +517,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::FenceMemberResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -580,13 +585,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::ChangeMemberRecordResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -621,13 +626,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::AppraiseMemberResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -690,13 +695,13 @@ impl MembershipService for Served {
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         let Changed {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
         } = changed(answer)?;
         Ok(Response::new(v1::RunMemberRevokeResponse {
-            receipt,
+            answer,
             status,
             epoch,
             manifest,
@@ -864,17 +869,22 @@ fn grant_out(grant: GrantView) -> v1::Grant {
     }
 }
 
+/// How far a change went, as every management change answers it.
+fn management_answer(answer: ManagementAnswer) -> v1::ManagementAnswer {
+    v1::ManagementAnswer {
+        operation_id: answer.operation_id,
+        state: answer.state,
+        revision: answer.revision,
+        tokens_revoked: answer.tokens_revoked,
+        propagation: answer.propagation,
+        bounded_at: answer.bounded_at,
+        witnessed: answer.witnessed,
+    }
+}
+
 fn grant_changed(changed: GrantChanged) -> v1::GrantResponse {
     v1::GrantResponse {
-        answer: Some(v1::ManagementAnswer {
-            operation_id: changed.answer.operation_id,
-            state: changed.answer.state,
-            revision: changed.answer.revision,
-            tokens_revoked: changed.answer.tokens_revoked,
-            propagation: changed.answer.propagation,
-            bounded_at: changed.answer.bounded_at,
-            witnessed: changed.answer.witnessed,
-        }),
+        answer: Some(management_answer(changed.answer)),
         grant: Some(grant_out(changed.grant)),
         grants_affected: changed.grants_affected,
         memberships_affected: changed.memberships_affected,

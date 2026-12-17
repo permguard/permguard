@@ -356,60 +356,20 @@ impl fmt::Display for CoordinatorEndpoints {
     }
 }
 
-/// Whether the Host listener serves peer Host sessions, as the deployment states it with
-/// `admin.peer_sessions` (WP-2.3). A TLS-terminating proxy or sidecar is invisible to the
-/// process, so a deployment behind one says `disabled`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeerSessions {
-    /// The listener's TLS connections are end to end with the peers.
-    EndToEnd,
-    /// Peer sessions are not served.
-    Disabled,
-}
-
-impl PeerSessions {
-    /// The word the setting is written as.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::EndToEnd => "end_to_end",
-            Self::Disabled => "disabled",
-        }
-    }
-}
-
-impl FromStr for PeerSessions {
-    type Err = anyhow::Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value.trim() {
-            "end_to_end" => Ok(Self::EndToEnd),
-            "disabled" => Ok(Self::Disabled),
-            other => bail!("`{other}` is not a peer-session mode: `end_to_end` or `disabled`"),
-        }
-    }
-}
-
-/// What discovery publishes about peer sessions: whether they are served and, when they are not
-/// or are with a limit, why (WP-2.3).
+/// What discovery publishes about peer sessions: whether the Peer API's listener serves them and,
+/// when it does not, why (`req1-iam-community.md` APIs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PeerSessionsReport {
-    /// Whether the PeerChannel serves sessions on this listener.
+    /// Whether the PeerChannel serves sessions on this Host.
     pub served: bool,
-    /// Why not, or the limit it serves them under.
+    /// Why not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
 }
 
 impl PeerSessionsReport {
-    /// No Host listener is configured.
+    /// No Peer API listener is configured: `peer.addr` is not stated.
     pub const NO_LISTENER: &'static str = "no_listener";
-    /// `admin.peer_sessions` is `disabled`.
-    pub const DISABLED: &'static str = "disabled";
-    /// The listener demands no client certificate.
-    pub const NO_CLIENT_CERTIFICATE: &'static str = "no_client_certificate";
-    /// Served, and a connection the listener accepts at TLS 1.2 is refused a session: the
-    /// RFC 9266 exporter is used only on TLS 1.3.
-    pub const TLS_1_2_REFUSED: &'static str = "tls_1_2_refused";
 }
 
 #[cfg(test)]

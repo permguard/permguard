@@ -1576,10 +1576,7 @@ fn membership_samples() -> Vec<Sample> {
         name: optional.then(|| "dp-eu-1".to_owned()),
         groups: optional.then(|| vec!["eu".to_owned()]),
         authority: optional.then(|| {
-            permguard_host::membership::record::Authority::new(
-                Some("https://authority.acme"),
-                "permguard",
-            )
+            permguard_host::membership::record::Authority::new(Some("https://authority.acme"))
         }),
     };
     let entry = |optional: bool| Entry {
@@ -1602,10 +1599,7 @@ fn membership_samples() -> Vec<Sample> {
         membership_id: SCOPE_ID,
         held_epoch: held,
         authority: held.map(|_| {
-            permguard_host::membership::record::Authority::new(
-                Some("https://authority.acme"),
-                "permguard",
-            )
+            permguard_host::membership::record::Authority::new(Some("https://authority.acme"))
         }),
         endpoints: held.map(|_| permguard_host::membership::record::Endpoints {
             admin: Some("https://dp-eu-1.acme:5443".to_owned()),
@@ -2130,8 +2124,7 @@ fn membership_samples() -> Vec<Sample> {
                 }],
                 member: host(ZONE_ID),
                 authority: Some(permguard_host::membership::record::Authority::new(
-                    Some("https://authority.acme"),
-                    "permguard",
+                    Some("https://authority.acme")
                 )),
                 endpoints: Some(permguard_host::membership::record::Endpoints {
                     admin: Some("https://dp-eu-1.acme:5443".to_owned()),
@@ -2263,8 +2256,7 @@ fn membership_samples() -> Vec<Sample> {
                 ring_statements: vec![statement.clone()],
                 // A coordinator trusting no Authority Plane: the issuer left out.
                 authority: Some(permguard_host::membership::record::Authority::new(
-                    None,
-                    "permguard",
+                    None
                 )),
             }
             .encode()

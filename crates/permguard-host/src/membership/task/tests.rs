@@ -2770,6 +2770,66 @@ async fn sec_005_a_lease_never_outlives_the_token_it_is_issued_under() {
     assert!(c.tasks.live.of(&id).is_empty(), "no session either");
 }
 
+/// The open task sessions of a shared backend whose transaction does not commit.
+struct Uncommitted;
+
+impl crate::membership::task::SessionStore for Uncommitted {
+    fn open(
+        &self,
+        _membership_id: &[u8; 16],
+        _live: &crate::membership::task::Live,
+        _now: u64,
+        _max_concurrency: u64,
+    ) -> Result<String, crate::membership::task::Unopened> {
+        Err(crate::membership::task::Unopened::Unavailable(
+            "the transaction did not commit".to_owned(),
+        ))
+    }
+
+    fn close(&self, _membership_id: &[u8; 16], _key: &str) {}
+
+    fn of(&self, _membership_id: &[u8; 16], _now: u64) -> Vec<crate::membership::task::Live> {
+        Vec::new()
+    }
+
+    fn live(&self, _plane_id: &[u8; 16], _boot_id: &[u8; 16], _now: u64) -> bool {
+        false
+    }
+}
+
+/// SEC-006, a lease (`req1-iam-community.md` One identifier, one writer): a lease is signed only
+/// once the session it leases is held; when the transaction that would hold it does not commit,
+/// no lease is signed nor answered, and no session is open.
+#[tokio::test]
+async fn sec_006_a_lease_whose_session_does_not_persist_is_not_signed() {
+    let c = Side::sessions_in(Host::new("uncommitted-c"), Arc::new(Uncommitted));
+    let m = Side::new("uncommitted-m", false);
+    let id = active(&c, &m, None).await;
+    let now = permguard_core::time::unix_now();
+    let refused = c
+        .coordinating()
+        .service
+        .open_task(
+            &session_of(&m.host, &id, "decisions", now + 120),
+            &m.host.verified(),
+            &EXPORTER,
+            &lease_request(&m, &id, 1).encode().expect("encodes"),
+        )
+        .map(|_| ())
+        .expect_err("no lease without its session");
+    assert_eq!(refused.code, codes::common::UNAVAILABLE);
+    assert!(c.tasks.live.of(&id).is_empty(), "no session either");
+    assert!(
+        !c.trail
+            .facts
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(action, _)| action == crate::membership::task::AUDIT_LEASE_ISSUED),
+        "no lease recorded"
+    );
+}
+
 /// SEC-025 (member half), Roles (Tasks are operations), Memberships: a member runs no task its
 /// token does not hold. The membership grants `decisions` (`decisions.ship` on `plane/data/*`);
 /// a token without that operation, with it on a narrower selector or on the other Plane tree, or

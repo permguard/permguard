@@ -9,9 +9,10 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_host::api::members::{
-    AppraisalView, AssuranceView, ClaimView, LeasePolicyView, LimitsView, MemberChanged,
-    MemberReportedView, MemberView, NarrowView, ProgressResourceView, RequirementView, SessionView,
-    SpaceView, TaskObservedView, TaskView, ZoneReceiptView, ZoneTupleView,
+    AppraisalView, AssuranceView, ClaimView, LeasePolicyView, LimitsView, ManagementAnswer,
+    MemberChanged, MemberReportedView, MemberView, NarrowView, ProgressResourceView,
+    RequirementView, SessionView, SpaceView, TaskObservedView, TaskView, ZoneReceiptView,
+    ZoneTupleView,
 };
 use permguard_host::api::{AuditReference, Planned, Receipt};
 
@@ -193,7 +194,6 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
             .authority
             .map(|authority| permguard_host::api::members::AuthorityView {
                 issuer: authority.issuer,
-                audience: authority.audience,
             }),
         authority_mismatch: member.authority_mismatch,
         member_endpoints: member.member_endpoints.map(|endpoints| {
@@ -272,18 +272,32 @@ pub(crate) fn ended_in(ended: proto::ControlEnded) -> permguard_host::api::membe
         membership_id: ended.membership_id,
         coordinator: ended.coordinator,
         status: ended.status,
-        receipt: receipt(ended.receipt),
+        answer: answer_in(ended.answer),
+    }
+}
+
+/// How far a change went, as every management change answers it.
+pub(crate) fn answer_in(answer: Option<proto::ManagementAnswer>) -> ManagementAnswer {
+    let answer = answer.unwrap_or_default();
+    ManagementAnswer {
+        operation_id: answer.operation_id,
+        state: answer.state,
+        revision: answer.revision,
+        tokens_revoked: answer.tokens_revoked,
+        propagation: answer.propagation,
+        bounded_at: answer.bounded_at,
+        witnessed: answer.witnessed,
     }
 }
 
 pub(crate) fn changed(
-    receipt_of: Option<proto::Receipt>,
+    answer: Option<proto::ManagementAnswer>,
     status: String,
     epoch: u64,
     manifest: &[u8],
 ) -> MemberChanged {
     MemberChanged {
-        receipt: receipt(receipt_of),
+        answer: answer_in(answer),
         status,
         epoch,
         manifest: b64(manifest),

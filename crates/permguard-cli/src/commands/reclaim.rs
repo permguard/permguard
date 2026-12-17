@@ -404,9 +404,7 @@ pub struct HostCoordinator(pub Box<dyn permguard_client::host::Host>);
 
 impl Coordinator for HostCoordinator {
     fn pin_of(&self, host_id: &str) -> Result<Option<String>, String> {
-        let members = self
-            .0
-            .members(None)
+        let members = permguard_client::host::every_member(self.0.as_ref(), None)
             .map_err(|failure| failure.to_string())?;
         Ok(members
             .members

@@ -1762,7 +1762,7 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
         identities.push(client.identity().expect("the identity"));
         members_refused.push(
             client
-                .members(None)
+                .members(None, None, None)
                 .expect_err("this fixture composes no membership service"),
         );
         verify_refused.push(

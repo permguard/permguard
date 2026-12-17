@@ -1072,8 +1072,8 @@ fn proving_as(side: &Side, proving: &Side) -> PeerSessions {
     }
 }
 
-/// A deployment behind a TLS-terminating proxy states `peer_sessions: disabled`: the channel is
-/// refused with the unserveable code before any frame is read, and said as the endpoint's.
+/// A Host without a Peer API listener serves no peer session: the channel is refused with the
+/// unserveable code before any frame is read, and said as the endpoint's.
 #[tokio::test]
 async fn a_listener_that_serves_no_peer_sessions_refuses_the_channel() {
     let root = scratch("disabled");
@@ -1093,7 +1093,7 @@ async fn a_listener_that_serves_no_peer_sessions_refuses_the_channel() {
         PeerSessions {
             report: PeerSessionsReport {
                 served: false,
-                reason: Some(PeerSessionsReport::DISABLED),
+                reason: Some(PeerSessionsReport::NO_LISTENER),
             },
             ..proving_as(&coordinator, &coordinator)
         },
@@ -1506,7 +1506,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             &id,
             ChangeMember {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("suspend".to_owned()),
-                expected_revision: approved.receipt.revision,
+                expected_revision: approved.answer.revision,
                 reason: Some("maintenance".to_owned()),
             },
         )
@@ -1520,7 +1520,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
             PlanMemberRevoke {
                 idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 reason: "decommissioned".to_owned(),
-                expected_revision: Some(suspended.receipt.revision),
+                expected_revision: Some(suspended.answer.revision),
             },
         )
         .await
@@ -1725,7 +1725,11 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     .await;
     assert_eq!(member.host.identity.host_id_text(), done.host_id);
     assert_eq!(member.host.identity.first_fingerprint(), done.fingerprint);
-    let held = member.api.members(&admin(), None).expect("listed").members;
+    let held = member
+        .api
+        .members(&admin(), None, None, None)
+        .expect("listed")
+        .members;
     assert_eq!(held.len(), 1, "the old membership, kept as evidence");
     assert_eq!(
         (held[0].membership_id.as_str(), held[0].status.as_str()),
@@ -4146,7 +4150,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
 
     let pending = coordinator
         .api
-        .members(&admin(), Some("pending"))
+        .members(&admin(), Some("pending"), None, None)
         .expect("listed")
         .members;
     assert_eq!(pending.len(), 1, "the coordinator holds the join");
@@ -4436,7 +4440,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         for _ in 0..400 {
             pending = coordinator
                 .api
-                .members(&admin(), Some("pending"))
+                .members(&admin(), Some("pending"), None, None)
                 .expect("listed")
                 .members;
             if !pending.is_empty() {

@@ -27,6 +27,7 @@
 //! server's `PeerChannel` drives a [`Responder`] per stream; the member's client sends the frames
 //! itself and checks the answer with [`check_proved`]. Any refusal ends the channel.
 
+pub mod bounds;
 pub mod record;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -481,6 +482,9 @@ pub struct Responder {
     exporter: [u8; EXPORTER_BYTES],
     state: Responding,
     known: Known,
+    /// The session's place among its principal's and its coordinator's open sessions, given back
+    /// when the responder, and so the channel, ends.
+    admitted: Option<bounds::Admitted>,
 }
 
 impl Responder {
@@ -510,7 +514,14 @@ impl Responder {
                 subject,
                 operation: None,
             },
+            admitted: None,
         }
+    }
+
+    /// The responder holding `admitted`, its place among the open sessions, for its whole life.
+    pub fn holding(mut self, admitted: bounds::Admitted) -> Self {
+        self.admitted = Some(admitted);
+        self
     }
 
     /// The session, once established.

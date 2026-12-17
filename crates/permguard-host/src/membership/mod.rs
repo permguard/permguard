@@ -1530,7 +1530,7 @@ impl Store {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|trust| record::Authority::new(trust.issuer().as_deref(), trust.audience()))
+            .map(|trust| record::Authority::new(trust.issuer().as_deref()))
     }
 
     /// Why `theirs` is not the Authority Plane this Host trusts, if it is not.

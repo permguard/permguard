@@ -1003,10 +1003,10 @@ mod tests {
                     [permguard_core::assurance::Control::Tls13Only],
                 )
                 .report(&[permguard_core::assurance::Relaxation::CustodyPlaintext]),
-                // Served with a limit: both members present.
+                // Not served: both members present.
                 peer_sessions: permguard_core::PeerSessionsReport {
-                    served: true,
-                    reason: Some(permguard_core::PeerSessionsReport::TLS_1_2_REFUSED),
+                    served: false,
+                    reason: Some(permguard_core::PeerSessionsReport::NO_LISTENER),
                 },
                 // Every class and authentication, a TLS minimum present and absent (WP-2.11).
                 listeners: vec![

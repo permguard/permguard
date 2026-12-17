@@ -885,7 +885,8 @@ struct AdminSection {
     public_url: Option<String>,
     #[serde(default)]
     tls: TlsSection,
-    /// Whether the listener serves peer Host sessions: `end_to_end` or `disabled` (WP-2.3).
+    /// Removed: read only so a file that still names it is refused at start with what replaces
+    /// it, the Peer API's own listener, `peer.addr`.
     #[serde(default)]
     peer_sessions: Option<String>,
 }
@@ -2790,7 +2791,8 @@ mod tests {
     }
 
     #[test]
-    fn test_the_peer_session_mode_reaches_its_setting_and_a_pin_is_refused_with_what_replaces_it() {
+    fn test_the_removed_peer_session_mode_reaches_its_setting_and_a_pin_is_refused_with_what_replaces_it()
+     {
         let settings = settings_of("admin:\n  peer_sessions: disabled\n");
         assert!(settings.contains(&(
             SETTING_ADMIN_PEER_SESSIONS.to_owned(),

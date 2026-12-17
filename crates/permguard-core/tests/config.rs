@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use permguard_core::config::*;
 use permguard_core::{
-    BuildSettings, Config, LogFormat, LogLevel, RealmInput, TlsVersion, TrustedAttesterConfig,
+    BuildSettings, Config, LogFormat, LogLevel, PeerSessionsReport, RealmInput, TlsVersion,
+    TrustedAttesterConfig,
 };
 
 /// The extra-settings layer of a build that declares none.
@@ -2015,54 +2016,77 @@ fn test_coordinator_endpoints_are_read_checked_and_named_once() {
     }
 }
 
-/// WP-2.3: peer sessions default to `end_to_end` only on a mutual-TLS listener, and stating
-/// `end_to_end` for one that demands no client certificate is refused.
+/// APIs: peer sessions are served by the Peer API's own listener, `peer.addr`, never derived from
+/// the Operations API's: a Host with a Peer API and an Operations API on plain TLS, or none, serves
+/// them; one without a Peer API serves none, whatever `admin` is; `admin.peer_sessions`, from when
+/// one listener served both, is refused at start naming `peer.addr`.
 #[test]
-fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() {
-    use permguard_core::PeerSessions;
-
-    let none = config(&[(SETTING_TELEMETRY_ADDR, "0.0.0.0:5443")], &[], &[]);
-    assert_eq!(none.admin_peer_sessions(), PeerSessions::Disabled);
-    assert!(!none.peer_sessions().served);
-
-    // Material that exists, so validation reaches the rule under test.
-    let volume =
-        std::env::temp_dir().join(format!("permguard-peer-sessions-{}", std::process::id()));
-    std::fs::create_dir_all(volume.join("tls")).expect("the directory");
-    for name in ["server.pem", "server.key"] {
-        std::fs::write(volume.join("tls").join(name), b"material").expect("written");
+fn test_peer_sessions_follow_the_peer_api_and_admin_peer_sessions_is_refused() {
+    let base = (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443");
+    let plain_admin = [
+        (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
+        (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
+        (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
+    ];
+    for admin in [&[][..], &plain_admin[..]] {
+        let without = config(&[&[base][..], admin].concat(), &[], &[]);
+        assert_eq!(
+            without.peer_sessions(),
+            PeerSessionsReport {
+                served: false,
+                reason: Some(PeerSessionsReport::NO_LISTENER)
+            }
+        );
+        let with = config(
+            &[&[base, (SETTING_PEER_ADDR, "0.0.0.0:5445")][..], admin].concat(),
+            &[],
+            &[],
+        );
+        assert_eq!(
+            with.peer_sessions(),
+            PeerSessionsReport {
+                served: true,
+                reason: None
+            }
+        );
     }
-    let working_dir = volume.display().to_string();
-    let stated = config(
-        &[
-            (SETTING_WORKING_DIR, &working_dir),
-            (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
-            (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
-            (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-            (SETTING_ADMIN_PEER_SESSIONS, "end_to_end"),
-            (SETTING_DEVELOPMENT_MODE, "true"),
-            (SETTING_ASSURANCE_PROFILE, "development"),
-        ],
-        &[],
-        &[],
-    );
-    let error = format!(
-        "{:#}",
-        stated
-            .validate()
-            .expect_err("end to end needs `client_auth: attestation`")
-    );
-    assert!(error.contains("admin.peer_sessions"), "{error}");
 
-    assert!(
-        Config::from_layers(
-            build_settings(),
-            NO_DECLARED,
-            Layers::new().with_file(pairs(&[(SETTING_ADMIN_PEER_SESSIONS, "proxied")])),
-        )
-        .is_err(),
-        "an unknown mode is refused"
-    );
+    for value in ["end_to_end", "disabled"] {
+        let error = format!(
+            "{:#}",
+            Config::from_layers(
+                build_settings(),
+                NO_DECLARED,
+                Layers::new().with_file(pairs(&[(SETTING_ADMIN_PEER_SESSIONS, value)])),
+            )
+            .expect_err("a removed setting")
+        );
+        assert!(
+            error.contains("admin.peer_sessions") && error.contains("peer.addr"),
+            "{error}"
+        );
+    }
+}
+
+/// CL Configuration, defaults: the Peer API listener, `peer`, takes port `5445` when its address
+/// names a host alone, and keeps a port it names.
+#[test]
+fn test_the_peer_api_listens_on_5445_unless_its_address_names_another_port() {
+    let base = (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443");
+    for (stated, bound) in [
+        ("0.0.0.0", "0.0.0.0:5445"),
+        ("peer.acme.internal", "peer.acme.internal:5445"),
+        ("[::]", "[::]:5445"),
+        ("0.0.0.0:6445", "0.0.0.0:6445"),
+    ] {
+        let config = config(&[base, (SETTING_PEER_ADDR, stated)], &[], &[]);
+        assert_eq!(config.peer_addr(), Some(bound), "{stated}");
+        assert_eq!(
+            config.peer_public_url().as_deref(),
+            Some(format!("https://{bound}").as_str())
+        );
+    }
+    assert_eq!(permguard_core::config::DEFAULT_PEER_PORT, 5445);
 }
 
 /// WP-3.3: key versions are `vN`; the old commitment key settings are refused with what replaced

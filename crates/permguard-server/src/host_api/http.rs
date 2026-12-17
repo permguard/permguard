@@ -1011,7 +1011,17 @@ async fn list_members(
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let ([status], malformed) = read_query(query.as_deref(), ["status"]);
+    let ([status, page_size, page_token], malformed) =
+        read_query(query.as_deref(), ["status", "page_size", "page_token"]);
+    let Ok(page_size) = page_size.as_deref().map(str::parse::<usize>).transpose() else {
+        return refuse_query(
+            &served,
+            &actor,
+            &[operations::MEMBERSHIP_READ],
+            None,
+            "`page_size` is a number",
+        );
+    };
     if let Some(malformed) = malformed {
         return refuse_query(
             &served,
@@ -1024,7 +1034,9 @@ async fn list_members(
     answer(
         &served,
         StatusCode::OK,
-        served.api.members(&actor, status.as_deref()),
+        served
+            .api
+            .members(&actor, status.as_deref(), page_size, page_token.as_deref()),
     )
 }
 

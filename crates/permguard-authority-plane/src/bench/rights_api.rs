@@ -1403,6 +1403,185 @@ fn sec_029_removing_an_entry_never_widens_without_allow_widen() {
     );
 }
 
+/// SEC-029, through `apply` and `--prune`: a file that drops a destination of an entry, when a
+/// shorter destination of it then gives more, or, with `--prune`, an entry, when a shorter entry
+/// then gives more, widens; it is refused `rights_widening` and applied only with `--allow-widen`.
+#[test]
+fn sec_029_apply_and_prune_never_widen_without_allow_widen() {
+    let bench = bench("rights-sec-029-apply");
+    let dataplanes = "permguard://acme.com/global/eu-west-1/data-plane/";
+    let native_data = "evaluator@plane/data/tenant/application/profile/native/*";
+    let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    for (identifier, resource, scope) in [
+        (INVOICES, dataplanes, native_data.to_owned()),
+        (INVOICES, dp, format!("evaluator@{}", zone("data"))),
+        (INVOICES, CP, format!("ledger-reader@{NATIVE}")),
+        (APPS, CP, format!("ledger-manager@{NATIVE}")),
+    ] {
+        bench
+            .authority
+            .set_grant(&admin(), set(identifier, resource, &[&scope]))
+            .expect("an entry");
+    }
+    let apply = |document: RightsDocument, prune: bool, allow_widen: bool| ApplyRights {
+        document,
+        prune,
+        dry_run: false,
+        allow_widen,
+        idempotency: Idempotency::none(),
+    };
+    // `apply`: invoices' entry, replaced whole, loses billing-dp-01; its shorter destination, every
+    // Data Plane, applies there in its place, every zone of the tenant where it had one.
+    let exported = bench.authority.export_rights(&admin()).expect("export");
+    let mut dropped = exported.clone();
+    for entry in dropped
+        .rights
+        .iter_mut()
+        .filter(|entry| entry.identifier == INVOICES)
+    {
+        entry.grants.retain(|grant| grant.resource != dp);
+    }
+    let refusal = bench
+        .authority
+        .apply_rights(&admin(), apply(dropped.clone(), false, false))
+        .expect_err("it widens toward billing-dp-01");
+    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    assert!(format!("{refusal:?}").contains(dp), "{refusal:?}");
+    let widened = bench
+        .authority
+        .apply_rights(&admin(), apply(dropped, false, true))
+        .expect("allowed");
+    let toward = widened
+        .changes
+        .iter()
+        .find(|change| change.identifier == INVOICES && change.resource == dp)
+        .expect("billing-dp-01, before and after");
+    assert_eq!(toward.after, vec![native_data.to_owned()]);
+
+    // `--prune`: the file lacks invoices' entry; every application's gives more toward billing.
+    let exported = bench.authority.export_rights(&admin()).expect("export");
+    let mut pruned = exported.clone();
+    pruned.rights.retain(|entry| entry.identifier != INVOICES);
+    assert_eq!(
+        refused(
+            bench
+                .authority
+                .apply_rights(&admin(), apply(pruned.clone(), true, false))
+        ),
+        codes::iam::RIGHTS_WIDENING
+    );
+    assert!(
+        bench.authority.get_rights(&admin(), INVOICES).is_ok(),
+        "nothing applied"
+    );
+    let widened = bench
+        .authority
+        .apply_rights(&admin(), apply(pruned, true, true))
+        .expect("allowed");
+    let toward_billing = widened
+        .changes
+        .iter()
+        .find(|change| change.identifier == INVOICES && change.resource == CP)
+        .expect("billing, before and after");
+    assert_eq!(toward_billing.action, "removed");
+    assert_eq!(
+        toward_billing.after,
+        vec![format!("ledger-manager@{NATIVE}")]
+    );
+    assert!(bench.authority.get_rights(&admin(), INVOICES).is_err());
+}
+
+/// SEC-029, the second refusal: `--allow-widen` passes only when the state after the change passes
+/// the caller's delegation check; a giver that is not the platform's root widens only within what
+/// its own entry holds.
+#[test]
+fn sec_029_allow_widen_passes_only_what_the_caller_may_delegate() {
+    let bench = bench("rights-sec-029-delegate");
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(
+                ANNA,
+                AP,
+                &["rights.write,rights.read@plane/authority/tenant/application"],
+            ),
+        )
+        .expect("anna manages application's entries");
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(
+                ANNA,
+                CP,
+                &[&format!("ledger-reader,ledger-pusher@{NATIVE}")],
+            ),
+        )
+        .expect("anna's own rights toward billing");
+    let anna = bearer(
+        ANNA,
+        &[(
+            &[operations::RIGHTS_WRITE, operations::RIGHTS_READ],
+            "plane/authority/tenant/application",
+        )],
+    );
+    for (identifier, scope) in [
+        (APPS, format!("ledger-manager@{NATIVE}")),
+        (INVOICES, format!("ledger-reader@{NATIVE}")),
+    ] {
+        bench
+            .authority
+            .set_grant(&admin(), set(identifier, CP, &[&scope]))
+            .expect("an entry");
+    }
+    let without = DeleteGrant {
+        allow_widen: false,
+        ..delete(INVOICES, None)
+    };
+    assert_eq!(
+        refused(bench.authority.delete_grant(&anna, without)),
+        codes::iam::RIGHTS_WIDENING
+    );
+    // `catalog.write` reached through every application's entry is not anna's to delegate.
+    let refusal = bench
+        .authority
+        .delete_grant(
+            &anna,
+            DeleteGrant {
+                allow_widen: true,
+                ..delete(INVOICES, None)
+            },
+        )
+        .expect_err("beyond what anna may delegate");
+    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    let said = format!("{refusal:?}");
+    assert!(
+        said.contains("beyond what the caller may delegate") && said.contains("catalog.write"),
+        "{said}"
+    );
+    assert!(bench.authority.get_rights(&admin(), INVOICES).is_ok());
+    // Within what anna holds, `--allow-widen` passes.
+    bench
+        .authority
+        .set_grant(
+            &admin(),
+            set(APPS, CP, &[&format!("ledger-pusher@{NATIVE}")]),
+        )
+        .expect("every application pushes");
+    let widened = bench
+        .authority
+        .delete_grant(
+            &anna,
+            DeleteGrant {
+                allow_widen: true,
+                ..delete(INVOICES, None)
+            },
+        )
+        .expect("policy.push is anna's to delegate");
+    assert_eq!(widened.changes[0].replaced_by, APPS);
+}
+
 /// SEC-035 and SEC-045: a giver that is not the platform's root gives no more than its own entry
 /// holds, read as it stood before the change; it changes only the entries of an owner it manages,
 /// read from their key.

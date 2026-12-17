@@ -1161,6 +1161,7 @@ impl Transport {
                         who,
                         host_v1::ListMembersRequest {
                             status: status.unwrap_or_default().to_owned(),
+                            ..Default::default()
                         },
                     ))
                     .await,

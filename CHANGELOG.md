@@ -112,6 +112,22 @@ Every form below is refused, with the form that replaces it in the message; none
   The Helm chart refuses `developmentMode` for any unit above `development` at render, where it refused only `regulated`.
   A process in development mode says so once at start, `server.development_mode` at WARN.
 
+- **Peer sessions are served by the Peer API's own listener; `admin.peer_sessions` is removed.**
+  A Host serves membership sessions whenever `peer.addr` is configured, whatever its Operations API (`admin`) is: none, plain TLS on a development loopback, or mutual TLS.
+  The PeerChannel still requires a client certificate and a TLS 1.3 channel binding on its own connection.
+  `admin.peer_sessions` (`PERMGUARD_ADMIN_PEER_SESSIONS`) is refused at start, naming `peer.addr`; discovery's `peer_sessions` says `no_listener` when no Peer API is configured, and nothing else.
+  `peer.addr` written as a host alone, such as `0.0.0.0`, listens on port `5445`.
+
+- **The memberships keep the Management APIs contract.**
+  `GET /host/v1/members` and `MembershipService.ListMembers` are paginated by membership id: `page_size`, 100 when absent and at most 1 000, `page_token`, and `next_page_token` in the answer; `host members list` reads every page, or one with `--page-size` and `--page-token`.
+  `approve`, `reject`, `suspend`, `resume`, `fence`, `record`, `appraise` and `revoke/run`, and each `control` membership a replace or a release ends, answer `answer`, how far the change went (`operation_id`, `state`, `revision`, `tokens_revoked`, `propagation`, `witnessed`), in place of `receipt`.
+
+- **A membership records the Authority Plane it trusts by its issuer alone.**
+  The cluster audience `permguard` is gone from the membership record (CBOR label 2), from `MembershipAuthority` and from the Host's trust: a token names its one destination in `aud`.
+
+- **A principal holds at most its share of a coordinator's peer sessions.**
+  Each principal, the token's (`iss`, `sub`), holds at most 256 open sessions on a Host, every principal together at most 4 096: past its share a session is refused `principal_bound_exceeded`, past the Host's capacity `unavailable`, recorded and counted, the second also in `permguard_host_peer_sessions_saturation_total`.
+
 ### Fixed
 
 - **A Data Plane joins its Control Plane at start beside a Control Plane of its own Host, and its grants can be read.**

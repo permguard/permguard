@@ -8,7 +8,6 @@ use std::sync::Arc;
 use super::*;
 use crate::api::plans::ApprovePlan;
 use crate::api::testing::{Recording, actor, admin, grant_to, reopen_with, scratch};
-use crate::authz::authority::DEFAULT_AUDIENCE;
 use crate::keys::ring::HOST_OPERATIONS;
 use crate::keys::ring::testing::CONTROL_ATTEST;
 
@@ -29,10 +28,7 @@ fn facade(tag: &str, regulated: bool) -> (HostApi, Arc<AuthorityTrust>, Arc<Reco
         Arc::clone(&trail),
     );
     std::mem::forget(volume);
-    let trust = Arc::new(AuthorityTrust::in_memory(
-        Some("https://ap.acme.com:8443"),
-        DEFAULT_AUDIENCE,
-    ));
+    let trust = Arc::new(AuthorityTrust::in_memory(Some("https://ap.acme.com:8443")));
     let mut api = api.with_authority(Arc::clone(&trust));
     if regulated {
         api.assurance.profile = "regulated".to_owned();

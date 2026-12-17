@@ -1400,20 +1400,19 @@ pub fn check_reason(reason: &str) -> Result<(), RecordError> {
 }
 
 /// The Authority Plane a Host trusts (iteration 05, decision C7): the issuer, normalized
-/// without a trailing slash, none when the Host trusts none, and the audience. Two Hosts of one
-/// `control` relationship trust one.
+/// without a trailing slash, none when the Host trusts none. Two Hosts of one `control`
+/// relationship trust one. A token names its one destination in `aud`, never a cluster's audience
+/// (`req1-iam-community.md` After the token: every API, One audience a Plane).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Authority {
     pub issuer: Option<String>,
-    pub audience: String,
 }
 
 impl Authority {
-    /// The pair `issuer` and `audience` name, the issuer normalized.
-    pub fn new(issuer: Option<&str>, audience: &str) -> Self {
+    /// The Authority Plane of `issuer`, normalized.
+    pub fn new(issuer: Option<&str>) -> Self {
         Self {
             issuer: issuer.map(crate::authz::authority::normalized),
-            audience: audience.to_owned(),
         }
     }
 
@@ -1422,34 +1421,30 @@ impl Authority {
         if let Some(issuer) = &self.issuer {
             pairs.push((Value::Int(1), Value::Text(issuer.clone())));
         }
-        pairs.push((Value::Int(2), Value::Text(self.audience.clone())));
         Value::Map(pairs)
     }
 
     pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
         let mut map = Labelled::from_value(value, "an authority")?;
         let issuer = map.optional_text(1)?;
-        let audience = map.text(2)?;
         map.finish()?;
-        if audience.trim().is_empty()
-            || issuer
-                .as_deref()
-                .is_some_and(|issuer| issuer.trim().is_empty())
+        if issuer
+            .as_deref()
+            .is_some_and(|issuer| issuer.trim().is_empty())
         {
             return Err(RecordError(
-                "an authority names an audience, and an issuer only when it has one".to_owned(),
+                "an authority names an issuer only when it has one".to_owned(),
             ));
         }
-        Ok(Self::new(issuer.as_deref(), &audience))
+        Ok(Self::new(issuer.as_deref()))
     }
 
-    /// The pair as an operator reads it: `<issuer> (audience <audience>)`.
+    /// The Authority Plane as an operator reads it: its issuer.
     pub fn describe(&self) -> String {
-        format!(
-            "{} (audience {})",
-            self.issuer.as_deref().unwrap_or("no Authority Plane"),
-            self.audience
-        )
+        self.issuer
+            .as_deref()
+            .unwrap_or("no Authority Plane")
+            .to_owned()
     }
 }
 

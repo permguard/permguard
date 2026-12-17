@@ -1456,8 +1456,8 @@ fn members(
             }
         },
         MembersAction::Pending => {
-            let answer = online_host_about(globals, trace, about.resource())?
-                .members(Some("pending"))
+            let host = online_host_about(globals, trace, about.resource())?;
+            let answer = permguard_client::host::every_member(host.as_ref(), Some("pending"))
                 .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
@@ -1523,10 +1523,17 @@ fn members(
         }
         MembersAction::Resume(args) => change_member(globals, about, trace, Change::Resume, args)?,
         MembersAction::Fence(args) => change_member(globals, about, trace, Change::Fence, args)?,
-        MembersAction::List => {
-            let answer = online_host_about(globals, trace, about.resource())?
-                .members(None)
-                .map_err(|failure| Failure::from_client(&failure))?;
+        MembersAction::List {
+            page_size,
+            page_token,
+        } => {
+            let host = online_host_about(globals, trace, about.resource())?;
+            let answer = if page_size.is_none() && page_token.is_none() {
+                permguard_client::host::every_member(host.as_ref(), None)
+            } else {
+                host.members(None, page_size, page_token.as_deref())
+            }
+            .map_err(|failure| Failure::from_client(&failure))?;
             render_json(&answer, globals, trace)?;
         }
         MembersAction::Get { id } => {
@@ -1592,8 +1599,7 @@ fn members(
                     .map_err(|failure| Failure::from_client(&failure))?;
                 render_json(&answer, globals, trace)?;
             } else {
-                let members = backend
-                    .members(None)
+                let members = permguard_client::host::every_member(backend.as_ref(), None)
                     .map_err(|failure| Failure::from_client(&failure))?;
                 let mut all = BTreeMap::new();
                 for member in members.members {

@@ -536,7 +536,9 @@ mod tests {
             address: "https://peer.example:9443".to_owned(),
             identifier: CONTROL_PLANE.to_owned(),
         };
-        let before = api.members(&admin(), None).expect("members before proof");
+        let before = api
+            .members(&admin(), None, None, None)
+            .expect("members before proof");
 
         let install = |api: &mut HostApi, peer| {
             std::sync::Arc::get_mut(api.memberships.first_mut().expect("memberships"))
@@ -577,7 +579,8 @@ mod tests {
         assert_eq!(proved.first_fingerprint, FIRST);
         assert!(proved.verified);
         assert_eq!(
-            api.members(&admin(), None).expect("members after proof"),
+            api.members(&admin(), None, None, None)
+                .expect("members after proof"),
             before,
             "identity proof neither enrolls nor updates a membership"
         );

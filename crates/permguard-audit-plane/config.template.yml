@@ -74,7 +74,7 @@ attestation:
 #     key: /etc/permguard/tls/server.key
 #     client_auth: attestation
 
-# The Host's Peer API, `5445` by convention: where every Host of the partition ships its trails (`audit.ship`) and registers its keys,
+# The Host's Peer API, on `5445` unless its address names another port: where every Host of the partition ships its trails (`audit.ship`) and registers its keys,
 # each connection showing this Plane's attestation, picked by the DNS name the caller asks, so its
 # certificate names that DNS name beside its URI SAN. Its address is the `peer` the Platform Plane
 # publishes for it.

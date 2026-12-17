@@ -231,6 +231,8 @@ pub struct HostApi {
     authorization: Arc<Authorization>,
     replay: Replay,
     bounds: Bounds,
+    /// The peer sessions open on this Host, by principal (SEC-009, SEC-014).
+    session_bounds: Arc<crate::session::bounds::SessionBounds>,
     keys: Arc<crate::keys::registry::Registry>,
     health: Health,
     assurance: Assurance,
@@ -313,6 +315,7 @@ impl HostApi {
             authorization: composition.authorization,
             replay: composition.replay,
             bounds: Bounds::default(),
+            session_bounds: Arc::default(),
             keys: composition.keys,
             health: composition.health,
             assurance: composition.assurance,

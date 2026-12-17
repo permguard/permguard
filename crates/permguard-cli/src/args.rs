@@ -2929,11 +2929,19 @@ pub enum MembersAction {
         after_help = "Examples:\n  permguard host members reject --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --reason declined\n  permguard host members reject 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --reason declined -o json"
     )]
     Reject(MemberChangeArgs),
-    /// List memberships.
+    /// List memberships — every one, or a page at a time, in the order of their ids.
     #[command(
-        after_help = "Examples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host members list -o json"
+        after_help = "Examples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host members list --page-size 50\n  permguard host members list --page-size 50 --page-token <next_page_token>\n  permguard host members list -o json"
     )]
-    List,
+    List {
+        /// One page of at most this many memberships, 1 to 1000. Absent, with no --page-token:
+        /// every membership, every page read.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        page_size: Option<u32>,
+        /// The page after the one that answered this `next_page_token`.
+        #[arg(long, value_name = "TOKEN")]
+        page_token: Option<String>,
+    },
     /// Get one membership.
     #[command(
         after_help = "Examples:\n  permguard host members get --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002 -o json"

@@ -157,14 +157,15 @@ log:
 #   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 # The Host's Peer API: other Hosts and their Planes reach every Control, Audit and Inventory Plane
-# of this Host on one listener, `5445` by convention, beside the Operations API on `5444`: the
+# of this Host on one listener, on `5445` unless its address names another port, beside the
+# Operations API on `5444`; it alone serves peer sessions, whatever the Operations API is: the
 # PeerChannel of membership requests, joins and task sessions, key registration, `audit.ship` and
 # `inventory.report`.
 # The TLS handshake shows the attestation of the space whose DNS name the caller asks, so each such
 # space's certificate names its DNS name beside its URI SAN; a token's `aud` must be that space.
 # None unless stated: a Host whose spaces open every connection themselves needs none.
 # peer:
-#   addr: 0.0.0.0:5445
+#   addr: 0.0.0.0:5445          # a host alone, `0.0.0.0`, listens on 5445
 #   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
 
 # The revocation and DPoP bounds every Plane keeps: the status lists and keys read every

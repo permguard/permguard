@@ -34,6 +34,8 @@ pub mod files;
 pub mod postgres;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
+#[cfg(any(test, feature = "test-support"))]
+pub mod uncommitted;
 
 /// The bits per entry of every list.
 pub const BITS: u8 = permguard_host::authz::status_lists::BITS;

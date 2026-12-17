@@ -219,7 +219,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
         ),
         codes::host::IDENTITY_UNAVAILABLE
     );
-    let listed = api.members(&admin(), None).expect("listed");
+    let listed = api.members(&admin(), None, None, None).expect("listed");
     assert!(
         listed
             .members

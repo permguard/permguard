@@ -10,7 +10,8 @@
 //! and the ref. The parent resolves what the crash left open, as a starting Control Plane does,
 //! then retries the same push as a client would, and requires the ref at the pushed head at
 //! counter 1, the session committed with nothing left reserved, and no operation left open.
-//! Built with the `crash-points` feature only.
+//! Every head statement the child signed before it crashed names a ref state the store committed
+//! (SEC-006). Built with the `crash-points` feature only.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -173,6 +174,7 @@ fn commit() -> (Vec<Vec<u8>>, Digest) {
 
 /// The pieces of a Control Plane on `root`: the ledger's store and the mutation transaction.
 struct Plane {
+    root: PathBuf,
     store: FileObjectStore,
     mutations: MutationHandle,
     engine: Arc<Mutations>,
@@ -189,6 +191,7 @@ impl Plane {
         let engine = Arc::new(Mutations::open_offline(&volume, "crash").expect("it opens"));
         std::mem::forget(volume);
         Self {
+            root: root.to_path_buf(),
             store: FileObjectStore::new(
                 root.join("zones")
                     .join("tenants")
@@ -264,12 +267,22 @@ impl Plane {
                 transfer_id: negotiated.transfer_id,
             })?;
         }
+        // Each statement signed is kept beside the volume as it leaves the signer: what a crash
+        // after it could have answered.
         let signer = |statement: &permguard_objects::statement::HeadStatement| {
-            SignedHead::sign(statement, &self.key, b"crash")
+            let envelope = SignedHead::sign(statement, &self.key, b"crash")
                 .and_then(|signed| signed.encode())
                 .map_err(|error| EngineError::Internal {
                     detail: error.to_string(),
-                })
+                })?;
+            std::fs::write(
+                self.root.join(format!("signed-{}", statement.counter)),
+                &envelope,
+            )
+            .map_err(|error| EngineError::Internal {
+                detail: error.to_string(),
+            })?;
+            Ok(envelope)
         };
         engine
             .commit_push(
@@ -386,5 +399,66 @@ fn a_push_interrupted_at_every_step_recovers() {
     assert!(
         crashed >= POINTS.len(),
         "only {crashed} rounds crashed: the points are not on the push's path"
+    );
+}
+
+/// SEC-006 (`req1-iam-community.md` One identifier, one writer): nothing is signed for a state
+/// not yet durable. A push crashed at every step of the transaction that moves its ref, before
+/// its commit and after it, signed a head statement only for a ref update that committed: a crash
+/// before the commit left no statement, and any statement that left the signer names the ref state
+/// a starting Control Plane finds.
+#[test]
+fn sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits() {
+    let mut crashed = 0;
+    let (mut committed, mut uncommitted) = (0, 0);
+    for point in POINTS {
+        for hit in 1..=HITS {
+            let root = scratch(&format!("sec-006-{}-{hit}", point.replace('.', "-")));
+            if !aborted(crash(&root, point, hit)) {
+                continue;
+            }
+            crashed += 1;
+            let signed: Vec<_> = std::fs::read_dir(&root)
+                .expect("the scratch directory")
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("signed-"))
+                .map(|entry| std::fs::read(entry.path()).expect("the statement"))
+                .collect();
+            let plane = Plane::open(&root);
+            plane
+                .mutations
+                .recover(&RefDomain {
+                    ledgers: std::sync::Arc::new(FileLedgers::new(root.join("zones"))),
+                })
+                .expect("recovery runs");
+            let held = plane.store.read_ref("main").unwrap();
+            if held.is_some() {
+                committed += 1;
+            } else {
+                uncommitted += 1;
+                assert!(
+                    signed.is_empty(),
+                    "{point} pass {hit}: signed, and no ref committed"
+                );
+            }
+            for envelope in signed {
+                let statement = SignedHead::decode(&envelope)
+                    .and_then(|head| head.statement_unverified())
+                    .expect("a statement");
+                let held = held
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{point} pass {hit}: signed, and no ref committed"));
+                assert_eq!(
+                    (&held.head, held.counter),
+                    (&statement.digest, statement.counter),
+                    "{point} pass {hit}: the statement names the state committed"
+                );
+            }
+        }
+    }
+    assert!(crashed >= POINTS.len(), "the points are on the push's path");
+    assert!(
+        committed > 0 && uncommitted > 0,
+        "crashes on both sides of the ref's commit: {committed} after it, {uncommitted} before"
     );
 }

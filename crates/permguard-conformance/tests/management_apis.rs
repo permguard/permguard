@@ -4,8 +4,8 @@
 //! The contract every management API keeps (`req1-iam-community.md`, Management APIs), for the
 //! part a contract states: SEC-041 and ARCH-006. The rights, the roles, the authorities, the
 //! service accounts with their keys, the revocations and the plans of the Authority Plane, the
-//! zones and the tenant fences of the Control Plane and the grants of a coordinating space are
-//! read from their protos, the
+//! zones and the tenant fences of the Control Plane and the grants and memberships of a
+//! coordinating space are read from their protos, the
 //! shapes every REST surface shares from `common.json`, and the stable codes from `codes.json`;
 //! the behaviour behind them is proved by the packages that serve them.
 //!
@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 /// The management services, their package and, for a service that also carries other calls, its
 /// management methods: every one of the service when none is named.
-const SERVICES: [(&str, &str, &[&str]); 9] = [
+const SERVICES: [(&str, &str, &[&str]); 10] = [
     ("permguard.authority.v1", "RightsService", &[]),
     ("permguard.authority.v1", "RolesService", &[]),
     ("permguard.authority.v1", "AttestationService", &[]),
@@ -48,6 +48,26 @@ const SERVICES: [(&str, &str, &[&str]); 9] = [
     ),
     ("permguard.control.v1", "TenantFenceService", &[]),
     ("permguard.host.v1", "GrantService", &[]),
+    // The memberships a space coordinates; the member's own calls the same service carries
+    // (verification, sync, the `control` coordinator's replace and release, import gaps, the
+    // sessions' view) and the plan of a revocation, whose run is the change, are no management
+    // API.
+    (
+        "permguard.host.v1",
+        "MembershipService",
+        &[
+            "ListMembers",
+            "GetMember",
+            "ApproveMember",
+            "RejectMember",
+            "SuspendMember",
+            "ResumeMember",
+            "FenceMember",
+            "ChangeMemberRecord",
+            "AppraiseMember",
+            "RunMemberRevoke",
+        ],
+    ),
 ];
 
 /// The changes that compare the revision of what they change when they name one: `Update` of the
@@ -70,11 +90,18 @@ const REVISED: [&str; 15] = [
     "permguard.host.v1.GrantService/RevokeGrant",
 ];
 
-/// The changes that always name the revision they read: a zone's rename and deletion, refused
-/// without one.
-const ALWAYS_REVISED: [&str; 2] = [
+/// The changes that always name the revision they read: a zone's rename and deletion, and every
+/// transition of a membership, refused without one.
+const ALWAYS_REVISED: [&str; 9] = [
     "permguard.control.v1.ZoneCatalog/RenameZone",
     "permguard.control.v1.ZoneCatalog/DeleteZone",
+    "permguard.host.v1.MembershipService/ApproveMember",
+    "permguard.host.v1.MembershipService/RejectMember",
+    "permguard.host.v1.MembershipService/SuspendMember",
+    "permguard.host.v1.MembershipService/ResumeMember",
+    "permguard.host.v1.MembershipService/FenceMember",
+    "permguard.host.v1.MembershipService/ChangeMemberRecord",
+    "permguard.host.v1.MembershipService/AppraiseMember",
 ];
 
 /// The reads: a list, a get, an explanation and an export change nothing.
@@ -164,9 +191,9 @@ fn arch_006_every_management_list_is_paginated_within_bounds() {
         assert_eq!(next.r#type(), Type::String, "{rpc}: next_page_token");
     }
     assert_eq!(
-        lists, 8,
+        lists, 9,
         "the rights, the roles, the authorities, the service accounts, their keys, the \
-         revocations, the zones and the grants are listed"
+         revocations, the zones, the grants and the memberships are listed"
     );
 
     // REST: `page_size` 100 by default and at most 1 000, `page_token` the page before's.
@@ -248,7 +275,7 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
             "{package}.ManagementAnswer is common.json's"
         );
     }
-    assert_eq!(changes, 28, "every change of the nine services was checked");
+    assert_eq!(changes, 36, "every change of the ten services was checked");
     for rpc in REVISED.iter().chain(&ALWAYS_REVISED) {
         assert!(
             methods(&set).iter().any(|(held, ..)| held == *rpc),

@@ -4068,6 +4068,147 @@ mod shipping {
             let _ = std::fs::remove_dir_all(&f.root);
         }
 
+        /// The Audit Plane before a change, and its successor, the active one after it.
+        const BEFORE: &str = "permguard://localhost/global/local/audit-plane";
+        const SUCCESSOR: &str = "permguard://localhost/global/local/audit-plane/2027";
+
+        /// The trails `audit` and `old`, the Audit Plane before it, each received, one segment per
+        /// Audit Plane, as `restore reconcile` reads them at each.
+        fn exported_across(old: &StandIn, audit: &StandIn) -> Vec<Exported> {
+            let mut trails: BTreeMap<String, Exported> = BTreeMap::new();
+            for (from, plane) in [(BEFORE, old), (SUCCESSOR, audit)] {
+                for trail in exported(plane, from) {
+                    trails
+                        .entry(trail.name.clone())
+                        .or_insert(Exported {
+                            name: trail.name,
+                            segments: Vec::new(),
+                        })
+                        .segments
+                        .extend(trail.segments);
+                }
+            }
+            trails.into_values().collect()
+        }
+
+        /// SEC-027, through a handover (Changing the Audit Plane): a trail shipped to the Audit
+        /// Plane before, now in the record's `history`, continues at the active one from its
+        /// handover; `restore reconcile` reads before the handover at the old one and after it
+        /// at the new one, and replays every number of both sides once, in `security_seq` order,
+        /// its watermark the last, where the counter continues; the new one's part alone starts
+        /// with a handover whose old Audit Plane does not answer: `recovery_uncertain`.
+        #[test]
+        fn sec_027_reconcile_reads_before_a_handover_at_the_old_audit_plane() {
+            let f = fixture("reconcile-handover");
+            let old = StandIn::new(BEFORE, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            mutation(&f, ZONE_TWO, 0, 2);
+            mutation(&f, ZONE_ONE, 0, 3);
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            let before = record_naming("audit-plane", &[]);
+            let pass = block_on(f.shipping.pass(&before, &old)).expect("a pass");
+            assert_eq!(pass.behind, 0, "{pass:?}");
+
+            // The successor is named, the one before at the head of `history`.
+            let audit = StandIn::new(SUCCESSOR, keys_of(&f.volume));
+            let succession = record_naming("audit-plane/2027", &["audit-plane"]);
+            let shipped_before = old.received().len();
+            mutation(&f, ZONE_TWO, 0, 4);
+            mutation(&f, ZONE_ONE, 0, 5);
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            let pass = block_on(f.shipping.pass(&succession, &audit)).expect("a pass");
+            assert_eq!((pass.behind, pass.waiting), (0, 0), "{pass:?}");
+            assert_eq!(
+                old.received().len(),
+                shipped_before,
+                "nothing more to the old one"
+            );
+            let zone_one = format!("security:{ZONE_ONE}");
+            assert!(
+                audit
+                    .received()
+                    .iter()
+                    .any(|(_, batch)| batch.trail == zone_one && batch.handover.is_some()),
+                "the trail starts at the new one with its handover"
+            );
+
+            let keys = keys_of(&f.volume);
+            let host_id = stamp().host_id;
+            let across = exported_across(&old, &audit);
+            let outcome = judge(space(&f), host_id, None, &[], &across, &keys);
+            assert_eq!(
+                numbers(&outcome),
+                vec![(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
+                "both sides of the handover, once each, in order"
+            );
+            let Outcome::Proved { watermark, .. } = &outcome else {
+                unreachable!()
+            };
+            assert_eq!(
+                *watermark,
+                SecuritySeq::new(0, 5),
+                "the counter continues from it"
+            );
+            assert_eq!(
+                judge(space(&f), host_id, None, &[], &across, &keys),
+                outcome,
+                "run twice, nothing changes"
+            );
+            // From a snapshot taken before the handover, only what came after it.
+            assert_eq!(
+                numbers(&judge(
+                    space(&f),
+                    host_id,
+                    SecuritySeq::new(0, 3),
+                    &[],
+                    &across,
+                    &keys
+                )),
+                vec![(0, 4), (0, 5)]
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// SEC-027 and Changing the Audit Plane: when the Audit Plane before a handover cannot
+        /// answer, what the trail holds before the handover is unproved: `recovery_uncertain`,
+        /// never reconciled.
+        #[test]
+        fn sec_027_an_old_audit_plane_that_does_not_answer_leaves_the_space_recovery_uncertain() {
+            let f = fixture("reconcile-handover-gone");
+            let old = StandIn::new(BEFORE, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 1);
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            block_on(f.shipping.pass(&record_naming("audit-plane", &[]), &old)).expect("a pass");
+            let audit = StandIn::new(SUCCESSOR, keys_of(&f.volume));
+            mutation(&f, ZONE_ONE, 0, 2);
+            f.wall.jump(HOUR);
+            f.engine.sweep().expect("sealed");
+            block_on(
+                f.shipping
+                    .pass(&record_naming("audit-plane/2027", &["audit-plane"]), &audit),
+            )
+            .expect("a pass");
+            let keys = keys_of(&f.volume);
+            let host_id = stamp().host_id;
+            // Only the active Audit Plane answers.
+            let outcome = judge(
+                space(&f),
+                host_id,
+                None,
+                &[],
+                &exported(&audit, SUCCESSOR),
+                &keys,
+            );
+            assert!(
+                matches!(&outcome, Outcome::Uncertain(_)),
+                "never reconciled: {outcome:?}"
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
         /// SEC-010: an Audit Plane that no longer holds what it acknowledged to the Host was
         /// restored from before it, and an Audit Plane a handover names that does not answer
         /// leaves what came before unproved: completeness is uncertain, never reconciled.

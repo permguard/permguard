@@ -576,10 +576,9 @@ pub mod host {
     pub const IDENTITY_RESET_INCOMPLETE: &str = "identity_reset_incomplete";
     /// The route exists in the contract and a later package serves it.
     pub const NOT_SERVED_YET: &str = "not_served_yet";
-    /// This listener cannot serve peer Host sessions (WP-2.3): `admin.peer_sessions` is
-    /// `disabled`, the listener demands no client certificate, the connection is not TLS 1.3 or
-    /// carries no channel binding, or the session was asked of a transport other than the
-    /// `PeerChannel` stream.
+    /// This Host cannot serve a peer session: it has no Peer API listener (`peer.addr`), the
+    /// connection shows no client certificate, is not TLS 1.3 or carries no channel binding, or
+    /// the session was asked of a transport other than the `PeerChannel` stream.
     pub const PEER_SESSIONS_UNSERVEABLE: &str = "peer_sessions_unserveable";
     /// A membership session was refused: its `open` does not read or comes out of order, or, at the
     /// member, the coordinator's proof does not prove the Control Plane expected or binds another
