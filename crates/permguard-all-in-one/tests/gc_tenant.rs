@@ -128,7 +128,7 @@ fn configure(dir: &Path) -> Ports {
             operations = ports.operations,
             platform = support::platform(
                 ports.platform,
-                &format!("https://localhost:{}", ports.authority)
+                &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             // The Authority Plane serves its attestation, which the CLI proves under the anchor.
             authority = public(ports.authority, "authority-plane", "none"),

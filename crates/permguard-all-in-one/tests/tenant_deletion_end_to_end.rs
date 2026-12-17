@@ -92,7 +92,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
                 operations[0],
                 control.then_some(peer),
                 planes,
-                &support::platform(platform, &authority_url)
+                &support::platform(platform, &authority_url, &support::SHARED)
             ),
             hosts::public(authority, "authority-plane", "none", "    "),
             if control {

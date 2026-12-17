@@ -8,7 +8,7 @@
 //! | forbidden    | payloads, credentials, proofs, policy text, subjects, a caller's occurrence and request ids, partition and profile names    | never                     |
 //! | tenant scope | `zone`, `ledger`                                                                                                            | the id only, never a name |
 //! | correlation  | `request.id` and `decision.id` (drawn by this process), `stream.id`, `stream.instance`, `producer`, `instance`: bounded ids | as is                     |
-//! | operational  | everything else: event names, components, counts, codes, durations, a key's realm                                           | as is                     |
+//! | operational  | everything else: event names, components, counts, codes, durations                                                          | as is                     |
 //!
 //! A `tracing` field is written `name = value` inside the macro, so a field is a line of that
 //! shape in a scanned crate's source. A forbidden name fails; a `zone` or `ledger` field whose

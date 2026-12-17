@@ -223,7 +223,7 @@ fn configure(dir: &Path) -> Ports {
              dataPlane:\n  public:\n    {}\n\
              \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
-            support::platform(free_port(), &format!("https://localhost:{}", ports.authority)),
+            support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none", Some(ports.authority)),
             public(ports.control, "none", Some(ports.front)),
             public(ports.data, "attestation", None),

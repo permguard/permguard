@@ -330,7 +330,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                  \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
                  \x20 events:\n    enabled: \"true\"\n\
                  inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
-                support::platform(free_port(), &format!("https://localhost:{authority}")),
+                support::platform(free_port(), &format!("https://localhost:{authority}"), &support::SHARED),
             ),
         )
         .expect("the config writes");

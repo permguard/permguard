@@ -414,8 +414,9 @@ struct Pool {
     /// The scopes a unit of work of this pool holds, or waits for on the database: of the units
     /// of this pool that take one scope, one waits on the database at a time, holding one
     /// connection, and the others wait here, holding none, so waiting for a scope never takes
-    /// the connections the pool's other work needs (D-WP83-9).
-    scopes: Mutex<std::collections::HashSet<String>>,
+    /// the connections the pool's other work needs (D-WP83-9). They wait in the order they came,
+    /// so none waits behind every later one.
+    scopes: Mutex<ScopeTurns>,
     /// Told when a unit of work gives its scope back.
     scope_given_back: Condvar,
     /// The connection readiness asks the database on, apart from the work's: a pool every
@@ -423,10 +424,38 @@ struct Pool {
     health: Mutex<Option<Client>>,
 }
 
+/// The turns of a pool's units of work at each scope, in the order they were asked: the first of
+/// a scope's holds it.
+#[derive(Default)]
+struct ScopeTurns {
+    next: u64,
+    queues: std::collections::HashMap<String, std::collections::VecDeque<u64>>,
+}
+
+impl ScopeTurns {
+    /// The turn `ticket` leaves `scope`'s queue, held or given up.
+    fn leave(&mut self, scope: &str, ticket: u64) {
+        if let Some(queue) = self.queues.get_mut(scope) {
+            queue.retain(|turn| *turn != ticket);
+            if queue.is_empty() {
+                self.queues.remove(scope);
+            }
+        }
+    }
+
+    fn holds(&self, scope: &str, ticket: u64) -> bool {
+        self.queues
+            .get(scope)
+            .and_then(std::collections::VecDeque::front)
+            == Some(&ticket)
+    }
+}
+
 /// A unit of work's turn at a scope in its pool: the scope given back when dropped.
 struct ScopeTurn {
     pool: Arc<Pool>,
     scope: String,
+    ticket: u64,
 }
 
 impl Drop for ScopeTurn {
@@ -435,7 +464,7 @@ impl Drop for ScopeTurn {
             .scopes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.scope);
+            .leave(&self.scope, self.ticket);
         self.pool.scope_given_back.notify_all();
     }
 }
@@ -903,7 +932,7 @@ impl Database {
                 returned: Condvar::new(),
                 metrics: Mutex::new(Metrics::none()),
                 queued: Mutex::new(()),
-                scopes: Mutex::new(std::collections::HashSet::new()),
+                scopes: Mutex::new(ScopeTurns::default()),
                 scope_given_back: Condvar::new(),
                 health: Mutex::new(None),
             }),
@@ -1186,33 +1215,43 @@ impl Database {
     }
 
     /// This pool's turn at `scope`, waited for in the process within `wait`, holding no
-    /// connection: given back when the answer is dropped. The scope itself is then taken on the
-    /// database, where the other instances' units wait for it.
+    /// connection, after every turn asked before it: given back when the answer is dropped. The
+    /// scope itself is then taken on the database, where the other instances' units wait for it.
     fn scope_turn(&self, scope: &str, wait: Duration) -> Result<ScopeTurn, DbError> {
         let deadline = Instant::now() + wait;
-        let mut held = self
+        let mut turns = self
             .pool
             .scopes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        while held.contains(scope) {
+        let ticket = turns.next;
+        turns.next += 1;
+        turns
+            .queues
+            .entry(scope.to_owned())
+            .or_default()
+            .push_back(ticket);
+        while !turns.holds(scope, ticket) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                turns.leave(scope, ticket);
+                drop(turns);
+                self.pool.scope_given_back.notify_all();
                 return Err(DbError::Unavailable(format!(
                     "the scope `{scope}` stayed held in this process for {wait:?}"
                 )));
             }
-            held = self
+            turns = self
                 .pool
                 .scope_given_back
-                .wait_timeout(held, left)
+                .wait_timeout(turns, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        held.insert(scope.to_owned());
         Ok(ScopeTurn {
             pool: Arc::clone(&self.pool),
             scope: scope.to_owned(),
+            ticket,
         })
     }
 
@@ -1515,5 +1554,42 @@ impl Database {
             Ok(value) => Ok(value),
             Err(never) => match never {},
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ScopeTurns;
+
+    /// BUG-0433 under load: a pool's units of work take a scope in the order they asked for it,
+    /// so none waits behind every later one; one that gives up leaves the order of the others.
+    #[test]
+    fn the_turns_at_a_scope_are_taken_in_the_order_they_were_asked() {
+        let mut turns = ScopeTurns::default();
+        let tickets: Vec<u64> = (0..4)
+            .map(|_| {
+                let ticket = turns.next;
+                turns.next += 1;
+                turns
+                    .queues
+                    .entry("trail".to_owned())
+                    .or_default()
+                    .push_back(ticket);
+                ticket
+            })
+            .collect();
+        assert!(turns.holds("trail", tickets[0]));
+        assert!(!turns.holds("trail", tickets[1]));
+        // The third gives up while the first holds: the second is still next.
+        turns.leave("trail", tickets[2]);
+        turns.leave("trail", tickets[0]);
+        assert!(turns.holds("trail", tickets[1]));
+        turns.leave("trail", tickets[1]);
+        assert!(turns.holds("trail", tickets[3]));
+        turns.leave("trail", tickets[3]);
+        assert!(
+            turns.queues.is_empty(),
+            "a scope no turn waits for is forgotten"
+        );
     }
 }

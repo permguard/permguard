@@ -14,7 +14,6 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
 use permguard_core::authz::{Selector, operations};
 use permguard_core::config::SETTING_WORKING_DIR;
-use permguard_core::keys::KeyManager as _;
 use permguard_core::{
     Catalog as _, Config, PeerIdentity, PlaneContext, ProductIdentity, ServerContext,
 };
@@ -23,7 +22,7 @@ use permguard_host::authz::{PrincipalMapper, PublicGrant};
 use permguard_host::composition::{Authorization, CONTROL_ATTEST, Host};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::catalog::FileCatalog;
-use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+use permguard_std::keys::testing::TestRing;
 use permguard_std::storage::MemoryStorage;
 use permguard_transport::ActorLayer;
 use tower::ServiceExt as _;
@@ -125,17 +124,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
             )
             .expect("a ledger");
     }
-    let keys = Arc::new(DirectoryKeyManager::new(
-        volume.join("keys/control"),
-        KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain().expect("published");
-    keys.maintain().expect("activated");
+    let keys = Arc::new(TestRing::new("control.attest"));
 
     // Billing's token: billing within billing, nothing else.
     let authority = TestAuthority::new();

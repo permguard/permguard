@@ -122,7 +122,7 @@ fn configure(dir: &Path) -> Ports {
             host = free_port(),
             platform = support::platform(
                 ports.platform,
-                &format!("https://localhost:{}", ports.authority)
+                &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             authority = ports.authority,
             audit = free_port(),

@@ -25,12 +25,14 @@ publish = false
 default = []
 audit = []
 catalog = ["dep:ring", "dep:serde", "dep:serde_json", "dep:permguard-host"]
-keys = ["dep:ring", "dep:serde", "dep:serde_json", "dep:tokio", "dep:zeroize", "dep:permguard-host"]
+keys = ["dep:tokio", "dep:permguard-host"]
 metrics = []
 provision = ["dep:rcgen", "dep:ring", "dep:permguard-host"]
 pseudonym = ["dep:hmac", "dep:sha2", "dep:zeroize"]
 secrets = []
 storage = []
+# A ring a test signs with, in memory (`keys::testing`). Tests only.
+test-support = ["keys", "dep:base64", "dep:ring"]
 
 [dependencies]
 anyhow.workspace = true
@@ -43,6 +45,7 @@ permguard-host = { workspace = true, optional = true }
 permguard-owner-only.workspace = true
 tracing.workspace = true
 
+base64 = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 # The same signing and random-number implementation `rustls` already links, so the key ring adds an
 # algorithm rather than a second cryptographic stack to keep an eye on.
@@ -56,7 +59,7 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests exercise every implementation.
-permguard-std = { path = ".", features = ["audit", "catalog", "keys", "metrics", "provision", "pseudonym", "secrets", "storage"] }
+permguard-std = { path = ".", features = ["audit", "catalog", "keys", "metrics", "provision", "pseudonym", "secrets", "storage", "test-support"] }
 # The conformance suites of the contracts the implementations keep.
 permguard-core = { workspace = true, features = ["test-support"] }
 base64.workspace = true

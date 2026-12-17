@@ -107,12 +107,15 @@ fn first_config(ports: Ports, control: bool) -> String {
         host = hosts::free_port(),
         operations = ports.operations,
         peer = ports.peer,
-        platform = support::platform_naming(
+        platform = support::platform(
             ports.platform,
             &format!("https://localhost:{}", ports.authority),
-            ("audit-plane.localhost", ports.audit),
-            ("inventory-plane.localhost", ports.inventory),
-            ports.peer,
+            &support::Shared {
+                // The Audit Plane at the DNS name its attestation serves, on a port of its own.
+                audit: (support::SHARED.audit.0, ports.audit),
+                inventory: ("inventory-plane.localhost", ports.inventory),
+                peer: ports.peer,
+            },
         ),
         authority = listener(ports.authority, "authority-plane", "localhost"),
         audit = listener(ports.audit, "audit-plane", "audit-plane.localhost"),

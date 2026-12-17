@@ -108,6 +108,7 @@ fn configure(dir: &Path) -> Ports {
     let platform = support::platform(
         ports.platform,
         &format!("https://localhost:{}", ports.authority),
+        &support::SHARED,
     )
     .replace(":5445", &format!(":{}", ports.peer));
     std::fs::write(

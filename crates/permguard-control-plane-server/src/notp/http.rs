@@ -287,7 +287,6 @@ mod tests {
     use http::Request as HttpRequest;
     use permguard_core::Disclosure;
     use permguard_core::catalog::Catalog;
-    use permguard_core::keys::KeyManager as _;
     use permguard_notp::{
         CommitPushResponse, NegotiatePullResponse, NegotiatePushResponse, ObjectClaim,
         UploadObjectsResponse,
@@ -300,7 +299,7 @@ mod tests {
     use permguard_objects::policy_id::derive_policy_id;
     use permguard_objects::semver::Constraint;
     use permguard_std::catalog::FileCatalog;
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
@@ -343,17 +342,7 @@ mod tests {
             .expect("a ledger");
 
         // A signing ring whose key activates on the first maintenance pass.
-        let keys = Arc::new(DirectoryKeyManager::new(
-            root.join("keys"),
-            KeyPolicy {
-                publish_ahead: Duration::ZERO,
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(3600),
-            },
-        ));
-        keys.maintain().expect("the ring publishes");
-        keys.maintain().expect("the ring activates");
+        let keys = Arc::new(TestRing::new("control.attest"));
         let keys = crate::testing::head_signer_for_tests(keys);
 
         let facade = NotpFacade::new(

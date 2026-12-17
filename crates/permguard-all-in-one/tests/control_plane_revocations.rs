@@ -90,7 +90,7 @@ fn configure(dir: &Path) -> u16 {
             host = free_port(),
             admin = free_port(),
             platform_sections =
-                support::platform(platform, &format!("https://localhost:{authority}")),
+                support::platform(platform, &format!("https://localhost:{authority}"), &support::SHARED),
             refresh = REFRESH.as_secs(),
             max_staleness = MAX_STALENESS.as_secs(),
             control = free_port(),

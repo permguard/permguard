@@ -172,7 +172,8 @@ fn configure(dir: &Path, ports: Ports, control: bool, data: Option<&str>, storag
             host = free_port(),
             platform = support::platform(
                 ports.platform,
-                &format!("https://localhost:{}", ports.authority)
+                &format!("https://localhost:{}", ports.authority),
+                &support::SHARED
             ),
             authority =
                 public(ports.authority, "authority-plane", "none").replace("\n      ", "\n    "),
@@ -813,7 +814,7 @@ fn refused(tag: &str, body: &str) -> String {
              log:\n  level: info\n  format: json\n\
              public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
              {platform}{body}",
-            platform = support::platform(free_port(), "https://localhost:8443"),
+            platform = support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");
@@ -1196,7 +1197,7 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
             host = free_port(),
             platform = support::platform(
                 ports.platform,
-                &format!("https://localhost:{}", ports.authority)
+                &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             authority =
                 public(ports.authority, "authority-plane", "none").replace("\n      ", "\n    "),

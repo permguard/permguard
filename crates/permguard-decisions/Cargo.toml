@@ -50,7 +50,7 @@ stream = ["dep:permguard-host", "dep:permguard-stream"]
 [dev-dependencies]
 # A real key ring, so signing and verification are exercised end to end rather
 # than against a stub that agrees with itself.
-permguard-std = { workspace = true, features = ["keys"] }
+permguard-std = { workspace = true, features = ["keys", "test-support"] }
 # The tests exercise the registration with the model.
 permguard-decisions = { path = ".", features = ["stream", "evaluator"] }
 proptest.workspace = true

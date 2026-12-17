@@ -561,42 +561,20 @@ mod openapi {
 
     use permguard_core::keys::PublicSet as _;
 
-    use std::time::Duration;
-
     use permguard_conformance::schema::Document;
-    use permguard_core::KeyManager;
+
     use permguard_events::envelope::{Envelope, Signed};
     use permguard_events::record::{
         GENESIS, HistoryKey, PRODUCER_CLASS_DATA_PLANE, Producer, RECORD_TYPE, Record, Stream,
         VERSION, digest_of, occurrence_digest_of,
     };
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use serde_json::{Value, json};
 
     use super::*;
 
-    fn ring() -> DirectoryKeyManager {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-events-openapi-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_nanos())
-                .unwrap_or_default()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let keys = DirectoryKeyManager::new(
-            root,
-            KeyPolicy {
-                publish_ahead: Duration::from_secs(0),
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(7200),
-            },
-        );
-        keys.maintain().expect("the ring produces a key");
-
-        keys
+    fn ring() -> TestRing {
+        TestRing::new("data.attest")
     }
 
     fn stream() -> Stream {

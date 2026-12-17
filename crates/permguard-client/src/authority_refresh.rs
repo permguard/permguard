@@ -1642,7 +1642,7 @@ mod tests {
         let fixture = Fixture::serving(Arc::clone(&authority)).await;
         let reach = Reach::of(&fixture.source(Duration::from_secs(30))).expect("reached");
         let trust = Arc::new(
-            AuthorityTrust::in_memory(Some(ISSUER), DEFAULT_AUDIENCE)
+            AuthorityTrust::in_memory(Some(ISSUER))
                 .authority_plane(authority_plane())
                 .max_staleness(Duration::from_secs(2)),
         );

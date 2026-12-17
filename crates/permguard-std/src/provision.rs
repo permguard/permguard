@@ -47,9 +47,6 @@
 //! `application`. A person exchanges the certificate for a token at `/token`; no certificate is
 //! anybody's principal anywhere else.
 //!
-//! A realm hosts the same `operations/` subsystem under `realms/<name>/operations/`, and — when it
-//! issues tokens — its own signing keys at `realms/<name>/keys`.
-//!
 //! The directories exist whatever `autogenerate` says — a server that cannot write its own state
 //! directory cannot run, and creating a directory grants no trust. Only the *material* inside
 //! `secrets/` and `tls/` is generated, and only when it is allowed.
@@ -252,10 +249,6 @@ pub fn prepare_host_attestation(config: &Config, host_id: &str) -> Result<()> {
 }
 
 /// Writes the secrets the configuration names and the store does not have.
-///
-/// The server's, and then one per realm in the realm's own secrets directory — a *distinct* key, so
-/// the same subject pseudonymised in two realms cannot be recognised as the same subject across them.
-/// That per-tenant key is the whole privacy point of a realm having its own secret rather than sharing.
 fn prepare_secrets(config: &Config, volume: &Volume) -> Result<()> {
     // The server's own key, when the server pseudonymises.
     if config.audit_pseudonym_enabled()
@@ -274,24 +267,6 @@ fn prepare_secrets(config: &Config, volume: &Volume) -> Result<()> {
             &volume.secrets(config).join(reference.name()),
             reference.name(),
         )?;
-    }
-
-    // Each realm that pseudonymises from a directory gets its own key, and only those: a realm with
-    // pseudonymisation off, or resolving its secrets from the environment, has nothing to generate.
-    // A realm can enable it even when the server did not, so it is decided per realm.
-    for realm in config.realms() {
-        if !realm.audit_pseudonym_enabled() || realm.secrets_provider() != SecretProvider::Directory
-        {
-            continue;
-        }
-
-        let Some(reference) = realm.audit_pseudonym_key_ref() else {
-            continue;
-        };
-
-        let directory = config.realm_secrets_directory(realm.name());
-        create_directory(&directory)?;
-        generate_secret(&directory.join(reference.name()), reference.name())?;
     }
 
     Ok(())

@@ -1,52 +1,30 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The catalog and the key ring as this release writes them, kept so that every later layout can
-//! prove it still reads them.
+//! The catalog as this release writes it, kept so that every later layout can prove it still
+//! reads it.
 //!
 //! Each fixture under `tests/fixtures/legacy/v1/` is a volume fragment written by the current code.
 //! In CI a fixture is copied aside and opened by the current store, which must find the same
-//! zones and keys. Setting `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the fixtures from the
+//! zones and ledgers. Setting `PERMGUARD_CAPTURE_LEGACY_FIXTURES=1` rewrites the fixtures from the
 //! current code instead; that is done once per layout version and reviewed, never to make a
-//! failing test pass. The JSON-lines audit chain of before is not among them: a first setup reads
-//! nothing of before (`req1-iam-community.md` A structural change, S-001).
+//! failing test pass. Nothing of before is among them: a first setup reads nothing of before
+//! (`req1-iam-community.md` A structural change, S-001).
 //!
-//! These fixtures are the v1 compatibility baseline: every later migration of the catalog or the
-//! key ring must read them.
+//! This fixture is the v1 compatibility baseline: every later migration of the catalog must read
+//! it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
-// The fixtures read the catalog and the key ring: a build without either has nothing to read.
-#![cfg(all(feature = "catalog", feature = "keys"))]
+// The fixture is the catalog's: a build without it has nothing to read.
+#![cfg(feature = "catalog")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use base64::Engine as _;
-use permguard_core::keys::{PublicSet as _, Sign as _};
-use permguard_core::{Catalog, KeyManager, Maintenance, Selector};
+use permguard_core::{Catalog, Selector};
 use permguard_std::catalog::FileCatalog;
-use permguard_std::keys::{Clock, DirectoryKeyManager, KeyPolicy};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/legacy/v1");
-
-/// One instant, so that a fixture captured today and verified next year see the same clock.
-struct FixedClock;
-
-impl Clock for FixedClock {
-    fn now(&self) -> u64 {
-        1_759_276_800
-    }
-}
-
-fn policy() -> KeyPolicy {
-    KeyPolicy {
-        publish_ahead: Duration::from_secs(600),
-        rotate_every: Duration::from_secs(30 * 86_400),
-        retain: Duration::from_secs(60 * 86_400),
-        verify_retain: Duration::from_secs(365 * 86_400),
-    }
-}
 
 fn capturing() -> bool {
     std::env::var_os("PERMGUARD_CAPTURE_LEGACY_FIXTURES").is_some()
@@ -154,51 +132,4 @@ fn test_the_v1_catalog_fixture_is_read_by_the_current_code() {
             .join("ledgers.json")
             .exists()
     );
-}
-
-#[test]
-fn test_the_v1_key_ring_fixture_is_read_and_signs_with_the_current_code() {
-    let work = scratch("keys");
-    stage("keys", &work, |directory| {
-        let manager = DirectoryKeyManager::with_clock(directory, policy(), Box::new(FixedClock));
-        manager.maintain().expect("the first key is minted");
-    });
-
-    // The key is named from the bytes on disk, not from the manager, so that a manager which minted
-    // a fresh key instead of reading the captured one cannot agree with itself and pass.
-    let captured = captured_kid(&work.join("ring.json"));
-
-    let manager = DirectoryKeyManager::with_clock(&work, policy(), Box::new(FixedClock));
-    let keys = manager.public_keys().expect("the public set reads");
-    assert_eq!(keys.len(), 1, "one key, as captured");
-    assert_eq!(keys[0].kid, captured);
-    let active = manager.active_key_id().expect("one key is active");
-    assert_eq!(active.as_str(), captured);
-    assert_eq!(
-        manager.maintain().expect("maintenance runs"),
-        Maintenance::default(),
-        "the captured ring needs nothing at the captured instant"
-    );
-
-    // The private half on disk still signs, and the published half verifies what it signed.
-    let signature = manager.sign(b"legacy fixture").expect("the ring signs");
-    assert_eq!(signature.key_id().as_str(), captured);
-    let public = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(&keys[0].x)
-        .expect("the published key is base64url");
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public)
-        .verify(b"legacy fixture", signature.bytes())
-        .expect("the signature verifies under the published key");
-    assert!(work.join("ring.json").exists());
-}
-
-fn captured_kid(ring: &Path) -> String {
-    let ring: serde_json::Value =
-        serde_json::from_slice(&fs::read(ring).expect("ring.json is present")).expect("JSON");
-    let keys = ring["keys"].as_array().expect("the ring lists keys");
-    assert_eq!(keys.len(), 1, "one key, as captured");
-    keys[0]["kid"]
-        .as_str()
-        .expect("the key has a kid")
-        .to_owned()
 }

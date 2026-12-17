@@ -69,7 +69,7 @@ fn start(dir: &Path, port: u16) -> Running {
                 "  secrets: {{ provider: directory }}\n",
             ),
             host = host,
-            platform = support::platform(port, "https://localhost:8443"),
+            platform = support::platform(port, "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the configuration is written");

@@ -256,10 +256,6 @@ pub mod labels {
         ]
     );
     label!(
-        /// Which issuer a key ring belongs to: the server itself, or a realm.
-        ISSUER, "issuer", ["realm", "server"]
-    );
-    label!(
         /// The schema version itself.
         VERSION, "version", ["2"]
     );
@@ -278,13 +274,13 @@ pub mod labels {
     );
     label!(
         /// The label whose value a recording refused, for [`super::LABEL_VALUES_REFUSED`].
-        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "issuer", "version", "space", "liveness"]
+        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "version", "space", "liveness"]
     );
 
     /// Every registered label.
     pub const ALL: &[LabelName] = &[
         OUTCOME, REASON, OP, ENCODING, ACTION, SCOPE, SURFACE, ROLE, METHOD, KIND, RESULT, STATUS,
-        ISSUER, VERSION, SPACE, LIVENESS, LABEL,
+        VERSION, SPACE, LIVENESS, LABEL,
     ];
 }
 

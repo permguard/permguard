@@ -412,7 +412,7 @@ fn advance_volume_claim(root: &Path, create: bool, out: &mut dyn Write) -> Resul
 /// planes declare, and fails when anything is found. Holds the volume's lock throughout, so it never
 /// reads beside a process that writes.
 /// A path from the configuration file, resolved against the file's own directory when relative:
-/// a key set travels with the file that names it, as a realm file does.
+/// a key set travels with the file that names it.
 fn verify_volume(
     root: &Path,
     sample: Option<u16>,

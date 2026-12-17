@@ -278,33 +278,21 @@ fn the_clients_variables_pass_and_a_misspelt_setting_still_fails() {
     }
 }
 
-/// The `environment` secret provider resolves `<prefix>_<NAME>`: the server's prefix and every
-/// realm's pass the check, a name that only resembles one does not.
+/// The `environment` secret provider resolves `<prefix>_<NAME>`: the server's prefix passes the
+/// check, a name that only resembles it does not.
 #[test]
-fn the_secret_provider_variables_pass_under_the_server_and_realm_prefixes() {
-    let realm = permguard_core::realm::RealmInput {
-        name: "acme".to_owned(),
-        issuer: Some("https://acme.example.com".to_owned()),
-        secrets_env_prefix: Some("PERMGUARD_TENANT_ACME".to_owned()),
-        token_keys_publish_ahead: Some("1h".to_owned()),
-        token_keys_rotate_every: Some("30d".to_owned()),
-        token_keys_retain: Some("400d".to_owned()),
-        token_lifetime: Some("1h".to_owned()),
-        ..permguard_core::realm::RealmInput::default()
-    };
-    let config = config(&[], &[])
-        .with_realms([realm])
-        .expect("the realm resolves");
+fn the_secret_provider_variables_pass_under_the_server_prefix() {
+    let config = config(&[], &[]);
     config
-        .check_environment([
-            "PERMGUARD_SECRET_AUDIT_PSEUDONYM",
-            "PERMGUARD_TENANT_ACME_SIGNING",
-        ])
-        .expect("the server's and the realm's secret variables");
-    for typo in ["PERMGUARD_SECRETX", "PERMGUARD_TENANT_ACMEX"] {
-        let refused = config.check_environment([typo]).expect_err(typo);
-        assert!(format!("{refused}").contains(typo), "{refused}");
-    }
+        .check_environment(["PERMGUARD_SECRET_AUDIT_PSEUDONYM"])
+        .expect("the server's secret variables");
+    let refused = config
+        .check_environment(["PERMGUARD_SECRETX"])
+        .expect_err("a name that only resembles the prefix");
+    assert!(
+        format!("{refused}").contains("PERMGUARD_SECRETX"),
+        "{refused}"
+    );
 }
 
 /// An experimental switch is a setting the build reads: listed with its value and origin.

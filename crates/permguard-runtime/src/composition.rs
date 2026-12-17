@@ -31,8 +31,8 @@ use anyhow::{Context, Result, bail};
 
 use permguard_core::{
     AuditRecorder, AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigFile, ConfigSection,
-    KeyManager, Layers, LogFormat, Metrics, ProductIdentity, Pseudonymizer, Realm, RealmConfig,
-    Realms, SecretStore, ServerContext, ServerHost, Service, Storage, Value,
+    KeyManager, Layers, LogFormat, Metrics, ProductIdentity, Pseudonymizer, SecretStore,
+    ServerContext, ServerHost, Service, Storage, Value,
 };
 
 use permguard_offline::custodian_for;
@@ -205,14 +205,6 @@ type SharedBackendFactory = Box<
 /// (WP-3.1): a destination is built before them and is handed none.
 type AuditSinkFactory = Box<dyn Fn(&Config) -> Result<Option<Arc<dyn AuditSink>>> + Send + Sync>;
 
-/// Builds one realm — its keys, its trail, its pseudonymisation — from its resolved configuration.
-///
-/// A single factory rather than one per collaborator, because a realm is those collaborators wired to
-/// its own directories, and assembling them is exactly the concrete-construction work that belongs in
-/// the composition root and nowhere else. The app calls it once per realm the file declares and puts
-/// the results in a registry; it never names a key manager or a sink itself.
-type RealmFactory = Box<dyn Fn(&Config, &RealmConfig) -> Result<Realm> + Send + Sync>;
-
 /// What a Plane declares to the Host under a configuration, when the configuration selects it.
 type PlaneDeclarationFactory = Box<
     dyn Fn(&Config) -> Option<(&'static str, bool, permguard_host::composition::Declaration)>
@@ -270,7 +262,6 @@ pub struct Composition {
     control_signing_keys_factory: Option<SpaceRingFactory>,
     data_signing_keys_factory: Option<SpaceRingFactory>,
     audit_factory: Option<AuditSinkFactory>,
-    realm_factory: Option<RealmFactory>,
     checkpoint_witness: Option<Arc<dyn permguard_host::audit::checkpoint::CheckpointWitness>>,
     /// Every subsystem laid out by the storage library this build reads, and at which versions
     /// (WP-1.9): what a volume's manifests are checked against before the server serves.
@@ -328,7 +319,6 @@ impl Composition {
             control_signing_keys_factory: None,
             data_signing_keys_factory: None,
             audit_factory: None,
-            realm_factory: None,
             checkpoint_witness: None,
             layouts: Vec::new(),
             plane_declarations: Vec::new(),
@@ -500,20 +490,6 @@ impl Composition {
         F: Fn(&Config) -> Result<Option<Arc<dyn AuditSink>>> + Send + Sync + 'static,
     {
         self.audit_factory = Some(Box::new(factory));
-
-        self
-    }
-
-    /// Supplies how this build assembles one realm from its resolved configuration.
-    ///
-    /// A build that composes this can host realms; one that does not, cannot — and if a configuration
-    /// declares a realm anyway, [`App::realms_for`] refuses to start rather than silently hosting
-    /// none, because a realm nobody serves is a client's token nobody will verify.
-    pub fn with_realm_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(&Config, &RealmConfig) -> Result<Realm> + Send + Sync + 'static,
-    {
-        self.realm_factory = Some(Box::new(factory));
 
         self
     }
@@ -1054,32 +1030,6 @@ impl Composition {
         factory(config, rings)
     }
 
-    /// Builds the registry of realms this deployment hosts.
-    ///
-    /// Empty for a plain single-issuer server, which is the ordinary case and needs no factory. When
-    /// realms *are* declared, a build without a realm factory is refused rather than started serving
-    /// none — a declared realm nobody serves is a client's token nobody can verify, discovered far
-    /// from here. Each realm is assembled once, in order, by the same factory; nothing is spawned.
-    pub fn realms_for(&self, config: &Config) -> Result<Realms> {
-        if config.realms().is_empty() {
-            return Ok(Realms::default());
-        }
-
-        let factory = self.realm_factory.as_ref().context(
-            "the configuration declares realms but this build composes no realm factory",
-        )?;
-
-        let mut realms = Vec::with_capacity(config.realms().len());
-        for realm in config.realms() {
-            realms.push(
-                factory(config, realm)
-                    .with_context(|| format!("assembling the realm `{}`", realm.name()))?,
-            );
-        }
-
-        Ok(Realms::new(realms))
-    }
-
     /// The Host identity of `volume`: opened when provisioned; provisioned here only under the
     /// `development` profile, refused otherwise until `permguard host identity provision` ran
     /// (owner decision of 2026-10-08); matched to `host.identity.witness`, which the
@@ -1476,7 +1426,7 @@ impl Composition {
         }
 
         // A `PERMGUARD_*` variable no setting reads is a typo or a retired name: refused by name
-        // rather than ignored (WP-2.9). After the realms, whose secret prefixes it exempts.
+        // rather than ignored (WP-2.9).
         let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
         config.check_environment(names.iter().map(String::as_str))?;
 
@@ -1538,15 +1488,9 @@ impl Composition {
             config = config.with_planes(planes.iter().copied());
         }
 
-        // Realms are structured, not flat settings, so they are attached here rather than merged
-        // through the layered pipeline above. They come only from the file today; a database is the
-        // same seam tomorrow. Resolution against the server's values happens inside `with_realms`.
-        // Anything else structured — the tasks a mirroring plane narrows — arrives through
+        // Anything structured — the tasks a mirroring plane narrows — arrives through
         // `with_structured_section`, claimed by whoever owns the section.
         if let Some((path, parsed)) = file {
-            config = config
-                .with_realms(parsed.realms())
-                .with_context(|| format!("in the configuration file {}", path.display()))?;
             // The public grants are relaxations like any other (BUG-0202, BUG-0318): checked
             // against the profile before anything binds, naming the entry the profile refuses,
             // and published in the assurance block when they stand.
@@ -3073,14 +3017,6 @@ impl Composition {
 
         // Every issuer this deployment hosts, each with its own keys and trail, built once here. A
         // plain single-issuer server has none and this is the empty registry.
-        let realms = self.realms_for(config)?;
-
-        // The same silent-key-change guard the server just passed, once per realm against its own
-        // witness — before any realm record is written, for the same reason.
-        for realm in realms.all() {
-            crate::witness::check_realm(versions, realm, None)?;
-        }
-
         record_build(&self.identity, config, self.server.name());
         if let Some(deprecated) = crate::checkpoints::destination_deprecation(config) {
             tracing::warn!(
@@ -3102,7 +3038,6 @@ impl Composition {
         let mut context = self
             .context(config, pseudonymizer.as_deref(), keys)
             .with_audit(audit.as_ref())
-            .with_realms(realms)
             // The operations the Planes declared of their own, which the Authority Plane in this
             // process lets a scope name (HX-6).
             .with_extension(Arc::new(self.plane_operations(config)));

@@ -10,13 +10,11 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
-use permguard_core::keys::KeyManager as _;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::catalog::FileCatalog;
-use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+use permguard_std::keys::testing::TestRing;
 use permguard_std::storage::MemoryStorage;
 
 /// A plane that stops when the test drops it.
@@ -74,17 +72,7 @@ pub async fn start(volume: &Path) -> Plane {
             .join(space.directory())
             .join(permguard_host::spaces::DATA),
     ));
-    let keys = Arc::new(DirectoryKeyManager::new(
-        volume.join("keys/control"),
-        KeyPolicy {
-            publish_ahead: Duration::ZERO,
-            rotate_every: Duration::from_secs(3600),
-            retain: Duration::from_secs(3600),
-            verify_retain: Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain().expect("the ring publishes");
-    keys.maintain().expect("the ring activates");
+    let keys = Arc::new(TestRing::new("control.attest"));
 
     // The control plane signs through the handle the Host registers for it, as in a server.
     let module = permguard_control_plane_server::module();

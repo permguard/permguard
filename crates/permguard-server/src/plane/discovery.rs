@@ -192,12 +192,8 @@ pub fn server_configuration_document(
             .as_str()
             .to_owned()
     };
-    // The Platform Plane serves its own document alone, `/.well-known/permguard-platform` at the
-    // `platform.url` every Host names (`req1-iam-community.md` Platform Plane): it has no server
-    // configuration to point at, and no gRPC endpoint.
     let mut planes: std::collections::BTreeMap<String, PlaneLink> = discovered_planes(config)
         .into_iter()
-        .filter(|plane| plane.id != PlaneId::PLATFORM.public_name())
         .map(|plane| {
             (
                 plane.id.to_owned(),

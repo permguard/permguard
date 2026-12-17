@@ -35,8 +35,8 @@ impl std::fmt::Display for VersionsError {
 
 impl std::error::Error for VersionsError {}
 
-/// A change of the entries kept for one scope, each a label and its witness: it answers whether
-/// it changed them.
+/// A change of the entries kept, each a label and its witness: it answers whether it changed
+/// them.
 pub type Change<'a> = &'a mut dyn FnMut(&mut Vec<(String, String)>) -> bool;
 
 /// The store of the witnesses of the pseudonym key versions: the only way a start reads and
@@ -44,17 +44,16 @@ pub type Change<'a> = &'a mut dyn FnMut(&mut Vec<(String, String)>) -> bool;
 ///
 /// | Backend            | Keeps them in                                                       |
 /// | ------------------ | ------------------------------------------------------------------- |
-/// | [`files`], default | `operations/state/audit-pseudonym-versions`, the server's and a realm's |
+/// | [`files`], default | `operations/state/audit-pseudonym-versions`                         |
 pub trait VersionWitnesses: Send + Sync {
-    /// Gives `change` the entries kept for `realm`, the server's own when `None`, each a label
-    /// and its witness, and keeps them as it left them when it answers that it changed them.
+    /// Gives `change` the entries kept, each a label and its witness, and keeps them as it left them when it answers that it changed them.
     /// The read, the change and the write are one step for every other update of those entries:
     /// of two starts that witness a version together, the second is given what the first kept.
-    fn update(&self, realm: Option<&str>, change: Change<'_>) -> Result<(), VersionsError>;
+    fn update(&self, change: Change<'_>) -> Result<(), VersionsError>;
 
     /// What an operator removes when a version has genuinely never written a record: said in
     /// the refusal of a key that changed under its label.
-    fn place(&self, realm: Option<&str>) -> String;
+    fn place(&self) -> String;
 }
 
 /// The Host a witness is checked for: its `host_id`, and whether a reset ever retired an identity
@@ -269,12 +268,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = FileVersionWitnesses::new(&root);
         store
-            .update(Some("acme"), &mut |entries| {
+            .update(&mut |entries| {
                 entries.push(("v1@host".to_owned(), "w".to_owned()));
                 true
             })
             .expect("kept");
-        let path = store.path(Some("acme"));
+        let path = store.path();
         assert_eq!(
             std::fs::read_to_string(&path).expect("the file"),
             "v1@host\tw\n"
@@ -291,7 +290,7 @@ mod tests {
         drop(store);
         let mut read = Vec::new();
         FileVersionWitnesses::new(&root)
-            .update(Some("acme"), &mut |entries| {
+            .update(&mut |entries| {
                 read.clone_from(entries);
                 false
             })

@@ -133,7 +133,7 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
                  runtime:\n  planes: [platform, authority]\n\
                  {}\
                  authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://localhost:{port}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
-                support::platform(free_port(), &format!("https://localhost:{port}")),
+                support::platform(free_port(), &format!("https://localhost:{port}"), &support::SHARED),
             ),
         )
         .expect("the config writes");

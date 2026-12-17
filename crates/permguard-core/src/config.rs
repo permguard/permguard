@@ -17,7 +17,6 @@ use crate::keys::KEY_SET_MAX_AGE;
 use crate::limits::{Limits, PeerBlock};
 use crate::logging::{LogFormat, LogLevel};
 use crate::peer::{CoordinatorEndpoints, PeerSessionsReport};
-use crate::realm::{RealmConfig, RealmInput, TrustedAttesterConfig};
 use crate::secrets::{SecretProvider, SecretRef};
 use crate::tls::TlsSettings;
 
@@ -996,9 +995,8 @@ pub const SETTING_KEYS_RETAIN: &str = "PERMGUARD_KEYS_RETAIN";
 
 /// Runtime setting key for how often the key lifecycle is advanced.
 ///
-/// One loop maintains every ring — the server's and each realm's — so this is one server-wide cadence,
-/// not something a realm sets. A realm's `rotate_every` cannot take effect faster than this: the loop
-/// only acts when it runs. A minute in production; development lowers it to watch a rotation happen.
+/// One loop maintains every ring, so this is one server-wide cadence: a ring's `rotate_every` cannot
+/// take effect faster than this, since the loop only acts when it runs. A minute in production; development lowers it to watch a rotation happen.
 pub const SETTING_KEYS_MAINTENANCE_INTERVAL: &str = "PERMGUARD_KEYS_MAINTENANCE_INTERVAL";
 
 /// Runtime setting key for where the Host keeps its rings' private keys (WP-3.2):
@@ -1734,7 +1732,6 @@ pub struct Config {
     // Signing policy is security: `validate` refuses an enabled ring whose lifecycle was only defaulted,
     // and the typed `keys_*` fields alone cannot tell a stated value apart from the default it matches.
     keys_lifecycle_declared: BTreeSet<&'static str>,
-    realms: Vec<RealmConfig>,
     declared: BTreeSet<String>,
     declared_values: BTreeMap<String, String>,
     // Which layer each effective setting came from, for the effective-configuration document the
@@ -1962,7 +1959,6 @@ impl Default for Config {
             keys_pkcs11_token_label: None,
             keys_pkcs11_pin_ref: None,
             keys_lifecycle_declared: BTreeSet::new(),
-            realms: Vec::new(),
             declared: BTreeSet::new(),
             declared_values: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -2275,204 +2271,6 @@ impl Config {
         Ok(self)
     }
 
-    /// Attaches the realms this deployment hosts, resolved from the configuration file.
-    ///
-    /// Separate from the layered settings above on purpose: a realm is a structured record, not a
-    /// flat key, and it comes only from the file (and, later, a database). There is no sensible way to
-    /// set an array of realms from a single environment variable, so it does not ride that pipeline.
-    pub fn with_realms(mut self, realms: impl IntoIterator<Item = RealmInput>) -> Result<Self> {
-        self.realms = realms
-            .into_iter()
-            .map(|input| self.resolve_realm(input))
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(self)
-    }
-
-    /// Resolves one realm's declared overrides against the server's values.
-    ///
-    /// This is the one place base ⊕ override happens: every field the realm did not state takes the
-    /// server's, parsed with the very same rules the server settings use — so `90d` means the same
-    /// thing in a realm as it does at the top level, and an unreadable value is refused here rather
-    /// than surprising something downstream. Every field it *did* state is parsed and takes over.
-    fn resolve_realm(&self, input: RealmInput) -> Result<RealmConfig> {
-        let name = input.name;
-        let mount_path = format!("/realms/{name}");
-
-        let listed = match input.listed {
-            Some(value) => parse_bool(&value)
-                .with_context(|| format!("reading `listed` for the realm `{name}`"))?,
-            None => false,
-        };
-
-        let inherit_bool = |value: Option<String>, server: bool, field: &str| -> Result<bool> {
-            match value {
-                Some(value) => parse_bool(&value)
-                    .with_context(|| format!("reading `{field}` for the realm `{name}`")),
-                None => Ok(server),
-            }
-        };
-        let inherit_duration =
-            |value: Option<String>, server: Duration, field: &str| -> Result<Duration> {
-                match value {
-                    Some(value) => parse_duration(&value)
-                        .with_context(|| format!("reading `{field}` for the realm `{name}`")),
-                    None => Ok(server),
-                }
-            };
-
-        let secrets_provider = match input.secrets_provider {
-            Some(value) => value
-                .parse()
-                .with_context(|| format!("reading the secrets provider for the realm `{name}`"))?,
-            None => self.secrets_provider,
-        };
-        let audit_destination = match input.audit_sink {
-            Some(value) => value
-                .parse()
-                .with_context(|| format!("reading the audit sink for the realm `{name}`"))?,
-            None => self.audit_destination,
-        };
-
-        // A realm's issuer defaults to the deployment's public base plus its path; an explicit issuer
-        // on the realm overrides. With no base configured it stays `None`, and URLs fall back to the
-        // realm's mount path.
-        let issuer = input.issuer.or_else(|| {
-            self.issuer()
-                .map(|base| format!("{}/realms/{name}", base.trim_end_matches('/')))
-        });
-
-        // The token ring is on by default — a realm is an issuer — but its lifecycle is **not**
-        // inherited from anything: signing-key policy is security, so a realm that signs tokens must
-        // state its own `keys` block explicitly. It does not borrow the operations cadence, which
-        // rotates a *different* key for a *different* purpose.
-        let token_keys_enabled = match input.token_keys_enabled {
-            Some(value) => parse_bool(&value)
-                .with_context(|| format!("reading `keys.enabled` for the realm `{name}`"))?,
-            None => true,
-        };
-        let require_token = |value: Option<String>, field: &str| -> Result<Duration> {
-            match value {
-                Some(value) => parse_duration(&value)
-                    .with_context(|| format!("reading `keys.{field}` for the realm `{name}`")),
-                None if !token_keys_enabled => Ok(Duration::ZERO),
-                None => bail!(
-                    "the realm `{name}` signs tokens but declares no `keys.{field}`: a signing-key \
-                     lifecycle has to be stated, this build does not default one. Set the realm's \
-                     `keys.publish_ahead`, `keys.rotate_every` and `keys.retain`, or `keys.enabled: \
-                     false` if it issues nothing"
-                ),
-            }
-        };
-        let token_keys_publish_ahead =
-            require_token(input.token_keys_publish_ahead, "publish_ahead")?;
-        let token_keys_rotate_every = require_token(input.token_keys_rotate_every, "rotate_every")?;
-        let token_keys_retain = require_token(input.token_keys_retain, "retain")?;
-        // The lifetime of the authority a realm hands out is not something to default quietly: a
-        // realm that issues tokens states it, or the deployment does not start.
-        let token_lifetime = match input.token_lifetime {
-            Some(value) => parse_duration(&value)
-                .with_context(|| format!("the realm `{name}` has an invalid `token_lifetime`"))?,
-            None if !token_keys_enabled => Duration::ZERO,
-            None => bail!(
-                "the realm `{name}` issues tokens but declares no `token_lifetime`: how long issued authority stays valid is a deployment decision, and this build does not default one. Set the realm's `token_lifetime`, or `keys.enabled: false` if it issues nothing"
-            ),
-        };
-        let key_cache_stale_for = match input.key_cache_stale_for {
-            Some(value) => parse_duration_allow_zero(&value).with_context(|| {
-                format!("the realm `{name}` has an invalid `key_cache_stale_for`")
-            })?,
-            None => Duration::from_secs(3_600),
-        };
-
-        // Only the algorithms this build can actually sign with are accepted, and the check happens
-        // at startup: a realm that names one it cannot produce would otherwise fail at the first
-        // token it is asked for.
-        let token_signing_algorithm = match input.token_signing_algorithm.as_deref() {
-            None => "EdDSA".to_owned(),
-            Some("EdDSA") => "EdDSA".to_owned(),
-            Some("ES256") => "ES256".to_owned(),
-            Some(other) => bail!(
-                "the realm `{name}` names the signing algorithm `{other}`, which this build cannot \
-produce: use `EdDSA` or `ES256`"
-            ),
-        };
-
-        Ok(RealmConfig {
-            token_signing_algorithm,
-            mount_path,
-            issuer,
-            listed,
-            token_keys_enabled,
-            token_keys_publish_ahead,
-            token_keys_rotate_every,
-            token_keys_retain,
-            token_lifetime,
-            key_cache_stale_for,
-            // The operations ring inherits the shared `operations` block unless the realm overrides it.
-            operations_keys_enabled: inherit_bool(
-                input.operations_keys_enabled,
-                self.keys_enabled,
-                "operations.keys.enabled",
-            )?,
-            operations_keys_publish_ahead: inherit_duration(
-                input.operations_keys_publish_ahead,
-                self.keys_publish_ahead,
-                "operations.keys.publish_ahead",
-            )?,
-            operations_keys_rotate_every: inherit_duration(
-                input.operations_keys_rotate_every,
-                self.keys_rotate_every,
-                "operations.keys.rotate_every",
-            )?,
-            operations_keys_retain: inherit_duration(
-                input.operations_keys_retain,
-                self.keys_retain,
-                "operations.keys.retain",
-            )?,
-            audit_destination,
-            audit_retention: inherit_duration(
-                input.audit_retention,
-                self.audit_retention,
-                "audit.retention",
-            )?,
-            audit_pseudonym_enabled: inherit_bool(
-                input.audit_pseudonym_enabled,
-                self.audit_pseudonym_enabled,
-                "audit.pseudonym.enabled",
-            )?,
-            audit_pseudonym_key_ref: input
-                .audit_pseudonym_key_ref
-                .map(SecretRef::new)
-                .or_else(|| self.audit_pseudonym_key_ref.clone()),
-            audit_pseudonym_key_version: {
-                let version = input
-                    .audit_pseudonym_key_version
-                    .unwrap_or_else(|| self.audit_pseudonym_key_version.clone());
-                // The same `vN` every key version is (WP-3.3).
-                if !is_key_version(&version) {
-                    bail!(
-                        "the realm `{name}` names the pseudonym key version `{version}`: a key \
-                         version is `v` and an integer of at least 1, as `v1`"
-                    );
-                }
-                version
-            },
-            secrets_provider,
-            secrets_env_prefix: input.secrets_env_prefix.unwrap_or_else(|| {
-                // A per-realm environment prefix defaults to the server's, suffixed with the realm, so
-                // two realms resolving from the environment cannot collide on the same variable.
-                format!(
-                    "{}_{}",
-                    self.secrets_env_prefix,
-                    name.to_uppercase().replace('-', "_")
-                )
-            }),
-            trusted_attesters: input.trusted_attesters,
-            name,
-        })
-    }
-
     /// Checks that the assembled config can actually start a server.
     ///
     /// Validation runs after every layer has been applied, so a command-line override can satisfy a
@@ -2565,7 +2363,6 @@ produce: use `EdDSA` or `ES256`"
         self.validate_key_lifecycle()?;
         self.validate_custody()?;
         self.validate_storage_connection()?;
-        self.validate_realms()?;
         // Last of the rules: a configuration a specific rule refuses says that rule's reason first,
         // and the profile then judges what the remaining values amount to (WP-2.8).
         self.validate_assurance()?;
@@ -2894,7 +2691,7 @@ produce: use `EdDSA` or `ES256`"
 
     /// Refuses a client-facing URL that is not https, outside development.
     ///
-    /// An issuer — the server's, and each realm's — is a public identity: it is what a relying party
+    /// An issuer is a public identity: it is what a relying party
     /// is told to trust and fetches keys from, and RFC 8414 requires it to use `https`. A plaintext
     /// one is refused rather than warned about, because a downgraded issuer is invisible right up to
     /// the moment a token travels over it in the clear. `development_mode` is the single switch that
@@ -3216,10 +3013,8 @@ produce: use `EdDSA` or `ES256`"
         Ok(())
     }
 
-    /// The overlap rules a key lifecycle has to satisfy, for whoever owns it — the server or a realm.
-    ///
-    /// One place, so a realm's rotation is held to exactly the same arithmetic as the server's; both
-    /// mistakes here are silent for weeks and then break everything at once.
+    /// The overlap rules a key lifecycle has to satisfy: both mistakes here are silent for weeks and
+    /// then break everything at once.
     fn check_key_lifecycle(
         &self,
         publish_ahead: Duration,
@@ -3257,143 +3052,6 @@ produce: use `EdDSA` or `ES256`"
                  between. Publish it at least {horizon:?} ahead",
                 self.time_max_clock_skew
             );
-        }
-
-        Ok(())
-    }
-
-    /// Refuses a set of realms that cannot be told apart or safely mounted.
-    ///
-    /// A realm's name becomes a URL path segment and a directory on disk, so it is checked against
-    /// both roles at once: lowercase letters, digits and internal hyphens, nothing that could climb
-    /// out of the volume (`..`, a slash) or produce a surprising URL. And two realms with the same
-    /// name are refused rather than silently collapsed into one — which key would sign, which trail
-    /// would record, is not a question to answer by insertion order.
-    fn validate_realms(&self) -> Result<()> {
-        let mut seen = BTreeSet::new();
-
-        for realm in &self.realms {
-            let name = realm.name();
-
-            if !seen.insert(name.to_owned()) {
-                bail!(
-                    "two realms are named `{name}`: a realm name has to be unique, because it is what \
-                     decides whose keys sign and whose trail records"
-                );
-            }
-
-            let shaped = !name.is_empty()
-                && name.len() <= 40
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-                && !name.starts_with('-')
-                && !name.ends_with('-');
-
-            if !shaped {
-                bail!(
-                    "the realm name `{name}` is not usable: a name becomes a URL path and a directory, \
-                     so it must be 1 to 40 characters of lowercase letters, digits and internal \
-                     hyphens — nothing else"
-                );
-            }
-
-            // A realm's issuer is a public identity too — an explicit one it set for its own host,
-            // or one derived from the deployment's public URL — so it is held to the same https rule.
-            if let Some(issuer) = realm.issuer() {
-                self.require_public_https(issuer, &format!("issuer of the realm `{name}`"))?;
-            }
-
-            // Both of a realm's rings are held to the same overlap rules as the server's — an override
-            // does not buy an exemption from arithmetic that would strand its own signatures.
-            if realm.operations_keys_enabled {
-                self.check_key_lifecycle(
-                    realm.operations_keys_publish_ahead,
-                    realm.operations_keys_rotate_every,
-                    realm.operations_keys_retain,
-                    &format!("the operations ring of the realm `{name}`"),
-                )?;
-            }
-            if realm.token_keys_enabled {
-                self.check_key_lifecycle(
-                    realm.token_keys_publish_ahead,
-                    realm.token_keys_rotate_every,
-                    realm.token_keys_retain,
-                    &format!("the token ring of the realm `{name}`"),
-                )?;
-            }
-
-            // Pseudonymisation a realm turned on has to have somewhere to resolve its key from and a
-            // name to resolve — the same requirement the server has, checked per realm because a
-            // realm can enable it when the server did not.
-            if realm.audit_pseudonym_enabled {
-                if realm.secrets_provider == SecretProvider::None {
-                    bail!(
-                        "the realm `{name}` enables audit pseudonymisation but resolves secrets from \
-                         nowhere: give it a `secrets.provider`, or turn its pseudonymisation off"
-                    );
-                }
-
-                if realm.audit_pseudonym_key_ref.is_none() {
-                    bail!(
-                        "the realm `{name}` enables audit pseudonymisation but names no secret: set \
-                         `audit.pseudonym.key_ref`"
-                    );
-                }
-            }
-
-            self.validate_trusted_attesters(realm.trusted_attesters(), name)?;
-        }
-
-        Ok(())
-    }
-
-    /// Refuses attestation issuer metadata that cannot be published or used safely later.
-    fn validate_trusted_attesters(
-        &self,
-        attesters: &[TrustedAttesterConfig],
-        realm: &str,
-    ) -> Result<()> {
-        let mut seen = BTreeSet::new();
-
-        for attester in attesters {
-            let id = attester.id.trim();
-            if id.is_empty() {
-                bail!("the realm `{realm}` declares an attester with an empty id");
-            }
-            if !seen.insert(id.to_owned()) {
-                bail!("the realm `{realm}` declares the attester `{id}` twice");
-            }
-            if attester.issuer.trim().is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` has an empty issuer");
-            }
-            if attester.jwks_uri.trim().is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` has an empty jwks_uri");
-            }
-            self.require_public_https(
-                &attester.issuer,
-                &format!("issuer of attester `{id}` in realm `{realm}`"),
-            )?;
-            self.require_public_https(
-                &attester.jwks_uri,
-                &format!("jwks_uri of attester `{id}` in realm `{realm}`"),
-            )?;
-            if attester.proof_types.is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` declares no proof types");
-            }
-            if !attester.proof_types.iter().any(|value| value == "sd-jwt") {
-                bail!(
-                    "the attester `{id}` in realm `{realm}` does not support Profile 0.2 proof type `sd-jwt`"
-                );
-            }
-            if attester.formats.is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` declares no formats");
-            }
-            if !attester.formats.iter().any(|value| value == "sd-jwt") {
-                bail!(
-                    "the attester `{id}` in realm `{realm}` does not publish Profile 0.2 format `sd-jwt`"
-                );
-            }
         }
 
         Ok(())
@@ -3733,19 +3391,13 @@ produce: use `EdDSA` or `ES256`"
         if self.terminated_upstream_declared() {
             in_force.push(Relaxation::TlsTerminatedUpstream);
         }
-        // Every ring this build can configure: the operations ring, the two Plane signing rings,
-        // and each realm's token and operations rings (a realm's token ring is on by default).
-        let realm_rings = self
-            .realms
-            .iter()
-            .any(|realm| realm.token_keys_enabled || realm.operations_keys_enabled);
-        // A Host ring under the `development` custody, or a realm's ring, which keeps its keys
-        // in plaintext files (WP-3.2).
+        // A Host ring under the `development` custody, which keeps its keys in plaintext files
+        // (WP-3.2).
         let plaintext_ring = self
             .keys_custodies()
             .iter()
             .any(|(_, custody)| *custody == KeyCustody::Development);
-        if plaintext_ring || realm_rings {
+        if plaintext_ring {
             in_force.push(Relaxation::CustodyPlaintext);
         }
         // The Data Plane's evaluation interfaces over gRPC (WP-7.5b, IFACE-06): served with the
@@ -4774,47 +4426,6 @@ produce: use `EdDSA` or `ES256`"
         self.data_keys_enabled.unwrap_or(self.keys_enabled)
     }
 
-    /// Returns the realms this deployment hosts, in a stable order.
-    ///
-    /// Empty is the ordinary single-issuer deployment: a server that hosts no separate realm and
-    /// serves everything under its own root. Adding realms is additive.
-    pub fn realms(&self) -> &[RealmConfig] {
-        &self.realms
-    }
-
-    /// Returns where `realm`'s operations key ring lives: `<volume>/realms/<name>/operations/keys`.
-    ///
-    /// The ring that signs *this realm's* trail — an internal duty, like the server's own, so it sits
-    /// under `operations/` beside the trail it seals and never appears on the public key set. The keys
-    /// a realm signs *tokens* with are a different ring at [`Config::realm_token_keys_directory`].
-    ///
-    /// The convention is here, in one place, so the service that rotates a realm's keys and the sink
-    /// that seals with them cannot disagree about where they are.
-    pub fn realm_keys_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/operations/keys"))
-    }
-
-    /// Returns where `realm`'s token-signing key ring lives: `<volume>/realms/<name>/keys`.
-    ///
-    /// A realm's reason to exist: the keys it signs the tokens it issues with, published at its
-    /// `jwks_uri` for relying parties. Kept at the realm's top level — for a realm, *these* are "its
-    /// keys" — and separate from the operations ring, because a token key and an audit-sealing key
-    /// need opposite lifetimes. Reserved: nothing writes here until token issuance exists.
-    pub fn realm_token_keys_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/keys"))
-    }
-
-    /// Returns where `realm`'s audit trail lives: `<volume>/realms/<name>/operations/audit`.
-    pub fn realm_audit_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/operations/audit"))
-    }
-
-    /// Returns where `realm`'s secret material is resolved from:
-    /// `<volume>/realms/<name>/operations/secrets`.
-    pub fn realm_secrets_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/operations/secrets"))
-    }
-
     /// Returns how long a new key is published before it starts signing.
     pub fn keys_publish_ahead(&self) -> Duration {
         self.keys_publish_ahead
@@ -5347,22 +4958,16 @@ produce: use `EdDSA` or `ES256`"
     /// Refuses an environment variable that looks like a setting and is not one (WP-2.9, owner
     /// decision of 2026-10-07): a typo or a retired name fails startup by name instead of being
     /// ignored. The image's build variables are not settings and pass, and so do the variables the
-    /// `environment` secret provider resolves, under the server's prefix or a realm's, and the
-    /// variables Permguard's own clients read ([`CLIENT_VARIABLES`]): call it once the realms are
-    /// attached.
+    /// `environment` secret provider resolves, under the server's prefix, and the variables
+    /// Permguard's own clients read ([`CLIENT_VARIABLES`]).
     pub fn check_environment<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<()> {
-        let secret_prefixes: Vec<String> = std::iter::once(self.secrets_env_prefix())
-            .chain(self.realms.iter().map(RealmConfig::secrets_env_prefix))
-            .map(|prefix| format!("{prefix}_"))
-            .collect();
+        let secret_prefix = format!("{}_", self.secrets_env_prefix());
         for name in names {
             if !name.starts_with("PERMGUARD_")
                 || BUILD_VARIABLES
                     .iter()
                     .any(|prefix| name.starts_with(prefix))
-                || secret_prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix.as_str()))
+                || name.starts_with(&secret_prefix)
                 || experimental_setting_name(name).is_some()
                 || is_known_setting(name, &self.declared)
                 || CLIENT_VARIABLES.contains(&name)

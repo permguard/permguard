@@ -10,46 +10,17 @@
 
 #![allow(clippy::expect_used)]
 
-use std::path::PathBuf;
-use std::time::Duration;
-
-use permguard_core::KeyManager;
 use permguard_core::keys::PublicSet as _;
 use permguard_decisions::envelope::{Envelope, Signed};
 use permguard_decisions::record::{
     Body, Build, Commitments, GENESIS, MarkerBody, Record, Sampling, Stream, VERSION,
 };
 use permguard_decisions::{chain, merkle};
-use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+use permguard_std::keys::testing::TestRing;
 use serde_json::Value;
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "permguard-batch-{tag}-{}-{:?}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or_default()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-
-    root
-}
-
-fn ring(tag: &str) -> DirectoryKeyManager {
-    let keys = DirectoryKeyManager::new(
-        scratch(tag),
-        KeyPolicy {
-            publish_ahead: Duration::from_secs(0),
-            rotate_every: Duration::from_secs(3600),
-            retain: Duration::from_secs(3600),
-            verify_retain: Duration::from_secs(7200),
-        },
-    );
-    keys.maintain().expect("the ring produces a key");
-
-    keys
+fn ring() -> TestRing {
+    TestRing::new("data.attest")
 }
 
 fn run(count: u64) -> Vec<Value> {
@@ -111,7 +82,7 @@ fn envelope_for(records: &[Value], previous_head: &str) -> Envelope {
 
 #[test]
 fn a_batch_verifies_against_the_published_key_set() {
-    let keys = ring("verify");
+    let keys = ring();
     let records = run(10);
     let signed = Signed::create(&envelope_for(&records, GENESIS), &keys).expect("it signs");
 
@@ -128,7 +99,7 @@ fn a_batch_verifies_against_the_published_key_set() {
 
 #[test]
 fn altering_one_record_of_a_signed_batch_is_detected_without_signing_each_record() {
-    let keys = ring("altered");
+    let keys = ring();
     let mut records = run(10);
     let signed = Signed::create(&envelope_for(&records, GENESIS), &keys).expect("it signs");
     let attested = signed
@@ -155,8 +126,8 @@ fn altering_one_record_of_a_signed_batch_is_detected_without_signing_each_record
 
 #[test]
 fn a_signature_from_a_key_nobody_published_cannot_be_attributed() {
-    let ours = ring("ours");
-    let theirs = ring("theirs");
+    let ours = ring();
+    let theirs = ring();
     let signed = Signed::create(&envelope_for(&run(3), GENESIS), &theirs).expect("it signs");
 
     assert!(
@@ -169,7 +140,7 @@ fn a_signature_from_a_key_nobody_published_cannot_be_attributed() {
 
 #[test]
 fn the_algorithm_is_not_something_the_header_gets_to_choose() {
-    let keys = ring("alg");
+    let keys = ring();
     let mut signed = Signed::create(&envelope_for(&run(3), GENESIS), &keys).expect("it signs");
 
     // The classic attack: rewrite the header and hope the verifier obeys it.
@@ -187,7 +158,7 @@ fn the_algorithm_is_not_something_the_header_gets_to_choose() {
 
 #[test]
 fn a_batch_that_omits_records_inside_its_own_range_is_refused_before_any_signature() {
-    let keys = ring("count");
+    let keys = ring();
     let mut envelope = envelope_for(&run(10), GENESIS);
     envelope.count = 9;
 
@@ -199,7 +170,7 @@ fn a_batch_that_omits_records_inside_its_own_range_is_refused_before_any_signatu
 
 #[test]
 fn continuity_between_batches_is_checkable_and_not_merely_asserted() {
-    let keys = ring("continuity");
+    let keys = ring();
     let records = run(20);
     let first = envelope_for(&records[..10], GENESIS);
     let second = envelope_for(&records[10..], &first.head);
@@ -219,26 +190,29 @@ fn continuity_between_batches_is_checkable_and_not_merely_asserted() {
     );
 }
 
-/// WP-3.1: a batch signed under the bare thumbprint, before kids carried their ring, verifies
-/// against the set published as `<ring>:<thumbprint>`, and only under the key whose thumbprint
-/// it names.
+/// D-1110: a batch selects its key by the kid the key is published under, `<ring>:<thumbprint>`,
+/// alone: the bare thumbprint selects nothing, nor does the kid published over another key's
+/// material verify.
 #[test]
-fn a_batch_signed_under_a_bare_thumbprint_verifies_against_the_ring_prefixed_set() {
-    let keys = ring("legacy-kid");
+fn a_batch_selects_its_key_by_the_published_kid_alone() {
+    let keys = ring();
     let records = run(3);
     let signed = Signed::create(&envelope_for(&records, GENESIS), &keys).expect("it signs");
     let published = keys.public_keys().expect("published");
-    let bare = published[0].kid.clone();
-
-    let mut prefixed = published.clone();
-    prefixed[0].kid = format!("data.attest:{bare}");
     signed
-        .verify(&prefixed)
-        .expect("the legacy kid selects the key it is the thumbprint of");
+        .verify(&published)
+        .expect("the published kid selects its key");
 
-    // The same thumbprint published over another key's material selects nothing.
-    let other = ring("legacy-kid-other");
+    let (_, thumbprint) = published[0].kid.split_once(':').expect("a ring kid");
+    let mut bare = published.clone();
+    bare[0].kid = thumbprint.to_owned();
+    assert!(
+        signed.verify(&bare).is_err(),
+        "a bare thumbprint selects no key"
+    );
+
+    let other = ring();
     let mut foreign = other.public_keys().expect("published");
-    foreign[0].kid = format!("data.attest:{bare}");
+    foreign[0].kid = published[0].kid.clone();
     assert!(signed.verify(&foreign).is_err());
 }

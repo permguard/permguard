@@ -1,13 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The file backend of [`VersionWitnesses`]: one text file a scope, a line an entry, the label
-//! and the witness parted by a tab.
-//!
-//! ```text
-//! <working dir>/operations/state/audit-pseudonym-versions                  the server's
-//! <working dir>/realms/<name>/operations/state/audit-pseudonym-versions    a realm's
-//! ```
+//! The file backend of [`VersionWitnesses`]: one text file, a line an entry, the label and the
+//! witness parted by a tab, at `<working dir>/operations/state/audit-pseudonym-versions`.
 //!
 //! The file is `0600` in a directory `0700`, and replaced whole through the storage library, so
 //! a crash never leaves a half-written witness that the next start would read as a key change.
@@ -17,7 +12,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::{Change, VersionWitnesses, VersionsError};
 
-/// Where the witnesses are kept below the working directory, and below a realm's.
+/// Where the witnesses are kept below the working directory.
 const WITNESS_FILE: &str = "operations/state/audit-pseudonym-versions";
 
 /// The versions' witnesses below one working directory.
@@ -37,55 +32,22 @@ impl FileVersionWitnesses {
         }
     }
 
-    /// The file of `realm`'s witnesses, the server's own when `None`.
-    pub fn path(&self, realm: Option<&str>) -> PathBuf {
-        Self::path_below(&self.working_dir, realm)
+    /// The file of the witnesses.
+    pub fn path(&self) -> PathBuf {
+        Self::path_below(&self.working_dir)
     }
 
-    /// The file of `realm`'s witnesses below `working_dir`, the server's own when `None`.
-    pub fn path_below(working_dir: &Path, realm: Option<&str>) -> PathBuf {
-        match realm {
-            None => working_dir.join(WITNESS_FILE),
-            Some(realm) => working_dir.join("realms").join(realm).join(WITNESS_FILE),
-        }
+    /// The file of the witnesses below `working_dir`.
+    pub fn path_below(working_dir: &Path) -> PathBuf {
+        working_dir.join(WITNESS_FILE)
     }
 }
 
-/// The entries of one scope: the realm, the server's own when `None`, and its entries in order.
-pub type Scope = (Option<String>, Vec<(String, String)>);
-
 impl FileVersionWitnesses {
-    /// The entries of the server and of every realm that keeps a witness file: what an import
-    /// carries to another backend (iteration 03, WP-27.6). A scope without a file has no entry.
-    pub fn export(&self) -> Result<Vec<Scope>, VersionsError> {
-        let mut scopes = Vec::new();
-        let server = self.path(None);
-        if server.exists() {
-            scopes.push((None, read(&server)?));
-        }
-        let realms = self.working_dir.join("realms");
-        let listing = match std::fs::read_dir(&realms) {
-            Ok(listing) => listing,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(scopes),
-            Err(error) => return Err(failed("listing", &realms, error)),
-        };
-        let mut names = Vec::new();
-        for entry in listing {
-            let entry = entry.map_err(|error| failed("listing", &realms, error))?;
-            let name = entry.file_name().into_string().map_err(|name| {
-                VersionsError(format!("{} names no realm", realms.join(name).display()))
-            })?;
-            names.push(name);
-        }
-        names.sort();
-        for realm in names {
-            let path = self.path(Some(&realm));
-            if path.exists() {
-                let entries = read(&path)?;
-                scopes.push((Some(realm), entries));
-            }
-        }
-        Ok(scopes)
+    /// The entries kept, none without a file: what an import carries to another backend
+    /// (iteration 03, WP-27.6).
+    pub fn export(&self) -> Result<Vec<(String, String)>, VersionsError> {
+        read(&self.path())
     }
 }
 
@@ -139,9 +101,9 @@ fn restrict(_path: &Path, _mode: u32) -> Result<(), VersionsError> {
 }
 
 impl VersionWitnesses for FileVersionWitnesses {
-    fn update(&self, realm: Option<&str>, change: Change<'_>) -> Result<(), VersionsError> {
+    fn update(&self, change: Change<'_>) -> Result<(), VersionsError> {
         let _updating = self.updating.lock().unwrap_or_else(PoisonError::into_inner);
-        let path = self.path(realm);
+        let path = self.path();
         let mut entries = read(&path)?;
         if change(&mut entries) {
             write(&path, &entries)?;
@@ -149,7 +111,7 @@ impl VersionWitnesses for FileVersionWitnesses {
         Ok(())
     }
 
-    fn place(&self, realm: Option<&str>) -> String {
-        self.path(realm).display().to_string()
+    fn place(&self) -> String {
+        self.path().display().to_string()
     }
 }

@@ -57,7 +57,11 @@ fn start(dir: &Path, peer: u16) -> Running {
         )
     };
     let authority = free_port();
-    let platform = support::platform(free_port(), &format!("https://localhost:{authority}"));
+    let platform = support::platform(
+        free_port(),
+        &format!("https://localhost:{authority}"),
+        &support::SHARED,
+    );
     std::fs::write(
         dir.join("config.yml"),
         format!(

@@ -479,7 +479,7 @@ pub mod tests {
         store
             .write_signature("main", b"a head statement")
             .expect("the statement");
-        let ring = crate::handles::ring_for_tests(&root.join("ring"));
+        let ring = crate::handles::ring_for_tests();
         Fixture {
             catalog,
             exports: Exports::new(

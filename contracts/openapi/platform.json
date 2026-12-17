@@ -215,6 +215,64 @@
         "description": "An Audit or Inventory Plane that came before the active one: read only, it receives nothing.",
         "x-grpc-message": null,
         "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformPlaneConfiguration": {
+        "type": "object",
+        "properties": {
+          "plane": {
+            "type": "string",
+            "const": "platform-plane"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "load",
+              "initialize",
+              "ready",
+              "serving",
+              "draining",
+              "stopped",
+              "failed"
+            ],
+            "description": "The lifecycle phase when the document was answered (WP-7.4a)."
+          },
+          "identifier": {
+            "type": "string",
+            "description": "The identifier its attestation proves, `…/platform-plane`, the one every Host names in `platform.identifier`."
+          },
+          "transports": {
+            "type": "object",
+            "properties": {
+              "http": {
+                "type": "boolean"
+              },
+              "grpc": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "http",
+              "grpc"
+            ],
+            "additionalProperties": false,
+            "description": "Which transports this plane serves."
+          },
+          "platform_endpoint": {
+            "type": "string",
+            "description": "Where its document is, `/.well-known/permguard-platform`."
+          }
+        },
+        "required": [
+          "plane",
+          "state",
+          "identifier",
+          "transports"
+        ],
+        "additionalProperties": false,
+        "description": "The Platform Plane's discovery document (`configuration`, permguard-platform-plane-server module.rs): `discover` reaches it as every Plane's.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
       }
     }
   }

@@ -123,7 +123,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
             "http: {{ enabled: true, addr: 127.0.0.1:{authority}, public_url: \"{authority_url}\", {attested} }}\n    grpc: {{ enabled: false }}"
         ),
     };
-    let platform = support::platform(free_port(), &authority_url);
+    let platform = support::platform(free_port(), &authority_url, &support::SHARED);
     // The Host listener over TLS names the material `autogenerate` writes, the authority and the
     // server's certificate, which the planes' gRPC listeners then serve with.
     let admin = match served {
@@ -242,12 +242,14 @@ fn registry(running: &Running) -> Value {
     })
 }
 
-/// The planes of the registry: each one's REST base and gRPC URL, when it names them.
+/// The planes of the registry serving both transports: each one's REST base and gRPC URL, when it
+/// names them. The Platform Plane serves REST alone (`discovered` reaches it).
 fn planes(registry: &Value) -> Vec<(Plane, Option<String>, Option<String>)> {
     let mut planes: Vec<_> = registry["planes"]
         .as_object()
         .expect("the registry names planes")
         .iter()
+        .filter(|(name, _)| name.as_str() != "platform-plane")
         .map(|(name, link)| {
             let plane = Plane::of_name(name).unwrap_or_else(|| panic!("`{name}` is not a plane"));
             let rest = link["server_configuration"].as_str().map(|url| {
@@ -352,8 +354,8 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
     held
 }
 
-/// `permguard discover` from the process registry: every Plane's document is reached, the Audit
-/// and Inventory Planes' included, over whichever transport each Plane serves.
+/// `permguard discover` from the process registry: every Plane's document is reached, the Platform,
+/// Audit and Inventory Planes' included, over whichever transport each Plane serves.
 fn discovered(running: &Running) {
     let ca = running.dir.join("tls/ca.pem").display().to_string();
     let config = running.dir.join("cli/config.yml").display().to_string();
@@ -373,10 +375,11 @@ fn discovered(running: &Running) {
         false,
     );
     let said = String::from_utf8_lossy(&captured.stderr).into_owned();
-    assert_eq!(captured.status, 0, "{said}");
+    let report = String::from_utf8_lossy(&captured.stdout).into_owned();
+    assert_eq!(captured.status, 0, "{said}{report}");
     let report: Value = serde_json::from_slice(&captured.stdout).expect("the report is JSON");
     assert_eq!(report["complete"], true, "{report}");
-    for name in ["audit-plane", "inventory-plane"] {
+    for name in ["platform-plane", "audit-plane", "inventory-plane"] {
         let view = report["planes"]
             .as_array()
             .into_iter()

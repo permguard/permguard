@@ -4,11 +4,11 @@
 //! What a Plane is given: its own context, never the Host's (P1, P2).
 //!
 //! A Plane runs inside the Host, and the Host's [`ServerContext`] carries what only the Host may
-//! touch: the operations ring, the realms' rings and trails, the raw audit sink, the rings it
-//! maintains, every other Plane's handles, and the lifecycle of every component. [`PlaneContext`]
-//! is the Plane's view of it, built by the composition root for one Plane: what the Plane serves
-//! from, the handles the Host registered for that Plane and no other, and a [`PlaneHealth`] that
-//! reads the process's health and reports only the Plane's own requirements and services.
+//! touch: the operations ring, the raw audit sink, the rings it maintains, every other Plane's
+//! handles, and the lifecycle of every component. [`PlaneContext`] is the Plane's view of it,
+//! built by the composition root for one Plane: what the Plane serves from, the handles the Host
+//! registered for that Plane and no other, and a [`PlaneHealth`] that reads the process's health
+//! and reports only the Plane's own requirements and services.
 //!
 //! The split is by type: none of the Host's accessors exists here, so a Plane cannot reach them
 //! however it is written. `scripts/check-composition-root.sh` keeps [`PlaneContext::new`] and

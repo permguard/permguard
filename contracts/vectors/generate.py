@@ -23,8 +23,11 @@ def jwk_thumbprint(pub):
     doc = '{"crv":"Ed25519","kty":"OKP","x":"%s"}' % b64(pub)
     return b64(hashlib.sha256(doc.encode()).digest())
 
-KID = jwk_thumbprint(PUB)
-assert KID == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k", KID  # RFC 8037 appendix A.3
+THUMBPRINT = jwk_thumbprint(PUB)
+assert THUMBPRINT == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k", THUMBPRINT  # RFC 8037 appendix A.3
+# A Data Plane seals its evidence under its `data.attest` ring: the kid is `<ring>:<thumbprint>`,
+# the one form a published key is selected by.
+KID = "data.attest:" + THUMBPRINT
 
 def jcs(value):
     # RFC 8785 for the values used here: ASCII strings, non-negative integers, objects, arrays,
@@ -57,7 +60,7 @@ out = {
     "comment": [
         "Golden vectors of today's evidence and stream formats (WP-0.7); the head statement's are in notp.json (WP-7.1). Computed independently of the Rust codecs, from the published rules; every codec crate reproduces them.",
         "A vector changes only with a protocol version. Target formats are frozen by the packages that design them (status.md, Deferred format freezes).",
-        "Signing key: RFC 8032 section 7.1 test 1 (`seed`), Ed25519, deterministic; `kid` is its RFC 7638 thumbprint (RFC 8037 appendix A.3).",
+        "Signing key: RFC 8032 section 7.1 test 1 (`seed`), Ed25519, deterministic; `kid` is `data.attest:` and its RFC 7638 thumbprint (RFC 8037 appendix A.3), the ring that seals a Data Plane's evidence.",
     ],
     "key": {"seed": SEED.hex(), "public": PUB.hex(), "kid": KID},
 }

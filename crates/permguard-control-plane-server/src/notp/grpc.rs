@@ -310,10 +310,10 @@ mod tests {
 
     use permguard_core::Disclosure;
     use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
-    use permguard_core::keys::KeyManager as _;
+
     use permguard_host::composition::Authorization;
     use permguard_std::catalog::FileCatalog;
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use tonic::Request;
 
     use super::*;
@@ -324,17 +324,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("permguard-notp-grpc-authz-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let keys = Arc::new(DirectoryKeyManager::new(
-            root.join("keys"),
-            KeyPolicy {
-                publish_ahead: Duration::ZERO,
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(3600),
-            },
-        ));
-        keys.maintain().expect("the ring publishes");
-        keys.maintain().expect("the ring activates");
+        let keys = Arc::new(TestRing::new("control.attest"));
         let keys = crate::testing::head_signer_for_tests(keys);
         NotpFacade::new(
             Arc::new(FileCatalog::new(root.join("zones"))),

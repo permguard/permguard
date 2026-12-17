@@ -78,4 +78,4 @@ permguard-conformance.workspace = true
 permguard-data-plane = { workspace = true, features = ["sync", "decision-evidence", "event-evidence"] }
 ring.workspace = true
 # The file catalog and the key manager the tests compose stores and Host handles with.
-permguard-std = { workspace = true, features = ["catalog", "keys"] }
+permguard-std = { workspace = true, features = ["catalog", "keys", "test-support"] }

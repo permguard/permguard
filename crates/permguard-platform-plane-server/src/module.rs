@@ -12,12 +12,16 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 
 use permguard_core::PlaneContext;
+use permguard_core::planes::discovery::{PlaneId, plane_http_base};
 use permguard_core::planes::settings::{PlaneSettingKeys, platform_plane_settings};
 use permguard_core::platform::PlatformPlaneConfig;
 use permguard_host::platform::document::{API_PATH, WELL_KNOWN_PATH};
 use permguard_platform_plane::{COMPONENT, PLANE, Platform};
 use permguard_server::PlaneModule;
 use permguard_server::plane::PlaneSection;
+
+/// The path of a Plane's discovery document.
+const SERVER_CONFIGURATION: &str = "/.well-known/server-configuration";
 
 /// What every answer of this Plane is built from.
 struct Served {
@@ -26,6 +30,8 @@ struct Served {
     version: String,
     commit: String,
     health: permguard_core::PlaneHealth,
+    /// Where its listener is reached, the base of the document it publishes.
+    base: Option<String>,
 }
 
 /// The Platform Plane module.
@@ -90,6 +96,7 @@ impl PlatformPlaneModule {
                         String::new()
                     },
                     health: context.health(),
+                    base: plane_http_base(config, PlaneId::PLATFORM),
                 }))
             })
             .clone()
@@ -103,6 +110,24 @@ async fn document(State(served): State<Arc<Served>>) -> Response {
         served.platform.document().to_vec(),
     )
         .into_response()
+}
+
+/// Its discovery document, as every Plane's: who it is and its phase, its transports, and where its
+/// document is, so `discover` reaches it from the Host's registry or from its own address.
+async fn configuration(State(served): State<Arc<Served>>) -> Response {
+    let mut document = serde_json::json!({
+        "plane": COMPONENT,
+        "state": served.health.phase().as_str(),
+        "identifier": served.platform.record().platform().to_string(),
+        "transports": { "http": true, "grpc": false },
+    });
+    if let (Some(base), Some(members)) = (&served.base, document.as_object_mut()) {
+        members.insert(
+            "platform_endpoint".to_owned(),
+            format!("{base}{WELL_KNOWN_PATH}").into(),
+        );
+    }
+    axum::Json(document).into_response()
 }
 
 async fn info(State(served): State<Arc<Served>>) -> Response {
@@ -172,7 +197,11 @@ impl PlaneModule for PlatformPlaneModule {
     /// Served without a token, as discovery documents are, so a Host or a client finds the
     /// Authority Plane before it holds one.
     fn open_paths(&self) -> Vec<String> {
-        vec![WELL_KNOWN_PATH.to_owned(), API_PATH.to_owned()]
+        vec![
+            WELL_KNOWN_PATH.to_owned(),
+            API_PATH.to_owned(),
+            SERVER_CONFIGURATION.to_owned(),
+        ]
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
@@ -182,6 +211,7 @@ impl PlaneModule for PlatformPlaneModule {
         Router::new()
             .route(WELL_KNOWN_PATH, get(document))
             .route(API_PATH, get(document))
+            .route(SERVER_CONFIGURATION, get(configuration))
             .route("/", get(info))
             .route("/version", get(info))
             .route("/health", get(health))

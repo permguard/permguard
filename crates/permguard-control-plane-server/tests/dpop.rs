@@ -18,7 +18,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::operations;
 use permguard_core::config::SETTING_WORKING_DIR;
-use permguard_core::keys::KeyManager as _;
 use permguard_core::{Catalog as _, Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_host::authz::PrincipalMapper;
 use permguard_host::authz::dpop::{thumbprint, token_hash};
@@ -151,17 +150,9 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
     catalog
         .create_zone("billing", permguard_core::identifier::Tenant::Application)
         .expect("billing");
-    let keys = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-        dir.join("keys/control"),
-        permguard_std::keys::KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
+    let keys = Arc::new(permguard_std::keys::testing::TestRing::new(
+        "control.attest",
     ));
-    keys.maintain().expect("published");
-    keys.maintain().expect("activated");
     let held = permguard_host::storage::volume::Volume::claim(
         dir,
         permguard_core::assurance::AssuranceProfile::Development,

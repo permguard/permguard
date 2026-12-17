@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-use permguard_core::{Config, Pseudonymizer, Realm};
+use permguard_core::{Config, Pseudonymizer};
 use permguard_host::identity::witness::files::FileVersionWitnesses;
 use permguard_host::identity::witness::{self, HostScope, VersionWitnesses, Witnessed};
 
@@ -39,7 +39,7 @@ const WITNESS_INPUT: &str = "permguard:audit-pseudonym-key-witness";
 
 /// Returns where a deployment on the file backend keeps its server's witnesses.
 pub fn witness_path(config: &Config) -> PathBuf {
-    FileVersionWitnesses::path_below(config.working_dir(), None)
+    FileVersionWitnesses::path_below(config.working_dir())
 }
 
 /// Refuses to start when the *server's* pseudonymisation key version now means a different key.
@@ -49,7 +49,7 @@ pub fn check(
     witnesses: &dyn VersionWitnesses,
     pseudonymizer: Option<&dyn Pseudonymizer>,
 ) -> Result<()> {
-    check_in(witnesses, None, pseudonymizer, None)
+    check_in(witnesses, pseudonymizer, None)
 }
 
 /// [`check`] for the Host `scope` names (BUG-0079): a key version is witnessed per Host, so the
@@ -60,39 +60,12 @@ pub fn check_for(
     pseudonymizer: Option<&dyn Pseudonymizer>,
     scope: &HostScope,
 ) -> Result<()> {
-    check_in(witnesses, None, pseudonymizer, Some(scope))
+    check_in(witnesses, pseudonymizer, Some(scope))
 }
 
-/// The same guard for one realm, against the realm's own witness.
-///
-/// A realm's key is its own, so its witness is its own too: a version that means one key in realm A
-/// and another in realm B is not a mismatch, and must not read as one. A realm whose key changed
-/// without its version changing refuses the start with the realm named — a mis-rotation that would
-/// silently corrupt a realm's trail is a configuration error to fix, not a fault to serve through.
-pub fn check_realm(
-    witnesses: &dyn VersionWitnesses,
-    realm: &Realm,
-    scope: Option<&HostScope>,
-) -> Result<()> {
-    check_in(
-        witnesses,
-        Some(realm.name()),
-        realm.pseudonymizer().map(|policy| policy.as_ref()),
-        scope,
-    )
-    .with_context(|| {
-        format!(
-            "checking the pseudonymisation key of the realm `{}`",
-            realm.name()
-        )
-    })
-}
-
-/// Refuses to start when a key version of `realm`, the server's own when `None`, now means a
-/// different key than it did.
+/// Refuses to start when a key version now means a different key than it did.
 fn check_in(
     witnesses: &dyn VersionWitnesses,
-    realm: Option<&str>,
     pseudonymizer: Option<&dyn Pseudonymizer>,
     scope: Option<&HostScope>,
 ) -> Result<()> {
@@ -106,7 +79,7 @@ fn check_in(
     // Checked and recorded in one step of the store: two starts never both record a version.
     let mut outcome = Witnessed::Holds;
     witnesses
-        .update(realm, &mut |recorded| {
+        .update(&mut |recorded| {
             let (checked, changed) =
                 witness::check(recorded, &version, &witness, scope, |held, now| held == now);
             outcome = checked;
@@ -122,7 +95,7 @@ fn check_in(
              per-Host, per-resource pseudonyms (WP-3.3) the key is the same and its derivation is \
              not: raise the version (`v2` after `v1`). If this has genuinely never written a \
              record under `{version}`, remove {} and start again.",
-            witnesses.place(realm)
+            witnesses.place()
         );
     }
     Ok(())

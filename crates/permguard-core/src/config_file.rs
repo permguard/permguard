@@ -5,8 +5,7 @@
 //!
 //! The binary never looks for a configuration file on its own. The path always arrives as the
 //! positional argument of the invocation, so a container or orchestrator supplies its own default
-//! through the command it runs. The file may in turn name a directory of one-realm files
-//! (`realms_from`); those are read here too, as part of loading the file that named them.
+//! through the command it runs.
 //!
 //! Sections this crate does not know about are kept, not rejected: a build that adds capabilities
 //! claims its own sections by name and reads them back with [`ConfigFile::section`]. Whatever nobody
@@ -14,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -73,7 +72,6 @@ use crate::config::{
     SETTING_PLATFORM_URL, SETTING_REVOCATION_MAX_STALENESS, SETTING_REVOCATION_REFRESH,
     SETTING_TENANTS_FENCE_ACK_TIMEOUT,
 };
-use crate::realm::{RealmInput, TrustedAttesterConfig};
 
 /// The section names this crate parses into typed settings.
 const KNOWN_SECTIONS: [&str; 21] = [
@@ -138,7 +136,7 @@ pub struct ConfigFile {
     #[serde(default)]
     membership: MembershipSection,
     /// The record-keeping subsystem — the keys that seal a trail, the trail itself, and the secret
-    /// that pseudonymises it. These are the server's own, and the defaults every realm inherits.
+    /// that pseudonymises it: the server's own.
     #[serde(default)]
     operations: OperationsSection,
     /// The NOTP transfer bounds of the git-like store the control plane serves.
@@ -175,25 +173,14 @@ pub struct ConfigFile {
     #[serde(default)]
     inventory: InventoryPlaneSection,
     /// The Host's storage volume: what the operator declares about it, the qualified tuples, the
-    /// compatibility mode and the safety floors. Structured, so carried from the file only, like
-    /// `realms`; read with [`ConfigFile::volume`].
+    /// compatibility mode and the safety floors. Structured, so carried from the file only; read
+    /// with [`ConfigFile::volume`].
     #[serde(default)]
     storage: StorageSection,
     /// The service objectives the deployment declares (TS-5): structured, carried from the file
     /// only, read with [`ConfigFile::objectives`].
     #[serde(default)]
     objectives: crate::objectives::ObjectivesSection,
-    /// The issuers this deployment hosts. A list, not a flat setting, so it is carried as structured
-    /// configuration rather than through the layered key/value pipeline — realms come from the file
-    /// (and, later, a database), never from a single environment variable.
-    #[serde(default)]
-    realms: Vec<RealmSection>,
-    /// A directory of one-realm files, loaded after the list above. File-only for the same reason
-    /// `realms` is: which issuers exist is structured configuration, never an environment variable.
-    /// The path resolves against this file's own directory — realm files are configuration, and they
-    /// travel with the file that names them.
-    #[serde(default, alias = "realmsFrom")]
-    realms_from: Option<String>,
     /// Sections outside the typed ones, kept verbatim for whoever claims them.
     #[serde(flatten)]
     sections: BTreeMap<String, Value>,
@@ -347,128 +334,6 @@ struct FloorsSection {
     maintenance_inodes: Option<String>,
 }
 
-/// One realm as the file declares it, before resolution.
-///
-/// `name` has no default: a realm without a name is a realm nothing can be routed to, and serde
-/// refuses the file rather than inventing one. Every other field — and every nested block — is
-/// optional: what a realm does not state, it inherits from the server. The blocks mirror the
-/// server's own sections, so a realm overriding its rotation reads exactly like the server setting it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmSection {
-    name: String,
-    /// How long the PIC Tokens this realm issues stay valid, e.g. `1h`, `30m`.
-    #[serde(default, alias = "tokenLifetime")]
-    token_lifetime: Option<String>,
-    /// How long cached IdP/attester JWKS remain usable after refresh starts failing.
-    #[serde(default, alias = "keyCacheStaleFor")]
-    key_cache_stale_for: Option<String>,
-    /// Which algorithm this realm signs with: `EdDSA` (default) or `ES256`.
-    #[serde(default, alias = "tokenSigningAlgorithm")]
-    token_signing_algorithm: Option<String>,
-    #[serde(default)]
-    issuer: Option<String>,
-    /// Whether this realm appears in the server's public catalogue. Absent means no.
-    #[serde(default)]
-    listed: Option<String>,
-    /// The realm's token-signing keys — what it signs the tokens it issues with. Its own ring.
-    #[serde(default)]
-    keys: RealmKeysSection,
-    /// The realm's override of the shared `operations` block: the keys that seal its trail, the trail
-    /// itself, and its pseudonymisation. Any field absent inherits the server's `operations`.
-    #[serde(default)]
-    operations: RealmOperationsSection,
-    /// Realm-scoped trusted Proof-of-Relationship attestation issuers.
-    #[serde(default)]
-    attesters: Vec<TrustedAttesterSection>,
-}
-
-/// One trusted attestation issuer exactly as the file declares it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TrustedAttesterSection {
-    id: String,
-    issuer: String,
-    jwks_uri: String,
-    #[serde(default)]
-    proof_types: Vec<String>,
-    #[serde(default)]
-    formats: Vec<String>,
-}
-
-impl TrustedAttesterSection {
-    fn to_input(&self) -> TrustedAttesterConfig {
-        TrustedAttesterConfig {
-            id: self.id.clone(),
-            issuer: self.issuer.clone(),
-            jwks_uri: self.jwks_uri.clone(),
-            proof_types: self.proof_types.clone(),
-            formats: self.formats.clone(),
-        }
-    }
-}
-
-/// A realm's override of the shared `operations` block. Each sub-block mirrors the server's, so a
-/// realm overriding its audit retention reads exactly like the server setting it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmOperationsSection {
-    #[serde(default)]
-    keys: RealmKeysSection,
-    #[serde(default)]
-    audit: RealmAuditSection,
-    #[serde(default)]
-    secrets: RealmSecretsSection,
-}
-
-/// A realm's override of the signing-key lifecycle. Any field absent inherits the server's.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmKeysSection {
-    #[serde(default)]
-    enabled: Option<String>,
-    #[serde(default)]
-    publish_ahead: Option<String>,
-    #[serde(default)]
-    rotate_every: Option<String>,
-    #[serde(default)]
-    retain: Option<String>,
-}
-
-/// A realm's override of its audit trail. Any field absent inherits the server's.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmAuditSection {
-    #[serde(default)]
-    sink: Option<String>,
-    #[serde(default)]
-    retention: Option<String>,
-    #[serde(default)]
-    pseudonym: RealmPseudonymSection,
-}
-
-/// A realm's override of how audit subjects are pseudonymised.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmPseudonymSection {
-    #[serde(default)]
-    enabled: Option<String>,
-    #[serde(default)]
-    key_ref: Option<String>,
-    #[serde(default)]
-    key_version: Option<String>,
-}
-
-/// A realm's override of where its secrets come from. Any field absent inherits the server's.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmSecretsSection {
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
-    env_prefix: Option<String>,
-}
-
 /// Listener addresses for the user-facing public surface.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -484,9 +349,8 @@ struct PublicSection {
     /// How much an error says about the inside: `full` or `minimal`. Unset, development mode decides.
     #[serde(default)]
     error_detail: Option<String>,
-    /// The public URL this deployment is reached at. Stated, never inferred from a proxy header. It
-    /// is the base a realm's `issuer` defaults to (`{url}/realms/<name>`) and, when it carries
-    /// a path, what the surface's mount prefix is derived from. The server issues nothing, so this is
+    /// The public URL this deployment is reached at. Stated, never inferred from a proxy header.
+    /// When it carries a path, it is what the surface's mount prefix is derived from. The server issues nothing, so this is
     /// a public *address*, not a token issuer.
     #[serde(default)]
     url: Option<String>,
@@ -628,8 +492,7 @@ struct LimitsSection {
 
 /// The record-keeping subsystem: the ring that seals a trail, the trail, and the pseudonym secret.
 ///
-/// One block at the top level is the server's own and the default every realm inherits; a realm's
-/// `operations` override has the same shape.
+/// One block at the top level, the server's own.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OperationsSection {
@@ -1191,11 +1054,8 @@ impl ConfigFile {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading the configuration file {}", path.display()))?;
 
-        let mut file = Self::parse(&text)
-            .with_context(|| format!("parsing the configuration file {}", path.display()))?;
-        file.gather_realms_from(path)?;
-
-        Ok(file)
+        Self::parse(&text)
+            .with_context(|| format!("parsing the configuration file {}", path.display()))
     }
 
     /// Parses configuration-file text.
@@ -1272,98 +1132,6 @@ impl ConfigFile {
                     value,
                 )?;
             }
-        }
-
-        Ok(())
-    }
-
-    /// Reads the one-realm files in the directory `realms_from` names, appending each to `realms`.
-    ///
-    /// Every file is one complete realm — the same shape as one `realms:` entry — and is named after
-    /// it, so the directory listing is the realm listing. Files load in name order, after the realms
-    /// declared inline. Anything surprising refuses to start naming the culprit: a directory that is
-    /// not there, a file that does not parse, a file named one thing declaring another, a name
-    /// already taken, or a visible entry that is not a realm file at all. Hidden entries are the one
-    /// exception — editors and file managers drop them everywhere — and are ignored.
-    fn gather_realms_from(&mut self, config_path: &Path) -> Result<()> {
-        let Some(named) = self.realms_from.clone() else {
-            return Ok(());
-        };
-
-        // Relative to the configuration file, not the working directory: realm files are
-        // configuration, and they travel with the file that names them.
-        let directory = match config_path.parent() {
-            Some(parent) if parent != Path::new("") => parent.join(&named),
-            _ => PathBuf::from(&named),
-        };
-
-        let entries = fs::read_dir(&directory)
-            .with_context(|| format!("reading the realms directory {}", directory.display()))?;
-
-        let mut files = Vec::new();
-        for entry in entries {
-            let entry = entry
-                .with_context(|| format!("reading the realms directory {}", directory.display()))?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-
-            if name.starts_with('.') {
-                continue;
-            }
-
-            let path = entry.path();
-            let is_realm_file = path.is_file()
-                && matches!(
-                    path.extension().and_then(|extension| extension.to_str()),
-                    Some("yml" | "yaml")
-                );
-            if !is_realm_file {
-                bail!(
-                    "the realms directory {} contains `{name}`, which is not a realm file: every \
-                     visible entry is one realm, `<name>.yml`",
-                    directory.display()
-                );
-            }
-
-            files.push(path);
-        }
-
-        // Name order, so the directory contributes realms the way its listing reads.
-        files.sort();
-
-        for path in files {
-            let text = fs::read_to_string(&path)
-                .with_context(|| format!("reading the realm file {}", path.display()))?;
-            let realm: RealmSection = serde_norway::from_str(&text)
-                .with_context(|| format!("parsing the realm file {}", path.display()))?;
-
-            let stem = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if realm.name != stem {
-                bail!(
-                    "the realm file {} declares a realm named `{}`: a realm file is named after its \
-                     realm, so the directory listing is the realm listing",
-                    path.display(),
-                    realm.name
-                );
-            }
-
-            if self
-                .realms
-                .iter()
-                .any(|existing| existing.name == realm.name)
-            {
-                bail!(
-                    "the realm file {} declares `{}` again: a realm name has to be unique, because \
-                     it is what decides whose keys sign and whose trail records",
-                    path.display(),
-                    realm.name
-                );
-            }
-
-            self.realms.push(realm);
         }
 
         Ok(())
@@ -2207,45 +1975,6 @@ impl ConfigFile {
         })
     }
 
-    /// Returns the realms this file declares, as raw overrides to be resolved against the server.
-    ///
-    /// No value is parsed here — a duration or a boolean is read by the same rules the server uses,
-    /// which live where the server configuration is resolved. This only carries what the file said,
-    /// in the file's order, so the catalogue and the log list realms the way an operator wrote them.
-    pub fn realms(&self) -> Vec<RealmInput> {
-        self.realms
-            .iter()
-            .map(|realm| RealmInput {
-                token_lifetime: realm.token_lifetime.clone(),
-                key_cache_stale_for: realm.key_cache_stale_for.clone(),
-                token_signing_algorithm: realm.token_signing_algorithm.clone(),
-                name: realm.name.clone(),
-                issuer: realm.issuer.clone(),
-                listed: realm.listed.clone(),
-                token_keys_enabled: realm.keys.enabled.clone(),
-                token_keys_publish_ahead: realm.keys.publish_ahead.clone(),
-                token_keys_rotate_every: realm.keys.rotate_every.clone(),
-                token_keys_retain: realm.keys.retain.clone(),
-                operations_keys_enabled: realm.operations.keys.enabled.clone(),
-                operations_keys_publish_ahead: realm.operations.keys.publish_ahead.clone(),
-                operations_keys_rotate_every: realm.operations.keys.rotate_every.clone(),
-                operations_keys_retain: realm.operations.keys.retain.clone(),
-                audit_sink: realm.operations.audit.sink.clone(),
-                audit_retention: realm.operations.audit.retention.clone(),
-                audit_pseudonym_enabled: realm.operations.audit.pseudonym.enabled.clone(),
-                audit_pseudonym_key_ref: realm.operations.audit.pseudonym.key_ref.clone(),
-                audit_pseudonym_key_version: realm.operations.audit.pseudonym.key_version.clone(),
-                secrets_provider: realm.operations.secrets.provider.clone(),
-                secrets_env_prefix: realm.operations.secrets.env_prefix.clone(),
-                trusted_attesters: realm
-                    .attesters
-                    .iter()
-                    .map(TrustedAttesterSection::to_input)
-                    .collect(),
-            })
-            .collect()
-    }
-
     /// Returns every section outside the typed ones, in file-independent order.
     pub fn extra_sections(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.sections
@@ -2837,41 +2566,19 @@ mod tests {
     }
 
     #[test]
-    fn test_realm_key_cache_stale_window_is_read() {
-        let file = ConfigFile::parse(
-            "realms:\n  - name: acme\n    tokenLifetime: 1h\n    keyCacheStaleFor: 10m\n",
-        )
-        .expect("the file parses");
-
-        assert_eq!(file.realms()[0].key_cache_stale_for.as_deref(), Some("10m"));
-    }
-
-    #[test]
-    fn test_the_realm_exchange_settings_are_refused_by_name() {
-        // No external token is exchanged (CL Authority Plane, cloud identities only through
-        // SPIRE): a realm's exchange profiles and the expiry policy of an exchange are removed,
-        // and a file that still names one stops naming it.
+    fn test_the_realm_settings_are_refused_by_name() {
+        // A realm was an issuer this server hosted; the Authority Plane issues every token now,
+        // and a file that still declares realms stops naming the section.
         for (setting, file) in [
-            (
-                "exchange_profiles",
-                "realms:\n  - name: acme\n    exchange_profiles: []\n",
-            ),
-            (
-                "tokenInitialExpiryPolicy",
-                "realms:\n  - name: acme\n    tokenInitialExpiryPolicy: oauth\n",
-            ),
-            (
-                "token_initial_expiry_policy",
-                "realms:\n  - name: acme\n    token_initial_expiry_policy: pic\n",
-            ),
+            ("realms", "realms:\n  - name: acme\n"),
+            ("realms_from", "realms_from: realms.d\n"),
+            ("realmsFrom", "realmsFrom: realms.d\n"),
         ] {
             let error = ConfigFile::parse(file)
+                .and_then(|file| file.reject_unknown_sections([]))
                 .expect_err("a removed setting is refused")
                 .to_string();
-            assert!(
-                error.contains("unknown field") && error.contains(setting),
-                "{setting}: {error}"
-            );
+            assert!(error.contains(setting), "{setting}: {error}");
         }
     }
 
@@ -3017,148 +2724,6 @@ mod tests {
             .expect_err("a missing file is an error");
 
         assert!(format!("{error:#}").contains("/nonexistent/permguard/config.yml"));
-    }
-
-    /// A scratch root of this test's own, never shared with a previous run.
-    ///
-    /// Unique per call, deliberately: a deterministic path is a path a killed
-    /// run leaves behind — sometimes as something that is not a directory —
-    /// and the next run then fails on the leftover rather than on the code
-    /// under test. Uniqueness costs nothing and removes the whole class.
-    fn scratch_root(case: &str) -> PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or_default();
-        let root = std::env::temp_dir().join(format!(
-            "permguard-realms-from-{case}-{}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).expect("creating the scratch root");
-
-        root
-    }
-
-    /// Writes a configuration naming `realms_from: realms.d`, plus one file per `(name, text)` in
-    /// that directory, in a scratch root of its own. Returns the configuration file's path.
-    fn realms_from_fixture(case: &str, realm_files: &[(&str, &str)], config_body: &str) -> PathBuf {
-        let root = scratch_root(case);
-        fs::create_dir_all(root.join("realms.d")).expect("creating the realms directory");
-
-        for (name, text) in realm_files {
-            fs::write(root.join("realms.d").join(name), text).expect("writing a realm file");
-        }
-
-        let config = root.join("config.yml");
-        fs::write(&config, format!("realms_from: realms.d\n{config_body}"))
-            .expect("writing the configuration under test");
-
-        config
-    }
-
-    #[test]
-    fn test_realm_files_load_in_name_order_after_the_inline_realms() {
-        // Two spellings, one list: the inline realms first, then the directory's in name order —
-        // deterministic, so the catalogue never depends on what order a filesystem feels like.
-        let config = realms_from_fixture(
-            "order",
-            &[
-                ("beta.yml", "name: beta\n"),
-                ("alpha.yml", "name: alpha\ntoken_lifetime: 2h\n"),
-            ],
-            "realms:\n  - name: acme\n",
-        );
-
-        let realms = ConfigFile::load(&config).expect("the file loads").realms();
-
-        let names: Vec<&str> = realms.iter().map(|realm| realm.name.as_str()).collect();
-        assert_eq!(names, ["acme", "alpha", "beta"]);
-        assert_eq!(realms[1].token_lifetime.as_deref(), Some("2h"));
-    }
-
-    #[test]
-    fn test_a_realm_file_is_named_after_the_realm_it_declares() {
-        // The directory listing is the realm listing. A file named one thing declaring another
-        // makes the listing lie, so it is refused rather than trusted.
-        let config = realms_from_fixture("misnamed", &[("acme.yml", "name: globex\n")], "");
-
-        let error = ConfigFile::load(&config).expect_err("the mismatch is an error");
-
-        let message = format!("{error:#}");
-        assert!(message.contains("acme.yml"), "{message}");
-        assert!(message.contains("globex"), "{message}");
-    }
-
-    #[test]
-    fn test_a_realm_declared_inline_and_as_a_file_is_refused() {
-        let config = realms_from_fixture(
-            "duplicate",
-            &[("acme.yml", "name: acme\n")],
-            "realms:\n  - name: acme\n",
-        );
-
-        let error = ConfigFile::load(&config).expect_err("the duplicate is an error");
-
-        let message = format!("{error:#}");
-        assert!(message.contains("acme"), "{message}");
-        assert!(message.contains("unique"), "{message}");
-    }
-
-    #[test]
-    fn test_a_missing_realms_directory_is_an_error() {
-        // The file names a directory that is not there: the configuration lies about the
-        // deployment, and a lie is refused rather than quietly shrugged into zero realms.
-        let root = scratch_root("missing");
-        let config = root.join("config.yml");
-        fs::write(&config, "realms_from: realms.d\n").expect("writing the configuration");
-
-        let error = ConfigFile::load(&config).expect_err("the missing directory is an error");
-
-        assert!(format!("{error:#}").contains("realms.d"));
-    }
-
-    #[test]
-    fn test_a_realm_file_that_does_not_parse_is_named_in_the_error() {
-        let config = realms_from_fixture(
-            "unparsable",
-            &[("acme.yml", "name: acme\nno_such_field: 1\n")],
-            "",
-        );
-
-        let error = ConfigFile::load(&config).expect_err("the unknown field is an error");
-
-        assert!(format!("{error:#}").contains("acme.yml"));
-    }
-
-    #[test]
-    fn test_a_stray_file_in_the_realms_directory_is_refused() {
-        // A visible entry that is not a realm file would be a realm the listing shows and the
-        // server ignores — the silent kind of wrong. Refused, naming it.
-        let config = realms_from_fixture(
-            "stray",
-            &[("acme.yml", "name: acme\n"), ("notes.txt", "scratch\n")],
-            "",
-        );
-
-        let error = ConfigFile::load(&config).expect_err("the stray file is an error");
-
-        assert!(format!("{error:#}").contains("notes.txt"));
-    }
-
-    #[test]
-    fn test_hidden_entries_in_the_realms_directory_are_ignored() {
-        // Editors and file managers drop hidden files everywhere; a lab that refuses to start over
-        // a .DS_Store is not strict, it is broken.
-        let config = realms_from_fixture(
-            "hidden",
-            &[("acme.yml", "name: acme\n"), (".DS_Store", "junk")],
-            "",
-        );
-
-        let realms = ConfigFile::load(&config).expect("the file loads").realms();
-
-        assert_eq!(realms.len(), 1);
-        assert_eq!(realms[0].name, "acme");
     }
 
     #[test]

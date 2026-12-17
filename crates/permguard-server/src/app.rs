@@ -20,7 +20,7 @@ use anyhow::Result;
 
 use permguard_core::{
     AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigSection, Metrics, ProductIdentity,
-    Realm, RealmConfig, SecretStore, ServerHost, Service, Storage, Value,
+    SecretStore, ServerHost, Service, Storage, Value,
 };
 
 use permguard_runtime::Composition;
@@ -356,20 +356,6 @@ impl App {
         F: Fn(&Config) -> Result<Option<Arc<dyn AuditSink>>> + Send + Sync + 'static,
     {
         self.composition = self.composition.with_audit_factory(factory);
-
-        self
-    }
-
-    /// Supplies how this build assembles one realm from its resolved configuration.
-    ///
-    /// A build that composes this can host realms; one that does not, cannot — and if a configuration
-    /// declares a realm anyway, [`App::realms_for`] refuses to start rather than silently hosting
-    /// none, because a realm nobody serves is a client's token nobody will verify.
-    pub fn with_realm_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(&Config, &RealmConfig) -> Result<Realm> + Send + Sync + 'static,
-    {
-        self.composition = self.composition.with_realm_factory(factory);
 
         self
     }

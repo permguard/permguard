@@ -179,40 +179,6 @@ fn plaintext_key_custody_is_published_in_development_and_refused_from_production
     }
 }
 
-/// A realm's rings are key rings too: its token ring is on by default, so a realm under
-/// `production` is refused until custody providers exist (WP-3.2), and published under
-/// `development`.
-#[test]
-fn a_realm_key_ring_is_plaintext_custody_too() {
-    let realm = permguard_core::realm::RealmInput {
-        name: "acme".to_owned(),
-        issuer: Some("https://acme.example.com".to_owned()),
-        token_keys_publish_ahead: Some("1h".to_owned()),
-        token_keys_rotate_every: Some("30d".to_owned()),
-        token_keys_retain: Some("400d".to_owned()),
-        token_lifetime: Some("1h".to_owned()),
-        ..permguard_core::realm::RealmInput::default()
-    };
-    let production = config(&[(SETTING_ASSURANCE_PROFILE, "production")])
-        .with_realms([realm.clone()])
-        .expect("the realm resolves");
-    assert_eq!(
-        production.relaxations_in_force(),
-        vec![Relaxation::CustodyPlaintext]
-    );
-    assert!(refusal(&production).contains("custody.plaintext"));
-    let development = config(&[(SETTING_ASSURANCE_PROFILE, "development")])
-        .with_realms([realm])
-        .expect("the realm resolves");
-    assert_eq!(
-        development
-            .assurance()
-            .report(&development.relaxations_in_force())
-            .relaxations,
-        vec!["custody.plaintext"]
-    );
-}
-
 /// Row `experimental runtimes`: opted into below `regulated`, never served at it.
 #[test]
 fn an_experimental_runtime_is_never_opted_into_under_regulated() {

@@ -193,9 +193,7 @@ impl Signed {
         }
         let key = keys
             .iter()
-            .find(|candidate| {
-                permguard_objects::crypto::thumbprint::selects(candidate, &protected.kid)
-            })
+            .find(|candidate| candidate.kid == protected.kid)
             .ok_or_else(|| EnvelopeError::UnknownKey(protected.kid.clone()))?;
         let public = B64
             .decode(&key.x)

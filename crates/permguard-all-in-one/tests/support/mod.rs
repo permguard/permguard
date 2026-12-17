@@ -5,37 +5,34 @@
 //! (`req1-iam-community.md` Platform Plane, Configure), and the Hosts of a partition run as
 //! processes of their own ([`hosts`]).
 
-#![allow(dead_code)]
-
 pub mod hosts;
 
 /// The identifier of the Platform Plane the tests run.
 pub const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
 
-/// The configuration's `platform` and `platformPlane` sections: the Platform Plane on `port`,
-/// served by this process with its development attestation, naming the Authority Plane at
-/// `authority`, and the Host reading it there under the volume's local authority. The process
-/// runs it when `runtime.planes` names `platform`.
-pub fn platform(port: u16, authority: &str) -> String {
-    platform_naming(
-        port,
-        authority,
-        ("audit-plane.localhost", 9443),
-        ("localhost", 10443),
-        5445,
-    )
+/// Where the Platform Plane names the Audit Plane and the Inventory Plane: the host name and port
+/// each one's listener serves, and the Peer API of their Host.
+pub struct Shared<'a> {
+    pub audit: (&'a str, u16),
+    pub inventory: (&'a str, u16),
+    pub peer: u16,
 }
 
-/// [`platform`], naming the Audit Plane and the Inventory Plane at the host names and ports
-/// their listeners serve, and their Host's Peer API on `peer`.
-pub fn platform_naming(
-    port: u16,
-    authority: &str,
-    audit: (&str, u16),
-    inventory: (&str, u16),
-    peer: u16,
-) -> String {
-    let shared = |name: &str, (host, port): (&str, u16)| {
+/// The Audit and Inventory Planes at the ports their shipped templates name.
+pub const SHARED: Shared<'static> = Shared {
+    audit: ("audit-plane.localhost", 9443),
+    inventory: ("localhost", 10443),
+    peer: 5445,
+};
+
+/// The configuration's `platform` and `platformPlane` sections: the Platform Plane on `port`,
+/// reached at `localhost`, served by this process with its development attestation, naming the
+/// Authority Plane at `authority` and the Audit and Inventory Planes where `shared` says, and the
+/// Host reading it there under the volume's local authority. The process runs it when `runtime.planes` names
+/// `platform`.
+pub fn platform(port: u16, authority: &str, shared: &Shared<'_>) -> String {
+    let peer = shared.peer;
+    let plane = |name: &str, (host, port): (&str, u16)| {
         format!(
             "  {name}:\n    identifier: permguard://localhost/global/local/{name}-plane\n    \
              peer: https://{name}-plane.localhost:{peer}\n    url: https://{host}:{port}\n    \
@@ -45,11 +42,11 @@ pub fn platform_naming(
     format!(
         "platform:\n  url: https://localhost:{port}\n  identifier: {PLATFORM_PLANE}\n  \
          anchor: tls/ca.pem\n\
-         platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port} }}\n  \
+         platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://localhost:{port}\" }}\n  \
          authority:\n    identifier: permguard://localhost/global/local/authority-plane\n    \
          url: {authority}\n{}{}",
         // The Audit Plane's listener serves its attestation, named by its own DNS name.
-        shared("audit", audit),
-        shared("inventory", inventory),
+        plane("audit", shared.audit),
+        plane("inventory", shared.inventory),
     )
 }

@@ -743,33 +743,29 @@ fn the_host_secrets_and_trust_are_imported_as_they_were() {
     );
 
     let versions = FileVersionWitnesses::new(&root);
-    for realm in [None, Some("acme")] {
-        versions
-            .update(realm, &mut |entries| {
-                entries.push(("v1".to_owned(), format!("{realm:?} one")));
-                entries.push(("v2".to_owned(), format!("{realm:?} two")));
-                true
-            })
-            .expect("kept");
-    }
+    versions
+        .update(&mut |entries| {
+            entries.push(("v1".to_owned(), "one".to_owned()));
+            entries.push(("v2".to_owned(), "two".to_owned()));
+            true
+        })
+        .expect("kept");
     let target = PostgresVersionWitnesses::new(database.clone());
-    for (realm, entries) in versions.export().expect("exported") {
-        target.import(realm.as_deref(), &entries).expect("imported");
-    }
-    for realm in [None, Some("acme")] {
-        let read = |store: &dyn VersionWitnesses| {
-            let mut held = Vec::new();
-            store
-                .update(realm, &mut |entries| {
-                    held.clone_from(entries);
-                    false
-                })
-                .expect("read");
-            held
-        };
-        assert_eq!(read(&target), read(&versions));
-        assert_eq!(read(&target).len(), 2);
-    }
+    target
+        .import(&versions.export().expect("exported"))
+        .expect("imported");
+    let read = |store: &dyn VersionWitnesses| {
+        let mut held = Vec::new();
+        store
+            .update(&mut |entries| {
+                held.clone_from(entries);
+                false
+            })
+            .expect("read");
+        held
+    };
+    assert_eq!(read(&target), read(&versions));
+    assert_eq!(read(&target).len(), 2);
 
     let authority = TestAuthority::new();
     let keys: KeptKeys = permguard_host::authz::authority::kept_keys(

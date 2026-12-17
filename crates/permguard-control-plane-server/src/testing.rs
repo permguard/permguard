@@ -140,24 +140,11 @@ pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))
 }
 
-/// A ring on disk under `root`, published and active, for a test that signs with it.
-pub fn ring_for_tests(root: &std::path::Path) -> TestRing {
-    use permguard_core::keys::KeyManager as _;
-
-    let keys = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-        root.join("keys"),
-        permguard_std::keys::KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain()
-        .unwrap_or_else(|error| unreachable!("the ring publishes: {error}"));
-    keys.maintain()
-        .unwrap_or_else(|error| unreachable!("the ring activates: {error}"));
-    keys
+/// A ring, its key active, for a test that signs with it.
+pub fn ring_for_tests() -> TestRing {
+    Arc::new(permguard_std::keys::testing::TestRing::new(
+        "control.attest",
+    ))
 }
 
 /// An export manifest signer over `keys`, composed as the Host's `host.operations`, for a test
@@ -420,7 +407,7 @@ pub mod exports {
         store
             .write_signature("main", b"a head statement")
             .expect("the statement");
-        let ring = super::ring_for_tests(&root.join("ring"));
+        let ring = super::ring_for_tests();
         Fixture {
             catalog,
             exports: Exports::new(

@@ -104,7 +104,7 @@ fn a_server_without_a_host_api_listener_still_presents_its_host() {
             host = host,
             control = control,
             data = data,
-            platform = support::platform(free_port(), "https://localhost:8443"),
+            platform = support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the configuration is written");

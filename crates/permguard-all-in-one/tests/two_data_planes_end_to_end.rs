@@ -161,7 +161,7 @@ fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_clu
                 } else {
                     "[platform, authority]"
                 },
-                &support::platform(platform, &authority_url)
+                &support::platform(platform, &authority_url, &support::SHARED)
             ),
             hosts::public(authority, "authority-plane", "none", "    "),
             if control {

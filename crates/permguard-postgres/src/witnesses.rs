@@ -61,8 +61,7 @@ impl WitnessStore for PostgresWitnesses {
     }
 }
 
-/// The witnesses of the pseudonym key versions of one database: the entries of the server and
-/// of each realm, in their order.
+/// The witnesses of the pseudonym key versions of one database, in their order.
 #[derive(Debug, Clone)]
 pub struct PostgresVersionWitnesses {
     database: Database,
@@ -95,22 +94,16 @@ impl PostgresWitnesses {
 }
 
 impl PostgresVersionWitnesses {
-    /// Writes the entries of `realm`, the server's own when `None`, as another backend held them:
-    /// the import of a volume (iteration 03, WP-27.6), into a database no server is using. A
-    /// scope already held refuses.
-    pub fn import(
-        &self,
-        realm: Option<&str>,
-        entries: &[(String, String)],
-    ) -> Result<usize, VersionsError> {
-        let scope = scope(realm);
+    /// Writes the entries as another backend held them: the import of a volume (iteration 03,
+    /// WP-27.6), into a database no server is using. Entries already held refuse.
+    pub fn import(&self, entries: &[(String, String)]) -> Result<usize, VersionsError> {
         self.database
             .write(|unit| {
                 for (position, (label, witness)) in entries.iter().enumerate() {
                     unit.execute(
                         "INSERT INTO permguard_version_witnesses (scope, position, label, witness)
                          VALUES ($1, $2, $3, $4)",
-                        &[&scope, &(position as i32), label, witness],
+                        &[&SCOPE, &(position as i32), label, witness],
                     )?;
                 }
                 Ok(entries.len())
@@ -119,17 +112,11 @@ impl PostgresVersionWitnesses {
     }
 }
 
-/// The key a scope's entries are kept under: the server's own, or a realm's.
-fn scope(realm: Option<&str>) -> String {
-    match realm {
-        None => "server".to_owned(),
-        Some(realm) => format!("realm/{realm}"),
-    }
-}
+/// The key the entries are kept under, in the table's `scope` column.
+const SCOPE: &str = "server";
 
 impl VersionWitnesses for PostgresVersionWitnesses {
-    fn update(&self, realm: Option<&str>, change: Change<'_>) -> Result<(), VersionsError> {
-        let scope = scope(realm);
+    fn update(&self, change: Change<'_>) -> Result<(), VersionsError> {
         // Asked again when the database could not serialize the update with another: it is then
         // given what that one kept.
         let change = RefCell::new(change);
@@ -139,7 +126,7 @@ impl VersionWitnesses for PostgresVersionWitnesses {
                     .query(
                         "SELECT label, witness FROM permguard_version_witnesses
                          WHERE scope = $1 ORDER BY position",
-                        &[&scope],
+                        &[&SCOPE],
                     )?
                     .into_iter()
                     .map(|row| (row.get(0), row.get(1)))
@@ -149,13 +136,13 @@ impl VersionWitnesses for PostgresVersionWitnesses {
                 }
                 unit.execute(
                     "DELETE FROM permguard_version_witnesses WHERE scope = $1",
-                    &[&scope],
+                    &[&SCOPE],
                 )?;
                 for (position, (label, witness)) in entries.iter().enumerate() {
                     unit.execute(
                         "INSERT INTO permguard_version_witnesses (scope, position, label, witness)
                          VALUES ($1, $2, $3, $4)",
-                        &[&scope, &(position as i32), label, witness],
+                        &[&SCOPE, &(position as i32), label, witness],
                     )?;
                 }
                 Ok(())
@@ -163,10 +150,7 @@ impl VersionWitnesses for PostgresVersionWitnesses {
             .map_err(|error| VersionsError(error.to_string()))
     }
 
-    fn place(&self, realm: Option<&str>) -> String {
-        format!(
-            "the rows of `{}` in `permguard_version_witnesses`",
-            scope(realm)
-        )
+    fn place(&self) -> String {
+        format!("the rows of `{SCOPE}` in `permguard_version_witnesses`")
     }
 }

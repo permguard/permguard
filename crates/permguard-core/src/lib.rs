@@ -59,7 +59,6 @@ pub mod planes;
 pub mod platform;
 pub mod proxies;
 pub mod pseudonym;
-pub mod realm;
 pub mod redact;
 pub mod secrets;
 pub mod security;
@@ -98,7 +97,6 @@ pub use metrics::{Aggregate, Kind, Label, Metric, Metrics, Reading, Recorder, Sa
 pub use peer::{ChannelBinding, PeerIdentity, PeerSessionsReport};
 pub use plane::{PlaneContext, PlaneHealth, PlaneTask};
 pub use pseudonym::Pseudonymizer;
-pub use realm::{PIC_PROFILE, Realm, RealmConfig, RealmInput, Realms, TrustedAttesterConfig};
 pub use redact::Masked;
 pub use secrets::{Secret, SecretProvider, SecretRef, SecretStore};
 pub use server::{

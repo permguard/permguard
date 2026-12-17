@@ -276,12 +276,10 @@ fn host(
             .export()
             .map_err(said)?;
     let target = pg::witnesses::PostgresVersionWitnesses::new(database.clone());
-    for (realm, entries) in &versions {
-        target
-            .import(realm.as_deref(), entries)
-            .map_err(said)
-            .context("importing the versions' witnesses")?;
-    }
+    target
+        .import(&versions)
+        .map_err(said)
+        .context("importing the versions' witnesses")?;
     imported.carried("version witnesses", versions.len());
 
     let held = permguard_host::authz::held::files::FileHeld::open(volume)?;

@@ -752,9 +752,9 @@ pub fn remove_on_volume(root: &std::path::Path, plane_id: PlaneId) -> Result<boo
     Ok(true)
 }
 
-/// The spaces a test lays out before its Host's first start (`test-support` only), so it knows
+/// The spaces a test lays out before its Host's first start (tests and `test-support` only), so it knows
 /// where a Plane's state is before the Plane opens it.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     use super::*;
 

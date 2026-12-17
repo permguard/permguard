@@ -636,7 +636,7 @@ sections:
       - crates/permguard-objects/src/crypto/thumbprint.rs
       - crates/permguard-host/src/keys/ring.rs
     tests:
-      - crates/permguard-objects/src/crypto/thumbprint.rs::test_a_legacy_kid_selects_only_the_key_whose_thumbprint_it_is
+      - crates/permguard-client/tests/verify_negative.rs::a_kid_selects_only_the_key_published_under_it
       - crates/permguard-objects/src/crypto/thumbprint.rs::test_the_key_set_digest_ignores_order_and_refuses_duplicates
       - crates/permguard-objects/src/crypto/thumbprint.rs::test_a_key_set_statement_decodes_only_in_its_closed_form
       - crates/permguard-host/tests/keys_vectors.rs::the_ring_records_are_the_bytes_the_independent_generator_computed
@@ -764,7 +764,7 @@ sections:
       - crates/permguard-objects/src/crypto/suite.rs::test_names_round_trip_on_every_wire
       - crates/permguard-host/src/keys/ring/tests.rs::the_private_half_is_destroyed_only_after_the_signings_in_flight
       - crates/permguard-host/src/keys/ring/tests.rs::a_revoked_key_leaves_the_set_at_once_and_an_active_one_is_replaced
-      - crates/permguard-objects/src/crypto/thumbprint.rs::test_a_legacy_kid_selects_only_the_key_whose_thumbprint_it_is
+      - crates/permguard-client/tests/verify_negative.rs::a_kid_selects_only_the_key_published_under_it
       - crates/permguard-host/src/secrets/tests.rs::a_root_is_at_least_256_bits_and_its_material_is_witnessed_per_version
   "1-architecture/4-architecture-server-host-keys.md#stores":
     paths:

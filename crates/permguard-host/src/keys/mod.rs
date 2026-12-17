@@ -30,7 +30,7 @@ use permguard_objects::crypto::suite::{SigningKey, Suite};
 use permguard_objects::crypto::thumbprint;
 use permguard_objects::digest::Digest;
 
-pub use permguard_objects::crypto::thumbprint::{is_thumbprint, selects};
+pub use permguard_objects::crypto::thumbprint::is_thumbprint;
 
 use slots::{Kind, SlotStore};
 

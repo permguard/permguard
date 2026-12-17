@@ -297,26 +297,16 @@ mod tests {
         (Arc::new(catalog), directory)
     }
 
-    /// A `control.attest` ring under `root`, with an active key or none.
+    /// A `control.attest` ring, with an active key or none.
     fn signer(
-        root: &Path,
         active: bool,
     ) -> permguard_host::composition::Signer<permguard_host::composition::HeadStatementV1> {
-        use permguard_core::keys::KeyManager as _;
-
-        let keys = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-            root.join("keys"),
-            permguard_std::keys::KeyPolicy {
-                publish_ahead: Duration::ZERO,
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(3600),
-            },
-        ));
-        if active {
-            keys.maintain().expect("an active key");
-        }
-        crate::handles::head_signer_for_tests(keys)
+        let keys = if active {
+            permguard_std::keys::testing::TestRing::new("control.attest")
+        } else {
+            permguard_std::keys::testing::TestRing::empty()
+        };
+        crate::handles::head_signer_for_tests(Arc::new(keys))
     }
 
     /// A Control Plane in Load, and its checks.
@@ -476,11 +466,7 @@ mod tests {
         for (active, expected) in [(false, Phase::Load), (true, Phase::Ready)] {
             let root = scratch(&format!("attest-{active}"));
             let (catalog, _) = catalog(&root);
-            let (health, checks) = plane(
-                Some(catalog),
-                root.join("zones"),
-                Some(signer(&root, active)),
-            );
+            let (health, checks) = plane(Some(catalog), root.join("zones"), Some(signer(active)));
             checks.run();
             health.lifecycle().settle("control");
             assert_eq!(

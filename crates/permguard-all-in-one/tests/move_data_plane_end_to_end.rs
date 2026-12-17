@@ -109,7 +109,7 @@ fn sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier() {
                 operations[0],
                 control.then_some(billing_peer),
                 planes,
-                &support::platform(platform, &authority_url)
+                &support::platform(platform, &authority_url, &support::SHARED)
             ),
             hosts::public(authority, "authority-plane", "none", "    "),
             if control {

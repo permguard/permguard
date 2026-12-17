@@ -219,7 +219,7 @@ operations:
 ",
                 volume = self.volume.display(),
                 host = self.host,
-                platform = support::platform(free_port(), "https://localhost:8443"),
+                platform = support::platform(free_port(), "https://localhost:8443", &support::SHARED),
             ),
         )
         .expect("the configuration writes");

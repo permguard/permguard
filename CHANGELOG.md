@@ -48,6 +48,10 @@ Every form below is refused, with the form that replaces it in the message; none
 - The migrations of the key rings and of the JSON-lines audit chain of before: the server binary's `migrate keys` and `migrate audit`, `--legacy` on `permguard migrate plan`, the `audit-legacy` layout and `audit verify` of a JSON-lines chain; nothing replaces them, since nothing of before is read, and `migrate plan` refuses every subsystem saying so.
 - `operations.audit.directory` (`PERMGUARD_AUDIT_DIRECTORY`) and `operations.keys.directory` (`PERMGUARD_KEYS_DIRECTORY`), which only located a chain or a ring of before: none, the Host's trails and rings are under `host/`.
 - `config.local-experimental.yml` of `permguard-all-in-one`, which served the Control and Data Planes in the clear: `config.local-experimental-tls.yml`, every Plane over TLS with its attestation, which `task run:experimental` starts.
+- Realms, the issuers a server once hosted beside its own, never composed by any build: `realms`, `realms_from` and every setting of a realm, its trusted attesters included; the Authority Plane issues every token.
+  `permguard_keys_active` loses its `issuer` label, labelled by `role` alone.
+- A `kid` that is a key's bare thumbprint: a signed artifact names its key as the key is published, `<ring>:<thumbprint>`, and nothing else selects it; the shared golden vectors of `contracts/vectors/evidence.json` name `data.attest:<thumbprint>`.
+- The CLI's verification of the JWS proof entries of before in `decisions` and `events` reads and archives: a proof entry is a batch a Host sealed, `host-batch-v1`, and an entry of any other format fails the verification.
 
 ### Changed
 
@@ -136,6 +140,13 @@ Every form below is refused, with the form that replaces it in the message; none
 - **The Audit and Inventory Planes serve their discovery documents.**
   `GET /.well-known/server-configuration` on each, and `permguard.audit.v1.AuditPlane` and `permguard.inventory.v1.InventoryPlane` (`GetInfo`, `GetHealth`, `GetServerConfiguration`) over gRPC, answer the Plane, its phase, the identifier its attestation proves, its transports and where its reads are, so the Host's registry links to a document that answers and `permguard discover` reaches both Planes over either transport.
   They were `404`, and `discover` reported both unreachable.
+
+- **The Platform Plane serves its discovery document, and the Host's registry lists it.**
+  `GET /.well-known/server-configuration` on its listener answers the Plane, its phase, the identifier its attestation proves, its transports (HTTP alone) and where its document is, and `permguard discover` reaches it from the Host's registry or from its own address.
+  It was `404`, and the registry left it out.
+
+- **On `postgresql-s3`, the units of work of one process take a scope in the order they asked for it.**
+  A trail written by many requests at once no longer leaves one waiting behind every later one until `scope_wait` refuses it `unavailable`; under a saturated host one did.
 
 - **The all-in-one image exposes every port it serves.**
   `EXPOSE` names the Platform, Audit and Inventory Planes' `11443`, `9443` and `10443`, and the Operations and Peer APIs' `5444` and `5445`, beside `5443`, `6443`, `7443` and `8443`.

@@ -840,7 +840,7 @@ mod tests {
         let zone = catalog
             .create_zone("target", permguard_core::identifier::Tenant::Application)
             .expect("a zone");
-        let ring = crate::handles::ring_for_tests(&root.join("ring"));
+        let ring = crate::handles::ring_for_tests();
         let ledgers: Arc<dyn crate::store::Ledgers> =
             Arc::new(crate::store::FileLedgers::new(root.join("zones")));
         let target = CatalogFacade {
@@ -1804,7 +1804,7 @@ mod tests {
             pin: "",
         };
         verify(&signed, &under(&fixture.ring)).expect("verifies");
-        let other = crate::handles::ring_for_tests(&fixture.root.join("other-ring"));
+        let other = crate::handles::ring_for_tests();
         assert!(verify(&signed, &under(&other)).is_err(), "another key");
         // A bundle the manifest does not bind.
         refused(&manifest, &rebundled(entries[1..].to_vec()));

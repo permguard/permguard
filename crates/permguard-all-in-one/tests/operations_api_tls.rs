@@ -131,7 +131,7 @@ fn configure(dir: &Path) -> Ports {
             operations = ports.operations,
             platform = support::platform(
                 ports.platform,
-                &format!("https://localhost:{}", ports.authority)
+                &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             authority = public(ports.authority, "authority-plane", "none"),
             control = public(free_port(), "server", "attestation"),

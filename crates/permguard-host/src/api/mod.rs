@@ -477,8 +477,7 @@ impl HostApi {
             &format!("the Host or the space `{}`", space.identifier()),
         )?;
         if self.token_toward(actor).as_ref() == Some(space.identifier()) {
-            let kind = space.identifier().kind().as_str();
-            let plane = Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind));
+            let plane = plane_of(space.identifier());
             let selector = permguard_core::authz::Selector::exactly(plane.clone());
             if permguard_core::authz::operation_fits(operation, &selector) {
                 return self.admit_on(actor, operation, &plane);
@@ -868,6 +867,13 @@ impl HostApi {
             },
         }
     }
+}
+
+/// The Plane tree a space's token carries its selectors on, `plane/<plane>`: the Authority Plane
+/// gives a destination selectors of its own Plane alone (Rights, Effective details).
+fn plane_of(space: &permguard_core::identifier::Identifier) -> Resource {
+    let kind = space.kind().as_str();
+    Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind))
 }
 
 /// The refusal of a mutation the engine did not end applied.
@@ -1487,12 +1493,9 @@ pub(crate) mod testing {
         if let Ok(space) = permguard_core::identifier::Identifier::parse(audience)
             && space.kind() != permguard_core::identifier::Kind::Host
         {
-            let kind = space.kind().as_str();
             scopes.push(permguard_core::authz::AuthorizationDetail {
                 actions: [operations::KEYS_READ.to_owned()].into(),
-                selector: Selector::under(Resource::plane(
-                    kind.strip_suffix("-plane").unwrap_or(kind),
-                )),
+                selector: Selector::under(super::plane_of(&space)),
             });
         }
         scopes.extend(["plane/control/*", "plane/data/*"].map(|selector| {

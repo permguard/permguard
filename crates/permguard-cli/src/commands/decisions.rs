@@ -26,7 +26,6 @@ use crate::decisions::{Filter, MAX_PAGES, Page, report, verify_under};
 use crate::key_documents::KeyDocument;
 use permguard_client::decisions::{self, DecisionLog, ReadError, ReadScope, ReadWindow};
 use permguard_core::Jwk;
-use permguard_decisions::envelope::Signed;
 use serde_json::Value;
 
 use crate::args::{DecisionsAction, DecisionsQuery, Globals, SignersQuery};
@@ -572,20 +571,12 @@ fn whole(
     }
     let mut covered = std::collections::BTreeSet::new();
     for entry in envelopes {
-        let range = match super::host_proof::host_batch(
+        if let Some(Ok(batch)) = super::host_proof::host_batch(
             entry,
             Some(keys),
             permguard_core::domains::protected::DECISION_BATCH,
         ) {
-            Some(Ok(batch)) => Some((batch.first_seq, batch.last_seq)),
-            Some(Err(())) => None,
-            None => serde_json::from_value::<Signed>(entry.clone())
-                .ok()
-                .and_then(|signed| signed.verify(keys).ok())
-                .map(|attested| (attested.first_seq, attested.last_seq)),
-        };
-        if let Some((first, last)) = range {
-            covered.extend(first..=last);
+            covered.extend(batch.first_seq..=batch.last_seq);
         }
     }
     let held: std::collections::BTreeSet<u64> = records

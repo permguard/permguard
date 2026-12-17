@@ -150,7 +150,7 @@ fn configure(dir: &Path, ports: Ports, planes: bool) {
             host = free_port(),
             platform = support::platform(
                 ports.platform,
-                &format!("https://localhost:{}", ports.authority)
+                &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             authority = ports.authority,
         ),

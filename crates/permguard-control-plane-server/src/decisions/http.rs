@@ -336,10 +336,9 @@ mod openapi {
     use permguard_core::keys::PublicSet as _;
 
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
     use permguard_conformance::schema::Document;
-    use permguard_core::KeyManager;
+
     use permguard_decisions::envelope::{Batch, Envelope, Signed};
     use permguard_decisions::merkle;
     use permguard_decisions::record::{
@@ -347,35 +346,15 @@ mod openapi {
         Inputs, Lost, MarkerBody, Outcome, Party, Predecessor, Reason, Record, Sampling, StoreRef,
         Stream, Trace, VERSION,
     };
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use permguard_stream::{Block, Coverage, Cursor, Frontier, Position, SignerSpan, Signers};
     use serde_json::{Value, json};
 
     use super::*;
     use crate::decisions::read::Inclusion;
 
-    fn ring() -> DirectoryKeyManager {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-decisions-openapi-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_nanos())
-                .unwrap_or_default()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let keys = DirectoryKeyManager::new(
-            root,
-            KeyPolicy {
-                publish_ahead: Duration::from_secs(0),
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(7200),
-            },
-        );
-        keys.maintain().expect("the ring produces a key");
-
-        keys
+    fn ring() -> TestRing {
+        TestRing::new("data.attest")
     }
 
     fn build(full: bool) -> Build {

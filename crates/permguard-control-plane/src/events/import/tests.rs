@@ -201,7 +201,7 @@ fn fixture(tag: &str) -> Fixture {
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let keys = crate::handles::ring_for_tests(&root);
+    let keys = crate::handles::ring_for_tests();
     let held = Arc::new(Held::default());
     held.runs.lock().unwrap().extend([
         run(B, 7, 4, 1),

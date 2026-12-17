@@ -97,7 +97,7 @@ fn configure(dir: &Path) -> (u16, u16) {
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
              dataPlane:\n  public:\n    {}\n",
-            support::platform(free_port(), &format!("https://localhost:{authority}")),
+            support::platform(free_port(), &format!("https://localhost:{authority}"), &support::SHARED),
             public(authority, "none"),
             public(control, "attestation"),
             public(data, "attestation"),

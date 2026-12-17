@@ -3372,7 +3372,7 @@ Examples:\n  permguard migrate import --volume /var/lib/permguard --server-confi
     /// Return a committed migration to its old generation, when the new one is as the commit
     /// left it.
     #[command(
-        after_help = "Examples:\n  permguard migrate rollback --volume /var/lib/permguard --subsystem audit-legacy\n  permguard migrate rollback --volume ./volume --subsystem keys -o json"
+        after_help = "Examples:\n  permguard migrate rollback --volume /var/lib/permguard --subsystem keys-host-operations\n  permguard migrate rollback --volume ./volume --subsystem keys-host-operations -o json"
     )]
     Rollback {
         /// The subsystem, as `migrate status` names it.

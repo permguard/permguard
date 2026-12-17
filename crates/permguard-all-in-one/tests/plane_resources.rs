@@ -119,7 +119,7 @@ fn configure(dir: &Path) -> Ports {
              controlPlane:\n  public:\n    {}\n\
              dataPlane:\n  public:\n    {}\n",
             free_port(),
-            support::platform(free_port(), &format!("https://localhost:{}", ports.authority)),
+            support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none"),
             public(ports.control, "attestation"),
             public(ports.data, "attestation"),

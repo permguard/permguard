@@ -11,7 +11,7 @@
       "get": {
         "operationId": "getServerConfiguration",
         "summary": "A plane's, or the process's, configuration document",
-        "description": "Served on each Plane's public listener and on the telemetry listener, each with its own schema: ControlPlaneConfiguration, DataPlaneConfiguration, AuditPlaneConfiguration, InventoryPlaneConfiguration and ServerConfiguration.",
+        "description": "Served on each Plane's public listener and on the telemetry listener, each with its own schema: ControlPlaneConfiguration, DataPlaneConfiguration, AuditPlaneConfiguration, InventoryPlaneConfiguration, PlatformPlaneConfiguration and ServerConfiguration.",
         "responses": {
           "200": {
             "description": "The document of the listener asked.",
@@ -30,6 +30,9 @@
                     },
                     {
                       "$ref": "inventory.json#/components/schemas/InventoryPlaneConfiguration"
+                    },
+                    {
+                      "$ref": "platform.json#/components/schemas/PlatformPlaneConfiguration"
                     },
                     {
                       "$ref": "#/components/schemas/ServerConfiguration"

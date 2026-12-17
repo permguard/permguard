@@ -8,7 +8,6 @@
 
 use permguard_client::events::{self, EventLog, ReadError, ReadScope, ReadWindow};
 use permguard_core::Jwk;
-use permguard_events::envelope::Signed;
 use permguard_events::{chain, merkle_of, record};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -419,62 +418,26 @@ pub fn check_under(scope: &ReadScope, read: &Read, document: Option<&KeyDocument
         ReadScope::Tenant { .. } => ("inclusion".to_owned(), None, None),
     };
 
-    // Decode and shape-check every envelope even when no key set was supplied. With keys, retain
-    // only envelopes whose signature verifies. A Merkle path is evidence only when its root is one
-    // of these envelopes' roots and both the envelope and record belong to the requested scope.
-    let mut envelopes = Vec::new();
+    // Every proof entry is a batch a producing Host's engine sealed (WP-6.2b), verified under the
+    // keys given, its records bound by their inclusion paths to the batch's Merkle root. An entry
+    // of any other format is malformed, and with keys a signature that failed.
     let mut signatures = 0;
     let mut signatures_failed = 0;
     let mut malformed_envelopes = 0;
-    // The batches the producing Hosts' engines sealed (WP-6.2b): verified the same way, under the
-    // keys given, their records bound by their inclusion paths to the batch's Merkle root.
     let mut signed = Vec::new();
     for value in &read.proof {
-        if let Some(held) = crate::host_proof::host_batch(
+        match crate::host_proof::host_batch(
             value,
             keys,
             permguard_core::domains::protected::EVENT_BATCH,
         ) {
-            match held {
-                Ok(batch) => signed.push(batch),
-                Err(()) if keys.is_some() => signatures_failed += 1,
-                Err(()) => malformed_envelopes += 1,
-            }
-            continue;
-        }
-        let Ok(signed) = serde_json::from_value::<Signed>(value.clone()) else {
-            signatures_failed += usize::from(keys.is_some());
-            malformed_envelopes += 1;
-            continue;
-        };
-        let decoded = match keys {
-            Some(keys) => match signed.verify(keys) {
-                Ok(envelope) => {
-                    signatures += 1;
-                    Some(envelope)
-                }
-                Err(_) => {
-                    signatures_failed += 1;
-                    None
-                }
-            },
+            Some(Ok(batch)) => signed.push(batch),
+            Some(Err(())) if keys.is_some() => signatures_failed += 1,
+            Some(Err(())) => malformed_envelopes += 1,
             None => {
-                let protected = signed.protected().ok().filter(|header| {
-                    header.alg == permguard_events::envelope::ALGORITHM
-                        && header.typ == permguard_events::envelope::BATCH_TYPE
-                });
-                protected.and_then(|_| {
-                    signed
-                        .envelope()
-                        .ok()
-                        .filter(|envelope| envelope.check_shape().is_ok())
-                })
+                signatures_failed += usize::from(keys.is_some());
+                malformed_envelopes += 1;
             }
-        };
-        if let Some(envelope) = decoded {
-            envelopes.push(envelope);
-        } else if keys.is_none() {
-            malformed_envelopes += 1;
         }
     }
 
@@ -499,26 +462,19 @@ pub fn check_under(scope: &ReadScope, read: &Read, document: Option<&KeyDocument
             (Some(stream), Some(root)) => {
                 let seq = record.get("seq").and_then(Value::as_u64);
                 scope_contains(scope, stream)
-                    && (envelopes.iter().any(|envelope| {
-                        envelope.stream == *stream
-                            && envelope.merkle_root == root
-                            && seq.is_some_and(|seq| {
-                                (envelope.first_seq..=envelope.last_seq).contains(&seq)
-                            })
-                    }) || (stream.producer.class
-                        == permguard_events::PRODUCER_CLASS_DATA_PLANE
-                        && host_batches
-                            .iter()
-                            .any(|batch: &crate::host_proof::HostBatch| {
-                                batch.merkle_root == root
-                                    && seq.is_some_and(|seq| {
-                                        batch.covers(
-                                            &stream.producer.id,
-                                            &stream.producer.instance,
-                                            seq,
-                                        )
-                                    })
-                            })))
+                    && stream.producer.class == permguard_events::PRODUCER_CLASS_DATA_PLANE
+                    && host_batches
+                        .iter()
+                        .any(|batch: &crate::host_proof::HostBatch| {
+                            batch.merkle_root == root
+                                && seq.is_some_and(|seq| {
+                                    batch.covers(
+                                        &stream.producer.id,
+                                        &stream.producer.instance,
+                                        seq,
+                                    )
+                                })
+                        })
             }
             _ => false,
         };

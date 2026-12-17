@@ -142,7 +142,7 @@ fn a_malformed_authority_operation_stops_the_start_where_the_authority_plane_run
              authorityPlane:\n  operations: [control.x]\n\
              controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
              dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
-            support::platform(free_port(), "https://sts.example"),
+            support::platform(free_port(), "https://sts.example", &support::SHARED),
         ),
     );
     assert!(!started, "{said}");
@@ -169,7 +169,7 @@ fn the_composed_runtime_starts_serves_and_stops() {
              {}\
              controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
              dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
-            support::platform(free_port(), "https://localhost:8443"),
+            support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");
@@ -225,7 +225,7 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
              host:\n  addr: 127.0.0.1:0\n\
              runtime:\n  planes: []\n\
              {}",
-            support::platform(free_port(), "https://localhost:8443"),
+            support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");
@@ -330,7 +330,7 @@ fn an_optional_data_plane_whose_port_is_held_fails_with_its_duties_stopped() {
              {}\
              controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
              dataPlane:\n  public:\n    http: 127.0.0.1:{port}\n",
-            support::platform(free_port(), "https://localhost:8443"),
+            support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");

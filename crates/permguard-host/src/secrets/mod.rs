@@ -162,7 +162,7 @@ impl fmt::Display for KeyVersion {
 /// What a Host-local root is derived for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HostPurpose {
-    /// Pseudonyms of Host-scoped trails, realms and sinks.
+    /// Pseudonyms of Host-scoped trails and sinks.
     AuditPseudonym,
     /// Read-offset MACs, per API.
     StreamCursor,
@@ -400,7 +400,7 @@ impl HostLocal {
     }
 
     /// The privacy policy of `resource`: pseudonyms of principals under this root, for the
-    /// records a sink renders (`host`) or a realm's (`realm/<name>`).
+    /// records a sink renders (`host`) or a Plane's trail.
     pub fn pseudonymizer(&self, resource: &str) -> Result<HostPseudonymizer, SecretsError> {
         Ok(HostPseudonymizer {
             key: self.key(HostPurpose::AuditPseudonym, resource)?,
