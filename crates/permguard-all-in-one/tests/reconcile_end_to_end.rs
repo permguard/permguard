@@ -23,6 +23,13 @@
 //! after them: the deleted zone not brought back. With the Audit Plane lost, nothing is proved:
 //! `recovery_uncertain`, the Control Plane serves nothing, and only the operator's confirmation
 //! settles it, `risk_accepted`, never `reconciled`.
+//!
+//! Through a handover (D-1089): between the snapshot and the changes past it, the partition changes
+//! its Audit Plane. A fourth process runs its successor, the Platform Plane is deployed again
+//! naming it with the first one in its `history`, and the Authority Plane records the succession;
+//! past the cutover barrier the Host hands each trail over to the successor and ships there what
+//! it spooled. Reconcile then reads each trail before its handover at the old Audit Plane and after
+//! it at the new one.
 
 #![allow(clippy::expect_used)]
 
@@ -42,6 +49,8 @@ const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane"
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
 const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+/// The Audit Plane that succeeds `AUDIT_PLANE`, a name under its kind (Platform Plane).
+const SUCCESSOR: &str = "permguard://localhost/global/local/audit-plane/2027";
 const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
 /// A tenant other than the fixed two, fenced past the snapshot.
 const FENCED: &str = "0198f2aa-0000-7000-8000-0000000000c1";
@@ -111,6 +120,9 @@ struct Ports {
     control: u16,
     control_peer: u16,
     control_admin: u16,
+    /// The successor Audit Plane's public listener and its Host's Peer API.
+    successor_audit: u16,
+    successor_peer: u16,
 }
 
 /// What every Host's configuration starts with: the Platform Plane it reads, and its trails
@@ -136,28 +148,102 @@ fn write(dir: &Path, text: &str) {
     std::fs::write(dir.join("config.yml"), text).expect("the config writes");
 }
 
-/// The Platform Plane alone, naming the shared Planes at their Peer API.
-fn configure_platform(dir: &Path, ports: Ports) {
+/// The Platform Plane alone, naming the shared Planes at their Peer API: the first Audit Plane, or
+/// once `succeeded` its successor, the first one at the head of its `history`.
+fn configure_platform(dir: &Path, ports: Ports, succeeded: bool) {
+    let audit = if succeeded {
+        format!(
+            "  audit:\n    identifier: {SUCCESSOR}\n    peer: https://audit-plane.localhost:{peer}\n    \
+             url: https://audit-plane.localhost:{public}\n    history:\n      \
+             - {{ identifier: \"{AUDIT_PLANE}\", url: \"https://audit-plane.localhost:{before}\" }}\n",
+            peer = ports.successor_peer,
+            public = ports.successor_audit,
+            before = ports.audit,
+        )
+    } else {
+        format!(
+            "  audit:\n    identifier: {AUDIT_PLANE}\n    peer: https://audit-plane.localhost:{peer}\n    \
+             url: https://audit-plane.localhost:{public}\n    history: []\n",
+            peer = ports.shared_peer,
+            public = ports.audit,
+        )
+    };
     write(
         dir,
         &format!(
             "{common}host:\n  addr: 127.0.0.1:{host}\n\
              runtime:\n  planes: [platform]\n\
              platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{platform} }}\n  \
-             authority:\n    identifier: {AUTHORITY_PLANE}\n    url: https://localhost:{authority}\n  \
-             audit:\n    identifier: {AUDIT_PLANE}\n    peer: https://audit-plane.localhost:{peer}\n    \
-             url: https://audit-plane.localhost:{audit}\n    history: []\n  \
+             authority:\n    identifier: {AUTHORITY_PLANE}\n    url: https://localhost:{authority}\n\
+             {audit}  \
              inventory:\n    identifier: {INVENTORY_PLANE}\n    peer: https://inventory-plane.localhost:{peer}\n    \
              url: https://localhost:{inventory}\n    history: []\n",
             common = common(ports),
             host = free_port(),
             platform = ports.platform,
             authority = ports.authority,
-            audit = ports.audit,
             inventory = ports.inventory,
             peer = ports.shared_peer,
         ),
     );
+}
+
+/// A Host running the successor Audit Plane alone, on its own Peer API and public listener, its
+/// attestation the successor's identifier.
+fn configure_successor(dir: &Path, ports: Ports) {
+    write(
+        dir,
+        &format!(
+            "{common}host:\n  addr: 127.0.0.1:{host}\n\
+             peer:\n  addr: 127.0.0.1:{peer}\n\
+             runtime:\n  planes: [audit]\n\
+             auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, public_url: \"https://audit-plane.localhost:{audit}\", tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n",
+            common = common(ports),
+            host = free_port(),
+            peer = ports.successor_peer,
+            audit = ports.successor_audit,
+        ),
+    );
+}
+
+/// Issues the attestation of `identifier` under the local authority the volume `dir` holds, to
+/// `tls/<stem>.pem` and `.key`, for client and server use, under the DNS name `name`: what the
+/// operator's CA gives a Plane whose development identifier is not the one it runs as.
+fn attest(dir: &Path, stem: &str, identifier: &str, name: &str) {
+    let tls = dir.join("tls");
+    let authority_key = rcgen::KeyPair::from_pem(
+        &std::fs::read_to_string(tls.join("ca.key")).expect("the local authority's key"),
+    )
+    .expect("parses");
+    let mut authority = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    authority.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    authority.distinguished_name.push(
+        rcgen::DnType::CommonName,
+        "permguard local development authority",
+    );
+    let issuer = rcgen::Issuer::new(authority, authority_key);
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("parameters");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+    ));
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, stem);
+    params.extended_key_usages = vec![
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+    ];
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = params.signed_by(&key, &issuer).expect("signed");
+    std::fs::write(tls.join(format!("{stem}.pem")), certificate.pem()).expect("written");
+    let key_path = tls.join(format!("{stem}.key"));
+    std::fs::write(&key_path, key.serialize_pem()).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only");
+    }
 }
 
 /// The Authority, Audit and Inventory Plane, their Peer API on `shared_peer`.
@@ -481,8 +567,18 @@ fn sealed_number(shared: &Path, host_id: &[u8; 16], plane_id: &[u8; 16]) -> Opti
 }
 
 /// Waits until `done` answers something, at most two minutes, failing with `what` and the logs.
-fn wait_for<T>(dirs: &[&Path], what: &str, mut done: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(120);
+fn wait_for<T>(dirs: &[&Path], what: &str, done: impl FnMut() -> Option<T>) -> T {
+    wait_within(dirs, what, Duration::from_secs(120), done)
+}
+
+/// [`wait_for`], at most `within`.
+fn wait_within<T>(
+    dirs: &[&Path],
+    what: &str,
+    within: Duration,
+    mut done: impl FnMut() -> Option<T>,
+) -> T {
+    let deadline = Instant::now() + within;
     loop {
         if let Some(found) = done() {
             return found;
@@ -504,10 +600,13 @@ fn wait_for<T>(dirs: &[&Path], what: &str, mut done: impl FnMut() -> Option<T>) 
 struct Restored {
     _scratch: Scratch,
     ports: Ports,
-    _platform: Running,
+    platform: Option<Running>,
     shared: Option<Running>,
     shared_dir: PathBuf,
     control_dir: PathBuf,
+    /// The successor Audit Plane's Host and its volume, once the partition changed its Audit Plane.
+    _successor: Option<Running>,
+    successor_dir: Option<PathBuf>,
     control_plane: String,
     plane_id: PlaneId,
     /// The last `security_seq` the Control Plane's space took, all of it shipped and sealed.
@@ -518,8 +617,10 @@ struct Restored {
 }
 
 impl Restored {
-    fn dirs(&self) -> [&Path; 2] {
-        [&self.shared_dir, &self.control_dir]
+    fn dirs(&self) -> Vec<&Path> {
+        let mut dirs = vec![self.shared_dir.as_path(), self.control_dir.as_path()];
+        dirs.extend(self.successor_dir.as_deref());
+        dirs
     }
 
     /// The zones commands toward the Control Plane.
@@ -575,6 +676,13 @@ impl Restored {
 /// Steps 1 to 4 of the module's documentation, in `name`'s scratch directory.
 #[cfg(unix)]
 fn restored(name: &str) -> Restored {
+    restored_through(name, false)
+}
+
+/// [`restored`], the partition changing its Audit Plane between the snapshot and the changes past
+/// it when `handover`.
+#[cfg(unix)]
+fn restored_through(name: &str, handover: bool) -> Restored {
     let root = std::env::temp_dir().join(format!("permguard-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let scratch = Scratch(root.clone());
@@ -592,8 +700,10 @@ fn restored(name: &str) -> Restored {
         control: free_port(),
         control_peer: free_port(),
         control_admin: free_port(),
+        successor_audit: free_port(),
+        successor_peer: free_port(),
     };
-    configure_platform(&platform_dir, ports);
+    configure_platform(&platform_dir, ports, false);
     let platform = start(&platform_dir, false);
     share_authority(&platform_dir, &shared_dir);
     share_authority(&platform_dir, &control_dir);
@@ -692,24 +802,26 @@ fn restored(name: &str) -> Restored {
     let mut world = Restored {
         _scratch: scratch,
         ports,
-        _platform: platform,
+        platform: Some(platform),
         shared: Some(shared),
         shared_dir,
         control_dir,
+        _successor: None,
+        successor_dir: None,
         control_plane,
         plane_id,
         last: SecuritySeq::FIRST,
         deleted: String::new(),
         made: String::new(),
     };
-    let shipped = |world: &Restored, number: u64| {
-        wait_for(
+    // At the Audit Plane on `audit`, within `within`: past a succession the cutover barrier comes
+    // first, T + 10 minutes + 60 s + `time.max_clock_skew`.
+    let shipped = |world: &Restored, audit: &Path, number: u64, within: Duration| {
+        wait_within(
             &world.dirs(),
             &format!("the security_seq {number} shipped and sealed at the Audit Plane"),
-            || {
-                sealed_number(&world.shared_dir, &host_id, plane_id.as_bytes())
-                    .filter(|held| *held >= number)
-            },
+            within,
+            || sealed_number(audit, &host_id, plane_id.as_bytes()).filter(|held| *held >= number),
         )
     };
 
@@ -721,7 +833,8 @@ fn restored(name: &str) -> Restored {
         .or_else(|| created.report["id"].as_str())
         .expect("the zone's id")
         .to_owned();
-    let snapshot_number = shipped(&world, 1);
+    let shared_dir = world.shared_dir.clone();
+    let snapshot_number = shipped(&world, &shared_dir, 1, Duration::from_secs(120));
 
     // 2. Backed up while it runs: the barrier raised, the volume copied inside it, the backup
     //    finalized.
@@ -767,6 +880,88 @@ fn restored(name: &str) -> Restored {
         ],
     );
 
+    // Through a handover: the successor deployed, given the rights the first one has, then named
+    // by the Platform Plane deployed again, the first one at the head of its `history`; the
+    // changes past the snapshot are made once the Authority Plane has recorded the succession.
+    let audit_dir = if handover {
+        world.successor_dir = Some(
+            world
+                .shared_dir
+                .parent()
+                .expect("the root")
+                .join("successor"),
+        );
+        let successor_dir = world.successor_dir.clone().expect("set");
+        share_authority(&platform_dir, &successor_dir);
+        attest(
+            &successor_dir,
+            "audit-plane",
+            SUCCESSOR,
+            "audit-plane.localhost",
+        );
+        configure_successor(&successor_dir, ports);
+        world._successor = Some(start(&successor_dir, true));
+        for (identifier, scope) in [
+            (host_prefix.as_str(), "host-member@plane/audit/*"),
+            (control_prefix.as_str(), "audit-member@plane/audit/*"),
+            (AUTHORITY_PLANE, "audit-member@plane/audit/*"),
+            (INVENTORY_PLANE, "audit-member@plane/audit/*"),
+            (ADMINISTRATOR, "auditor@plane/audit/*"),
+        ] {
+            ok(
+                &world.shared_dir,
+                ports,
+                &[
+                    "authority",
+                    "rights",
+                    "set",
+                    identifier,
+                    "--resource",
+                    SUCCESSOR,
+                    "--scope",
+                    scope,
+                ],
+            );
+        }
+        ok(
+            &world.shared_dir,
+            ports,
+            &[
+                "authority",
+                "rights",
+                "set",
+                SUCCESSOR,
+                "--resource",
+                AUTHORITY_PLANE,
+                "--scope",
+                "key-reporter@plane/authority",
+            ],
+        );
+        world.platform.take().expect("the Platform Plane").stop();
+        configure_platform(&platform_dir, ports, true);
+        world.platform = Some(start(&platform_dir, false));
+        let shown = ok(&world.shared_dir, ports, &["platform", "show"]);
+        assert_eq!(shown["audit"]["identifier"], SUCCESSOR, "{shown}");
+        let digest = shown["digest"].as_str().expect("its digest").to_owned();
+        wait_for(
+            &world.dirs(),
+            "the succession recorded by the Authority Plane",
+            || {
+                let log = logged(&world.shared_dir);
+                log.lines()
+                    .any(|line| {
+                        line.contains("authority.platform_followed") && line.contains(&digest)
+                    })
+                    .then_some(())
+            },
+        );
+        // Every Host follows within `platform.refresh`.
+        std::thread::sleep(Duration::from_secs(5));
+        successor_dir
+    } else {
+        world.shared_dir.clone()
+    };
+
     // 3. Past the snapshot: the zone taken away, another made, a tenant fenced; each shipped.
     let deleted = world.zones(&["zones", "delete", &world.deleted.clone()]);
     assert_eq!(deleted.status, 0, "{}", deleted.said);
@@ -779,7 +974,12 @@ fn restored(name: &str) -> Restored {
         .to_owned();
     let fenced = world.zones(&["tenants", "fence", FENCED, "--state", "suspended"]);
     assert_eq!(fenced.status, 0, "{}", fenced.said);
-    let shipped_number = shipped(&world, snapshot_number + 3);
+    let shipped_number = shipped(
+        &world,
+        &audit_dir,
+        snapshot_number + 3,
+        Duration::from_secs(if handover { 1_200 } else { 120 }),
+    );
     control.stop();
 
     // Everything the space took is at the Audit Plane, sealed: the last number it holds.
@@ -959,6 +1159,97 @@ fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to
     );
 }
 
+/// SEC-027, SEC-047 (`req1-iam-community.md` Restore and clone; Changing the Audit Plane; D-1089):
+/// a Control Plane restored `dr` is reconciled through a handover. Its snapshot's records were
+/// shipped to the first Audit Plane; the partition then changed its Audit Plane, and the records
+/// past the snapshot were spooled through the cutover barrier and shipped to the successor, each
+/// trail there starting with a handover that names the first one and the checkpoint it
+/// acknowledged. `restore reconcile` reads each trail before its handover at the first Audit
+/// Plane, now in the Platform Plane's `history` and serving reads only, and after it at the
+/// successor: the space settles `reconciled` at the last number, and the Control Plane serves the
+/// state past the snapshot. Runs past the barrier, T + 10 minutes + 60 s + `time.max_clock_skew`.
+#[cfg(unix)]
+#[test]
+fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end() {
+    let world = restored_through("reconcile-through-handover", true);
+    let successor_dir = world.successor_dir.clone().expect("the successor");
+
+    // At the successor, each trail of the space the first Audit Plane holds starts with a handover
+    // naming it, so what came before is only there; a trail begun past the cutover starts with its
+    // first record.
+    let host = permguard_host::attestation::identifier_of(&world.control_dir.join("tls/host.pem"))
+        .expect("the Host's attestation");
+    let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
+        .expect("a host_id");
+    let space = Some(*world.plane_id.as_bytes());
+    let before: Vec<String> = kept_trails(&world.shared_dir, &host_id)
+        .into_iter()
+        .filter(|(plane_id, _, _)| *plane_id == space)
+        .map(|(_, name, _)| name)
+        .collect();
+    let after: Vec<_> = wait_for(&world.dirs(), "the successor's trails", || {
+        kept_starts(&successor_dir, &host_id)
+    })
+    .into_iter()
+    .filter(|(plane_id, _, _)| *plane_id == space)
+    .collect();
+    assert!(
+        !before.is_empty(),
+        "the snapshot's trails at the first Audit Plane"
+    );
+    let handed = after
+        .iter()
+        .filter(|(_, name, start)| {
+            let carried = before.contains(name);
+            assert_eq!(
+                start.as_deref(),
+                carried.then_some(AUDIT_PLANE),
+                "{name}: a handover from the first Audit Plane exactly when it held the trail"
+            );
+            carried
+        })
+        .count();
+    assert!(handed > 0, "a trail handed over: {after:?}");
+
+    let reconciled = world.reconcile(&[]);
+    let said = String::from_utf8_lossy(&reconciled.stderr).into_owned();
+    assert!(
+        reconciled.status.success(),
+        "{said}\n{}",
+        String::from_utf8_lossy(&reconciled.stdout)
+    );
+    let marker = world.marker();
+    let settled = marker
+        .settled(world.plane_id)
+        .expect("the Control Plane settled");
+    assert_eq!(settled.settlement.as_str(), "reconciled", "{said}");
+    assert_eq!(
+        settled.watermark,
+        Some(world.last),
+        "the last number shipped"
+    );
+    assert!(!marker.awaits(world.plane_id));
+
+    let _control = start(&world.control_dir, true);
+    let listed = wait_for(&world.dirs(), "the zones of the reconciled Plane", || {
+        let listed = world.zones(&["zones", "list"]);
+        (listed.status == 0).then_some(listed.report)
+    });
+    let text = listed.to_string();
+    assert!(text.contains(&world.made), "the zone made past it: {text}");
+    assert!(
+        !text.contains(&world.deleted),
+        "the zone taken away is not brought back: {text}"
+    );
+    let fence = world.zones(&["tenants", "fence", "status", FENCED]);
+    assert_eq!(fence.status, 0, "{}", fence.said);
+    assert_eq!(
+        fence.report["fence"]["state"], "suspended",
+        "{}",
+        fence.report
+    );
+}
+
 /// SEC-010 (`req1-iam-community.md` Restore and clone, the case table): with the Audit Plane that
 /// holds the trails lost, nothing is proved: `restore reconcile` answers `restore_not_reconciled`,
 /// `recovery_uncertain`, the Control Plane serves nothing, and only the operator's confirmation,
@@ -1090,6 +1381,45 @@ fn kept_trails(dir: &Path, host_id: &[u8; 16]) -> Vec<(Option<[u8; 16]>, String,
         .collect()
 }
 
+/// A trail an Audit Plane keeps: the space that shipped it, its name, and the Audit Plane its
+/// handover names when it starts with one.
+type TrailStart = (Option<[u8; 16]>, String, Option<String>);
+
+/// What the Audit Plane on `dir` keeps of the Host `host_id`: each trail by the space that shipped
+/// it and its name, and the Audit Plane its handover names when it starts with one; read from a
+/// copy, `None`
+/// when a write under way tore it.
+fn kept_starts(dir: &Path, host_id: &[u8; 16]) -> Option<Vec<TrailStart>> {
+    let space = permguard_host::spaces::space_at(dir, Kind::AuditPlane).ok()??;
+    let data = permguard_host::spaces::state_dir(dir, &space).ok()?;
+    let copy = dir
+        .parent()
+        .expect("the scratch directory")
+        .join("audit-starts-copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    copy_tree_as_found(data.path(), &copy)?;
+    let store = permguard_audit_plane::store::files::FileStore::open(
+        permguard_host::storage::Dir::create_root(&copy).ok()?,
+        permguard_host::storage::journal::Options::default(),
+    )
+    .ok()?;
+    let trails = store.host_trails(host_id).ok()?;
+    Some(
+        trails
+            .into_iter()
+            .map(|trail| {
+                let before = match trail.start {
+                    permguard_audit_plane::trail::Start::Handover { audit_plane, .. } => {
+                        Some(audit_plane)
+                    }
+                    _ => None,
+                };
+                (trail.key.plane_id, trail.key.name.clone(), before)
+            })
+            .collect(),
+    )
+}
+
 /// D-WP80-14 (finding 1), D-892, SEC-027 (`req1-iam-community.md` Audit Plane: "The Host's trail:
 /// kept apart from each space's trail", "One per Host: … but not the Audit Plane's own space";
 /// Restore and clone, the recovery principal): one Host running the Authority, Audit, Inventory
@@ -1116,8 +1446,10 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         control: free_port(),
         control_peer: free_port(),
         control_admin: free_port(),
+        successor_audit: free_port(),
+        successor_peer: free_port(),
     };
-    configure_platform(&platform_dir, ports);
+    configure_platform(&platform_dir, ports, false);
     let _platform = start(&platform_dir, false);
     share_authority(&platform_dir, &whole_dir);
 

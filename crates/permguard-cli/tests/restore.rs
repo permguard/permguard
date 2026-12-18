@@ -1762,3 +1762,135 @@ fn a_wrong_recovery_key_refuses_the_run_before_any_write() {
     );
     assert_eq!(snapshot.marker(), None, "nothing recorded");
 }
+
+/// CL Offline restore ("every durable step of a restore has a crash point") and CL Verification
+/// (crash points for reconciliation): a `dr` restore run crashed at every named crash point it
+/// passes, at its first and second pass, ends restored once, by the procedure its refusal names.
+/// Every round restores a copy of one snapshot, its claim raised and its plan made as an operator
+/// makes them. A `clone` interrupted inside its identity's reset is not recovered so (D-WP38-12).
+#[cfg(all(unix, feature = "crash-points"))]
+mod crashing {
+    use super::*;
+
+    use permguard_host::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
+
+    /// Every file below `from`, copied to `to`.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("the copy");
+        for entry in std::fs::read_dir(from).expect("lists").flatten() {
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("a type").is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).expect("copied");
+            }
+        }
+    }
+
+    impl Snapshot {
+        /// A copy of this snapshot under `name`, its configuration and volume as they are.
+        fn copied(&self, name: &str) -> Snapshot {
+            let dir = scratch(name);
+            copy_tree(&self.dir, &dir);
+            Snapshot {
+                volume: dir.join("volume"),
+                config: dir.join("server.yml"),
+                dir,
+            }
+        }
+
+        /// `restore run` aborted at `point`'s `hit`-th pass; whether it died of that abort.
+        fn restore_crashed(&self, mode: &str, plan: &Path, point: &str, hit: u64) -> bool {
+            use std::os::unix::process::ExitStatusExt as _;
+            let output = Command::new(env!("CARGO_BIN_EXE_permguard"))
+                .arg("-w")
+                .arg(&self.dir)
+                .arg("-o")
+                .arg("json")
+                .args(["restore", "run", "--mode", mode, "--confirm-file"])
+                .arg(plan)
+                .arg("--volume")
+                .arg(&self.volume)
+                .arg("--server-config")
+                .arg(&self.config)
+                .env("PERMGUARD_CONFIG", self.dir.join("cli-config.yml"))
+                .env("NO_COLOR", "1")
+                .env(CRASH_AT, point)
+                .env(CRASH_HIT, hit.to_string())
+                .output()
+                .expect("the binary runs");
+            if output.status.signal() == Some(6) {
+                return true;
+            }
+            assert!(
+                output.status.success(),
+                "{point} pass {hit}: the run failed otherwise: {}",
+                stderr(&output)
+            );
+            false
+        }
+    }
+
+    #[test]
+    fn every_crash_point_of_a_dr_restore_run_recovers_to_one_restore() {
+        let base = Snapshot::new("crash-base", "");
+        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
+        let control = spaces
+            .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+            .expect("held")
+            .plane_id();
+        let mut crashed = 0;
+        let mode = "dr";
+        for point in POINTS {
+            for hit in 1..=2 {
+                let round = base.copied(&format!("crash-{mode}-{}-{hit}", point.replace('.', "-")));
+                let mut claimed = round.boot().generation + 1;
+                round.claim(claimed);
+                let plan = round.dir.join("restore.plan");
+                let planned = json(&round.plan(mode, &plan));
+                if !round.restore_crashed(mode, &plan, point, hit) {
+                    let _ = std::fs::remove_dir_all(&round.dir);
+                    continue;
+                }
+                crashed += 1;
+                let at = format!("{mode}: {point} pass {hit}");
+
+                // The same command again: it finishes the restore, or the marker it left
+                // already records it and refuses a second one. A run that crashed after its
+                // open of the identity recorded a boot is refused until the operator fences
+                // the volume again and plans again, as the refusal says: then that run
+                // restores it.
+                let mut planned = planned;
+                let again = round.restore(mode, &plan);
+                if !again.status.success() {
+                    let said = stderr(&again);
+                    if said.contains("raise it again with `volume claim` and plan again") {
+                        claimed += 1;
+                        round.claim(claimed);
+                        let replanned = round.dir.join("restore-again.plan");
+                        planned = json(&round.plan(mode, &replanned));
+                        json(&round.restore(mode, &replanned));
+                    } else {
+                        assert!(said.contains("the Host was restored"), "{at}: {said}");
+                    }
+                }
+                let marker = round
+                    .marker()
+                    .unwrap_or_else(|| panic!("{at}: restored once, the marker recorded"));
+                assert_eq!(marker.mode.as_str(), mode, "{at}");
+                assert_eq!(
+                    hex(&marker.plan_id),
+                    planned["plan_id"].as_str().expect("an id"),
+                    "{at}: the marker names the plan run"
+                );
+                assert_eq!(registry_of(&round.volume), spaces, "{at}: every space kept");
+                assert!(marker.awaits(control), "{at}: the Control Plane awaits");
+                let _ = std::fs::remove_dir_all(&round.dir);
+            }
+        }
+        assert!(
+            crashed >= 4,
+            "only {crashed} rounds crashed: the points are not on the run's path"
+        );
+    }
+}

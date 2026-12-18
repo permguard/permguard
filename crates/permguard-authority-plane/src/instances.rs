@@ -1223,3 +1223,196 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
         "no list states a revocation the store did not commit"
     );
 }
+
+/// SEC-044 and SEC-042 on PostgreSQL (`req1-iam-community.md` Rights; Verification: several
+/// Authority Plane replicas issue tokens concurrently while what they issue changes): two
+/// replicas, each with a pool of its own over one database, issue side by side, and a change that
+/// alters what `/token` issues orders against every issue. Many issues run at once on both, each
+/// drawing its own list entry. While a transaction holds the tokens' revision row in share mode,
+/// as an issue under way does, both replicas still issue, so no issue waits for another; an
+/// account suspended on one replica waits for it, and once it commits no token either replica
+/// issued for the account, before it or beside it, is left valid, and neither issues one again.
+#[test]
+fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use permguard_core::authz::operations;
+    use permguard_core::identifier::Tenant;
+    use zeroize::Zeroizing;
+
+    use crate::access_keys;
+    use crate::accounts::{AccessKey, Account, Status};
+    use crate::authority::{CLIENT_CREDENTIALS, Change, TokenRefusal, TokenRequest};
+
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    let test =
+        "sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql";
+    let Some(server) = server(test) else {
+        return;
+    };
+    let case = permguard_postgres::testing::scratch(&server);
+    let first = (*case.database).clone();
+    let second = permguard_postgres::Database::connect(permguard_postgres::testing::config(
+        &server,
+        Some(case.schema.clone()),
+        4,
+    ))
+    .expect("the second replica connects");
+    let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
+        "pg-authority-instances-side-by-side-{}",
+        std::process::id()
+    )));
+    let replicas = [writer(&first, &rings), instance(&second, &rings)];
+
+    let now = permguard_core::time::unix_now();
+    let access_key = access_keys::draw_access_key().expect("an access key");
+    let secret = access_keys::draw_secret_key().expect("a secret");
+    let mut account = Account::new(Tenant::Application, "billing", "", now);
+    account.keys = vec![AccessKey {
+        access_key: access_key.clone(),
+        secret_hash: access_keys::hash(&secret).expect("hashed"),
+        created_at: now,
+        expires_at: None,
+    }];
+    replicas[0]
+        .accounts()
+        .create(None, account, "test", now)
+        .expect("the account is written");
+    replicas[0]
+        .rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse(BILLING).expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(
+                        "permguard://acme.com/global/eu-west-1/data-plane/",
+                    )
+                    .expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse(
+                            "evaluator@plane/data/tenant/application/profile/native/*",
+                        )
+                        .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let asked = |secret: &Zeroizing<String>| TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: access_key.clone(),
+        client_secret: secret.clone(),
+        resource: Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()),
+        ..TokenRequest::default()
+    };
+    let request = asked(&secret);
+    let registry = PostgresTokens::new(first.clone(), crate::state::postgres::space(&first));
+    let of_billing = || -> Vec<crate::tokens::IssuedToken> {
+        registry
+            .live_tokens(0)
+            .expect("the tokens read")
+            .into_iter()
+            .filter(|token| token.subject == BILLING)
+            .collect()
+    };
+
+    // Many issues at once, on both replicas: each its own entry of an open list.
+    std::thread::scope(|scope| {
+        let issues: Vec<_> = (0..12)
+            .map(|at| {
+                let (replica, request) = (&replicas[at % 2], &request);
+                scope.spawn(move || replica.issue_token(request, "192.0.2.1"))
+            })
+            .collect();
+        for issue in issues {
+            issue.join().expect("an issue ends").expect("issued");
+        }
+    });
+    let issued = of_billing();
+    assert_eq!(issued.len(), 12);
+    let mut entries: Vec<_> = issued
+        .iter()
+        .map(|token| (token.list_id, token.index))
+        .collect();
+    entries.sort_unstable();
+    entries.dedup();
+    assert_eq!(entries.len(), 12, "no list entry drawn twice");
+
+    // An issue under way, as a third replica's: the row held in share mode until it ends.
+    let held = first.begin().expect("a unit of work");
+    held.execute(
+        "SELECT revision FROM permguard_authority_revisions
+         WHERE plane_id = $1 AND store = 'issuing' FOR SHARE",
+        &[&crate::state::postgres::space(&first).as_bytes().as_slice()],
+    )
+    .expect("the row held in share mode");
+    std::thread::scope(|scope| {
+        // Both replicas issue beside it: no issue waits for another.
+        let (beside, issued_beside) = mpsc::channel();
+        for replica in &replicas {
+            let (beside, request) = (beside.clone(), &request);
+            scope.spawn(move || {
+                let _ = beside.send(replica.issue_token(request, "192.0.2.1"));
+            });
+        }
+        for _ in &replicas {
+            issued_beside
+                .recv_timeout(Duration::from_secs(30))
+                .expect("an issue beside the one under way does not wait for it")
+                .expect("issued");
+        }
+
+        // A suspension, on one replica, waits for the issue under way.
+        let (ended, suspension) = mpsc::channel();
+        let replica = &replicas[0];
+        scope.spawn(move || {
+            let admin = crate::bench::bearer(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+                &[(&[operations::ACCOUNTS_WRITE], "plane/authority")],
+            );
+            let _ = ended.send(replica.set_account_status(
+                &admin,
+                Tenant::Application,
+                "billing",
+                true,
+                Change {
+                    idempotency: permguard_core::idempotency::Idempotency::keyed(
+                        "pg-side-by-side-suspend".to_owned(),
+                    ),
+                    expected_revision: None,
+                },
+            ));
+        });
+        assert!(
+            suspension.recv_timeout(Duration::from_secs(2)).is_err(),
+            "the change waits for the issue under way"
+        );
+        drop(held);
+        suspension
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the change runs once the issue under way ends")
+            .expect("suspended");
+    });
+
+    let held = replicas[1]
+        .accounts()
+        .get(Tenant::Application, "billing")
+        .expect("read")
+        .expect("held");
+    assert_eq!(held.status, Status::Suspended);
+    let after = of_billing();
+    assert_eq!(after.len(), 14, "every token either replica issued");
+    assert!(
+        after.iter().all(|token| token.status != status::VALID),
+        "no token issued before the change or beside it is left valid"
+    );
+    for replica in &replicas {
+        assert!(matches!(
+            replica.issue_token(&request, "192.0.2.1"),
+            Err(TokenRefusal::InvalidClient)
+        ));
+    }
+}

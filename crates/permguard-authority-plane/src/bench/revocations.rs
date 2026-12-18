@@ -1299,3 +1299,68 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
         "{neither:?}"
     );
 }
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,
+/// unchanged, with the bench's state on `postgresql-s3`.
+mod sec_042_on_postgresql {
+    #[test]
+    fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_004_a_token_has_one_confirmation_the_key_its_proof_proves_on_postgresql",
+            super::sec_004_a_token_has_one_confirmation_the_key_its_proof_proves,
+        );
+    }
+
+    #[test]
+    fn sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key_on_postgresql",
+            super::sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql",
+            super::sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key_on_postgresql()
+     {
+        crate::bench::on_postgresql(
+            "sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key_on_postgresql",
+            super::sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql",
+            super::sec_008_a_deleted_access_key_ends_every_token_it_got,
+        );
+    }
+
+    #[test]
+    fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_027_every_revocation_takes_the_next_security_seq_in_its_record_on_postgresql",
+            super::sec_027_every_revocation_takes_the_next_security_seq_in_its_record,
+        );
+    }
+
+    #[test]
+    fn sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record_on_postgresql()
+     {
+        crate::bench::on_postgresql("sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record_on_postgresql", super::sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_record);
+    }
+
+    #[test]
+    fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql()
+     {
+        crate::bench::on_postgresql("sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql", super::sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked);
+    }
+}

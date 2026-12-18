@@ -714,4 +714,123 @@ mod tests {
         authority.revoke(index);
         assert!(authenticator.authenticate(&presented).is_err());
     }
+
+    /// The unknown-key throttle (BUG-0451; D-1150 context): a token naming a `kid` the Host's key
+    /// set lacks asks for the set at most once a minute for that `kid`, and still no token the
+    /// Authority Plane signs is refused by it. A key is published before it signs, so a Host that
+    /// fetched the set since holds it before its first token; a Host that has not, even after a
+    /// rotation that published nothing ahead, asks once: the token is pending, never `401`, and the
+    /// fetch it asked for is made at once, whatever other `kid` was asked for before, and holds the
+    /// key. A forged `kid`, answered missing, stays refused for the minute with no fetch.
+    #[test]
+    fn no_token_the_authority_plane_signs_is_refused_by_the_unknown_key_throttle() {
+        let now = permguard_core::time::unix_now;
+        let authority = TestAuthority::new();
+        // A Host elsewhere: it holds what the Authority Plane published when it last fetched.
+        let remote = Arc::new(AuthorityTrust::in_memory(Some(ISSUER)));
+        remote
+            .accept_keys(
+                &authority.key_set(),
+                now(),
+                super::super::authority::Contact::InProcess,
+            )
+            .expect("the key set is held");
+        remote
+            .accept_authorities(&authority.published_authorities(), now())
+            .expect("the authorities, naming the Authority Plane, are held");
+        remote
+            .accept_list(&authority.list_token(), now())
+            .expect("the list is held");
+        let authenticator = TokenAuthenticator {
+            dpop: Arc::new(crate::authz::dpop::Replica::new(
+                Default::default(),
+                permguard_core::Metrics::none(),
+                0,
+            )),
+            trust: Arc::clone(&remote) as Arc<dyn Trust>,
+            inner: Arc::new(super::super::PrincipalMapper::empty()),
+            time: Arc::new(crate::time::TimeGuard::system(
+                permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW,
+            )),
+        };
+        let audiences = [audience()];
+        let scopes: &[(&[&str], &str)] = &[(&["decision.evaluate"], "plane/data/*")];
+        let judged = |token: &str| {
+            authenticator.authenticate(
+                &Presented::new(None, Some(token)).on(ListenerProfile::Tls, &audiences),
+            )
+        };
+        // A token signed with `key` in place of the Authority Plane's.
+        let signed_with = |key: Ed25519KeyPair| {
+            let mut held = authority.key.lock().expect("the key");
+            let kept = std::mem::replace(&mut held.1, key);
+            drop(held);
+            let token = authority.token("billing", scopes);
+            authority.key.lock().expect("the key").1 = kept;
+            token
+        };
+        judged(&authority.token("billing", scopes)).expect("the key held verifies");
+
+        // A forged `kid`: asked once, then refused for the minute with no fetch.
+        let forged = signed_with(Ed25519KeyPair::from_seed_unchecked(&[0xf0; 32]).expect("a key"));
+        let pending = judged(&forged).expect_err("not judged before the fetch it asked for");
+        assert!(pending.is_pending(), "{pending}");
+        assert!(remote.take_keys_wanted(), "the key set is asked for");
+        remote
+            .accept_keys(
+                &authority.key_set(),
+                now(),
+                super::super::authority::Contact::InProcess,
+            )
+            .expect("fetched");
+        for _ in 0..3 {
+            let refused = judged(&forged).expect_err("missing from the set fetched since");
+            assert_eq!(refused.http_status(), 401, "{refused}");
+        }
+        assert!(
+            !remote.take_keys_wanted(),
+            "no fetch for it within the minute"
+        );
+
+        // A rotation as the ring makes it: the successor published ahead, in the set the Host
+        // fetches at its next refresh, before it signs anything.
+        let previous = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("the key in force");
+        let successor = Ed25519KeyPair::from_seed_unchecked(&[0x51; 32]).expect("a key");
+        remote
+            .accept_keys(
+                &authority
+                    .identity
+                    .key_sets((2, &[&previous, &successor]), (1, &[&authority.trust_key])),
+                now(),
+                super::super::authority::Contact::InProcess,
+            )
+            .expect("the set with the successor published ahead");
+        *authority.key.lock().expect("the key") = (2, successor);
+        judged(&authority.token("billing", scopes))
+            .expect("the successor's first token verifies, the key held before it signed");
+        assert!(!remote.take_keys_wanted(), "nothing asked");
+
+        // A rotation that published nothing ahead, as after a compromise: the Host has not fetched
+        // since, and the forged `kid` still waits out its minute. The new key's first token is
+        // pending, its fetch made at once, and then it verifies.
+        authority.rotate();
+        let token = authority.token("billing", scopes);
+        let pending = judged(&token).expect_err("the new key is not held yet");
+        assert!(pending.is_pending(), "pending, never 401: {pending}");
+        assert!(
+            remote.take_keys_wanted(),
+            "fetched at once, whatever key was asked for before"
+        );
+        remote
+            .accept_keys(
+                &authority.key_set(),
+                now(),
+                super::super::authority::Contact::InProcess,
+            )
+            .expect("fetched");
+        judged(&token).expect("the new key's token verifies");
+        let refused = judged(&forged).expect_err("still missing");
+        assert_eq!(refused.http_status(), 401, "{refused}");
+        assert!(!remote.take_keys_wanted());
+    }
 }

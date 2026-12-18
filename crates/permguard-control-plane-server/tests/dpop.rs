@@ -113,6 +113,21 @@ impl Key {
 /// The Control Plane served on TLS at `127.0.0.1:port`, REST and gRPC on one port, verifying the
 /// tokens of `authority`, its public URL `https://localhost:<port>`.
 fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
+    let (ca, certificate, key) = pki(dir);
+    serve_as(dir, authority, port, port, &certificate, &key);
+    ca
+}
+
+/// A replica of the Control Plane on `127.0.0.1:port` serving `certificate`, its public URL
+/// `https://localhost:<public>`: the address a load balancer in front of it gives every replica.
+fn serve_as(
+    dir: &Path,
+    authority: &TestAuthority,
+    port: u16,
+    public: u16,
+    certificate: &Path,
+    key: &Path,
+) {
     let config: &'static Config = Box::leak(Box::new(
         Config::from_layers(
             permguard_core::config::BuildSettings::new(
@@ -195,8 +210,7 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
         .http_routes(&context)
         .merge(module.grpc_routes(&context));
     let authenticator = Arc::new(authority.authenticator(Arc::new(PrincipalMapper::empty())));
-    let (ca, certificate, key) = pki(dir);
-    let settings = permguard_core::TlsSettings::new(&certificate, &key);
+    let settings = permguard_core::TlsSettings::new(certificate, key);
     let (bound, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -213,7 +227,7 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
             .tls(Some(&settings))
             .authenticator(Some(authenticator))
             .serving(vec![permguard_host::authz::testing::audience()])
-            .public_url(Some(format!("https://localhost:{port}")))
+            .public_url(Some(format!("https://localhost:{public}")))
             .start()
             .await
             .expect("the plane binds");
@@ -223,7 +237,6 @@ fn serve(dir: &Path, authority: &TestAuthority, port: u16) -> PathBuf {
         });
     });
     started.recv().expect("the plane started");
-    ca
 }
 
 /// What an HTTP/1.1 exchange over TLS answered: its status and headers, lower-cased.
@@ -291,6 +304,226 @@ fn http_get(port: u16, ca: &Path, path: &str, headers: &[(&str, &str)]) -> Answe
         headers,
         body: body.to_owned(),
     }
+}
+
+/// A free port of the loopback interface.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("its address")
+        .port()
+}
+
+/// The supported load balancer (What a Plane checks: L4, or L7 without per-request rebalancing)
+/// on `127.0.0.1:port`: each client connection is kept on one backend, the next connection on the
+/// next backend, bytes passed through untouched, TLS included.
+fn balance(port: u16, backends: Vec<u16>) {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("the balancer binds");
+    std::thread::spawn(move || {
+        for (at, client) in listener.incoming().enumerate() {
+            let Ok(client) = client else { continue };
+            let Ok(backend) =
+                std::net::TcpStream::connect(("127.0.0.1", backends[at % backends.len()]))
+            else {
+                continue;
+            };
+            let (mut to_backend, mut from_client) = (
+                backend.try_clone().expect("the backend's stream"),
+                client.try_clone().expect("the client's stream"),
+            );
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_client, &mut to_backend);
+                let _ = to_backend.shutdown(std::net::Shutdown::Write);
+            });
+            let (mut to_client, mut from_backend) = (client, backend);
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_backend, &mut to_client);
+                let _ = to_client.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+}
+
+/// The headers of a request, made from the answers before it on its connection.
+type Asked<'a> = &'a dyn Fn(&[Answered]) -> Vec<(String, String)>;
+
+/// `GET path` once for each set of headers `asked` makes of the answers before it, all on one
+/// TLS connection to `localhost:port` kept alive, trusting `ca`: a client that retries with the
+/// nonce on the connection it was given it on.
+fn http_on_one_connection(
+    port: u16,
+    ca: &Path,
+    path: &str,
+    rounds: usize,
+    asked: Asked<'_>,
+) -> Vec<Answered> {
+    use rustls::pki_types::pem::PemObject as _;
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from_pem_file(ca).expect("the CA"))
+        .expect("trusted");
+    let config = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("protocols")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connected");
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").expect("a name"),
+                tcp,
+            )
+            .await
+            .expect("the handshake");
+        let mut tls = tokio::io::BufReader::new(tls);
+        let mut answers: Vec<Answered> = Vec::new();
+        for _ in 0..rounds {
+            let mut request = format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n");
+            for (name, value) in asked(&answers) {
+                request.push_str(&format!("{name}: {value}\r\n"));
+            }
+            request.push_str("\r\n");
+            tls.get_mut()
+                .write_all(request.as_bytes())
+                .await
+                .expect("sent");
+            let mut status = String::new();
+            tls.read_line(&mut status).await.expect("a status line");
+            let mut headers = BTreeMap::new();
+            loop {
+                let mut line = String::new();
+                tls.read_line(&mut line).await.expect("a header");
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+                }
+            }
+            let length: usize = headers
+                .get("content-length")
+                .and_then(|length| length.parse().ok())
+                .expect("a body of a stated length");
+            let mut body = vec![0; length];
+            tls.read_exact(&mut body).await.expect("the body");
+            answers.push(Answered {
+                status: status
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|code| code.parse().ok())
+                    .expect("a status"),
+                headers,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        answers
+    })
+}
+
+/// Verification ("Behind the supported load balancer, with several replicas: a replayed proof is
+/// refused, a legitimate nonce retry succeeds"; What a Plane checks: each replica its own nonce,
+/// a proof working at one replica only and once; a request and its retry on the same connection):
+/// two replicas of the Control Plane behind an L4 balancer that keeps each connection on one of
+/// them, one public URL. A client asked for the nonce retries on the same connection and is
+/// served; its proof replayed on the next connection, which the balancer gives the other replica,
+/// is refused there for that replica's nonce, and replayed on the first replica again is refused
+/// `dpop_proof_replayed`. Each replica gives its own nonce, with no cache shared between them.
+#[test]
+fn a_replayed_proof_is_refused_and_a_nonce_retry_served_behind_the_load_balancer() {
+    let (first, second) = (scratch("replica-a"), scratch("replica-b"));
+    let authority = TestAuthority::new();
+    let (ca, certificate, key) = pki(&first);
+    let (a, b, balancer) = (free_port(), free_port(), free_port());
+    serve_as(&first, &authority, a, balancer, &certificate, &key);
+    serve_as(&second, &authority, b, balancer, &certificate, &key);
+    balance(balancer, vec![a, b]);
+    let workload = Key::new();
+    let jkt = thumbprint(&workload.jwk()).expect("a thumbprint");
+    let token = authority.bound_token(
+        "billing",
+        &jkt,
+        &[(
+            &[operations::CATALOG_READ],
+            "plane/control/tenant/application/profile/native/*",
+        )],
+    );
+    let authorization = format!("DPoP {token}");
+    let url = format!("https://localhost:{balancer}/catalog/v1/zones");
+
+    // The first connection, to the first replica: asked for its nonce, then served on the retry.
+    let proved = std::sync::Mutex::new(String::new());
+    let first_connection =
+        http_on_one_connection(balancer, &ca, "/catalog/v1/zones", 2, &|answers| {
+            let nonce = answers
+                .last()
+                .and_then(|answer| answer.headers.get("dpop-nonce"))
+                .map(String::as_str);
+            let proof = workload.proof("GET", &url, &token, nonce);
+            *proved.lock().expect("held") = proof.clone();
+            vec![
+                ("Authorization".to_owned(), authorization.clone()),
+                ("DPoP".to_owned(), proof),
+            ]
+        });
+    assert_eq!(first_connection[0].status, 401, "{:?}", first_connection[0]);
+    assert!(
+        first_connection[0]
+            .headers
+            .get("www-authenticate")
+            .is_some_and(|challenge| challenge.contains("use_dpop_nonce")),
+        "{:?}",
+        first_connection[0]
+    );
+    let nonce_a = first_connection[0].headers["dpop-nonce"].clone();
+    assert_eq!(
+        first_connection[1].status, 200,
+        "the retry with the nonce, on the same connection: {:?}",
+        first_connection[1]
+    );
+    let served = proved.lock().expect("held").clone();
+
+    // The next connection, to the other replica: the proof served at the first is refused there,
+    // the other replica asking its own nonce.
+    let replayed = |headers: Vec<(String, String)>| {
+        http_on_one_connection(balancer, &ca, "/catalog/v1/zones", 1, &|_| headers.clone())
+            .remove(0)
+    };
+    let headers = vec![
+        ("Authorization".to_owned(), authorization.clone()),
+        ("DPoP".to_owned(), served.clone()),
+    ];
+    let elsewhere = replayed(headers.clone());
+    assert_eq!(elsewhere.status, 401, "{elsewhere:?}");
+    assert!(
+        elsewhere
+            .headers
+            .get("www-authenticate")
+            .is_some_and(|challenge| challenge.contains("use_dpop_nonce")),
+        "{elsewhere:?}"
+    );
+    let nonce_b = elsewhere.headers.get("dpop-nonce").expect("its own nonce");
+    assert_ne!(nonce_b, &nonce_a, "each replica gives its own nonce");
+
+    // The connection after it, to the first replica again: the same proof is a replay.
+    let again = replayed(headers);
+    assert_eq!(again.status, 401, "{again:?}");
+    assert!(
+        again
+            .body
+            .contains(permguard_core::codes::iam::DPOP_PROOF_REPLAYED),
+        "{again:?}"
+    );
 }
 
 /// SEC-004 and SEC-017 at a real Plane server, over REST and gRPC: a `jkt` token is served only

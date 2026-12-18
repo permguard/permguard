@@ -68,10 +68,50 @@ fn tenant_directories(dir: &Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-#[cfg(unix)]
-#[test]
-fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
-    let scratch = Scratch::new("tenant-deletion");
+/// What [`deleting`] leaves for the step that follows: the three Hosts' volumes, the Control
+/// Plane's Host and the replica in its membership running, the other stopped.
+struct Deletion {
+    cli: Cli,
+    operations: [u16; 3],
+    billing: u16,
+    grant: String,
+    staying: hosts::Running,
+    leaving_id: String,
+    _control: hosts::Running,
+    first: std::path::PathBuf,
+    second: std::path::PathBuf,
+    third: std::path::PathBuf,
+    scratch: Scratch,
+}
+
+impl Deletion {
+    /// A command line toward the Control Plane `billing`, as the administrator.
+    fn toward(&self, args: &[&str]) -> hosts::Answered {
+        self.cli.toward(BILLING, self.billing, args)
+    }
+
+    /// The same, as the identity whose attestation is `tls/<stem>.pem` of the first volume.
+    fn toward_as(&self, stem: &str, args: &[&str]) -> hosts::Answered {
+        let endpoint = format!("https://localhost:{}", self.billing);
+        let mut line = vec!["--control-plane", BILLING, "--control-endpoint", &endpoint];
+        line.extend(args);
+        self.cli.as_identity(stem, &line)
+    }
+
+    /// The tenant's fence, as `tenants fence status` prints it.
+    fn fence(&self) -> serde_json::Value {
+        let status = self.toward(&["tenants", "fence", "status", TENANT]);
+        assert_eq!(status.status, 0, "{}", status.said);
+        status.report["fence"].clone()
+    }
+}
+
+/// The deletion of the module's documentation up to step 4, in `tag`'s scratch directory: the
+/// tenant fenced `deleting` and its zone deleted, the replica in its membership cleaned, the other
+/// stopped before the deletion began and pending. Under `operations.dual_control` on the Control
+/// Plane's Host when `dual_control`.
+fn deleting(tag: &str, dual_control: bool) -> Deletion {
+    let scratch = Scratch::new(tag);
     let (first, second, third) = (
         scratch.volume("control"),
         scratch.volume("replica-1"),
@@ -86,14 +126,23 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     let operations = [hosts::free_port(), hosts::free_port(), hosts::free_port()];
     let authority_url = format!("https://localhost:{authority}");
     let control_config = |planes: &str, control: bool| {
+        let host = hosts::host_config(
+            operations[0],
+            control.then_some(peer),
+            planes,
+            &support::platform(platform, &authority_url, &support::SHARED),
+        );
+        let host = if dual_control {
+            host.replace(
+                "assurance:\n  profile: development\n",
+                "assurance:\n  profile: development\n  added_controls: [operations.dual_control]\n",
+            )
+        } else {
+            host
+        };
         format!(
             "{}authorityPlane:\n  public:\n    {}\n{}",
-            hosts::host_config(
-                operations[0],
-                control.then_some(peer),
-                planes,
-                &support::platform(platform, &authority_url, &support::SHARED)
-            ),
+            host,
             hosts::public(authority, "authority-plane", "none", "    "),
             if control {
                 format!(
@@ -120,7 +169,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
         control_config("[platform, authority, control]", true),
     )
     .expect("written");
-    let _control = hosts::start(&first);
+    let control = hosts::start(&first);
     let cli = Cli {
         first: first.clone(),
         platform,
@@ -149,6 +198,11 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
         &["authority-admin@plane/authority", &delete_here],
     );
     let toward = |args: &[&str]| cli.toward(BILLING, billing, args);
+    let fence = || {
+        let status = toward(&["tenants", "fence", "status", TENANT]);
+        assert_eq!(status.status, 0, "{}", status.said);
+        status.report["fence"].clone()
+    };
 
     // A zone of the tenant, and a grant on its native resources the Data Plane joins under, its
     // task mirroring the zone.
@@ -220,11 +274,6 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     let (_, staying_id) = hosts::host_of(&second);
     let (_, leaving_id) = hosts::host_of(&third);
     let logs = [first.as_path(), second.as_path(), third.as_path()];
-    let fence = || {
-        let status = toward(&["tenants", "fence", "status", TENANT]);
-        assert_eq!(status.status, 0, "{}", status.said);
-        status.report["fence"].clone()
-    };
 
     // Each replica joins at start, inside the grant, and mirrors the tenant's resources: a
     // participant of its fence, each by its own session.
@@ -263,6 +312,44 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     let absent = participant(&held, &leaving_id).expect("listed");
     assert_eq!(absent["cleanup"], "pending", "{held}");
     assert_eq!(absent["acknowledged_generation"], 0, "{held}");
+    Deletion {
+        cli,
+        operations,
+        billing,
+        grant,
+        staying,
+        leaving_id,
+        _control: control,
+        first,
+        second,
+        third,
+        scratch,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
+    let Deletion {
+        cli,
+        operations,
+        billing,
+        grant,
+        staying,
+        leaving_id,
+        _control,
+        first,
+        second,
+        third,
+        scratch,
+    } = deleting("tenant-deletion", false);
+    let logs = [first.as_path(), second.as_path(), third.as_path()];
+    let toward = |args: &[&str]| cli.toward(BILLING, billing, args);
+    let fence = || {
+        let status = toward(&["tenants", "fence", "status", TENANT]);
+        assert_eq!(status.status, 0, "{}", status.said);
+        status.report["fence"].clone()
+    };
     let plan_file = scratch.0.join("tenant.plan");
     let plan = |space: Option<&str>| {
         let _ = std::fs::remove_file(&plan_file);
@@ -422,4 +509,90 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
     );
     staying.stop();
     leaving.stop();
+}
+
+/// SEC-038, SEC-039 (`req1-iam-community.md` Tenants: `ExcludeDataPlane`, under
+/// `operations.dual_control` the `plan` of a `stopped` barrier; Tenants on the volume, step 4;
+/// D-880, D-1096): under dual control a stopped replica is excluded only through a second
+/// principal, end to end. The administrator alone is refused `plan_approvals_missing`, the
+/// exclusion planned and nothing excluded; it cannot approve its own plan; `lucia`, another
+/// administrator holding `tenants.fence`, approves it and cannot run it herself; the
+/// administrator's exclusion sent again with the plan runs once, the fence recording who planned
+/// it and who approved it, and revokes no membership.
+#[cfg(unix)]
+#[test]
+fn sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end() {
+    let world = deleting("tenant-deletion-dual-control", true);
+    let lucia = format!("{PREFIX}/authority-plane/tenants/administration/identity/lucia");
+    hosts::attest(&world.first, &world.first, "lucia", &lucia);
+    world
+        .cli
+        .rights(&lucia, BILLING, &["zone-manager@plane/control/*"]);
+    let exclude = |plan: Option<&str>| -> Vec<String> {
+        let mut line = vec![
+            "tenants",
+            "fence",
+            "exclude",
+            TENANT,
+            "--data-plane",
+            DATA_PLANE,
+            "--host",
+            world.leaving_id.as_str(),
+            "--barrier",
+            "stopped",
+        ];
+        line.extend(plan.map(|plan| ["--plan", plan]).into_iter().flatten());
+        line.into_iter().map(str::to_owned).collect()
+    };
+    fn sent(line: &[String]) -> Vec<&str> {
+        line.iter().map(String::as_str).collect()
+    }
+
+    // The administrator alone: planned, refused, nothing excluded.
+    let alone = world.toward(&sent(&exclude(None)));
+    assert_eq!(alone.code, "plan_approvals_missing", "{}", alone.said);
+    let plan = alone
+        .said
+        .split("plan ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("the refusal names the plan")
+        .to_owned();
+    let pending = participant(&world.fence(), &world.leaving_id)
+        .expect("listed")
+        .clone();
+    assert_eq!(pending["cleanup"], "pending", "{pending}");
+
+    // The planner approves nothing of its own, nor runs it before another principal approved.
+    let own = world.toward(&["tenants", "fence", "approve", TENANT, &plan]);
+    assert_eq!(own.code, "plan_self_approval", "{}", own.said);
+    let early = world.toward(&sent(&exclude(Some(&plan))));
+    assert_eq!(early.code, "plan_approvals_missing", "{}", early.said);
+
+    // Another principal approves; it cannot run the planner's plan itself.
+    let approved = world.toward_as("lucia", &["tenants", "fence", "approve", TENANT, &plan]);
+    assert_eq!(approved.status, 0, "{}", approved.said);
+    let stranger = world.toward_as("lucia", &sent(&exclude(Some(&plan))));
+    assert_eq!(stranger.code, "plan_unknown", "{}", stranger.said);
+
+    // The planner runs it: excluded on its own barrier, the plan recorded whole and consumed.
+    let excluded = world.toward(&sent(&exclude(Some(&plan))));
+    assert_eq!(excluded.status, 0, "{}", excluded.said);
+    let held = world.fence();
+    let replica = participant(&held, &world.leaving_id).expect("listed");
+    assert_eq!(replica["cleanup"], "excluded", "{held}");
+    let recorded = replica.to_string();
+    assert!(
+        recorded.contains("identity/administrator") && recorded.contains("identity/lucia"),
+        "who planned it and who approved it: {held}"
+    );
+    assert_eq!(held["deletion"], "out_of_service", "{held}");
+    let again = world.toward(&sent(&exclude(Some(&plan))));
+    assert_eq!(again.code, "plan_unknown", "run once: {}", again.said);
+    let joined = memberships(&world.cli, world.operations[0]);
+    assert_eq!(joined.len(), 2, "{joined:?}");
+    assert!(
+        joined.iter().all(|member| member["status"] == "active"),
+        "an exclusion revokes no membership: {joined:?}"
+    );
 }

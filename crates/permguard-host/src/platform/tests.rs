@@ -119,6 +119,56 @@ fn arch_009_the_document_is_a_projection_of_named_fields_its_digest_checked() {
     assert!(document::decode(foreign.as_bytes()).is_err());
 }
 
+/// ARCH-003 (`req1-iam-community.md` Extension points for Enterprise: the Platform Plane replaced
+/// on the same state changes no identifier and the Planes between them keep their protocols): a
+/// Platform Plane of another implementation publishing the same configuration is the same record
+/// to every Host. Its document, served with its own spacing and member order, decodes to the record
+/// Community's publishes, its digest checked; a Host holding Community's follows nothing, records
+/// nothing and reports no change.
+#[test]
+fn arch_003_another_platform_plane_serving_the_same_document_changes_nothing() {
+    let record = first();
+    let community = document::encode(&record).expect("encoded");
+    // What another implementation serves: the same members, written its own way.
+    let value: serde_json::Value = serde_json::from_slice(&community).expect("JSON");
+    let reordered: serde_json::Map<String, serde_json::Value> = value
+        .as_object()
+        .expect("an object")
+        .iter()
+        .rev()
+        .map(|(name, member)| (name.clone(), member.clone()))
+        .collect();
+    let served = serde_json::to_vec_pretty(&reordered).expect("written");
+    assert_ne!(served, community, "written another way");
+    let read = document::decode(&served).expect("the same document, its digest checked");
+    assert_eq!(read, record);
+
+    let recorded = Arc::new(Recorded::default());
+    let held = HeldPlatform::in_memory(id("platform-plane"))
+        .recording(Arc::clone(&recorded) as Arc<dyn PlatformRecorder>);
+    assert_eq!(held.offer(record.clone()), Offered::Held(Followed::Moved));
+    assert_eq!(held.offer(read), Offered::Held(Followed::Same));
+    assert_eq!(held.current(), Some(record));
+    assert_eq!(
+        recorded.0.lock().expect("lock").len(),
+        1,
+        "the first record alone is recorded"
+    );
+    let lifecycle = permguard_core::lifecycle::Lifecycle::new();
+    lifecycle.enter(
+        permguard_core::lifecycle::HOST,
+        permguard_core::lifecycle::Kind::Host,
+        true,
+        permguard_core::lifecycle::Phase::Ready,
+    );
+    held.report(&lifecycle);
+    let degraded = lifecycle
+        .component(permguard_core::lifecycle::HOST)
+        .expect("the Host")
+        .degraded;
+    assert!(degraded.is_empty(), "no change reported: {degraded:?}");
+}
+
 /// SEC-047, at the Host: the first record is held and recorded; a new address applies at once; a
 /// declared succession is followed; another Authority Plane and a changed history never are, the
 /// held record kept and `platform_changed` reported.

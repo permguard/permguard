@@ -3075,3 +3075,168 @@ fn a_principal_with_no_destination_at_the_authority_plane_reads_only_its_own_ent
         "its own token: it reaches no route but its entry",
     );
 }
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,
+/// unchanged, with the bench's state on `postgresql-s3`.
+mod sec_042_on_postgresql {
+    #[test]
+    fn sec_001_a_token_carries_only_the_scopes_of_its_one_destination_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_001_a_token_carries_only_the_scopes_of_its_one_destination_on_postgresql",
+            super::sec_001_a_token_carries_only_the_scopes_of_its_one_destination,
+        );
+    }
+
+    #[test]
+    fn sec_011_and_arch_005_a_right_taken_away_stays_away_and_its_revisions_rise_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_011_and_arch_005_a_right_taken_away_stays_away_and_its_revisions_rise_on_postgresql",
+            super::sec_011_and_arch_005_a_right_taken_away_stays_away_and_its_revisions_rise,
+        );
+    }
+
+    #[test]
+    fn sec_027_every_change_takes_the_next_security_seq_in_its_record_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_027_every_change_takes_the_next_security_seq_in_its_record_on_postgresql",
+            super::sec_027_every_change_takes_the_next_security_seq_in_its_record,
+        );
+    }
+
+    #[test]
+    fn sec_016_no_access_key_holds_a_privileged_operation_in_production_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_016_no_access_key_holds_a_privileged_operation_in_production_on_postgresql",
+            super::sec_016_no_access_key_holds_a_privileged_operation_in_production,
+        );
+    }
+
+    #[test]
+    fn sec_022_and_sec_046_a_tenant_entry_holds_zone_roles_inside_its_tenant_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_022_and_sec_046_a_tenant_entry_holds_zone_roles_inside_its_tenant_on_postgresql",
+            super::sec_022_and_sec_046_a_tenant_entry_holds_zone_roles_inside_its_tenant,
+        );
+    }
+
+    #[test]
+    fn sec_022_rights_set_for_a_tenant_the_directory_does_not_hold_is_tenant_unknown_on_postgresql()
+    {
+        crate::bench::on_postgresql(
+            "sec_022_rights_set_for_a_tenant_the_directory_does_not_hold_is_tenant_unknown_on_postgresql",
+            super::sec_022_rights_set_for_a_tenant_the_directory_does_not_hold_is_tenant_unknown,
+        );
+    }
+
+    #[test]
+    fn sec_048_a_zone_operation_above_the_profile_only_for_administration_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_048_a_zone_operation_above_the_profile_only_for_administration_on_postgresql",
+            super::sec_048_a_zone_operation_above_the_profile_only_for_administration,
+        );
+    }
+
+    #[test]
+    fn sec_028_and_sec_040_one_control_plane_moved_only_through_its_barrier_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_028_and_sec_040_one_control_plane_moved_only_through_its_barrier_on_postgresql",
+            super::sec_028_and_sec_040_one_control_plane_moved_only_through_its_barrier,
+        );
+    }
+
+    #[test]
+    fn sec_011_reconcile_gives_back_no_right_or_authority_taken_away_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_011_reconcile_gives_back_no_right_or_authority_taken_away_on_postgresql",
+            super::sec_011_reconcile_gives_back_no_right_or_authority_taken_away,
+        );
+    }
+
+    #[test]
+    fn sec_040_and_sec_027_a_move_and_its_barrier_survive_a_replay_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_040_and_sec_027_a_move_and_its_barrier_survive_a_replay_on_postgresql",
+            super::sec_040_and_sec_027_a_move_and_its_barrier_survive_a_replay,
+        );
+    }
+
+    #[test]
+    fn sec_029_removing_an_entry_never_widens_without_allow_widen_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_029_removing_an_entry_never_widens_without_allow_widen_on_postgresql",
+            super::sec_029_removing_an_entry_never_widens_without_allow_widen,
+        );
+    }
+
+    #[test]
+    fn sec_029_apply_and_prune_never_widen_without_allow_widen_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_029_apply_and_prune_never_widen_without_allow_widen_on_postgresql",
+            super::sec_029_apply_and_prune_never_widen_without_allow_widen,
+        );
+    }
+
+    #[test]
+    fn sec_029_allow_widen_passes_only_what_the_caller_may_delegate_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_029_allow_widen_passes_only_what_the_caller_may_delegate_on_postgresql",
+            super::sec_029_allow_widen_passes_only_what_the_caller_may_delegate,
+        );
+    }
+
+    #[test]
+    fn sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners_on_postgresql",
+            super::sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners,
+        );
+    }
+
+    #[test]
+    fn sec_036_the_management_entry_holds_only_its_allowlist_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_036_the_management_entry_holds_only_its_allowlist_on_postgresql",
+            super::sec_036_the_management_entry_holds_only_its_allowlist,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_destination_toward_a_shared_plane_not_named_is_refused_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_047_a_destination_toward_a_shared_plane_not_named_is_refused_on_postgresql",
+            super::sec_047_a_destination_toward_a_shared_plane_not_named_is_refused,
+        );
+    }
+
+    #[test]
+    fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_006_and_sec_041_the_rights_api_keeps_the_management_contract_on_postgresql",
+            super::arch_006_and_sec_041_the_rights_api_keeps_the_management_contract,
+        );
+    }
+
+    #[test]
+    fn arch_003_the_state_reopened_under_another_composition_answers_the_same_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_003_the_state_reopened_under_another_composition_answers_the_same_on_postgresql",
+            super::arch_003_the_state_reopened_under_another_composition_answers_the_same,
+        );
+    }
+
+    #[test]
+    fn arch_004_every_credential_and_token_is_in_its_standard_form_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_004_every_credential_and_token_is_in_its_standard_form_on_postgresql",
+            super::arch_004_every_credential_and_token_is_in_its_standard_form,
+        );
+    }
+
+    #[test]
+    fn arch_006_every_management_api_of_the_authority_plane_keeps_the_contract_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_006_every_management_api_of_the_authority_plane_keeps_the_contract_on_postgresql",
+            super::arch_006_every_management_api_of_the_authority_plane_keeps_the_contract,
+        );
+    }
+}

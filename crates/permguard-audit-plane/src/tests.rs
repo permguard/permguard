@@ -244,6 +244,47 @@ struct World {
     expires_at: Mutex<u64>,
 }
 
+thread_local! {
+    /// The database every world of a test run on `postgresql-s3` keeps its Audit Plane's store in,
+    /// and the plane ids taken so far, each world its own space; none on a volume.
+    static ON_POSTGRESQL: std::cell::RefCell<Option<(permguard_postgres::Database, u8)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the test `body` with the store of every world it makes on PostgreSQL, a schema of its own
+/// (SEC-042: every security test on a volume and on `postgresql-s3` alike); nothing, with a line
+/// saying so, when the run names no server.
+fn on_postgresql(test: &str, body: fn()) {
+    let Some(server) = permguard_postgres::testing::server(test) else {
+        return;
+    };
+    let scratch = permguard_postgres::testing::scratch(&server);
+    ON_POSTGRESQL.with(|held| *held.borrow_mut() = Some(((*scratch.database).clone(), 0)));
+    body();
+    ON_POSTGRESQL.with(|held| *held.borrow_mut() = None);
+}
+
+/// The store of a world's Audit Plane: on its volume at `data`, or in the database of
+/// [`on_postgresql`] under a space of its own.
+fn store_at(data: permguard_host::storage::Dir) -> Arc<dyn Store> {
+    let shared = ON_POSTGRESQL.with(|held| {
+        held.borrow_mut().as_mut().map(|(database, taken)| {
+            *taken += 1;
+            (database.clone(), *taken)
+        })
+    });
+    match shared {
+        Some((database, taken)) => Arc::new(crate::store::postgres::PostgresStore::new(
+            database,
+            permguard_host::spaces::PlaneId::from_bytes([taken; 16]),
+        )),
+        None => Arc::new(
+            FileStore::open(data, permguard_host::storage::journal::Options::default())
+                .expect("the store opens"),
+        ),
+    }
+}
+
 fn world(tag: &str, own: &str, record: PlatformRecord) -> World {
     world_with(tag, own, record, |store| store)
 }
@@ -385,10 +426,7 @@ fn world_of(
         )
     };
     let data = permguard_host::storage::Dir::create_root(&data).expect("dir");
-    let store: Arc<dyn Store> = Arc::new(
-        FileStore::open(data, permguard_host::storage::journal::Options::default())
-            .expect("the store opens"),
-    );
+    let store = store_at(data);
     let plane = Arc::new(
         AuditPlane::new(
             Identifier::parse(own).expect("parses"),
@@ -3054,10 +3092,7 @@ fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
         Arc::new(permguard_host::membership::registration::testing::Discarding),
     );
     let data = permguard_host::storage::Dir::create_root(&root.join("audit-plane")).expect("dir");
-    let store: Arc<dyn Store> = Arc::new(
-        FileStore::open(data, permguard_host::storage::journal::Options::default())
-            .expect("the store opens"),
-    );
+    let store = store_at(data);
     let plane = Arc::new(AuditPlane::new(
         Identifier::parse(own).expect("parses"),
         Some([8; 16]),
@@ -4035,4 +4070,132 @@ fn a_restored_authority_planes_export_is_read_by_its_recovery_principal_alone() 
         codes::common::NOT_FOUND,
         "a Host with no Authority Plane registered here"
     );
+}
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): the Audit Plane's security
+/// tests again with its store on `postgresql-s3`, each a schema of its own, unchanged.
+mod sec_042_on_postgresql {
+    #[test]
+    fn sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant_on_postgresql",
+            super::sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant,
+        );
+    }
+
+    #[test]
+    fn sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing_on_postgresql",
+            super::sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing,
+        );
+    }
+
+    #[test]
+    fn sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes_on_postgresql",
+            super::sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover_on_postgresql",
+            super::sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover,
+        );
+    }
+
+    #[test]
+    fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential_on_postgresql()
+     {
+        super::on_postgresql("sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential_on_postgresql", super::sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential);
+    }
+
+    #[test]
+    fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported_on_postgresql()
+     {
+        super::on_postgresql("sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported_on_postgresql", super::sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported);
+    }
+
+    #[test]
+    fn sec_003_a_revoked_host_and_its_spaces_ship_nothing_more_on_postgresql() {
+        super::on_postgresql(
+            "sec_003_a_revoked_host_and_its_spaces_ship_nothing_more_on_postgresql",
+            super::sec_003_a_revoked_host_and_its_spaces_ship_nothing_more,
+        );
+    }
+
+    #[test]
+    fn sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token_on_postgresql",
+            super::sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token,
+        );
+    }
+
+    #[test]
+    fn sec_008_each_batch_on_a_stream_stands_on_the_token_of_its_own_call_on_postgresql() {
+        super::on_postgresql(
+            "sec_008_each_batch_on_a_stream_stands_on_the_token_of_its_own_call_on_postgresql",
+            super::sec_008_each_batch_on_a_stream_stands_on_the_token_of_its_own_call,
+        );
+    }
+
+    #[test]
+    fn sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_write_on_postgresql()
+     {
+        super::on_postgresql("sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_write_on_postgresql", super::sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_write);
+    }
+
+    #[test]
+    fn sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key_on_postgresql()
+     {
+        super::on_postgresql("sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key_on_postgresql", super::sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key);
+    }
+
+    #[test]
+    fn sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped_on_postgresql",
+            super::sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_heartbeat_is_the_hosts_own_for_the_active_audit_plane_under_its_registration_on_postgresql()
+     {
+        super::on_postgresql("sec_047_a_heartbeat_is_the_hosts_own_for_the_active_audit_plane_under_its_registration_on_postgresql", super::sec_047_a_heartbeat_is_the_hosts_own_for_the_active_audit_plane_under_its_registration);
+    }
+
+    #[test]
+    fn sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged_on_postgresql()
+     {
+        super::on_postgresql("sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged_on_postgresql", super::sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged);
+    }
+
+    #[test]
+    fn sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint_on_postgresql",
+            super::sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one_on_postgresql",
+            super::sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one,
+        );
+    }
+
+    #[test]
+    fn sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused_on_postgresql() {
+        super::on_postgresql(
+            "sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused_on_postgresql",
+            super::sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused,
+        );
+    }
 }

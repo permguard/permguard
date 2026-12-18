@@ -50,12 +50,18 @@ use permguard_host::operations::mutation::{
     AppliedBytes, Applying, Begin, Declined, Domain, Ended, Ends, Engine, Projection,
     RecentIntents, Recovered, Stopped, Subsystem,
 };
+use permguard_host::storage::crash;
 use postgres::error::SqlState;
 
 use crate::database::{ATTEMPTS, Database, OPTIMISTIC, SqlError, Unit, again, pause};
 
 /// How long an applied answer is kept for a retry: the file engine's window.
 pub const WINDOW: Duration = permguard_host::operations::mutation::WINDOW;
+
+/// The crash points of an operation, in the order it reaches them: its transaction written whole
+/// and not yet committed, then committed. The only durable step is the commit, so a crash on either
+/// side of it is every case a crash leaves (SEC-006: nothing is signed for a change not committed).
+pub const CRASH_POINTS: [&str; 2] = ["postgres.mutation.written", "postgres.mutation.committed"];
 
 /// The operation this thread is applying, while its write runs: what a record of its own facts
 /// is written beside.
@@ -435,8 +441,10 @@ impl PostgresMutations {
             AuditPhase::Applied,
             applied.target.as_deref().or(begin.target.as_deref()),
         )?;
+        crash::point("postgres.mutation.written");
         match unit.commit() {
             Ok(()) => {
+                crash::point("postgres.mutation.committed");
                 ends.end(true);
                 if let Some(recorded) = intent_recorded {
                     self.intents

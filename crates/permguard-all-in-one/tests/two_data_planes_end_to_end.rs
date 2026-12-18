@@ -3,15 +3,21 @@
 
 //! Two Data Planes of one Host, each of its own cluster, end to end (`req1-iam-community.md`
 //! Host: "one Host may run Data Planes of different clusters, each in its own membership with
-//! its own Control Plane"; Host Space Capabilities; Kinds, One of each per Host; SEC-018; D-689).
+//! its own Control Plane"; Host Space Capabilities; Kinds, One of each per Host; SEC-018; D-689;
+//! Platform Plane, Spaces: "a Host with Data Planes only, or with spaces of several clusters,
+//! reads the same record"; SEC-047; Verification: two clusters on the one Authority, Audit and
+//! Inventory Plane the Platform Plane names).
 //!
-//! Three Hosts, each a process on a volume of its own: the first runs the Platform and Authority
-//! Planes and the Control Plane `billing`, the second the Control Plane `payments`, and the third
+//! Three Hosts, each a process on a volume of its own: the first runs the Platform, Authority,
+//! Audit and Inventory Planes and the Control Plane `billing`, the second the Control Plane
+//! `payments`, and the third
 //! the Data Planes `billing-dp-01` and `payments-dp-01`, each following its own Control Plane by
 //! `dataPlane.control`. Each cluster holds a ledger with policies pushed through a workspace
 //! remote, and grants its Data Plane `policy.mirror` and `zone.secrets`. Each Data Plane joins its
 //! own Control Plane at start, mirrors its ledger, holds its zone keys, and decides from its own
-//! mirror alone, recording each decision in its own space's decision log.
+//! mirror alone, recording each decision in its own space's decision log. Every Host, the one with
+//! Data Planes only and of both clusters among them, is ready and ships and reports to the one
+//! Audit and Inventory Plane the Platform Plane names, each of its spaces in its report.
 
 #![allow(clippy::expect_used)]
 
@@ -27,6 +33,72 @@ const BILLING_DP: &str = "permguard://localhost/global/local/data-plane/billing-
 const PAYMENTS_DP: &str = "permguard://localhost/global/local/data-plane/payments-dp-01";
 const DEVELOPER: &str =
     "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer";
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
+const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
+
+/// A public listener of a shared Plane on `port`, over HTTP and gRPC, serving `cert` under the
+/// DNS name `host`.
+fn listener(port: u16, cert: &str, host: &str) -> String {
+    let tls = format!("tls: {{ cert: tls/{cert}.pem, key: tls/{cert}.key }}");
+    format!(
+        "    http: {{ enabled: true, addr: 127.0.0.1:{port}, public_url: \"https://{host}:{port}\", \
+         {tls} }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}\n"
+    )
+}
+
+/// Whether the Host on `dir` answers its readiness probe ready: its `host.addr`, read from its
+/// configuration.
+fn ready(dir: &Path) -> bool {
+    use std::io::{Read as _, Write as _};
+    let config = std::fs::read_to_string(dir.join("config.yml")).expect("the configuration");
+    let address = config
+        .split("host:\n  addr: ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .expect("host.addr")
+        .to_owned();
+    let Ok(mut stream) = std::net::TcpStream::connect(&address) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    if stream
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer.starts_with("HTTP/1.1 200")
+}
+
+/// What the Audit and the Inventory Plane, through the CLI, say of the Host `host_id`: its state at
+/// each, and the identifiers of the spaces its last report names.
+fn seen(cli: &Cli, host_id: &str) -> (String, String, Vec<String>) {
+    let audit = cli.run(&["audit", "hosts", host_id]);
+    let inventory = cli.run(&["inventory", "host", host_id]);
+    let spaces = inventory.report["report"]["spaces"]
+        .as_array()
+        .map(|spaces| {
+            spaces
+                .iter()
+                .filter_map(|space| space["identifier"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    (
+        audit.report["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        inventory.report["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        spaces,
+    )
+}
 
 /// A client trusting the volume's local CA, presenting the certificate `stem` provisioning wrote,
 /// sending `token` when given.
@@ -118,7 +190,7 @@ fn files(dir: &Path) -> Vec<String> {
 
 #[cfg(unix)]
 #[test]
-fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_cluster() {
+fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end() {
     let scratch = Scratch::new("two-data-planes-clusters");
     let (first, second, member) = (
         scratch.volume("billing"),
@@ -126,6 +198,7 @@ fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_clu
         scratch.volume("data-planes"),
     );
     let (platform, authority) = (hosts::free_port(), hosts::free_port());
+    let (audit, inventory) = (hosts::free_port(), hosts::free_port());
     let (billing_peer, payments_peer) = (hosts::free_port(), hosts::free_port());
     let mut clusters = [
         Cluster {
@@ -150,18 +223,24 @@ fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_clu
         },
     ];
     let authority_url = format!("https://localhost:{authority}");
+    // The Audit and Inventory Plane beside the Authority Plane, their Peer API the first Host's.
+    let shared = support::Shared {
+        audit: (support::SHARED.audit.0, audit),
+        inventory: ("inventory-plane.localhost", inventory),
+        peer: billing_peer,
+    };
     let billing_config = |control: bool| {
         format!(
-            "{}authorityPlane:\n  public:\n    {}\n{}",
+            "{}authorityPlane:\n  public:\n    {}\n{}auditPlane:\n  public:\n{}inventoryPlane:\n  public:\n{}",
             hosts::host_config(
                 clusters[0].operations,
-                control.then_some(billing_peer),
+                Some(billing_peer),
                 if control {
-                    "[platform, authority, control]"
+                    "[platform, authority, audit, inventory, control]"
                 } else {
-                    "[platform, authority]"
+                    "[platform, authority, audit, inventory]"
                 },
-                &support::platform(platform, &authority_url, &support::SHARED)
+                &support::platform(platform, &authority_url, &shared)
             ),
             hosts::public(authority, "authority-plane", "none", "    "),
             if control {
@@ -171,7 +250,9 @@ fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_clu
                 )
             } else {
                 String::new()
-            }
+            },
+            listener(audit, "audit-plane", "audit-plane.localhost"),
+            listener(inventory, "inventory-plane", "inventory-plane.localhost"),
         )
     };
     std::fs::write(first.join("config.yml"), billing_config(false)).expect("written");
@@ -201,6 +282,49 @@ fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_clu
         platform,
     };
     let logs = [first.as_path(), second.as_path(), member.as_path()];
+
+    // The rights of the specification's table toward the shared Planes: every Host enrolls and
+    // reports, every space ships its trails, and each Plane reports its keys; the administrator
+    // reads both.
+    let host_prefix = format!("{PREFIX}/host/");
+    for (identifier, resource, scope) in [
+        (
+            host_prefix.as_str(),
+            AUDIT_PLANE,
+            "host-member@plane/audit/*",
+        ),
+        (
+            host_prefix.as_str(),
+            INVENTORY_PLANE,
+            "host-member@plane/inventory/*",
+        ),
+        (
+            &*format!("{PREFIX}/control-plane/"),
+            AUDIT_PLANE,
+            "audit-member@plane/audit/*",
+        ),
+        (
+            &*format!("{PREFIX}/data-plane/"),
+            AUDIT_PLANE,
+            "audit-member@plane/audit/*",
+        ),
+        (AUTHORITY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
+        (INVENTORY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
+        (AUDIT_PLANE, AUTHORITY_PLANE, "key-reporter@plane/authority"),
+        (
+            INVENTORY_PLANE,
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
+        (ADMINISTRATOR, AUDIT_PLANE, "auditor@plane/audit/*"),
+        (
+            ADMINISTRATOR,
+            INVENTORY_PLANE,
+            "inventory-reader@plane/inventory/*",
+        ),
+    ] {
+        cli.rights(identifier, resource, &[scope]);
+    }
 
     for cluster in &mut clusters {
         // The rights of the specification's table, each Data Plane toward its own Control Plane
@@ -421,6 +545,37 @@ fn sec_018_two_data_planes_of_one_host_each_mirror_and_record_from_their_own_clu
             refused.starts_with("forbidden") || refused.starts_with("not_found"),
             "{}: {refused}",
             cluster.data_plane
+        );
+    }
+
+    // Every Host is ready, and the Audit and the Inventory Plane the Platform Plane names know
+    // each: the Host of both clusters' Data Planes and nothing else, live, its report naming both.
+    for dir in [&first, &second, &member] {
+        hosts::wait_until(&logs, "the Host ready", || ready(dir));
+    }
+    let (_, member_id) = hosts::host_of(&member);
+    let mut expected = vec![BILLING_DP.to_owned(), PAYMENTS_DP.to_owned()];
+    expected.sort();
+    hosts::wait_until(
+        &logs,
+        "the Data Planes' Host live at both shared Planes",
+        || {
+            let (audit_state, inventory_state, mut spaces) = seen(&cli, &member_id);
+            spaces.sort();
+            audit_state == "live" && inventory_state == "live" && spaces == expected
+        },
+    );
+    for (dir, control) in [(&first, BILLING), (&second, PAYMENTS)] {
+        let (_, host_id) = hosts::host_of(dir);
+        hosts::wait_until(
+            &logs,
+            "a Control Plane's Host live at both shared Planes",
+            || {
+                let (audit_state, inventory_state, spaces) = seen(&cli, &host_id);
+                audit_state == "live"
+                    && inventory_state == "live"
+                    && spaces.iter().any(|space| space == control)
+            },
         );
     }
     running.stop();

@@ -140,6 +140,44 @@ fn enrolled() -> std::path::PathBuf {
     coordinator
 }
 
+thread_local! {
+    /// The database every bench of a test run on `postgresql-s3` keeps its Hosts in, and the plane
+    /// ids taken so far, each bench its own space; none on a volume.
+    static ON_POSTGRESQL: std::cell::RefCell<Option<(permguard_postgres::Database, u8)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the test `body` with the Hosts of every bench it makes on PostgreSQL, a schema of its own
+/// (SEC-042: every security test on a volume and on `postgresql-s3` alike); nothing, with a line
+/// saying so, when the run names no server.
+fn on_postgresql(test: &str, body: fn()) {
+    let Some(server) = permguard_postgres::testing::server(test) else {
+        return;
+    };
+    let scratch = permguard_postgres::testing::scratch(&server);
+    ON_POSTGRESQL.with(|held| *held.borrow_mut() = Some(((*scratch.database).clone(), 0)));
+    body();
+    ON_POSTGRESQL.with(|held| *held.borrow_mut() = None);
+}
+
+/// The Hosts an Inventory Plane keeps: on a volume of its own, `tag`'s, or in the database of
+/// [`on_postgresql`] under a space of its own.
+fn hosts_of(tag: &str) -> Arc<dyn HostStore> {
+    let shared = ON_POSTGRESQL.with(|held| {
+        held.borrow_mut().as_mut().map(|(database, taken)| {
+            *taken += 1;
+            (database.clone(), *taken)
+        })
+    });
+    match shared {
+        Some((database, taken)) => Arc::new(crate::hosts::postgres::PostgresHosts::new(
+            database,
+            PlaneId::from_bytes([taken; 16]),
+        )),
+        None => Arc::new(FileHosts::new(&scratch(tag)).expect("the Hosts")),
+    }
+}
+
 /// An Inventory Plane, its Hosts on a volume, its Host's platform record and the Authority Plane
 /// whose tokens it verifies.
 struct Bench {
@@ -163,7 +201,7 @@ impl Bench {
         Self {
             authority: TestAuthority::new(),
             platform,
-            hosts: Arc::new(FileHosts::new(&scratch("hosts")).expect("the Hosts")),
+            hosts: hosts_of("hosts"),
             own: id(own),
             coordinator,
         }
@@ -399,7 +437,7 @@ fn sec_047_an_inventory_plane_in_history_serves_reads_only() {
         own: id("inventory-plane/2027"),
         platform: Arc::clone(&bench.platform),
         authority: TestAuthority::new(),
-        hosts: Arc::new(FileHosts::new(&scratch("successor")).expect("the Hosts")),
+        hosts: hosts_of("successor"),
         coordinator: enrolled(),
     };
     assert_eq!(successor.inventory().standing(), Standing::Active);
@@ -1215,4 +1253,69 @@ fn sec_047_no_enrollment_commits_past_the_expiry_of_its_token() {
             .is_empty(),
         "not enrolled"
     );
+}
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): the Inventory Plane's security
+/// tests again with its Hosts on `postgresql-s3`, each a schema of its own, unchanged.
+mod sec_042_on_postgresql {
+    #[test]
+    fn sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing_on_postgresql",
+            super::sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing,
+        );
+    }
+
+    #[test]
+    fn sec_047_an_inventory_plane_in_history_serves_reads_only_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_an_inventory_plane_in_history_serves_reads_only_on_postgresql",
+            super::sec_047_an_inventory_plane_in_history_serves_reads_only,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_report_is_checked_against_its_token_at_commit_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_a_report_is_checked_against_its_token_at_commit_on_postgresql",
+            super::sec_047_a_report_is_checked_against_its_token_at_commit,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_report_is_the_hosts_its_token_names_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_a_report_is_the_hosts_its_token_names_on_postgresql",
+            super::sec_047_a_report_is_the_hosts_its_token_names,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub_on_postgresql()
+     {
+        super::on_postgresql(
+            "sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub_on_postgresql",
+            super::sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub,
+        );
+    }
+
+    #[test]
+    fn sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments_on_postgresql()
+     {
+        super::on_postgresql("sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments_on_postgresql", super::sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments);
+    }
+
+    #[test]
+    fn sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report_on_postgresql()
+     {
+        super::on_postgresql("sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report_on_postgresql", super::sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report);
+    }
+
+    #[test]
+    fn sec_047_no_enrollment_commits_past_the_expiry_of_its_token_on_postgresql() {
+        super::on_postgresql(
+            "sec_047_no_enrollment_commits_past_the_expiry_of_its_token_on_postgresql",
+            super::sec_047_no_enrollment_commits_past_the_expiry_of_its_token,
+        );
+    }
 }

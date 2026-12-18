@@ -222,6 +222,10 @@
       "reason": "the PostgreSQL implementation of `audit::store::Trails` and `audit::trail::TrailStore`, whose errors are the storage library's: it names the error type and reaches no file"
     },
     {
+      "path": "crates/permguard-postgres/src/mutations.rs",
+      "reason": "the mutation engine on PostgreSQL, the other implementation of `operations::mutation::Engine`: it names the storage library's crash points on both sides of its commit and reaches no file"
+    },
+    {
       "path": "crates/permguard-runtime/src/checkpoints.rs",
       "reason": "the composition of the checkpoint witnesses over the volume the process claimed"
     },

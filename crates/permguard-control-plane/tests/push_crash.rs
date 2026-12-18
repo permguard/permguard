@@ -11,7 +11,9 @@
 //! then retries the same push as a client would, and requires the ref at the pushed head at
 //! counter 1, the session committed with nothing left reserved, and no operation left open.
 //! Every head statement the child signed before it crashed names a ref state the store committed
-//! (SEC-006). Built with the `crash-points` feature only.
+//! (SEC-006). The same push on `postgresql-s3` is crashed on both sides of the commit of each
+//! operation it runs, the one durable step of that backend's mutation engine. Built with the
+//! `crash-points` feature only.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -24,6 +26,7 @@ use permguard_control_plane::engine::{
     ANNOTATION_POLICY_ID, ANNOTATION_POLICY_KIND, Engine, EngineError, EngineLimits,
     LedgerIdentity, MEDIA_TYPE_MANIFEST, MEDIA_TYPE_POLICY_CEDAR, TransferPolicy,
 };
+use permguard_control_plane::store::Ledgers as _;
 use permguard_control_plane::store::{FileLedgers, FileObjectStore, LedgerStore, RefDomain};
 use permguard_control_plane::transfer::{Direction, State};
 use permguard_host::composition::MutationHandle;
@@ -40,6 +43,9 @@ use permguard_objects::statement::SignedHead;
 use ring::signature::Ed25519KeyPair;
 
 const CHILD_DIRECTORY: &str = "PERMGUARD_PUSH_CRASH_DIRECTORY";
+/// On `postgresql-s3`, the schema and the bucket's prefix of the ledger the child pushes to.
+const CHILD_SCHEMA: &str = "PERMGUARD_PUSH_CRASH_SCHEMA";
+const CHILD_PREFIX: &str = "PERMGUARD_PUSH_CRASH_PREFIX";
 const ZONE: &str = "zone-1";
 const LEDGER: &str = "ledger-1";
 const REQUEST: &str = "push-1";
@@ -172,12 +178,15 @@ fn commit() -> (Vec<Vec<u8>>, Digest) {
     (vec![policy, manifest, partition, root, commit], head)
 }
 
-/// The pieces of a Control Plane on `root`: the ledger's store and the mutation transaction.
+/// The pieces of a Control Plane: the ledger's store and the mutation transaction, and `root`,
+/// where the statements it signs are kept as they leave the signer.
 struct Plane {
     root: PathBuf,
-    store: FileObjectStore,
+    store: Arc<dyn LedgerStore>,
     mutations: MutationHandle,
-    engine: Arc<Mutations>,
+    /// The file engine, whose journal a crash may leave an operation open in; none on
+    /// `postgresql-s3`, where an operation is one transaction.
+    engine: Option<Arc<Mutations>>,
     key: Ed25519KeyPair,
 }
 
@@ -192,7 +201,7 @@ impl Plane {
         std::mem::forget(volume);
         Self {
             root: root.to_path_buf(),
-            store: FileObjectStore::new(
+            store: Arc::new(FileObjectStore::new(
                 root.join("zones")
                     .join("tenants")
                     .join("application")
@@ -200,19 +209,64 @@ impl Plane {
                     .join(ZONE)
                     .join("ledgers")
                     .join(LEDGER),
-            ),
+            )),
             mutations: MutationHandle::new(
                 Arc::clone(&engine),
                 permguard_control_plane::store::REFS_DOMAIN,
             ),
-            engine,
+            engine: Some(engine),
             key: Ed25519KeyPair::from_seed_unchecked(&SEED).expect("the key"),
         }
     }
 
+    /// The same Control Plane on `postgresql-s3`: its ledger's rows in `schema`, its objects under
+    /// `prefix` of the test bucket, every ref update an operation of that backend's engine; the
+    /// statements it signs kept in `root`. `None` when the run names no servers.
+    fn on_postgres(root: &Path, schema: &str, prefix: &str) -> Option<Self> {
+        let test = "sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3";
+        let server = permguard_postgres::testing::server(test)?;
+        let database = permguard_postgres::Database::connect(permguard_postgres::testing::config(
+            &server,
+            Some(schema.to_owned()),
+            4,
+        ))
+        .expect("the database answers");
+        let tls = permguard_s3::testing::roots()
+            .map_or(permguard_s3::Tls::Disabled, permguard_s3::Tls::Verified);
+        let bucket =
+            permguard_s3::Bucket::connect(permguard_s3::testing::config(test, prefix, tls)?)
+                .expect("the bucket answers");
+        Some(Self {
+            root: root.to_path_buf(),
+            store: permguard_s3::control_plane::PostgresLedgers::new(
+                database.clone(),
+                bucket,
+                permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]),
+            )
+            .ledger(
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                LEDGER,
+            ),
+            mutations: MutationHandle::over(
+                Arc::new(permguard_postgres::testing::engine(database)),
+                permguard_control_plane::store::REFS_DOMAIN,
+            ),
+            engine: None,
+            key: Ed25519KeyPair::from_seed_unchecked(&SEED).expect("the key"),
+        })
+    }
+
+    /// The operations a crash left open: none once a start has resolved them.
+    fn open_operations(&self) -> usize {
+        self.engine
+            .as_ref()
+            .map_or(0, |engine| engine.open_intents().len())
+    }
+
     fn engine(&self) -> Engine<'_> {
         Engine {
-            store: &self.store,
+            store: &*self.store,
             identity: LedgerIdentity {
                 tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: ZONE.into(),
@@ -306,12 +360,29 @@ fn child_pushes_until_it_crashes() {
     let Ok(root) = std::env::var(CHILD_DIRECTORY) else {
         return;
     };
-    let plane = Plane::open(Path::new(&root));
+    let plane = match (std::env::var(CHILD_SCHEMA), std::env::var(CHILD_PREFIX)) {
+        (Ok(schema), Ok(prefix)) => {
+            Plane::on_postgres(Path::new(&root), &schema, &prefix).expect("the servers")
+        }
+        _ => Plane::open(Path::new(&root)),
+    };
     let _ = plane.push();
 }
 
 fn crash(root: &Path, point: &str, hit: u64) -> std::process::ExitStatus {
-    Command::new(std::env::current_exe().expect("the test binary is known"))
+    crash_on(root, None, point, hit)
+}
+
+/// The child pushing to the ledger in `root`, or with `backend` (its schema and its bucket's
+/// prefix) on `postgresql-s3`, crashed at `point`'s `hit`-th pass.
+fn crash_on(
+    root: &Path,
+    backend: Option<(&str, &str)>,
+    point: &str,
+    hit: u64,
+) -> std::process::ExitStatus {
+    let mut child = Command::new(std::env::current_exe().expect("the test binary is known"));
+    child
         .args([
             "--ignored",
             "--exact",
@@ -322,9 +393,11 @@ fn crash(root: &Path, point: &str, hit: u64) -> std::process::ExitStatus {
         .env(permguard_host::storage::crash::CRASH_AT, point)
         .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the child runs")
+        .stderr(Stdio::null());
+    if let Some((schema, prefix)) = backend {
+        child.env(CHILD_SCHEMA, schema).env(CHILD_PREFIX, prefix);
+    }
+    child.status().expect("the child runs")
 }
 
 #[cfg(unix)]
@@ -370,8 +443,9 @@ fn a_push_interrupted_at_every_step_recovers() {
                     ledgers: std::sync::Arc::new(FileLedgers::new(root.join("zones"))),
                 })
                 .expect("recovery runs");
-            assert!(
-                plane.engine.open_intents().is_empty(),
+            assert_eq!(
+                plane.open_operations(),
+                0,
                 "{point} pass {hit}: an operation is left open"
             );
 
@@ -390,8 +464,9 @@ fn a_push_interrupted_at_every_step_recovers() {
                 .expect("the session is kept");
             assert_eq!(session.state, State::Committed, "{point} pass {hit}");
             assert_eq!(transfers.reserved().unwrap(), 0, "{point} pass {hit}");
-            assert!(
-                plane.engine.open_intents().is_empty(),
+            assert_eq!(
+                plane.open_operations(),
+                0,
                 "{point} pass {hit}: the retry left an operation open"
             );
         }
@@ -400,6 +475,43 @@ fn a_push_interrupted_at_every_step_recovers() {
         crashed >= POINTS.len(),
         "only {crashed} rounds crashed: the points are not on the push's path"
     );
+}
+
+/// The head statements the child signed before it crashed, as they left the signer.
+fn statements(root: &Path) -> Vec<Vec<u8>> {
+    std::fs::read_dir(root)
+        .expect("the scratch directory")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("signed-"))
+        .map(|entry| std::fs::read(entry.path()).expect("the statement"))
+        .collect()
+}
+
+/// What SEC-006 asks of a crash at `point`'s `hit`-th pass, once a start resolved it: with no ref
+/// committed, no statement was signed; every statement signed names the ref state committed.
+/// Whether the ref's update committed.
+fn signed_only_what_committed(plane: &Plane, signed: Vec<Vec<u8>>, point: &str, hit: u64) -> bool {
+    let held = plane.store.read_ref("main").unwrap();
+    if held.is_none() {
+        assert!(
+            signed.is_empty(),
+            "{point} pass {hit}: signed, and no ref committed"
+        );
+    }
+    for envelope in signed {
+        let statement = SignedHead::decode(&envelope)
+            .and_then(|head| head.statement_unverified())
+            .expect("a statement");
+        let held = held
+            .as_ref()
+            .unwrap_or_else(|| panic!("{point} pass {hit}: signed, and no ref committed"));
+        assert_eq!(
+            (&held.head, held.counter),
+            (&statement.digest, statement.counter),
+            "{point} pass {hit}: the statement names the state committed"
+        );
+    }
+    held.is_some()
 }
 
 /// SEC-006 (`req1-iam-community.md` One identifier, one writer): nothing is signed for a state
@@ -418,12 +530,7 @@ fn sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits() {
                 continue;
             }
             crashed += 1;
-            let signed: Vec<_> = std::fs::read_dir(&root)
-                .expect("the scratch directory")
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("signed-"))
-                .map(|entry| std::fs::read(entry.path()).expect("the statement"))
-                .collect();
+            let signed = statements(&root);
             let plane = Plane::open(&root);
             plane
                 .mutations
@@ -431,32 +538,85 @@ fn sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits() {
                     ledgers: std::sync::Arc::new(FileLedgers::new(root.join("zones"))),
                 })
                 .expect("recovery runs");
-            let held = plane.store.read_ref("main").unwrap();
-            if held.is_some() {
+            if signed_only_what_committed(&plane, signed, point, hit) {
                 committed += 1;
             } else {
                 uncommitted += 1;
-                assert!(
-                    signed.is_empty(),
-                    "{point} pass {hit}: signed, and no ref committed"
-                );
-            }
-            for envelope in signed {
-                let statement = SignedHead::decode(&envelope)
-                    .and_then(|head| head.statement_unverified())
-                    .expect("a statement");
-                let held = held
-                    .as_ref()
-                    .unwrap_or_else(|| panic!("{point} pass {hit}: signed, and no ref committed"));
-                assert_eq!(
-                    (&held.head, held.counter),
-                    (&statement.digest, statement.counter),
-                    "{point} pass {hit}: the statement names the state committed"
-                );
             }
         }
     }
     assert!(crashed >= POINTS.len(), "the points are on the push's path");
+    assert!(
+        committed > 0 && uncommitted > 0,
+        "crashes on both sides of the ref's commit: {committed} after it, {uncommitted} before"
+    );
+}
+
+/// SEC-006 and SEC-042 on `postgresql-s3` (D-1088): the PostgreSQL ledger's crash round. The
+/// same push, its objects in the bucket and every session record and ref update an operation of
+/// that backend's engine, crashed before the commit of each operation and right after it. A
+/// crash before the ref's update commits leaves no ref and no statement; any statement signed
+/// names the ref state committed; and the push sent again lands once, its session committed and
+/// nothing left reserved.
+#[test]
+fn sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3() {
+    let test =
+        "sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3";
+    let Some(server) = permguard_postgres::testing::server(test) else {
+        return;
+    };
+    if permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled).is_none() {
+        return;
+    }
+    let points = permguard_postgres::mutations::CRASH_POINTS;
+    let mut crashed = 0;
+    let (mut committed, mut uncommitted) = (0, 0);
+    for point in points {
+        for hit in 1..=HITS {
+            let tag = format!("pg-sec-006-{}-{hit}", point.replace('.', "-"));
+            let root = scratch(&tag);
+            let case = permguard_postgres::testing::scratch(&server);
+            let prefix = format!("{tag}-{}-{}/", std::process::id(), case.schema);
+            let status = crash_on(&root, Some((&case.schema, &prefix)), point, hit);
+            if !aborted(status) {
+                // The push runs fewer operations than `hit`: it finished whole.
+                assert!(
+                    status.success(),
+                    "{point} pass {hit}: the child failed otherwise"
+                );
+                continue;
+            }
+            crashed += 1;
+            let signed = statements(&root);
+            let plane =
+                Plane::on_postgres(&root, &case.schema, &prefix).expect("the servers answer");
+            if signed_only_what_committed(&plane, signed, point, hit) {
+                committed += 1;
+            } else {
+                uncommitted += 1;
+            }
+
+            // The client sends the same push again, and it lands once.
+            let counter = plane
+                .push()
+                .unwrap_or_else(|error| panic!("{point} pass {hit}: the retry failed: {error}"));
+            assert_eq!(counter, 1, "{point} pass {hit}: the ref moved twice");
+            let (_, head) = commit();
+            let state = plane.store.read_ref("main").unwrap().expect("the ref");
+            assert_eq!((state.head, state.counter), (head, 1), "{point} pass {hit}");
+            let transfers = plane.store.transfers().unwrap();
+            let session = transfers
+                .find_request("operator", Direction::Push, REQUEST)
+                .unwrap()
+                .expect("the session is kept");
+            assert_eq!(session.state, State::Committed, "{point} pass {hit}");
+            assert_eq!(transfers.reserved().unwrap(), 0, "{point} pass {hit}");
+        }
+    }
+    assert!(
+        crashed >= points.len(),
+        "only {crashed} rounds crashed: the points are not on the push's path"
+    );
     assert!(
         committed > 0 && uncommitted > 0,
         "crashes on both sides of the ref's commit: {committed} after it, {uncommitted} before"

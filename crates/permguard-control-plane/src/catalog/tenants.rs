@@ -90,6 +90,12 @@ fn facade(tag: &str) -> CatalogFacade {
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("created");
+    facade_at(&root)
+}
+
+/// A facade over the volume at `root`, as a process composes it at start: nothing of it but what
+/// `root` holds.
+fn facade_at(root: &std::path::Path) -> CatalogFacade {
     let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
     let authorization = Arc::new(Authorization::closed());
     let volume = permguard_host::storage::volume::Volume::claim(
@@ -200,6 +206,98 @@ async fn sec_022_a_zone_belongs_to_the_tenant_it_is_created_under() {
     .await
     .expect_err("zones.write is a platform operation");
     assert_eq!(code(refused).1, 403);
+}
+
+/// ARCH-003 (`req1-iam-community.md` Extension points for Enterprise: "an Enterprise Authority
+/// Plane or Control Plane runs on the state a Community one left"): the Control Plane's zones,
+/// ledgers and fences are state, never the process's. A Control Plane composed again over the same
+/// volume, once the first one has stopped, answers the same zones, ledgers, revisions and fence,
+/// refuses the same calls under it, and goes on changing them from where the first one left.
+#[tokio::test]
+async fn arch_003_zones_ledgers_and_fences_are_state_another_composition_reads_the_same() {
+    let root = std::env::temp_dir().join(format!(
+        "permguard-catalog-tenants-arch-003-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("created");
+    let admin = administrator();
+    let tenant = other();
+    let (zone, ledger, fence) = {
+        let first = facade_at(&root);
+        let zone = zones::create(&first, &admin, "payroll", tenant, &Idempotency::keyed("1"))
+            .await
+            .expect("created")
+            .zone;
+        let ledger = super::ledgers::create(
+            &first,
+            &admin,
+            ZoneRef::new(tenant, &zone.id),
+            "policies",
+            &Idempotency::keyed("2"),
+        )
+        .await
+        .expect("created");
+        first
+            .fences
+            .set(
+                &admin,
+                tenant,
+                FenceState::Suspended,
+                None,
+                &Idempotency::keyed("f1"),
+            )
+            .expect("suspended");
+        let fence = first.fences.record(tenant).expect("read");
+        (zone, ledger, fence)
+    };
+
+    let second = facade_at(&root);
+    let read = zones::get(&second, &admin, ZoneRef::new(tenant, &zone.id)).expect("the zone");
+    assert_eq!(
+        (&read.id, &read.name, read.tenant, read.revision),
+        (&zone.id, &zone.name, zone.tenant, zone.revision)
+    );
+    let ledgers = super::ledgers::list(
+        &second,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        super::ListWindow::default(),
+    )
+    .expect("listed");
+    assert_eq!(
+        ledgers
+            .iter()
+            .map(|held| (&held.id, &held.name))
+            .collect::<Vec<_>>(),
+        vec![(&ledger.id, &ledger.name)]
+    );
+    assert_eq!(second.fences.record(tenant).expect("read"), fence);
+    let refused = zones::create(&second, &admin, "more", tenant, &Idempotency::keyed("3"))
+        .await
+        .expect_err("the fence is in the state");
+    assert_eq!(code(refused).0, codes::iam::TENANT_FENCED);
+    second
+        .fences
+        .set(
+            &admin,
+            tenant,
+            FenceState::Open,
+            None,
+            &Idempotency::keyed("f2"),
+        )
+        .expect("opened");
+    let renamed = zones::rename(
+        &second,
+        &admin,
+        ZoneRef::new(tenant, &zone.id),
+        "payroll-eu",
+        zone.revision,
+        &Idempotency::keyed("4"),
+    )
+    .await
+    .expect("changed from the revision the first one left");
+    assert!(renamed.zone.revision > zone.revision);
 }
 
 /// SEC-022, SEC-048: a call names its tenant, and the zone's resource is built under it before

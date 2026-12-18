@@ -828,3 +828,56 @@ fn sec_034_a_failing_endpoint_stops_only_its_own_authority() {
             .expect("which serves until its max_age");
     });
 }
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,
+/// unchanged, with the bench's state on `postgresql-s3`.
+mod sec_042_on_postgresql {
+    #[test]
+    fn arch_004_a_jwt_svid_is_never_exchanged_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_004_a_jwt_svid_is_never_exchanged_on_postgresql",
+            super::arch_004_a_jwt_svid_is_never_exchanged,
+        );
+    }
+
+    #[test]
+    fn sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens_on_postgresql",
+            super::sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens,
+        );
+    }
+
+    #[test]
+    fn sec_013_a_crl_never_goes_back_and_revokes_what_it_lists_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_013_a_crl_never_goes_back_and_revokes_what_it_lists_on_postgresql",
+            super::sec_013_a_crl_never_goes_back_and_revokes_what_it_lists,
+        );
+    }
+
+    #[test]
+    fn sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority_on_postgresql",
+            super::sec_034_a_bundle_past_its_max_age_stops_only_its_own_authority,
+        );
+    }
+
+    #[test]
+    fn sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere_on_postgresql()
+     {
+        crate::bench::on_postgresql(
+            "sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere_on_postgresql",
+            super::sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere,
+        );
+    }
+
+    #[test]
+    fn sec_034_a_failing_endpoint_stops_only_its_own_authority_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_034_a_failing_endpoint_stops_only_its_own_authority_on_postgresql",
+            super::sec_034_a_failing_endpoint_stops_only_its_own_authority,
+        );
+    }
+}

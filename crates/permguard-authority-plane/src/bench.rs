@@ -86,7 +86,7 @@ const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/ten
 /// account exactly between that read and the token written from it.
 #[derive(Debug)]
 struct Pausing {
-    inner: Arc<FileAccounts>,
+    inner: Arc<dyn AccountStore>,
     /// How many reads by access key go on before the one held; none held at zero.
     armed: AtomicUsize,
     /// Set once the held read was made.
@@ -100,7 +100,7 @@ impl Pausing {
     /// change that would let it go waits for the issue, so the issue goes on alone.
     const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(400);
 
-    fn new(inner: Arc<FileAccounts>) -> Self {
+    fn new(inner: Arc<dyn AccountStore>) -> Self {
         Self {
             inner,
             armed: AtomicUsize::new(0),
@@ -287,7 +287,7 @@ impl Drop for Operating {
 pub(crate) struct Bench {
     authority: Authority,
     accounts: Arc<Pausing>,
-    tokens: Arc<FileTokens>,
+    tokens: Arc<dyn TokenStore>,
     /// The token store the Authority Plane writes through: its changes fail to commit while told
     /// so (SEC-006).
     commits: Arc<crate::tokens::uncommitted::Uncommitted>,
@@ -301,6 +301,30 @@ pub(crate) struct Bench {
     rings: Arc<AuthorityRings>,
     root: std::path::PathBuf,
     profile: AssuranceProfile,
+    /// The schema its state is kept in on `postgresql-s3`, inside [`on_postgresql`]; none on a
+    /// volume.
+    backend: Option<Arc<permguard_postgres::testing::Scratch>>,
+}
+
+thread_local! {
+    /// The server the benches of a test run on `postgresql-s3` keep their state on, inside
+    /// [`on_postgresql`]: each bench a schema of its own; none on a volume.
+    static ON_POSTGRESQL: std::cell::RefCell<Option<permguard_postgres::testing::Server>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the test `body` with every bench it opens on PostgreSQL (SEC-042: every security test on
+/// a volume and on `postgresql-s3` alike): its accounts, tokens, lists, tables, the tokens'
+/// revision row, the space's `security_seq`, the mutation engine and the trails a test reads back
+/// are that backend's, each bench in a schema of its own, reopened on the same one. Nothing, with a
+/// line saying so, when the run names no server.
+pub(crate) fn on_postgresql(test: &str, body: fn()) {
+    let Some(server) = permguard_postgres::testing::server(test) else {
+        return;
+    };
+    ON_POSTGRESQL.with(|held| *held.borrow_mut() = Some(server));
+    body();
+    ON_POSTGRESQL.with(|held| *held.borrow_mut() = None);
 }
 
 impl Drop for Bench {
@@ -341,6 +365,11 @@ fn bench_at(
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("scratch");
     let rings = Arc::new(AuthorityRings::new(&root.join("rings")));
+    let backend = ON_POSTGRESQL.with(|held| {
+        held.borrow()
+            .as_ref()
+            .map(|server| Arc::new(permguard_postgres::testing::scratch(server)))
+    });
     let bench = open_bench(
         root,
         profile,
@@ -349,6 +378,7 @@ fn bench_at(
         Ca::new("acme CA", None),
         rings,
         time,
+        backend,
     );
     bench.trust(&trusted(
         "platform",
@@ -378,8 +408,84 @@ impl Extensions {
     }
 }
 
+/// The stores a bench's Authority Plane keeps its state in, on a volume or on PostgreSQL.
+struct Stores {
+    trail: Arc<permguard_host::audit::Engine>,
+    mutations: MutationHandle,
+    security: crate::security::Counter,
+    accounts: Arc<dyn AccountStore>,
+    tokens: Arc<dyn TokenStore>,
+    rights: Arc<dyn Table<Entry>>,
+    authorities: Arc<dyn Table<Trusted>>,
+    moves: Arc<dyn Table<rights::Move>>,
+    plans: Arc<dyn Table<crate::authority::HeldPlan>>,
+    revocations: Arc<dyn Table<crate::revocations::Revoked>>,
+    successions: Arc<dyn Table<crate::successions::Held>>,
+    published: Arc<dyn Table<crate::authority::Published>>,
+    issuing: Issuing,
+    marks: Option<Arc<dyn crate::marks::MarkStore>>,
+}
+
+/// The stores of the Authority Plane's space in `database`, as a shared Host composes them.
+fn postgres_stores(database: &permguard_postgres::Database) -> Stores {
+    use crate::state::postgres::PostgresTable;
+
+    let space = crate::state::postgres::space(database);
+    let engine: Arc<dyn permguard_host::operations::mutation::Engine> =
+        Arc::new(permguard_postgres::testing::engine(database.clone()));
+    Stores {
+        trail: permguard_postgres::testing::audit(database),
+        mutations: MutationHandle::over(Arc::clone(&engine), accounts::DOMAIN).in_subsystem(PLANE),
+        security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
+            engine, space,
+        )),
+        accounts: Arc::new(crate::accounts::postgres::PostgresAccounts::new(
+            database.clone(),
+            space,
+        )),
+        tokens: Arc::new(crate::tokens::postgres::PostgresTokens::new(
+            database.clone(),
+            space,
+        )),
+        rights: Arc::new(PostgresTable::new(database.clone(), space, rights::STORE)),
+        authorities: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            authorities::STORE,
+        )),
+        moves: Arc::new(PostgresTable::new(database.clone(), space, rights::MOVES)),
+        plans: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::authority::PLANS_STORE,
+        )),
+        revocations: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::revocations::STORE,
+        )),
+        successions: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::successions::STORE,
+        )),
+        published: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::authority::PUBLISHED_STORE,
+        )),
+        issuing: Issuing::Database(database.clone(), space),
+        marks: Some(Arc::new(crate::tokens::postgres::PostgresMarks::new(
+            database.clone(),
+            space,
+        ))),
+    }
+}
+
 /// The Authority over the state under `root`, as it stands: a new one, or one a bench left.
-/// `rings` are the Authority Plane's own, kept across a reopen; `time` is what it reads.
+/// `rings` are the Authority Plane's own, kept across a reopen; `time` is what it reads; its
+/// state in `backend`'s schema when one is given.
+#[allow(clippy::too_many_arguments)]
 fn open_bench(
     root: std::path::PathBuf,
     profile: AssuranceProfile,
@@ -388,7 +494,27 @@ fn open_bench(
     ca: Ca,
     rings: Arc<AuthorityRings>,
     time: Arc<TimeGuard>,
+    backend: Option<Arc<permguard_postgres::testing::Scratch>>,
 ) -> Bench {
+    let stores = match &backend {
+        Some(scratch) => postgres_stores(&scratch.database),
+        None => file_stores(&root, &time),
+    };
+    build_bench(
+        root,
+        profile,
+        authorization,
+        extensions,
+        ca,
+        rings,
+        time,
+        backend,
+        stores,
+    )
+}
+
+/// The stores of a bench on the volume under `root`, its trails the Host audit engine's there.
+fn file_stores(root: &std::path::Path, time: &Arc<TimeGuard>) -> Stores {
     let volume = Volume::claim(&root.join("volume"), AssuranceProfile::Development)
         .expect("the volume is claimed");
     // The Host's audit engine, read back by a test: where every security record lands.
@@ -399,14 +525,14 @@ fn open_bench(
     )
     .expect("a stamp");
     let trail = Arc::new(
-        permguard_host::audit::Engine::open(&volume, stamp, Arc::clone(&time), None)
+        permguard_host::audit::Engine::open(&volume, stamp, Arc::clone(time), None)
             .expect("the audit engine opens"),
     );
     let engine = Arc::new(
         Mutations::open(
             &volume,
             Arc::clone(&trail) as Arc<dyn permguard_host::operations::mutation::Projection>,
-            Arc::clone(&time),
+            Arc::clone(time),
         )
         .expect("the engine opens"),
     );
@@ -414,39 +540,77 @@ fn open_bench(
     std::fs::create_dir_all(&plane).expect("the plane's directory");
     let dir = Dir::open(&plane).expect("a directory");
     let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("accounts open");
-    let accounts = Arc::new(Pausing::new(accounts));
     let (tokens, _) = FileTokens::open(&dir, Options::default()).expect("tokens open");
-    let (rights_table, _) =
+    let (rights, _) =
         FileTable::<Entry>::open(&dir, rights::DIRECTORY, Options::default()).expect("rights");
-    let (authorities_table, _) =
+    let (authorities, _) =
         FileTable::<Trusted>::open(&dir, authorities::DIRECTORY, Options::default())
             .expect("authorities");
-    let (moves_table, _) =
+    let (moves, _) =
         FileTable::<rights::Move>::open(&dir, rights::MOVES_DIRECTORY, Options::default())
             .expect("moves");
-    // The space's `security_seq`: the Host's row, raised by the engine in each operation.
-    let security = crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
-        Arc::clone(&engine) as Arc<dyn permguard_host::operations::mutation::Engine>,
-        permguard_host::spaces::PlaneId::from_bytes([4; 16]),
-    ));
-    let (plans_table, _) = FileTable::<crate::authority::HeldPlan>::open(
+    let (plans, _) = FileTable::<crate::authority::HeldPlan>::open(
         &dir,
         crate::authority::PLANS_DIRECTORY,
         Options::default(),
     )
     .expect("plans");
-    let (revocations_table, _) = FileTable::<crate::revocations::Revoked>::open(
+    let (revocations, _) = FileTable::<crate::revocations::Revoked>::open(
         &dir,
         crate::revocations::DIRECTORY,
         Options::default(),
     )
     .expect("revocations");
-    let (successions_table, _) = FileTable::<crate::successions::Held>::open(
+    let (successions, _) = FileTable::<crate::successions::Held>::open(
         &dir,
         crate::successions::DIRECTORY,
         Options::default(),
     )
     .expect("successions");
+    let (published, _) = FileTable::<crate::authority::Published>::open(
+        &dir,
+        crate::authority::PUBLISHED_DIRECTORY,
+        Options::default(),
+    )
+    .expect("published");
+    Stores {
+        trail,
+        mutations: MutationHandle::new(Arc::clone(&engine), accounts::DOMAIN).in_subsystem(PLANE),
+        // The space's `security_seq`: the Host's row, raised by the engine in each operation.
+        security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
+            engine as Arc<dyn permguard_host::operations::mutation::Engine>,
+            permguard_host::spaces::PlaneId::from_bytes([4; 16]),
+        )),
+        accounts,
+        tokens,
+        rights,
+        authorities,
+        moves,
+        plans,
+        revocations,
+        successions,
+        published,
+        issuing: Issuing::volume(),
+        marks: None,
+    }
+}
+
+/// The bench over `stores`.
+#[allow(clippy::too_many_arguments)]
+fn build_bench(
+    root: std::path::PathBuf,
+    profile: AssuranceProfile,
+    authorization: Authorization,
+    extensions: Extensions,
+    ca: Ca,
+    rings: Arc<AuthorityRings>,
+    time: Arc<TimeGuard>,
+    backend: Option<Arc<permguard_postgres::testing::Scratch>>,
+    stores: Stores,
+) -> Bench {
+    let trail = stores.trail;
+    let accounts = Arc::new(Pausing::new(stores.accounts));
+    let tokens = stores.tokens;
 
     // The Authority Plane runs in the space whose sets the rings are.
     let space = permguard_host::authz::testing::AUTHORITY_SPACE;
@@ -494,14 +658,8 @@ fn open_bench(
         .audit::<crate::authority::AuthorityAudit>()
         .expect("declared")
         .expect("composed");
-    let (published_table, _) = FileTable::<crate::authority::Published>::open(
-        &dir,
-        crate::authority::PUBLISHED_DIRECTORY,
-        Options::default(),
-    )
-    .expect("published");
     let publishing = Publishing {
-        published: published_table,
+        published: stores.published,
         signer: registration
             .signer::<AuthoritiesV1>()
             .expect("a signer")
@@ -520,36 +678,36 @@ fn open_bench(
         own: identifier(AP),
         accounts: Arc::clone(&accounts) as Arc<dyn AccountStore>,
         registry: Arc::clone(&commits) as Arc<dyn TokenStore>,
-        rights: rights_table,
-        moves: moves_table,
-        authorities: authorities_table,
-        security,
-        plans: plans_table,
-        revocations: revocations_table,
+        rights: stores.rights,
+        moves: stores.moves,
+        authorities: stores.authorities,
+        security: stores.security,
+        plans: stores.plans,
+        revocations: stores.revocations,
         dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
             permguard_host::authz::dpop::Settings::default(),
             permguard_core::Metrics::none(),
             time.now_secs(),
         )),
-        issuing: Issuing::volume(),
+        issuing: stores.issuing,
         tokens: Some(signer),
         lists: Some(lists),
         publishing: Some(publishing),
         issuer: "https://authority.example:8443".to_owned(),
         profile,
         authorization: Arc::new(authorization),
-        mutations: Some(MutationHandle::new(engine, accounts::DOMAIN).in_subsystem(PLANE)),
+        mutations: Some(stores.mutations),
         audit: Some(audit),
         trust: None,
         time,
-        marks: None,
+        marks: stores.marks,
         plane_operations: [EDGE_READ].map(str::to_owned).into(),
         directory: extensions.directory,
         policy: extensions.policy,
         admission: extensions.admission,
         credentials: extensions.credentials,
         platform: None,
-        successions: Some(successions_table),
+        successions: Some(stores.successions),
         restored: None,
         max_staleness: 300,
         max_clock_skew: 30,
@@ -568,6 +726,7 @@ fn open_bench(
         rings,
         root,
         profile,
+        backend,
     }
 }
 
@@ -622,6 +781,7 @@ impl Bench {
         let ca = std::mem::replace(&mut self.ca, Ca::new("spent", None));
         let profile = self.profile;
         let rings = Arc::clone(&self.rings);
+        let backend = self.backend.take();
         drop(self);
         open_bench(
             root,
@@ -631,6 +791,7 @@ impl Bench {
             ca,
             rings,
             Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
+            backend,
         )
     }
 
@@ -2560,4 +2721,120 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_accounts_removed() {
     // Run again, nothing more is removed.
     let again = bench.authority.delete_tenant(gone, "bench").expect("again");
     assert_eq!(again, crate::authority::TenantRemoved::default());
+}
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,
+/// unchanged, with the bench's state on `postgresql-s3`; not the two that read the volume's
+/// directories (`arch_005_and_sec_011_…`, `sec_039_…`).
+mod sec_042_on_postgresql {
+    #[test]
+    fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held_on_postgresql()
+     {
+        crate::bench::on_postgresql("sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held_on_postgresql", super::sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_is_held);
+    }
+
+    #[test]
+    fn sec_032_no_token_on_a_credential_the_authorities_in_force_refuse_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_032_no_token_on_a_credential_the_authorities_in_force_refuse_on_postgresql",
+            super::sec_032_no_token_on_a_credential_the_authorities_in_force_refuse,
+        );
+    }
+
+    #[test]
+    fn sec_033_taking_a_prefix_away_never_widens_without_allow_widen_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_033_taking_a_prefix_away_never_widens_without_allow_widen_on_postgresql",
+            super::sec_033_taking_a_prefix_away_never_widens_without_allow_widen,
+        );
+    }
+
+    #[test]
+    fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant_on_postgresql()
+     {
+        crate::bench::on_postgresql(
+            "sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant_on_postgresql",
+            super::sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tenant,
+        );
+    }
+
+    #[test]
+    fn sec_046_an_element_outside_the_tenant_refuses_the_token_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_046_an_element_outside_the_tenant_refuses_the_token_on_postgresql",
+            super::sec_046_an_element_outside_the_tenant_refuses_the_token,
+        );
+    }
+
+    #[test]
+    fn sec_047_no_token_toward_a_shared_plane_without_the_platform_record_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_047_no_token_toward_a_shared_plane_without_the_platform_record_on_postgresql",
+            super::sec_047_no_token_toward_a_shared_plane_without_the_platform_record,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes_on_postgresql",
+            super::sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes,
+        );
+    }
+
+    #[test]
+    fn sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most_on_postgresql",
+            super::sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most,
+        );
+    }
+
+    #[test]
+    fn arch_008_and_sec_048_no_role_travels_and_elements_are_native_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_008_and_sec_048_no_role_travels_and_elements_are_native_on_postgresql",
+            super::arch_008_and_sec_048_no_role_travels_and_elements_are_native,
+        );
+    }
+
+    #[test]
+    fn sec_013_authorities_never_go_back_to_an_older_revision_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_013_authorities_never_go_back_to_an_older_revision_on_postgresql",
+            super::sec_013_authorities_never_go_back_to_an_older_revision,
+        );
+    }
+
+    #[test]
+    fn sec_044_a_token_issued_across_a_suspension_does_not_stay_valid_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_044_a_token_issued_across_a_suspension_does_not_stay_valid_on_postgresql",
+            super::sec_044_a_token_issued_across_a_suspension_does_not_stay_valid,
+        );
+    }
+
+    #[test]
+    fn sec_044_tokens_are_issued_side_by_side_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_044_tokens_are_issued_side_by_side_on_postgresql",
+            super::sec_044_tokens_are_issued_side_by_side,
+        );
+    }
+
+    #[test]
+    fn arch_002_an_enterprise_credential_verifier_composes_beside_community_s_on_postgresql() {
+        crate::bench::on_postgresql(
+            "arch_002_an_enterprise_credential_verifier_composes_beside_community_s_on_postgresql",
+            super::arch_002_an_enterprise_credential_verifier_composes_beside_community_s,
+        );
+    }
+
+    #[test]
+    fn sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back_on_postgresql",
+            super::sec_013_the_authorities_are_published_signed_with_trust_and_never_go_back,
+        );
+    }
 }

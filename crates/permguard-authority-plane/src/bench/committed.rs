@@ -107,3 +107,23 @@ fn sec_006_a_status_list_states_only_what_the_store_committed() {
         "no list states a revocation the store did not commit"
     );
 }
+
+/// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,
+/// unchanged, with the bench's state on `postgresql-s3`.
+mod sec_042_on_postgresql {
+    #[test]
+    fn sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned_on_postgresql",
+            super::sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned,
+        );
+    }
+
+    #[test]
+    fn sec_006_a_status_list_states_only_what_the_store_committed_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_006_a_status_list_states_only_what_the_store_committed_on_postgresql",
+            super::sec_006_a_status_list_states_only_what_the_store_committed,
+        );
+    }
+}
