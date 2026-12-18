@@ -851,6 +851,8 @@ mod tests {
     }
 
     /// Serves `answers` over HTTPS on a loopback port, with the attestation `config` shows.
+    /// Dialled at `127.0.0.1`, where it listens: `localhost` resolves to `::1` first on Windows,
+    /// whose refusal comes after two seconds of retries.
     async fn serve(answers: Answers, config: Arc<rustls::ServerConfig>) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -951,7 +953,7 @@ mod tests {
             ));
             platform.offer(record(
                 AUTHORITY_PLANE,
-                &format!("https://localhost:{port}"),
+                &format!("https://127.0.0.1:{port}"),
             ));
             Self {
                 port,
@@ -1230,7 +1232,7 @@ mod tests {
 
         // A redirect is never followed.
         let moved = Reach {
-            url: format!("https://localhost:{}/moved", fixture.port),
+            url: format!("https://127.0.0.1:{}/moved", fixture.port),
             tls: reach.tls.clone(),
         };
         let refused = fetch_keys(&trust, &moved, permguard_core::time::unix_now())
@@ -1240,7 +1242,7 @@ mod tests {
 
         // Plain HTTP: no attestation proves who answers.
         let clear = Reach {
-            url: format!("http://localhost:{}", fixture.port),
+            url: format!("http://127.0.0.1:{}", fixture.port),
             tls: reach.tls,
         };
         assert!(
@@ -1312,7 +1314,7 @@ mod tests {
 
         // The Authority Plane the record names, attested as named under the anchor: held.
         let port = serve(answers(), server(&ca, AUTHORITY_PLANE)).await;
-        let named = record(AUTHORITY_PLANE, &format!("https://localhost:{port}"));
+        let named = record(AUTHORITY_PLANE, &format!("https://127.0.0.1:{port}"));
         let source = held_with(named.clone());
         let contacts = Arc::new(Contacts::default());
         let held = trust(&named, &contacts);
@@ -1334,13 +1336,13 @@ mod tests {
         // A new address of the same Authority Plane, followed by the record: the next round
         // reaches it there.
         let moved_to = serve(answers(), server(&ca, AUTHORITY_PLANE)).await;
-        let moved = record(AUTHORITY_PLANE, &format!("https://localhost:{moved_to}"));
+        let moved = record(AUTHORITY_PLANE, &format!("https://127.0.0.1:{moved_to}"));
         assert!(matches!(
             source.platform.offer(moved),
             permguard_host::platform::Offered::Held(_)
         ));
         let reach = Reach::of(&source).expect("reached");
-        assert_eq!(reach.url, format!("https://localhost:{moved_to}"));
+        assert_eq!(reach.url, format!("https://127.0.0.1:{moved_to}"));
         fetch_keys(&held, &reach, now)
             .await
             .expect("the same key sets at the new address");
@@ -1359,17 +1361,17 @@ mod tests {
         let foreign = serve(answers(), server(&other_ca, AUTHORITY_PLANE)).await;
         for (record, why) in [
             (
-                record(AUTHORITY_PLANE, &format!("https://localhost:{impostor}")),
+                record(AUTHORITY_PLANE, &format!("https://127.0.0.1:{impostor}")),
                 "another identifier answers",
             ),
             (
-                record(AUTHORITY_PLANE, &format!("https://localhost:{foreign}")),
+                record(AUTHORITY_PLANE, &format!("https://127.0.0.1:{foreign}")),
                 "another CA attests it",
             ),
             (
                 record(
                     "permguard://acme.com/global/us-east-1/authority-plane",
-                    &format!("https://localhost:{port}"),
+                    &format!("https://127.0.0.1:{port}"),
                 ),
                 "the record names another Authority Plane",
             ),
@@ -1416,7 +1418,7 @@ mod tests {
             seen: Arc::default(),
         };
         let port = serve(answers.clone(), server(&ca, PLATFORM_PLANE)).await;
-        let url = format!("https://localhost:{port}");
+        let url = format!("https://127.0.0.1:{port}");
         let read = fetch_platform(&url, &platform, Arc::clone(&anchor))
             .await
             .expect("the document");
@@ -1429,7 +1431,7 @@ mod tests {
         )
         .await;
         let refused = fetch_platform(
-            &format!("https://localhost:{impostor}"),
+            &format!("https://127.0.0.1:{impostor}"),
             &platform,
             Arc::clone(&anchor),
         )
@@ -1471,7 +1473,7 @@ mod tests {
         assert!(health.lifecycle().ready(), "a record held: ready");
 
         let stopped = tokio::spawn(read_platform(
-            source("https://localhost:1".to_owned()),
+            source("https://127.0.0.1:1".to_owned()),
             observing,
         ));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1571,7 +1573,7 @@ mod tests {
         let reading = tokio::spawn(read_platform(
             Source {
                 platform: Arc::clone(&held),
-                url: format!("https://localhost:{port}"),
+                url: format!("https://127.0.0.1:{port}"),
                 anchor,
                 platform_refresh: Duration::from_millis(200),
                 refresh: Duration::from_secs(30),

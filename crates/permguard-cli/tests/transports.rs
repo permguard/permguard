@@ -100,6 +100,10 @@ fn pki(dir: &Path) -> Pki {
         params
             .subject_alt_names
             .push(rcgen::SanType::URI(identifier.try_into().expect("a URI")));
+        // And the loopback address, for a test that dials it rather than `localhost`.
+        params.subject_alt_names.push(rcgen::SanType::IpAddress(
+            std::net::Ipv4Addr::LOCALHOST.into(),
+        ));
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let signed = params.signed_by(&key, &issuer).expect("signed");
         (signed, key)
@@ -2153,7 +2157,9 @@ fn a_followed_decision_tail_waits_out_a_surface_that_cannot_serve_now() {
             ),
         );
     let address = serve(router, &pki, Seen::default());
-    let endpoint = format!("https://localhost:{}", address.port());
+    // The loopback address, not `localhost`: Windows tries `::1` first, where nothing listens,
+    // and its refusal comes after two seconds, past the time each tail is given below.
+    let endpoint = format!("https://127.0.0.1:{}", address.port());
     let tail = |ledger: &str| {
         let mut command = permguard();
         for (name, _) in std::env::vars_os() {
